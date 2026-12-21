@@ -20,14 +20,14 @@ func example(t *testing.T, role string, installed bool) (discovery.Snapshot, []b
 	s := discovery.Snapshot{OS: "linux", Docker: true, Role: role}
 	if role != "agent" {
 		s.Containers = append(s.Containers,
-			discovery.Container{Kind: "portainer", Name: "stacksmith_portainer", Project: "stacksmith", Service: "portainer", Image: "portainer/portainer-ce:latest", ImageID: image, State: "running", ConfigHash: "a"},
+			discovery.Container{Kind: "portainer", ID: strings.Repeat("c", 64), Name: "stacksmith_portainer", Project: "stacksmith", Service: "portainer", Image: "portainer/portainer-ce:latest", ImageID: image, State: "running", ConfigHash: "a"},
 			discovery.Container{Kind: "traefik", Name: "stacksmith_traefik", Project: "stacksmith", Service: "traefik", Image: "traefik:latest", State: "running", ConfigHash: "b"})
 	}
 	if role != "server" {
 		s.Containers = append(s.Containers, discovery.Container{Kind: "agent", Name: "portainer_agent", Image: "portainer/agent:2.99.1", State: "running", Ports: []discovery.Port{{HostIP: "127.0.0.1", HostPort: 9001, ContainerPort: 9001, Protocol: "tcp"}}})
 	}
 	if installed {
-		s.Maintenance = discovery.Maintenance{Installed: true, ConfigKnown: true, StatusURL: status, TimerKnown: true, ScriptSHA256: sum(script(role != "server", ""))}
+		s.Maintenance = discovery.Maintenance{Installed: true, ConfigKnown: true, StatusURL: status, TimerKnown: true, ScriptSHA256: sum(script(role != "server", "", ""))}
 	}
 	cfg, err := newConfig(s, []byte(status+"\n"))
 	if err != nil {
@@ -144,7 +144,7 @@ func TestEmbeddedPythonPolicy(t *testing.T) {
 		{false, "", "traefik"}, {true, "", "traefik,agent"}, {true, image, "portainer"},
 	} {
 		// Use a private module name so the embedded main() cannot run.
-		program := append([]byte("__name__='test'\n"), script(tc.agent, tc.server)...)
+		program := append([]byte("__name__='test'\n"), script(tc.agent, tc.server, strings.Repeat("c", 64))...)
 		program = append(program, []byte(`
 class Fake(Updater):
     def __init__(self):
