@@ -1,0 +1,75 @@
+# Operating an existing installation
+
+Start on one host. Keep Portainer in charge of its Git stacks and keep its existing updater in charge until you approve a handoff. A server can also run an Agent. Treat this as a distinct role called `combined`.
+
+## First look, before installation
+
+Use a trusted operator workstation. Tailscale SSH must already work, and the remote Linux host needs Python 3 and the Docker CLI for a container inventory.
+
+```sh
+stacksmith inspect operator@compute
+stacksmith doctor operator@compute --json
+stacksmith inspect --fleet --inventory fleet.local.yml
+```
+
+The embedded probe runs via standard input without installing anything. It selects Docker attributes, known dashboard labels, updater and systemd metadata and the local Tailscale configuration. It skips application environments, commands, private transaction journals, authentication and connectivity tests. SSH and system services may log the connection. Keep the returned inventory private. An untrusted host can falsify its report.
+
+Expect exit 2 even with a complete container list. Credential presence, command flags and pending transactions remain unknown. Do not infer absence from false or empty fields. A loopback binding and a Serve forward establish a local route. Test allowed and denied clients independently.
+
+Use each machine's exact hostname for inventory keys. Keep this file private. It contains addresses and project names only. Network credentials and API keys stay elsewhere.
+
+```yaml
+schemaVersion: 1
+hosts:
+  management:
+    address: operator@management
+    role: combined
+  compute:
+    address: operator@compute
+    role: agent
+```
+
+## Baseline a host
+
+After authorizing installation, place a verified root-owned executable at `/usr/local/bin/stacksmith`. On the host, start with the following.
+
+```sh
+sudo stacksmith discover
+sudo stacksmith doctor
+sudo stacksmith plan adopt --component maintenance
+```
+
+Review the host, components, existing owners, storage, current images, listener bindings, timer and active transactions. A plan writes only private metadata. To proceed, supply the complete ID in the returned command. Run `sudo stacksmith doctor` again. Repeat for `portainer`, `agent`, `traefik` or `applications` as applicable, or use `adopt` for all recognized components.
+
+Adoption records an initial comparison point under `/var/lib/stacksmith/baseline`. It leaves containers, credentials, projects, routes, volumes, timers and the original script untouched. The original baseline remains available after updates. Investigate drift before changing anything. Preserve project names and volume identities. Never run a fresh bootstrap over an existing deployment.
+
+## Before taking over updates
+
+1. Confirm a fresh [backup and isolated restore](../internal/recovery/README.md), with independent recovery credentials, image digests, mount inventory and application exports. An existing updater can still replace the server without that check.
+2. Identify every scheduler. Inspect external jobs, Portainer polling, timer calendars, script digest, previous result and transaction state. Keep a single owner for each update. Stop for any pending transaction. Retain the old project, journals and known-good images.
+3. If root runs Compose from a writable working tree, treat control of that tree as privileged. Prepare a protected copy outside user-writable ancestors during a separate approved window. Preserve the project name, exact revision, environment, relative paths and file order. Check rendered mounts, networks and service hashes privately before changing references. Never recursively change ownership on a live application directory. Core refuses unsafe privileged operations.
+4. For existing Traefik deployments, prepare the [filter](bootstrap.md#filter-only-and-partial-failures) before switching the socket. Restrict admin clients and allow only the required status checks. Check DNS, TLS, dashboard denial and Portainer access from the expected devices. For each Agent confirm whether host filesystem management is needed before removing a writable root bind. Preserve the local server-to-agent network.
+5. Verify [updater compatibility](../internal/maintenance/README.md). When authorized, plan `update server` separately and verify Portainer first. Then use the existing Agent timers or a [coordinated rollout](../internal/rollout/README.md) with competing timers disabled. Choose a low-impact remote canary. Verify its environment in Portainer before expanding. A combined server's local Agent stays on the local update path.
+6. Migrate application stacks one project at a time. Follow the catalogue migration guide before changing any tracked branch. A project redeploy can change networks and listener behavior. Rehearse rollback with isolated data.
+
+## Agent contract
+
+Use explicit arguments and `--json`. The CLI returns one JSON value and never prompts in this mode. Use `--json --version` to identify the build. Host documents and errors carry `schemaVersion: 1`. Lists of catalogue entries and per-host results are arrays. Treat unknown shapes or IDs conservatively.
+
+| Exit | Interpretation |
+| --- | --- |
+| 0 | Command succeeded. Always review recommendations, expected role and postconditions. |
+| 1 | Request refused or failed. Preserve evidence, especially after an attempted apply. |
+| 2 | Partial observation or failed or unverified check. Parse the result and resolve uncertainties before acting. |
+
+A host plan includes `id`, `host`, `request`, `created`, `expires`, `fingerprint` and `impact`. Review changes, preserved resources, restarts, downtime, backup requirements and recovery. A plan ID is a consistency check. Whoever has unrestricted root can produce and apply a plan. Keep authorization outside the agent.
+
+Use `stacksmith apply --plan <full-id> --json` only with approval. Apply rechecks the current host, machine identity, binary, observed inventory and operation inputs. IDs expire after 15 minutes. After a lost connection, inspect the host and `/var/lib/stacksmith/operations.jsonl` before taking further action. A started record without a terminal receipt means the outcome is uncertain. Never auto-retry or silently replan. The private local audit is writable by root. Retain independent approval and audit records.
+
+Installed fleet commands use existing SSH identities, strict known host keys and `/usr/local/bin/stacksmith`. They never insert sudo. Use `status --fleet`, `doctor --fleet` or `export --fleet --json` with `--inventory <path>`. Export preserves approved addresses and checks observed identities. Review project names before saving. For changes use `plan ... --host <name>`, then `apply --plan <id> --host <name>` with the same inventory. Whole-fleet apply is refused. The explicit rollout coordinator has its own single-batch approval protocol.
+
+## Co-located automation
+
+An AI harness on the management host can read a narrow [health feed](../contrib/observer/README.md) under its own identity. Keep administrative SSH, the Docker group and socket, root-owned Stacksmith inputs, Portainer admin keys and unrestricted sudo outside that account. [Docker documents the privileges of its group](https://docs.docker.com/engine/install/linux-postinstall/). Avoid shared writable checkouts or scripts used by a privileged job. A shared kernel still creates a common failure domain.
+
+For actions, use an independently controlled operator or broker. Bind each decision to one host, approved action, plan ID and expiry. Never accept arbitrary shell strings, environment variables, paths, tool identities or deployment instructions from application labels, logs or an agent transcript. Check the receipt and postconditions separately. The principal owns Iron policy, egress enforcement, trust provisioning and recovery. The CLI offers [Iron preparation and verification](iron-proxy.md) independently of the harness.

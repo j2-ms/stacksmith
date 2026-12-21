@@ -27,3 +27,19 @@ func TestEscapeControl(t *testing.T) {
 		t.Fatal("terminal control characters")
 	}
 }
+
+func TestGuidedMenus(t *testing.T) {
+	for _, tc := range []struct {
+		workstation bool
+		choice      string
+		want        int
+	}{
+		{true, "6", 0}, {true, "1\n--fleet", 1}, {true, "2\n", 1}, {false, "9", 0}, {false, "8\ntypo", 1},
+	} {
+		var out, err bytes.Buffer
+		code := menu(context.Background(), strings.NewReader(tc.choice+"\n"), &out, &err, tc.workstation, nil)
+		if code != tc.want || !strings.Contains(out.String(), "Stacksmith") {
+			t.Fatal(tc, code, out.String())
+		}
+	}
+}

@@ -19,6 +19,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -150,7 +151,7 @@ func execute(ctx context.Context, args []string, out, errOut io.Writer) int {
 	o, err := parse(args)
 	if err == nil && len(o.args) == 0 {
 		if !o.asJSON && terminal(os.Stdin) && terminal(os.Stdout) && !o.all && o.host == "" {
-			return menu(ctx, out, errOut)
+			return menu(ctx, os.Stdin, out, errOut, runtime.GOOS != "linux", o.roots)
 		}
 		o.args = []string{"status"}
 		o.remote = []string{"status"}
@@ -456,12 +457,52 @@ func render(out io.Writer, x any) {
 		_ = enc.Encode(x)
 	}
 }
-func menu(ctx context.Context, out, errOut io.Writer) int {
-	input := bufio.NewReader(os.Stdin)
+func menu(ctx context.Context, in io.Reader, out, errOut io.Writer, workstation bool, roots []string) int {
+	input := bufio.NewReader(in)
 	read := func(label string) string {
 		fmt.Fprint(out, label)
 		s, _ := input.ReadString(10)
 		return strings.TrimSpace(s)
+	}
+	if workstation {
+		fmt.Fprint(out, "\n  ▰  Stacksmith    /    Operator workstation\n\n  1   Inspect a host over Tailscale\n  2   Check health and access\n  3   Inspect a fleet\n  4   Browse applications\n  5   Show deployment inputs\n  6   Command reference\n\n")
+		var args []string
+		switch choice := read("  Choose [1]  "); choice {
+		case "", "1", "2":
+			host := read("  Tailscale SSH destination (user@host)  ")
+			if host == "" || strings.HasPrefix(host, "-") {
+				return 1
+			}
+			cmd := "inspect"
+			if choice == "2" {
+				cmd = "doctor"
+			}
+			args = []string{cmd, host}
+		case "3":
+			file := read("  Inventory path [fleet.local.yml]  ")
+			if file == "" {
+				file = "fleet.local.yml"
+			}
+			args = []string{"inspect", "--fleet", "--inventory", file}
+		case "4", "5":
+			if len(roots) == 0 {
+				if root := read("  Absolute catalogue path [current directory]  "); root != "" {
+					roots = []string{root}
+				}
+			}
+			args = []string{"catalog", "list"}
+			if choice == "5" {
+				args = []string{"secrets", "list", read("  Application ID  ")}
+			}
+			for _, root := range roots {
+				args = append(args, "--catalog", root)
+			}
+		case "6":
+			args = []string{"help"}
+		default:
+			return 1
+		}
+		return execute(ctx, args, out, errOut)
 	}
 	fmt.Fprint(out, "\n  ▰  Stacksmith    /    Host toolkit\n\n")
 	choices := [][]string{{"status"}, {"doctor"}, {"plan", "adopt"}, {"catalog", "list"}, {"plan", "prepare"}, {"plan", "init"}, {"plan", "join"}, {"plan", "update"}, {"help"}}
@@ -489,14 +530,20 @@ func menu(ctx context.Context, out, errOut io.Writer) int {
 	case "7":
 		args = append(args, read("  Management hostname  "))
 	case "8":
-		if read("  Enter server for a backed-up Portainer upgrade, or Enter for routine maintenance  ") == "server" {
+		switch read("  Type server for a backed-up Portainer upgrade, or press Enter for routine maintenance  ") {
+		case "server":
 			args = append(args, "server")
+		case "":
+		default:
+			return 1
 		}
 	}
 	o, e := parse(args)
 	if e != nil {
+		fmt.Fprintln(errOut, clean(e.Error()))
 		return 1
 	}
+	o.roots = roots
 	x, code, e := dispatch(ctx, o)
 	if e != nil {
 		fmt.Fprintln(errOut, clean(e.Error()))
