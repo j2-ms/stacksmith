@@ -28,7 +28,7 @@ var version = "dev"
 
 const help = `Stacksmith   /   infrastructure for humans and agents
 
-  Observe   discover · status · doctor · export · verify [app]
+  Observe   discover · status · doctor · brief · export · verify [app]
   Remote    inspect <user@tailnet-host> · doctor <user@tailnet-host>
             inspect --fleet              Read-only, no install
   Catalogue catalog list · catalog search <term> · secrets list <app>
@@ -58,8 +58,15 @@ type options struct {
 
 func parse(args []string) (options, error) {
 	o := options{inventory: "fleet.yml"}
+	seen := map[string]bool{}
 	for i := 0; i < len(args); i++ {
 		a := args[i]
+		if strings.HasPrefix(a, "--") && a != "--catalog" {
+			if seen[a] {
+				return o, errors.New("duplicate option")
+			}
+			seen[a] = true
+		}
 		switch a {
 		case "--json":
 			o.asJSON = true
@@ -83,6 +90,9 @@ func parse(args []string) (options, error) {
 			case "--catalog":
 				o.roots = append(o.roots, v)
 			case "--component":
+				if len(o.args) == 0 || o.args[len(o.args)-1] != "adopt" {
+					return o, errors.New("--component follows adopt")
+				}
 				o.args = append(o.args, v)
 			}
 			o.remote = append(o.remote, a, v)
@@ -114,6 +124,15 @@ func parse(args []string) (options, error) {
 	}
 	if o.all && o.host != "" {
 		return o, errors.New("select one host or the whole fleet")
+	}
+	if seen["--inventory"] && !o.all && o.host == "" && (len(o.args) == 0 || o.args[0] != "rollout") {
+		return o, errors.New("select --host or --fleet with --inventory")
+	}
+	if o.preview && (len(o.args) == 0 || !slices.Contains([]string{"plan", "adopt", "init", "join", "prepare", "maintenance", "update", "backup", "restore", "recover", "egress"}, o.args[0])) {
+		return o, errors.New("--plan requires a host change")
+	}
+	if len(o.args) > 0 && o.args[0] == "doctor" && len(o.args) > 1 && (o.host != "" || o.all) {
+		return o, errors.New("choose one inspection method")
 	}
 	return o, nil
 }
@@ -247,7 +266,7 @@ func dispatch(ctx context.Context, o options) (any, int, error) {
 		if target != "list" || len(args) != 3 {
 			return nil, 1, errors.New("use secrets list <app> to see secret names")
 		}
-		p, e := catalog.Plan(o.roots, args[2], control.ServiceBase)
+		p, e := catalog.Describe(o.roots, args[2], control.ServiceBase)
 		return p, 0, e
 	case "apply":
 		if len(args) != 1 || o.preview || o.id == "" || o.config != "" {
@@ -255,7 +274,7 @@ func dispatch(ctx context.Context, o options) (any, int, error) {
 		}
 		r, e := control.Apply(ctx, o.id)
 		return r, 0, e
-	case "status", "discover", "export", "doctor", "verify":
+	case "status", "discover", "export", "doctor", "verify", "brief":
 		if target != "" && cmd == "doctor" {
 			if o.preview {
 				return nil, 1, errors.New("doctor is read-only")
@@ -281,12 +300,15 @@ func dispatch(ctx context.Context, o options) (any, int, error) {
 		if !s.Docker || len(s.Issues) > 0 {
 			code = 2
 		}
-		if cmd == "doctor" || cmd == "verify" {
+		if cmd == "doctor" || cmd == "verify" || cmd == "brief" {
 			f := append(discovery.Diagnose(s), adopt.Drift(s)...)
 			for _, item := range f {
 				if item.Status == "failed" || item.Status == "unverified" {
 					code = 2
 				}
+			}
+			if cmd == "brief" {
+				return summarize(s, f), code, nil
 			}
 			return report{1, s.Host, f}, code, nil
 		}
@@ -380,6 +402,25 @@ func render(out io.Writer, x any) {
 			line("  %-26s  %-15s  %s", e.ID, e.Access, e.Name)
 		}
 		line("%d apps   ·   stacksmith prepare <id> --plan", len(v))
+	case catalog.Preparation:
+		line("Stacksmith  /  %s   ·   %s", v.Entry.Name, v.Entry.Access)
+		line("  Compose   %s", v.Entry.ComposePath)
+		if len(v.Entry.Requires) > 0 {
+			line("  Needs     %s", strings.Join(v.Entry.Requires, ", "))
+		}
+		if len(v.Secrets) > 0 {
+			line("  Generated names   %s", strings.Join(v.Secrets, ", "))
+		}
+		if len(v.Inputs) > 0 {
+			line("  Supply privately  %s", strings.Join(v.Inputs, ", "))
+		}
+		if v.Handoff != "" {
+			line("  Private handoff   %s", v.Handoff)
+		}
+		if len(v.Secrets) == 0 && len(v.Inputs) == 0 {
+			line("  No variables declared in this descriptor. Check the application guide.")
+		}
+		line("  Recovery  %s", v.Entry.Backup)
 	case plan.Plan:
 		line("Stacksmith  /  %s    ·    %s %s", v.Host, v.Request.Action, v.Request.Target)
 		for _, a := range v.Impact.Changes {
@@ -403,6 +444,12 @@ func render(out io.Writer, x any) {
 		line("  stacksmith apply --plan %s", v.ID)
 	case control.Receipt:
 		line("✓  %s %s   ·   %s on %s", v.Action, v.Target, v.Status, v.Host)
+		switch v.Action {
+		case "prepare":
+			line("  Verify with stacksmith verify %s using the same catalogue", v.Target)
+		case "adopt", "init", "join", "maintenance", "update":
+			line("  Next   stacksmith doctor")
+		}
 	default:
 		enc := json.NewEncoder(out)
 		enc.SetIndent("", "  ")
@@ -431,12 +478,20 @@ func menu(ctx context.Context, out, errOut io.Writer) int {
 	}
 	args := choices[choice[0]-'1']
 	switch choice {
+	case "3":
+		if component := read("  Component (portainer, agent, traefik, maintenance, applications) [all]  "); component != "" {
+			args = append(args, component)
+		}
 	case "5":
 		args = append(args, read("  Application ID  "))
 	case "6":
 		args = append(args, read("  Role (server, combined, filter)  "))
 	case "7":
 		args = append(args, read("  Management hostname  "))
+	case "8":
+		if read("  Enter server for a backed-up Portainer upgrade, or Enter for routine maintenance  ") == "server" {
+			args = append(args, "server")
+		}
 	}
 	o, e := parse(args)
 	if e != nil {

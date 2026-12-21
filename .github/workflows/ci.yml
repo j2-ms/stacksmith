@@ -44,3 +44,5 @@ jobs:
         run: bash tests/live-filter.sh
       - name: Adopt an existing management host without changing its controller
         run: bash tests/live-adoption.sh
+      - name: Confirm observer access without Docker permissions
+        run: bash tests/observer.sh

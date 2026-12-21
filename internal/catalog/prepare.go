@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -17,12 +18,22 @@ import (
 var dataPath = regexp.MustCompile(`^[a-zA-Z0-9/._-]+$`)
 
 func Plan(roots []string, id, base string) (Preparation, error) {
+	return resolve(roots, id, base, true)
+}
+
+// Describe reads catalogue metadata alone. Always show the target's Linux
+// paths, even when the operator's workstation runs another OS.
+func Describe(roots []string, id, base string) (Preparation, error) {
+	return resolve(roots, id, base, false)
+}
+
+func resolve(roots []string, id, base string, local bool) (Preparation, error) {
 	var empty Preparation
 	if !slug.MatchString(id) {
 		return empty, errors.New("invalid service ID")
 	}
-	if !filepath.IsAbs(base) || base != filepath.Clean(base) || base == filepath.Dir(base) ||
-		!dataPath.MatchString(filepath.ToSlash(strings.TrimPrefix(base, filepath.VolumeName(base)))) {
+	if local && (!filepath.IsAbs(base) || base != filepath.Clean(base) || base == filepath.Dir(base) ||
+		!dataPath.MatchString(filepath.ToSlash(strings.TrimPrefix(base, filepath.VolumeName(base))))) {
 		return empty, errors.New("use a clean absolute service base with simple path components")
 	}
 	var selected string
@@ -55,25 +66,36 @@ func Plan(roots []string, id, base string) (Preparation, error) {
 	if selected == "" {
 		return empty, errors.New("service not found in the selected catalogues")
 	}
-	p, _, err := inspect(selected, id, base)
+	p, _, err := describe(selected, id, base, local)
 	return p, err
 }
 
 func inspect(root, id, base string) (Preparation, descriptor, error) {
+	return describe(root, id, base, true)
+}
+
+func describe(root, id, base string, local bool) (Preparation, descriptor, error) {
 	e, m, err := load(root, id)
 	if err != nil {
 		return Preparation{}, m, err
 	}
 	p := Preparation{Entry: e, Base: base, Inputs: m.Inputs, Secrets: []string{}, Directories: []string{}, Changes: []string{}}
-	dir := filepath.Join(base, id)
+	join := filepath.Join
+	if !local {
+		join = path.Join
+	}
+	dir := join(base, id)
 	for _, s := range m.Secrets {
 		p.Secrets = append(p.Secrets, s.Variable)
 	}
 	for _, d := range m.Directories {
-		p.Directories = append(p.Directories, filepath.Join(dir, d.Name))
+		p.Directories = append(p.Directories, join(dir, d.Name))
 	}
 	if len(p.Secrets)+len(p.Directories) > 0 {
-		p.Handoff = filepath.Join(dir, "secrets.env")
+		p.Handoff = join(dir, "secrets.env")
+		if !local {
+			return p, m, nil
+		}
 		if err := validateBase(base); err != nil {
 			return p, m, err
 		}

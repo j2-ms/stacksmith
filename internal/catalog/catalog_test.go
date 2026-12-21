@@ -60,6 +60,10 @@ func TestFindAndPlan(t *testing.T) {
 	root, base := fixture(t, sample)
 	other, _ := fixture(t, sample)
 	roots := []string{root, other}
+	d, e := Describe(roots[:1], "demo", "/var/lib/stacksmith/services")
+	if e != nil || d.Handoff != "/var/lib/stacksmith/services/demo/secrets.env" || len(d.Changes) != 0 || len(d.Secrets) != 2 {
+		t.Fatal(d, e)
+	}
 	entries, err := Search(roots, "test SERVICE")
 	if err != nil || len(entries) != 2 || entries[0].Digest != entries[1].Digest {
 		t.Fatalf("entries = %v err = %v", entries, err)

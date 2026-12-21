@@ -75,10 +75,10 @@ func Run(ctx context.Context, inv Inventory, name string, args []string) ([]Resu
 	if len(args) == 0 {
 		return nil, errors.New("supply a fleet command")
 	}
-	if name == "" && !slices.Contains([]string{"status", "discover", "doctor", "export", "verify", "plan"}, args[0]) {
+	if name == "" && !slices.Contains([]string{"status", "discover", "doctor", "brief", "export", "verify", "plan"}, args[0]) {
 		return nil, errors.New("use an explicit host for changes")
 	}
-	if !slices.Contains([]string{"status", "discover", "doctor", "export", "verify", "plan", "apply", "catalog", "secrets"}, args[0]) {
+	if !slices.Contains([]string{"status", "discover", "doctor", "brief", "export", "verify", "plan", "apply", "catalog", "secrets"}, args[0]) {
 		return nil, errors.New("unsupported remote operation")
 	}
 	for _, arg := range args {

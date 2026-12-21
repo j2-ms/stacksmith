@@ -9,7 +9,7 @@ import (
 )
 
 func TestInvalidCommandsFailClosed(t *testing.T) {
-	for _, args := range []string{"apply", "apply --plan bad", "plan apply", "--host a --fleet status", "plan", "adopt --yes", "init --dryrun", "catalog bad", "--component"} {
+	for _, args := range []string{"apply", "apply --plan bad", "plan apply", "--host a --fleet status", "plan", "adopt --yes", "init --dryrun", "catalog bad", "--component", "plan rollout approve:a", "rollout approve:a --plan", "rollout --component approve:a", "--host a --host b status", "--inventory fleet.yml apply", "--plan status", "doctor op@target --fleet"} {
 		var out, stderr bytes.Buffer
 		if code := execute(context.Background(), append(strings.Fields(args), "--json"), &out, &stderr); code != 1 || !json.Valid(out.Bytes()) || !strings.Contains(out.String(), "operation.failed") || stderr.Len() != 0 {
 			t.Errorf("%q code=%d out=%s", args, code, out.String())

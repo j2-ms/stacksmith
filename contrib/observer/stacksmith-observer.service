@@ -1,0 +1,28 @@
+[Unit]
+Description=Publish a private Stacksmith health summary
+
+[Service]
+Type=oneshot
+User=root
+Group=stacksmith-observers
+RuntimeDirectory=stacksmith-observer
+RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=yes
+WorkingDirectory=/run/stacksmith-observer
+UMask=0027
+ExecStart=/bin/sh -ec '/usr/local/bin/stacksmith brief --json > .pending || test "$$?" = 2; /usr/bin/mv -fT .pending health.json'
+TimeoutStartSec=90
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_UNIX
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
