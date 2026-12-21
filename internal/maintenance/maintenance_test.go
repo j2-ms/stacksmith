@@ -108,6 +108,25 @@ func TestServerBackupGate(t *testing.T) {
 	}
 }
 
+func TestPinnedAgentRollout(t *testing.T) {
+	s, cfg := example(t, "agent", true)
+	c, err := prepare(s, "agent-v2.99.2", cfg, nil)
+	if err != nil || !bytes.Contains(invocation(c), []byte(`if current != "2.99.2":`)) || len(c.Impact.Restarts) != 1 {
+		t.Fatal(c, err)
+	}
+	if _, err = prepare(s, "agent-vlatest", cfg, nil); err == nil {
+		t.Fatal("unpinned agent accepted")
+	}
+	s.Maintenance.Enabled = true
+	if _, err = prepare(s, c.Target, cfg, nil); err == nil {
+		t.Fatal("competing timer accepted")
+	}
+	s, cfg = example(t, "combined", true)
+	if _, err = prepare(s, c.Target, cfg, nil); err == nil {
+		t.Fatal("combined update accepted")
+	}
+}
+
 func TestRefuseUnsupportedTargets(t *testing.T) {
 	s, cfg := example(t, "agent", true)
 	for _, u := range []string{"http://management", "https://bad@management", "https://mgmt.a/admin", "https://mgmt.a/api/status?a"} {

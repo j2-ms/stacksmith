@@ -1,7 +1,7 @@
 services:
   portainer:
     image: portainer/portainer-ce:latest
-    command: --admin-password-file /run/secrets/bootstrap
+    command: --http-enabled --admin-password-file /run/secrets/bootstrap
     container_name: stacksmith_portainer
     restart: unless-stopped
     environment:
@@ -9,7 +9,12 @@ services:
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - portainer-data:/data
-      - ./admin-password:/run/secrets/bootstrap:ro
+      - type: bind
+        source: ./admin-password
+        target: /run/secrets/bootstrap
+        read_only: true
+        bind:
+          create_host_path: false
     networks:
       - management-web
     labels:

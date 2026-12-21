@@ -14,6 +14,7 @@ import (
 	"github.com/MichaelSchmidle/stacksmith-core/internal/filter"
 	"github.com/MichaelSchmidle/stacksmith-core/internal/fleet"
 	"github.com/MichaelSchmidle/stacksmith-core/internal/plan"
+	"github.com/MichaelSchmidle/stacksmith-core/internal/rollout"
 	"io"
 	"os"
 	"os/signal"
@@ -28,14 +29,17 @@ var version = "dev"
 const help = `Stacksmith   /   infrastructure for humans and agents
 
   Observe   discover · status · doctor · export · verify [app]
+  Remote    inspect <user@tailnet-host> · doctor <user@tailnet-host>
+            inspect --fleet              Read-only, no install
   Catalogue catalog list · catalog search <term> · secrets list <app>
   Prepare   adopt [component] · init server|combined|filter · join <server>
             prepare <app> · maintenance install|enable · update [server]
             backup <app> · restore <app> · recover <app>@<snapshot>
             egress init|verify
 
-  Every change starts with a plan. Review it, then run apply --plan <id>.
+  Host changes start with a plan. Review it, then run apply --plan <id>.
   Example   stacksmith plan adopt --component maintenance --json
+  Rollout   rollout start:<canary> · status · next · approve:<id> · resume
 
   --json                       One machine-readable result, no prompts
   --catalog <absolute path>    Local catalogue, repeatable
@@ -154,10 +158,27 @@ func execute(ctx context.Context, args []string, out, errOut io.Writer) int {
 	return 1
 }
 func dispatch(ctx context.Context, o options) (any, int, error) {
+	if o.args[0] == "rollout" {
+		if o.preview || o.host != "" || o.all || len(o.args) != 2 || o.config != "" || len(o.roots) != 0 {
+			return nil, 1, errors.New("use rollout start:<canary>, status, next, approve:<id> or resume with --inventory")
+		}
+		inv, e := fleet.Read(o.inventory)
+		if e != nil {
+			return nil, 1, e
+		}
+		x, e := rollout.Run(ctx, inv, o.args[1])
+		return x, 0, e
+	}
 	if o.all || o.host != "" {
 		inv, e := fleet.Read(o.inventory)
 		if e != nil {
 			return nil, 1, e
+		}
+		if o.args[0] == "inspect" {
+			if len(o.args) != 1 {
+				return nil, 1, errors.New("use inventory addresses or a single SSH destination")
+			}
+			return inspectFleet(ctx, inv, o.host, discovery.Observe)
 		}
 		rows, e := fleet.Run(ctx, inv, o.host, o.remote)
 		code := 0
@@ -168,6 +189,10 @@ func dispatch(ctx context.Context, o options) (any, int, error) {
 				code = 2
 			}
 		}
+		if e == nil && o.args[0] == "export" && code != 1 {
+			x, err := fleet.Merge(inv, rows)
+			return x, code, err
+		}
 		return rows, code, e
 	}
 	args := o.args
@@ -176,8 +201,8 @@ func dispatch(ctx context.Context, o options) (any, int, error) {
 			return nil, 1, errors.New("choose a change, for example plan adopt")
 		}
 		args = args[1:]
-		if args[0] == "apply" {
-			return nil, 1, errors.New("plan cannot apply")
+		if !slices.Contains([]string{"adopt", "init", "join", "prepare", "maintenance", "update", "backup", "restore", "recover", "egress"}, args[0]) {
+			return nil, 1, errors.New("plan requires a host change")
 		}
 	}
 	cmd := args[0]
@@ -198,6 +223,9 @@ func dispatch(ctx context.Context, o options) (any, int, error) {
 	switch cmd {
 	case "help":
 		return help, 0, nil
+	case "inspect":
+		s, e := discovery.Observe(ctx, target)
+		return s, 2, e
 	case "version":
 		return map[string]any{"schemaVersion": 1, "version": version}, 0, nil
 	case "socket-filter":
@@ -228,6 +256,13 @@ func dispatch(ctx context.Context, o options) (any, int, error) {
 		r, e := control.Apply(ctx, o.id)
 		return r, 0, e
 	case "status", "discover", "export", "doctor", "verify":
+		if target != "" && cmd == "doctor" {
+			if o.preview {
+				return nil, 1, errors.New("doctor is read-only")
+			}
+			s, e := discovery.Observe(ctx, target)
+			return report{1, s.Host, discovery.Diagnose(s)}, 2, e
+		}
 		if target != "" && cmd != "verify" {
 			return nil, 1, errors.New("unexpected target")
 		}
@@ -303,6 +338,25 @@ func render(out io.Writer, x any) {
 	switch v := x.(type) {
 	case string:
 		fmt.Fprint(out, v)
+	case []fleet.Result:
+		for _, r := range v {
+			if r.Error != "" {
+				line("  ×  %s   %s", r.Name, r.Error)
+				continue
+			}
+			var s discovery.Snapshot
+			if json.Unmarshal(r.Output, &s) == nil && s.Host != "" && s.Role != "" {
+				line("  %-24s  %-10s  %3d containers    %s", r.Name, s.Role, len(s.Containers), s.Maintenance.Schedule)
+				for _, issue := range s.Issues {
+					line("     ?  %s", issue)
+				}
+			} else {
+				line("  %s   exit %d", r.Name, r.Code)
+				enc := json.NewEncoder(out)
+				enc.SetIndent("", "  ")
+				_ = enc.Encode(r.Output)
+			}
+		}
 	case discovery.Snapshot:
 		line("Stacksmith  /  %s   ·   %s/%s   ·   %s", v.Host, v.OS, v.Arch, v.Role)
 		line("  %d containers   ·   maintenance installed %t   ·   tailnet connected %t", len(v.Containers), v.Maintenance.Installed, v.Tailscale.Connected)

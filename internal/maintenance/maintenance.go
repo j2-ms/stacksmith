@@ -193,6 +193,14 @@ func prepare(s discovery.Snapshot, target string, cfgBytes []byte, verify func(s
 		Restarts: []string{}, Downtime: "none", Recovery: "Preserve the legacy lock, maintenance journal and all existing images.",
 		Verification: []string{"validate Compose ownership and HTTPS status or agent health"},
 	}
+	if version, ok := strings.CutPrefix(target, "agent-v"); ok {
+		if !agentVersion.MatchString("portainer/agent:"+version) || cfg.Core != nil || s.Role != "agent" ||
+			!m.TimerKnown || m.Enabled || m.Active || !c.WithAgent {
+			return fail("a rollout requires a numeric target, agent-only configuration and inactive, disabled maintenance timer")
+		}
+		c.Impact.Changes = []string{"Require Portainer Server " + version + " before changing this agent"}
+		target = "update"
+	}
 	switch target {
 	case "install":
 		c.Impact.Changes = []string{"install root-owned maintenance configuration, compatible updater and disabled systemd units", "run updater preflight without image pulls"}
@@ -237,4 +245,26 @@ func prepare(s discovery.Snapshot, target string, cfgBytes []byte, verify func(s
 		return fail("unknown maintenance operation")
 	}
 	return c, nil
+}
+
+// A scheduled updater is unmodified. A rollout stages an agent-only invocation
+// whose initial and pre-replacement status checks must both match approval.
+func invocation(c Change) []byte {
+	source := script(c.WithAgent, c.ServerImage, c.ServerID)
+	version, pinned := strings.CutPrefix(c.Target, "agent-v")
+	if !pinned {
+		return source
+	}
+	entry := []byte(`if __name__ == "__main__":`)
+	policy := fmt.Sprintf(`class RolloutUpdater(Updater):
+    def server_version(self):
+        current = super().server_version()
+        if current != %q:
+            raise Error("approved Portainer Server version changed")
+        return current
+
+Updater = RolloutUpdater
+
+`, version)
+	return bytes.Replace(source, entry, append([]byte(policy), entry...), 1)
 }

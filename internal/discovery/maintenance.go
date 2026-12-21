@@ -29,7 +29,7 @@ func observeMaintenance(ctx context.Context, s *Snapshot, p probes) {
 	config, err := p.read(configPath)
 	if err == nil {
 		m.Installed = true
-		if !parseConfig(config, m) {
+		if !parseSettings(config, m, true) {
 			s.issue("maintenance.config-invalid")
 		}
 	} else if !errors.Is(err, fs.ErrNotExist) {
@@ -84,6 +84,10 @@ var (
 )
 
 func parseConfig(data []byte, m *Maintenance) bool {
+	return parseSettings(data, m, false)
+}
+
+func parseSettings(data []byte, m *Maintenance, local bool) bool {
 	var cfg struct {
 		Status string `json:"status_url"`
 		Core   *struct {
@@ -120,14 +124,14 @@ func parseConfig(data []byte, m *Maintenance) bool {
 			}
 		}
 		m.Core = true
-		m.ProjectAccess = "protected"
-		if state.CheckPath(c.Directory, false) != nil {
-			m.ProjectAccess = "unverified"
-		}
-		for _, path := range c.Files {
-			fi, e := os.Lstat(path)
-			if e != nil || !fi.Mode().IsRegular() || fi.Mode().Perm()&0022 != 0 || !rootOwned(fi) || state.CheckPath(filepath.Dir(path), false) != nil {
-				m.ProjectAccess = "unverified"
+		m.ProjectAccess = "unverified"
+		if local && state.CheckPath(c.Directory, false) == nil {
+			m.ProjectAccess = "protected"
+			for _, path := range c.Files {
+				fi, e := os.Lstat(path)
+				if e != nil || !fi.Mode().IsRegular() || fi.Mode().Perm()&0022 != 0 || !rootOwned(fi) || state.CheckPath(filepath.Dir(path), false) != nil {
+					m.ProjectAccess = "unverified"
+				}
 			}
 		}
 		m.PortainerAutoUpdate = c.AutoUpdate

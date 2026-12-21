@@ -49,12 +49,12 @@ func topology(s discovery.Snapshot) (string, error) {
 			proxy = v
 		}
 		if slices.Contains(v.Networks, network) && v.Name != container {
-			if len(v.Networks) != 1 || v.Privileged || v.DockerSocket || v.HostNetwork {
+			if len(v.Networks) != 1 || v.Privileged || v.DockerSocket || v.HostNetwork || v.WritableHostRoot {
 				return "", errors.New("Iron client has alternate network or excessive access; verify isolation before testing")
 			}
 		}
 	}
-	if proxy.ID == "" || proxy.Service != "iron-proxy" || proxy.State != "running" || proxy.Health != "healthy" || proxy.Privileged || proxy.HostNetwork || proxy.DockerSocket || !proxy.ReadOnly || len(proxy.Ports) != 0 || len(proxy.Networks) != 2 || !slices.Contains(proxy.Networks, network) {
+	if proxy.ID == "" || proxy.Service != "iron-proxy" || proxy.State != "running" || proxy.Health != "healthy" || proxy.Privileged || proxy.HostNetwork || proxy.DockerSocket || proxy.WritableHostRoot || !proxy.ReadOnly || len(proxy.Ports) != 0 || len(proxy.Networks) != 2 || !slices.Contains(proxy.Networks, network) {
 		return "", errors.New("expected a healthy, restricted Iron Proxy catalogue service on its two dedicated networks")
 	}
 	for _, n := range proxy.Networks {

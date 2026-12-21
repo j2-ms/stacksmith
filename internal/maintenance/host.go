@@ -217,7 +217,7 @@ func Apply(ctx context.Context, c Change) error {
 	}
 	// Execute the embedded policy rather than arbitrary code from disk.
 	// Both variants acquire the legacy flock and use its recovery journal.
-	if _, err := command(ctx, script(c.WithAgent, c.ServerImage, c.ServerID), "python3", args...); err != nil {
+	if _, err := command(ctx, invocation(c), "python3", args...); err != nil {
 		return err
 	}
 	if c.Target == "enable" {

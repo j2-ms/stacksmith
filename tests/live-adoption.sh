@@ -108,6 +108,10 @@ jq -e --arg sha "$sha" --arg id "$server" --arg volume "$volume" '
 ' "$tmp/inventory" >/dev/null
 
 echo "Adopting independent Portainer and maintenance baselines"
+sudo python3 -I -B internal/discovery/observe.py | jq -e --arg id "$server" '
+  any(.containers[]; .Id==$id and (.Config|has("Env")|not) and (.Config|has("Cmd")|not)) and
+  .config.core.directory=="/redacted" and .config.core.project=="legacy"
+' >/dev/null
 for component in portainer maintenance; do
   ss plan adopt --component "$component" >"$tmp/plan"
   jq -e '.impact.restarts == [] and (.impact.changes | length) == 1' "$tmp/plan" >/dev/null

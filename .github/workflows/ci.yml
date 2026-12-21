@@ -29,6 +29,7 @@ jobs:
           go mod verify
           test -z "$(gofmt -l cmd internal)" || { gofmt -l cmd internal; exit 1; }
           go vet ./...
+          bash tests/verify-release.sh
           go test -race -count=1 -v ./...
           python3 -m unittest discover -s internal/maintenance/assets -v
       - name: Build both architectures

@@ -83,7 +83,7 @@ func Diagnose(s Snapshot) []Finding {
 			}
 		}
 		if c.Kind == "portainer" || c.Kind == "agent" {
-			if !c.AgentSecret {
+			if !c.AgentSecret && !hasIssue(s, "remote.credentials-unverified") {
 				check("agent.secret", "medium", "recommendation", "No non-empty AGENT_SECRET environment setting was found. Coordinate any change across the server and agents.")
 			}
 		}
@@ -146,4 +146,13 @@ func Diagnose(s Snapshot) []Finding {
 		return a.Resource < b.Resource
 	})
 	return findings
+}
+
+func hasIssue(s Snapshot, id string) bool {
+	for _, issue := range s.Issues {
+		if issue == id {
+			return true
+		}
+	}
+	return false
 }

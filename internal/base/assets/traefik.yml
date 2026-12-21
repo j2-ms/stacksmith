@@ -9,6 +9,9 @@ services:
       - --providers.docker.endpoint=unix:///run/stacksmith/docker.sock
       - --providers.file.directory=/dynamic
       - --providers.file.watch=true
+      - --ping=true
+      - --ping.entrypoint=health
+      - --entrypoints.health.address=127.0.0.2:8082
       - --entrypoints.web-tailscale.address=${TRAEFIK_TAILSCALE_IP:?Set TRAEFIK_TAILSCALE_IP}:80
       - --entrypoints.websecure-tailscale.address=${TRAEFIK_TAILSCALE_IP:?Set TRAEFIK_TAILSCALE_IP}:443
       - --entrypoints.web-secondary.address=${TRAEFIK_SECONDARY_IP:?Set TRAEFIK_SECONDARY_IP}:80
