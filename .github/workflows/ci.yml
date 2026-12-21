@@ -41,3 +41,5 @@ jobs:
         run: bash internal/recovery/smoke.sh
       - name: Test Traefik discovery through the Unix filter
         run: bash tests/live-filter.sh
+      - name: Adopt an existing management host without changing its controller
+        run: bash tests/live-adoption.sh

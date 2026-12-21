@@ -37,6 +37,7 @@ type Container struct {
 	Privileged            bool     `json:"privileged"`
 	HostNetwork           bool     `json:"hostNetwork"`
 	DockerSocket          bool     `json:"dockerSocket"`
+	WritableHostRoot      bool     `json:"writableHostRoot"`
 	ReadOnly              bool     `json:"readOnly"`
 	AgentSecret           bool     `json:"agentSecret"` // Presence only, never the value.
 	InsecureAPI           bool     `json:"insecureApi"`
@@ -62,6 +63,7 @@ type Maintenance struct {
 	ScriptSHA256        string   `json:"scriptSha256,omitempty"`
 	ConfigKnown         bool     `json:"configKnown"`
 	Core                bool     `json:"core"`
+	ProjectAccess       string   `json:"projectAccess,omitempty"`
 	Project             string   `json:"project,omitempty"`
 	StatusURL           string   `json:"statusUrl,omitempty"`
 	PortainerAutoUpdate bool     `json:"portainerAutoUpdate"`

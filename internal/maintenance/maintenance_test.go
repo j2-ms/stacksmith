@@ -144,7 +144,7 @@ func TestEmbeddedPythonPolicy(t *testing.T) {
 		{false, "", "traefik"}, {true, "", "traefik,agent"}, {true, image, "portainer"},
 	} {
 		// Use a private module name so the embedded main() cannot run.
-		program := append([]byte("__name__='test'\n"), script(tc.agent, tc.server, strings.Repeat("c", 64))...)
+		program := script(tc.agent, tc.server, strings.Repeat("c", 64))
 		program = append(program, []byte(`
 class Fake(Updater):
     def __init__(self):
@@ -157,7 +157,7 @@ fake=Fake()
 fake.run()
 print(",".join(fake.calls))
 `)...)
-		cmd := exec.Command("python3", "-I", "-B", "-")
+		cmd := exec.Command("python3", "-I", "-B", "-c", "import sys; exec(compile(sys.stdin.read(), 'updater.py', 'exec'), {'__name__':'test'})")
 		cmd.Stdin = bytes.NewReader(program)
 		if out, err := cmd.CombinedOutput(); err != nil || strings.TrimSpace(string(out)) != tc.expected {
 			t.Fatalf("%v %s", err, out)

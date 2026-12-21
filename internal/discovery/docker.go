@@ -153,7 +153,10 @@ type inspect struct {
 		Networks map[string]json.RawMessage
 		Ports    bindings
 	}
-	Mounts []struct{ Type, Source, Destination, Name string }
+	Mounts []struct {
+		Type, Source, Destination, Name string
+		RW                              bool
+	}
 }
 
 func container(raw inspect) (Container, bool) {
@@ -201,6 +204,9 @@ func container(raw inspect) (Container, bool) {
 		c.Networks = append(c.Networks, network)
 	}
 	for _, mount := range raw.Mounts {
+		if mount.Type == "bind" && mount.Source == "/" && mount.RW {
+			c.WritableHostRoot = true
+		}
 		if strings.HasSuffix(mount.Source, "/docker.sock") || strings.HasSuffix(mount.Destination, "/docker.sock") {
 			c.DockerSocket = true
 		}

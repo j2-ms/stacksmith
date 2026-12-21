@@ -36,7 +36,7 @@ func fixture(t *testing.T) probes {
 					"Config":{"Image":"portainer/agent:2.99.1","Env":["AGENT_SECRET=PRIVATE","FOO=PRIVATE"],"Labels":{"note":"PRIVATE"}},
 					"NetworkSettings":{"Ports":{"9001/tcp":[{"HostIp":"127.0.0.1","HostPort":"9001"}]},"Networks":{"private":{},"bridge":{}}},
 					"HostConfig":{"ReadonlyRootfs":true},
-					"Mounts":[{"Type":"bind","Source":"/PRIVATE/docker.sock","Destination":"/var/run/docker.sock"}]
+					"Mounts":[{"Type":"bind","Source":"/PRIVATE/docker.sock","Destination":"/var/run/docker.sock"},{"Type":"bind","Source":"/","Destination":"/host","RW":true}]
 				}`, v)
 			case "/v1.51/containers/" + serverID + "/json":
 				return reply(`{

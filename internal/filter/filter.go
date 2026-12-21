@@ -14,6 +14,8 @@ import (
 )
 
 var endpoint = regexp.MustCompile("^(/v[0-9]+[.][0-9]+)?/(_ping|version|events|containers/json|containers/[0-9a-f]{64}/json)$")
+var eventSlots = make(chan struct{}, 4)
+var lifecycle = regexp.MustCompile("^(start|die|stop|destroy|pause|unpause|restart|rename|update|health_status: (healthy|unhealthy|starting))$")
 
 type Handler struct{ Docker http.RoundTripper }
 
@@ -29,6 +31,13 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	path := match[2]
 	target := "http://docker" + r.URL.Path
 	if path == "events" {
+		select {
+		case eventSlots <- struct{}{}:
+			defer func() { <-eventSlots }()
+		default:
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
 		target += "?filters=%7B%22type%22%3A%5B%22container%22%5D%7D"
 	}
 	ctx := r.Context()
@@ -76,7 +85,10 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if dec.Decode(&msg) != nil {
 				return
 			}
-			if msg.Type == "container" {
+			// Docker exec events may include command arguments. Only pass
+			// lifecycle signals and never relay arbitrary actor attributes.
+			if msg.Type == "container" && lifecycle.MatchString(msg.Action) {
+				msg.Status = msg.Action
 				if enc.Encode(msg) != nil || rc.Flush() != nil {
 					return
 				}
@@ -129,6 +141,14 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		for k := range item.Config.Labels {
 			key := strings.ToLower(k)
+			// Suppress the entire route if credentials are embedded in a
+			// label. Dropping just an auth label could expose a service.
+			if strings.HasPrefix(key, "traefik.") && (strings.Contains(key, ".basicauth.users") ||
+				strings.Contains(key, ".digestauth.users") || strings.Contains(key, ".customrequestheaders.authorization") ||
+				(strings.HasSuffix(key, ".url") && strings.Contains(item.Config.Labels[k], "@"))) {
+				item.Config.Labels = map[string]string{"traefik.enable": "false"}
+				break
+			}
 			if !strings.HasPrefix(key, "traefik.") && key != "com.docker.compose.service" && key != "com.docker.compose.project" {
 				delete(item.Config.Labels, k)
 			}

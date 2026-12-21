@@ -6,9 +6,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"github.com/MichaelSchmidle/stacksmith-core/internal/state"
 	"io/fs"
 	"net/netip"
 	"net/url"
+	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -117,6 +120,16 @@ func parseConfig(data []byte, m *Maintenance) bool {
 			}
 		}
 		m.Core = true
+		m.ProjectAccess = "protected"
+		if state.CheckPath(c.Directory, false) != nil {
+			m.ProjectAccess = "unverified"
+		}
+		for _, path := range c.Files {
+			fi, e := os.Lstat(path)
+			if e != nil || !fi.Mode().IsRegular() || fi.Mode().Perm()&0022 != 0 || !rootOwned(fi) || state.CheckPath(filepath.Dir(path), false) != nil {
+				m.ProjectAccess = "unverified"
+			}
+		}
 		m.PortainerAutoUpdate = c.AutoUpdate
 		m.Project = c.Project
 	}

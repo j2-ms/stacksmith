@@ -130,6 +130,9 @@ func Apply(c Change) error {
 }
 func Drift(s discovery.Snapshot) []discovery.Finding {
 	out := []discovery.Finding{}
+	if s.OS != "linux" {
+		return out
+	}
 	for _, k := range components {
 		b, e := read(k)
 		if errors.Is(e, os.ErrNotExist) {

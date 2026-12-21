@@ -33,6 +33,9 @@ func Diagnose(s Snapshot) []Finding {
 	}
 	m := s.Maintenance
 	if m.Installed {
+		if m.Core && m.ProjectAccess != "protected" {
+			add("maintenance.project-ownership", "high", "recommendation", s.Host, "Core project ownership could not be established as root-only for writes. Preserve the current updater and secure the deployment inputs before privileged updates.")
+		}
 		for _, name := range m.Pending {
 			add("maintenance.pending", "high", "failed", name, "A maintenance journal contains a pending transaction. Preserve the journal and resolve recovery before changes.")
 		}
@@ -54,6 +57,9 @@ func Diagnose(s Snapshot) []Finding {
 		check := func(id, severity, status, msg string) { add(id, severity, status, c.Name, msg) }
 		if c.Privileged {
 			check("container.privileged", "high", "failed", "Privileged mode is configured. Review the minimum capabilities and devices required.")
+		}
+		if c.WritableHostRoot {
+			check("container.writable-host-root", "high", "recommendation", "The full host filesystem is writable in this container. Confirm the need for host browsing, then remove the root bind in a coordinated maintenance window.")
 		}
 		if c.DockerSocket && c.Kind != "portainer" && c.Kind != "agent" {
 			check("container.docker-socket", "high", "recommendation", "Docker socket access detected. Review necessity and prefer an isolated, filtered discovery endpoint.")
