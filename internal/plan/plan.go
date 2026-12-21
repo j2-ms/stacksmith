@@ -1,0 +1,64 @@
+// Package plan binds an approved operation to a specific machine, binary,
+// input set, observation and time window. Reconstruct before applying.
+package plan
+
+import (
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"github.com/MichaelSchmidle/stacksmith-core/internal/discovery"
+	"regexp"
+	"time"
+)
+
+type Request struct {
+	Action   string   `json:"action"`
+	Target   string   `json:"target,omitempty"`
+	Catalogs []string `json:"catalogs,omitempty"`
+	Config   string   `json:"config,omitempty"`
+}
+type Impact struct {
+	Changes        []string `json:"changes"`
+	Preserves      []string `json:"preserves"`
+	Restarts       []string `json:"restarts"`
+	Downtime       string   `json:"downtime"`
+	Recovery       string   `json:"recovery"`
+	BackupRequired bool     `json:"backupRequired"`
+	Verification   []string `json:"verification"`
+}
+type Plan struct {
+	SchemaVersion int       `json:"schemaVersion"`
+	ID            string    `json:"id"`
+	Request       Request   `json:"request"`
+	Host          string    `json:"host"`
+	Created       time.Time `json:"created"`
+	Expires       time.Time `json:"expires"`
+	Fingerprint   string    `json:"fingerprint"`
+	Impact        Impact    `json:"impact"`
+}
+
+var ValidID = regexp.MustCompile("^[0-9a-f]{64}$")
+
+func Digest(value any) string {
+	b, err := json.Marshal(value)
+	if err != nil {
+		panic(err)
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(b))
+}
+func New(now time.Time, req Request, s discovery.Snapshot, inputs any, impact Impact) Plan {
+	now = now.UTC()
+	p := Plan{SchemaVersion: 1, Request: req, Host: s.Host, Created: now, Expires: now.Add(15 * time.Minute), Fingerprint: Digest([]any{s, inputs}), Impact: impact}
+	p.ID = Digest(p)
+	return p
+}
+func (p Plan) Verify(now time.Time, id string, rebuilt Plan) error {
+	if !ValidID.MatchString(id) || p.ID != id || rebuilt.ID != id || Digest(p) != Digest(rebuilt) {
+		return errors.New("approval does not match current observation, executable or inputs; generate a fresh plan")
+	}
+	if now.Before(p.Created) || !now.Before(p.Expires) {
+		return errors.New("plan outside its 15 minute window; generate a fresh plan")
+	}
+	return nil
+}

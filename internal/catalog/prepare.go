@@ -1,0 +1,175 @@
+package catalog
+
+import (
+	"bytes"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+)
+
+// A handoff is also valid as a Compose --env-file. Reject interpolation,
+// quoting and line-break characters in the paths that will be written to it.
+var dataPath = regexp.MustCompile(`^[a-zA-Z0-9/._-]+$`)
+
+func Plan(roots []string, id, base string) (Preparation, error) {
+	var empty Preparation
+	if !slug.MatchString(id) {
+		return empty, errors.New("invalid service ID")
+	}
+	if !filepath.IsAbs(base) || base != filepath.Clean(base) || base == filepath.Dir(base) ||
+		!dataPath.MatchString(filepath.ToSlash(strings.TrimPrefix(base, filepath.VolumeName(base)))) {
+		return empty, errors.New("use a clean absolute service base with simple path components")
+	}
+	var selected string
+	for _, root := range roots {
+		if err := checkCheckout(root); err != nil {
+			return empty, err
+		}
+		dir, err := os.Lstat(filepath.Join(root, id))
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return empty, err
+		}
+		if !dir.IsDir() {
+			return empty, errors.New("invalid service directory")
+		}
+		_, err = os.Lstat(filepath.Join(root, id, "stacksmith.yml"))
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return empty, err
+		}
+		if selected != "" {
+			return empty, errors.New("ambiguous service ID; select one catalogue")
+		}
+		selected = root
+	}
+	if selected == "" {
+		return empty, errors.New("service not found in the selected catalogues")
+	}
+	p, _, err := inspect(selected, id, base)
+	return p, err
+}
+
+func inspect(root, id, base string) (Preparation, descriptor, error) {
+	e, m, err := load(root, id)
+	if err != nil {
+		return Preparation{}, m, err
+	}
+	p := Preparation{Entry: e, Base: base, Inputs: m.Inputs, Secrets: []string{}, Directories: []string{}, Changes: []string{}}
+	dir := filepath.Join(base, id)
+	for _, s := range m.Secrets {
+		p.Secrets = append(p.Secrets, s.Variable)
+	}
+	for _, d := range m.Directories {
+		p.Directories = append(p.Directories, filepath.Join(dir, d.Name))
+	}
+	if len(p.Secrets)+len(p.Directories) > 0 {
+		p.Handoff = filepath.Join(dir, "secrets.env")
+		if err := validateBase(base); err != nil {
+			return p, m, err
+		}
+		if _, err := os.Lstat(dir); errors.Is(err, os.ErrNotExist) {
+			p.Changes = append(p.Changes, "Create private service directory "+dir)
+			for i, d := range m.Directories {
+				p.Changes = append(p.Changes, fmt.Sprintf("Create %s for %d:%d (0700)", p.Directories[i], d.UID, d.GID))
+			}
+			for _, s := range m.Secrets {
+				p.Changes = append(p.Changes, "Generate "+s.Variable+" once")
+			}
+			p.Changes = append(p.Changes, "Save private Portainer handoff "+p.Handoff+" (0600)")
+		} else if err != nil {
+			return p, m, err
+		} else if err := verifyFiles(p, m); err != nil {
+			return p, m, fmt.Errorf("refuse to overwrite existing service resources: %w", err)
+		}
+	}
+	p.Digest = digest(p)
+	return p, m, nil
+}
+
+// Apply derives every path, mode and variable again from the selected source.
+// The caller is responsible for authorizing the source and proposed digest.
+func Apply(p Preparation) error {
+	fresh, err := Plan([]string{p.Entry.Root}, p.Entry.ID, p.Base)
+	if err != nil {
+		return err
+	}
+	if fresh.Digest != p.Digest || digest(fresh) != digest(p) {
+		return errors.New("preparation changed; review a fresh plan")
+	}
+	if len(fresh.Changes) == 0 {
+		return nil
+	}
+	e, m, err := load(fresh.Entry.Root, fresh.Entry.ID)
+	if err != nil {
+		return err
+	}
+	if e.Digest != fresh.Entry.Digest {
+		return errors.New("catalogue changed during preparation")
+	}
+	if err := createFiles(fresh, m); err != nil {
+		return err
+	}
+	return Verify(fresh)
+}
+
+// Verify covers local preparation only. Runtime checks are separate.
+func Verify(p Preparation) error {
+	fresh, err := Plan([]string{p.Entry.Root}, p.Entry.ID, p.Base)
+	if err != nil {
+		return err
+	}
+	if fresh.Entry.Digest != p.Entry.Digest {
+		return errors.New("catalogue changed since plan")
+	}
+	if len(fresh.Changes) > 0 {
+		return errors.New("service has not been prepared")
+	}
+	return nil
+}
+
+func handoff(p Preparation, m descriptor) []byte {
+	var data bytes.Buffer
+	for _, s := range m.Secrets {
+		random := make([]byte, s.Bytes)
+		rand.Read(random)
+		fmt.Fprintf(&data, "%s=%s%x\n", s.Variable, s.Prefix, random)
+	}
+	for i, d := range m.Directories {
+		fmt.Fprintf(&data, "%s=%s\n", d.Variable, p.Directories[i])
+	}
+	return data.Bytes()
+}
+
+func validHandoff(data []byte, p Preparation, m descriptor) bool {
+	rows := strings.Split(string(data), "\n")
+	if len(rows) != len(m.Directories)+len(m.Secrets)+1 || rows[len(rows)-1] != "" {
+		return false
+	}
+	seen := map[string]bool{}
+	for i, s := range m.Secrets {
+		raw, ok := strings.CutPrefix(rows[i], s.Variable+"="+s.Prefix)
+		if !ok || len(raw) != s.Bytes*2 || seen[raw] || strings.Trim(raw, "0") == "" {
+			return false
+		}
+		if _, err := hex.DecodeString(raw); err != nil {
+			return false
+		}
+		seen[raw] = true
+	}
+	for i, d := range m.Directories {
+		if rows[i+len(m.Secrets)] != d.Variable+"="+p.Directories[i] {
+			return false
+		}
+	}
+	return true
+}

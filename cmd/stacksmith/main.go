@@ -1,0 +1,401 @@
+// Command stacksmith operates a single Linux host or a named fleet.
+package main
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"github.com/MichaelSchmidle/stacksmith-core/internal/adopt"
+	"github.com/MichaelSchmidle/stacksmith-core/internal/catalog"
+	"github.com/MichaelSchmidle/stacksmith-core/internal/control"
+	"github.com/MichaelSchmidle/stacksmith-core/internal/discovery"
+	"github.com/MichaelSchmidle/stacksmith-core/internal/filter"
+	"github.com/MichaelSchmidle/stacksmith-core/internal/fleet"
+	"github.com/MichaelSchmidle/stacksmith-core/internal/plan"
+	"io"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+)
+
+var version = "dev"
+
+const help = `Stacksmith   /   infrastructure for humans and agents
+
+  Observe   discover · status · doctor · export · verify [app]
+  Catalogue catalog list · catalog search <term> · secrets list <app>
+  Prepare   adopt [component] · init server|combined|filter · join <server>
+            prepare <app> · maintenance install|enable · update [server]
+            backup <app> · restore <app> · recover <app>@<snapshot>
+            egress init|verify
+
+  Every change starts with a plan. Review it, then run apply --plan <id>.
+  Example   stacksmith plan adopt --component maintenance --json
+
+  --json                       One machine-readable result, no prompts
+  --catalog <absolute path>    Local catalogue, repeatable
+  --config <absolute path>     Private bootstrap settings
+  --inventory <path>           Fleet inventory (default fleet.yml)
+  --host <name> | --fleet      SSH using known host keys
+  --plan                       Only prepare the reviewable plan
+  --version                    Build version
+`
+
+type options struct {
+	args, remote, roots         []string
+	asJSON, all, preview        bool
+	id, config, inventory, host string
+}
+
+func parse(args []string) (options, error) {
+	o := options{inventory: "fleet.yml"}
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch a {
+		case "--json":
+			o.asJSON = true
+		case "--fleet":
+			o.all = true
+		case "--inventory", "--host", "--config", "--catalog", "--component":
+			i++
+			if i >= len(args) || strings.HasPrefix(args[i], "-") || args[i] == "" {
+				return o, errors.New("missing option value")
+			}
+			v := args[i]
+			switch a {
+			case "--inventory":
+				o.inventory = v
+				continue
+			case "--host":
+				o.host = v
+				continue
+			case "--config":
+				o.config = v
+			case "--catalog":
+				o.roots = append(o.roots, v)
+			case "--component":
+				o.args = append(o.args, v)
+			}
+			o.remote = append(o.remote, a, v)
+		case "--plan":
+			o.remote = append(o.remote, a)
+			if len(o.args) > 0 && o.args[0] == "apply" {
+				i++
+				if i >= len(args) || !plan.ValidID.MatchString(args[i]) {
+					return o, errors.New("apply requires a plan ID")
+				}
+				o.id = args[i]
+				o.remote = append(o.remote, o.id)
+			} else {
+				o.preview = true
+			}
+		case "--help", "-h":
+			o.args = []string{"help"}
+			return o, nil
+		case "--version":
+			o.args = []string{"version"}
+			return o, nil
+		default:
+			if strings.HasPrefix(a, "-") {
+				return o, errors.New("unknown option; see --help")
+			}
+			o.args = append(o.args, a)
+			o.remote = append(o.remote, a)
+		}
+	}
+	if o.all && o.host != "" {
+		return o, errors.New("select one host or the whole fleet")
+	}
+	return o, nil
+}
+func terminal(f *os.File) bool {
+	st, e := f.Stat()
+	return e == nil && st.Mode()&os.ModeCharDevice != 0
+}
+func main() {
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer cancel()
+	code := execute(ctx, os.Args[1:], os.Stdout, os.Stderr)
+	os.Exit(code)
+}
+func execute(ctx context.Context, args []string, out, errOut io.Writer) int {
+	o, err := parse(args)
+	if err == nil && len(o.args) == 0 {
+		if !o.asJSON && terminal(os.Stdin) && terminal(os.Stdout) && !o.all && o.host == "" {
+			return menu(ctx, out, errOut)
+		}
+		o.args = []string{"status"}
+		o.remote = []string{"status"}
+	}
+	if err == nil {
+		result, code, e := dispatch(ctx, o)
+		if e == nil {
+			if o.asJSON {
+				if json.NewEncoder(out).Encode(result) != nil {
+					return 1
+				}
+			} else {
+				render(out, result)
+			}
+			return code
+		}
+		err = e
+	}
+	if slices.Contains(args, "--json") {
+		_ = json.NewEncoder(out).Encode(map[string]any{"schemaVersion": 1, "error": map[string]any{"code": "operation.failed", "message": err.Error()}})
+	} else {
+		fmt.Fprintln(errOut, "Stacksmith ·", clean(err.Error()))
+	}
+	return 1
+}
+func dispatch(ctx context.Context, o options) (any, int, error) {
+	if o.all || o.host != "" {
+		inv, e := fleet.Read(o.inventory)
+		if e != nil {
+			return nil, 1, e
+		}
+		rows, e := fleet.Run(ctx, inv, o.host, o.remote)
+		code := 0
+		for _, r := range rows {
+			if r.Code == 1 {
+				code = 1
+			} else if r.Code == 2 && code == 0 {
+				code = 2
+			}
+		}
+		return rows, code, e
+	}
+	args := o.args
+	if args[0] == "plan" {
+		if len(args) == 1 {
+			return nil, 1, errors.New("choose a change, for example plan adopt")
+		}
+		args = args[1:]
+		if args[0] == "apply" {
+			return nil, 1, errors.New("plan cannot apply")
+		}
+	}
+	cmd := args[0]
+	target := ""
+	if len(args) > 1 {
+		target = args[1]
+	}
+	if len(args) > 2 && cmd != "catalog" && cmd != "secrets" {
+		return nil, 1, errors.New("unexpected additional arguments")
+	}
+	if len(o.roots) == 0 {
+		root, e := os.Getwd()
+		if e != nil {
+			return nil, 1, e
+		}
+		o.roots = []string{root}
+	}
+	switch cmd {
+	case "help":
+		return help, 0, nil
+	case "version":
+		return map[string]any{"schemaVersion": 1, "version": version}, 0, nil
+	case "socket-filter":
+		if len(args) != 1 || o.preview || o.asJSON {
+			return nil, 1, errors.New("socket-filter requires systemd socket activation")
+		}
+		return nil, 0, filter.Serve()
+	case "catalog":
+		if target == "list" && len(args) == 2 {
+			x, e := catalog.Search(o.roots, "")
+			return x, 0, e
+		}
+		if target == "search" && len(args) == 3 {
+			x, e := catalog.Search(o.roots, args[2])
+			return x, 0, e
+		}
+		return nil, 1, errors.New("expected catalog list or catalog search <term>")
+	case "secrets":
+		if target != "list" || len(args) != 3 {
+			return nil, 1, errors.New("use secrets list <app> to see secret names")
+		}
+		p, e := catalog.Plan(o.roots, args[2], control.ServiceBase)
+		return p, 0, e
+	case "apply":
+		if len(args) != 1 || o.preview || o.id == "" || o.config != "" {
+			return nil, 1, errors.New("expected apply --plan <id>")
+		}
+		r, e := control.Apply(ctx, o.id)
+		return r, 0, e
+	case "status", "discover", "export", "doctor", "verify":
+		if target != "" && cmd != "verify" {
+			return nil, 1, errors.New("unexpected target")
+		}
+		if target != "" {
+			p, e := catalog.Plan(o.roots, target, control.ServiceBase)
+			if e != nil {
+				return nil, 1, e
+			}
+			return p, 0, catalog.Verify(p)
+		}
+		s, e := discovery.Collect(ctx)
+		if e != nil {
+			return nil, 1, e
+		}
+		code := 0
+		if !s.Docker || len(s.Issues) > 0 {
+			code = 2
+		}
+		if cmd == "doctor" || cmd == "verify" {
+			f := append(discovery.Diagnose(s), adopt.Drift(s)...)
+			for _, item := range f {
+				if item.Status == "failed" || item.Status == "unverified" {
+					code = 2
+				}
+			}
+			return report{1, s.Host, f}, code, nil
+		}
+		if cmd == "export" {
+			apps := []string{}
+			for _, c := range s.Containers {
+				if c.Kind == "other" && c.Project != "" && !slices.Contains(apps, c.Project) {
+					apps = append(apps, c.Project)
+				}
+			}
+			return fleet.Inventory{SchemaVersion: 1, Hosts: map[string]fleet.Host{s.Host: {Address: s.Host, Role: s.Role, Applications: apps}}}, code, nil
+		}
+		return s, code, nil
+	case "init", "join", "adopt", "prepare", "maintenance", "update", "backup", "restore", "recover", "egress":
+		r := plan.Request{Action: cmd, Target: target, Config: o.config}
+		if o.config != "" && cmd != "init" && cmd != "join" {
+			return nil, 1, errors.New("bootstrap settings apply only to init and join")
+		}
+		if cmd == "prepare" {
+			for _, p := range o.roots {
+				if !filepath.IsAbs(p) {
+					return nil, 1, errors.New("use absolute catalogue paths")
+				}
+			}
+			r.Catalogs = o.roots
+		}
+		p, e := control.Stage(ctx, r)
+		return p, 0, e
+	}
+	return nil, 1, errors.New("unknown command; see stacksmith --help")
+}
+
+type report struct {
+	SchemaVersion int                 `json:"schemaVersion"`
+	Host          string              `json:"host"`
+	Findings      []discovery.Finding `json:"findings"`
+}
+
+func clean(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r < 32 || r >= 127 && r < 160 {
+			return -1
+		}
+		return r
+	}, s)
+}
+func render(out io.Writer, x any) {
+	line := func(format string, a ...any) { fmt.Fprintln(out, clean(fmt.Sprintf(format, a...))) }
+	switch v := x.(type) {
+	case string:
+		fmt.Fprint(out, v)
+	case discovery.Snapshot:
+		line("Stacksmith  /  %s   ·   %s/%s   ·   %s", v.Host, v.OS, v.Arch, v.Role)
+		line("  %d containers   ·   maintenance installed %t   ·   tailnet connected %t", len(v.Containers), v.Maintenance.Installed, v.Tailscale.Connected)
+		if v.Maintenance.Installed {
+			line("  Schedule %s   ·   server auto-update %t", v.Maintenance.Schedule, v.Maintenance.PortainerAutoUpdate)
+		}
+		for _, c := range v.Containers {
+			line("  %-32s  %-12s  %s   %s", c.Name, c.State, c.Owner, c.Image)
+		}
+		for _, issue := range v.Issues {
+			line("  ?  %s", issue)
+		}
+	case report:
+		line("Stacksmith  /  %s   ·   health and access", v.Host)
+		for _, f := range v.Findings {
+			line("  %s  %s    %s", map[string]string{"failed": "×", "recommendation": "!", "passed": "✓", "unverified": "?"}[f.Status], f.Resource, f.ID)
+			line("     %s", f.Message)
+		}
+	case []catalog.Entry:
+		for _, e := range v {
+			line("  %-26s  %-15s  %s", e.ID, e.Access, e.Name)
+		}
+		line("%d apps   ·   stacksmith prepare <id> --plan", len(v))
+	case plan.Plan:
+		line("Stacksmith  /  %s    ·    %s %s", v.Host, v.Request.Action, v.Request.Target)
+		for _, a := range v.Impact.Changes {
+			line("  +  %s", a)
+		}
+		for _, a := range v.Impact.Preserves {
+			line("  =  %s", a)
+		}
+		for _, a := range v.Impact.Restarts {
+			line("  ↻  %s", a)
+		}
+		line("  Downtime   %s", v.Impact.Downtime)
+		line("  Recovery   %s", v.Impact.Recovery)
+		if v.Impact.BackupRequired {
+			line("  !  Verified backup required")
+		}
+		for _, a := range v.Impact.Verification {
+			line("  ?  %s", a)
+		}
+		line("Review before %s. No resources changed.", v.Expires.Format(time.RFC3339))
+		line("  stacksmith apply --plan %s", v.ID)
+	case control.Receipt:
+		line("✓  %s %s   ·   %s on %s", v.Action, v.Target, v.Status, v.Host)
+	default:
+		enc := json.NewEncoder(out)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(x)
+	}
+}
+func menu(ctx context.Context, out, errOut io.Writer) int {
+	input := bufio.NewReader(os.Stdin)
+	read := func(label string) string {
+		fmt.Fprint(out, label)
+		s, _ := input.ReadString(10)
+		return strings.TrimSpace(s)
+	}
+	fmt.Fprint(out, "\n  ▰  Stacksmith    /    Host toolkit\n\n")
+	choices := [][]string{{"status"}, {"doctor"}, {"plan", "adopt"}, {"catalog", "list"}, {"plan", "prepare"}, {"plan", "init"}, {"plan", "join"}, {"plan", "update"}, {"help"}}
+	names := []string{"Inspect this host", "Check health and access", "Adopt an installation", "Browse applications", "Prepare an app", "Set up a host", "Join a management server", "Review infrastructure updates", "Command reference"}
+	for i, n := range names {
+		fmt.Fprintf(out, "  %d   %s\n", i+1, n)
+	}
+	choice := read("\n  Choose [1]  ")
+	if choice == "" {
+		choice = "1"
+	}
+	if len(choice) != 1 || choice[0] < '1' || choice[0] > '9' {
+		return 1
+	}
+	args := choices[choice[0]-'1']
+	switch choice {
+	case "5":
+		args = append(args, read("  Application ID  "))
+	case "6":
+		args = append(args, read("  Role (server, combined, filter)  "))
+	case "7":
+		args = append(args, read("  Management hostname  "))
+	}
+	o, e := parse(args)
+	if e != nil {
+		return 1
+	}
+	x, code, e := dispatch(ctx, o)
+	if e != nil {
+		fmt.Fprintln(errOut, clean(e.Error()))
+		return 1
+	}
+	render(out, x)
+	if p, ok := x.(plan.Plan); ok && read("  Type apply to proceed, or Enter to leave the plan for review  ") == "apply" {
+		return execute(ctx, []string{"apply", "--plan", p.ID}, out, errOut)
+	}
+	return code
+}

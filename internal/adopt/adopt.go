@@ -1,0 +1,151 @@
+// Package adopt records independent baselines, never ownership of an application.
+// A baseline grants no permission to replace what it observes.
+package adopt
+
+import (
+	"encoding/json"
+	"errors"
+	"github.com/MichaelSchmidle/stacksmith-core/internal/discovery"
+	"github.com/MichaelSchmidle/stacksmith-core/internal/plan"
+	"github.com/MichaelSchmidle/stacksmith-core/internal/state"
+	"os"
+	"reflect"
+	"slices"
+	"strings"
+)
+
+const dir = state.Home + "/baseline"
+
+var components = []string{"portainer", "agent", "traefik", "maintenance", "applications"}
+
+type Baseline struct {
+	Host        string                 `json:"host"`
+	Component   string                 `json:"component"`
+	Containers  []discovery.Container  `json:"containers,omitempty"`
+	Maintenance *discovery.Maintenance `json:"maintenance,omitempty"`
+}
+type Change struct {
+	Impact plan.Impact
+	Items  []Baseline
+}
+
+func selectComponent(s discovery.Snapshot, k string) Baseline {
+	b := Baseline{Host: s.Host, Component: k}
+	if k == "maintenance" {
+		if s.Maintenance.Installed {
+			m := s.Maintenance
+			m.Pending = nil
+			m.ServiceResult = ""
+			b.Maintenance = &m
+		}
+		return b
+	}
+	for _, c := range s.Containers {
+		if c.Kind == k || k == "applications" && c.Kind == "other" {
+			c.Health = ""
+			c.State = ""
+			b.Containers = append(b.Containers, c)
+		}
+	}
+	return b
+}
+func read(k string) (Baseline, error) {
+	var b Baseline
+	data, err := state.Read(dir + "/" + k + ".json")
+	if err != nil {
+		return b, err
+	}
+	err = json.Unmarshal(data, &b)
+	if err != nil || b.Component != k {
+		return b, errors.New("invalid baseline for " + k)
+	}
+	return b, nil
+}
+func Prepare(s discovery.Snapshot, target string) (Change, error) { return prepare(s, target, read) }
+func prepare(s discovery.Snapshot, target string, lookup func(string) (Baseline, error)) (Change, error) {
+	c := Change{Impact: plan.Impact{Changes: []string{}, Preserves: []string{"Credentials, listeners, workloads, volumes and maintenance schedules"}, Restarts: []string{}, Downtime: "None", Recovery: "Only new local baselines are written. Original owners retain control.", Verification: []string{"Compare each recorded component with local inventory"}}}
+	if !s.Docker {
+		return c, errors.New("complete Docker inventory required")
+	}
+	if target != "" && target != "all" && !slices.Contains(components, target) {
+		return c, errors.New("unknown adoption component")
+	}
+	found := false
+	for _, k := range components {
+		if target != "" && target != "all" && target != k {
+			continue
+		}
+		b := selectComponent(s, k)
+		if k == "maintenance" {
+			for _, id := range s.Issues {
+				if strings.HasPrefix(id, "maintenance.") {
+					return c, errors.New("maintenance observation incomplete, resolve before adopting it")
+				}
+			}
+			if b.Maintenance != nil && (!b.Maintenance.ConfigKnown || !b.Maintenance.TimerKnown || b.Maintenance.ScriptSHA256 == "") {
+				return c, errors.New("maintenance installation has unknown provenance")
+			}
+		}
+		prev, err := lookup(k)
+		if err == nil {
+			found = true
+			if !reflect.DeepEqual(prev, b) {
+				return c, errors.New("existing " + k + " baseline differs; review drift first")
+			}
+			c.Impact.Preserves = append(c.Impact.Preserves, k+" baseline")
+			continue
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return c, err
+		}
+		if len(b.Containers) == 0 && b.Maintenance == nil {
+			continue
+		}
+		found = true
+		c.Items = append(c.Items, b)
+		c.Impact.Changes = append(c.Impact.Changes, "Record "+k+" baseline")
+	}
+	if !found {
+		return c, errors.New("no matching infrastructure to adopt")
+	}
+	return c, nil
+}
+func Apply(c Change) error {
+	if err := state.PrivateDir(dir); err != nil {
+		return err
+	}
+	for _, b := range c.Items {
+		if !slices.Contains(components, b.Component) {
+			return os.ErrInvalid
+		}
+		if err := state.WriteJSON(dir+"/"+b.Component+".json", b); err != nil {
+			return err
+		}
+		old, err := read(b.Component)
+		if err != nil || !reflect.DeepEqual(old, b) {
+			return errors.New("cannot verify adoption of " + b.Component)
+		}
+	}
+	return nil
+}
+func Drift(s discovery.Snapshot) []discovery.Finding {
+	out := []discovery.Finding{}
+	for _, k := range components {
+		b, e := read(k)
+		if errors.Is(e, os.ErrNotExist) {
+			continue
+		}
+		f := discovery.Finding{ID: "adoption.baseline", Resource: k, Status: "passed", Severity: "info", Message: "Baseline matches this host."}
+		if e != nil || !s.Docker || k == "maintenance" && !s.Maintenance.ConfigKnown {
+			f.Severity = "medium"
+			f.Status = "unverified"
+			f.Message = "Baseline or current observation unavailable."
+		} else if !reflect.DeepEqual(b, selectComponent(s, k)) {
+			f.Severity = "medium"
+			f.Status = "recommendation"
+			f.Message = "The deployment differs from adoption. Review changes with the recorded owner."
+		}
+		out = append(out, f)
+	}
+	return out
+}

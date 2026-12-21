@@ -1,0 +1,240 @@
+// Package maintenance integrates with the original host-local updater. Existing
+// jobs are observed in place. Installation, timer enablement, routine updates
+// and migration-sensitive Portainer replacement are four independent actions.
+package maintenance
+
+import (
+	"bytes"
+	"crypto/sha256"
+	_ "embed"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"regexp"
+	"strings"
+
+	"github.com/MichaelSchmidle/stacksmith-core/internal/discovery"
+	"github.com/MichaelSchmidle/stacksmith-core/internal/plan"
+)
+
+const (
+	configPath = "/etc/stacksmith-maintenance.json"
+	statusPath = "/etc/stacksmith/status-url"
+	scriptPath = "/usr/local/libexec/stacksmith-maintenance.py"
+	unitPath   = "/etc/systemd/system/stacksmith-maintenance."
+	coreDir    = "/etc/stacksmith/core"
+	journalDir = "/var/lib/stacksmith-maintenance"
+)
+
+var (
+	//go:embed assets/maintain.py
+	legacy []byte
+	//go:embed assets/core.py
+	extension []byte
+	//go:embed assets/stacksmith-maintenance.timer
+	timer []byte
+	//go:embed assets/stacksmith-maintenance.service
+	service []byte
+
+	agentVersion = regexp.MustCompile("^portainer/agent:[0-9]+[.][0-9]+[.][0-9]+$")
+	digest       = regexp.MustCompile("^sha256:[a-f0-9]{64}$")
+)
+
+// Normalize Windows working trees to the LF format used by Linux installs.
+func lf(b []byte) []byte  { return bytes.ReplaceAll(b, []byte("\r\n"), []byte("\n")) }
+func sum(b []byte) string { return fmt.Sprintf("%x", sha256.Sum256(b)) }
+
+func script(agent bool, backedUpImage, backedUpContainer string) []byte {
+	source := lf(legacy)
+	prefix, main, ok := bytes.Cut(source, []byte(`if __name__ == "__main__":`))
+	if !ok {
+		panic("embedded updater missing entry point")
+	}
+	var buf bytes.Buffer
+	buf.Write(prefix)
+	withAgent := "False"
+	if agent {
+		withAgent = "True"
+	}
+	fmt.Fprintf(&buf, "WITH_AGENT = %s\nBACKED_UP_IMAGE = %q\nBACKED_UP_CONTAINER = %q\n", withAgent, backedUpImage, backedUpContainer)
+	buf.Write(lf(extension))
+	buf.WriteString("\n\nif __name__ == \"__main__\":")
+	buf.Write(main)
+	return buf.Bytes()
+}
+
+type coreConfig struct {
+	Directory           string   `json:"directory"`
+	Project             string   `json:"project"`
+	Files               []string `json:"files"`
+	PortainerAutoUpdate bool     `json:"portainer_without_backup"`
+}
+type config struct {
+	StatusURL string      `json:"status_url"`
+	Core      *coreConfig `json:"core,omitempty"`
+}
+
+type Change struct {
+	Target       string      `json:"target"`
+	Impact       plan.Impact `json:"impact"`
+	ConfigDigest string      `json:"configDigest"`
+	ScriptDigest string      `json:"scriptDigest"`
+	WithAgent    bool        `json:"withAgent"`
+	ServerImage  string      `json:"serverImage,omitempty"`
+	ServerID     string      `json:"serverId,omitempty"`
+	Receipt      string      `json:"receipt,omitempty"`
+	config       []byte
+}
+
+func newConfig(s discovery.Snapshot, urlData []byte) ([]byte, error) {
+	value := strings.TrimSpace(string(urlData))
+	u, err := url.Parse(value)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawPath != "" ||
+		(u.Path != "" && u.Path != "/" && u.Path != "/api/status") {
+		return nil, errors.New("status-url must identify the trusted Portainer HTTPS endpoint without credentials")
+	}
+	cfg := config{StatusURL: "https://" + u.Host + "/api/status"}
+	if s.Role == "server" || s.Role == "combined" {
+		cfg.Core = &coreConfig{Directory: coreDir, Project: "stacksmith", Files: []string{coreDir + "/docker-compose.yml", coreDir + "/traefik.yml"}}
+	}
+	return json.MarshalIndent(cfg, "", "  ")
+}
+
+func prepare(s discovery.Snapshot, target string, cfgBytes []byte, verify func(string) (string, error)) (Change, error) {
+	fail := func(message string) (Change, error) { return Change{}, errors.New(message) }
+	if s.OS != "linux" || !s.Docker || s.Role == "unknown" || s.Role == "" {
+		return fail("maintenance requires a complete Linux inventory and a recognized server or agent")
+	}
+	m := s.Maintenance
+	if len(m.Pending) > 0 {
+		return fail("pending maintenance journal requires original recovery procedure")
+	}
+	for _, issue := range s.Issues {
+		if strings.HasPrefix(issue, "maintenance.") {
+			return fail("resolve incomplete maintenance discovery before making changes")
+		}
+	}
+	if target == "install" && m.Installed {
+		return fail("maintenance artifacts already exist; inspect and preserve the current installation")
+	}
+	if target != "install" && (!m.Installed || !m.ConfigKnown) {
+		return fail("existing maintenance configuration is required")
+	}
+	var cfg config
+	decoder := json.NewDecoder(bytes.NewReader(cfgBytes))
+	decoder.DisallowUnknownFields()
+	if !json.Valid(cfgBytes) || decoder.Decode(&cfg) != nil || cfg.StatusURL == "" {
+		return fail("unsupported maintenance configuration")
+	}
+	if target != "install" && cfg.StatusURL != m.StatusURL {
+		return fail("maintenance configuration changed since discovery")
+	}
+	c := Change{Target: target, ConfigDigest: sum(cfgBytes), config: cfgBytes}
+	var server, proxy, agent *discovery.Container
+	for i := range s.Containers {
+		x := &s.Containers[i]
+		if x.Name == "portainer_agent__stacksmith_previous" {
+			return fail("resolve the previous agent transaction before continuing")
+		}
+		switch x.Kind {
+		case "portainer":
+			if server != nil {
+				return fail("ambiguous server identity")
+			}
+			server = x
+		case "traefik":
+			if proxy != nil {
+				return fail("ambiguous Traefik identity")
+			}
+			proxy = x
+		case "agent":
+			if agent != nil {
+				return fail("ambiguous agent identity")
+			}
+			agent = x
+		}
+	}
+	c.WithAgent = agent != nil
+	if agent != nil {
+		if agent.Name != "portainer_agent" || !agentVersion.MatchString(agent.Image) || agent.State != "running" || agent.Project != "" || len(agent.Volumes) > 0 {
+			return fail("agent must be a running standalone portainer_agent with a numeric version and bind mounts only")
+		}
+		loopback := false
+		for _, p := range agent.Ports {
+			if p.ContainerPort == 9001 && p.Protocol == "tcp" && p.HostPort == 9001 && p.HostIP == "127.0.0.1" {
+				loopback = true
+			}
+		}
+		if !loopback {
+			return fail("agent requires 127.0.0.1:9001 for updater health verification")
+		}
+	}
+	if cfg.Core != nil {
+		for _, entry := range []struct {
+			x              *discovery.Container
+			service, image string
+		}{{server, "portainer", "portainer/portainer-ce:latest"}, {proxy, "traefik", "traefik:latest"}} {
+			x := entry.x
+			if x == nil || x.State != "running" || x.Project != cfg.Core.Project || x.Project == "" || x.Name != "stacksmith_"+entry.service || x.Service != entry.service || x.Image != entry.image || x.ConfigHash == "" {
+				return fail("running core service identity or Compose ownership is unclear")
+			}
+		}
+	} else if !c.WithAgent {
+		return fail("neither a managed core project nor a standalone agent was found")
+	}
+	c.ScriptDigest = sum(script(c.WithAgent, "", ""))
+	isLegacy := m.ScriptSHA256 == sum(lf(legacy))
+	if target != "install" && m.ScriptSHA256 != c.ScriptDigest && !isLegacy {
+		return fail("unrecognized maintenance script; preserve it and review the installation")
+	}
+	c.Impact = plan.Impact{
+		Changes: []string{}, Preserves: []string{"application stacks and data", "existing Tailscale Serve configuration"},
+		Restarts: []string{}, Downtime: "none", Recovery: "Preserve the legacy lock, maintenance journal and all existing images.",
+		Verification: []string{"validate Compose ownership and HTTPS status or agent health"},
+	}
+	switch target {
+	case "install":
+		c.Impact.Changes = []string{"install root-owned maintenance configuration, compatible updater and disabled systemd units", "run updater preflight without image pulls"}
+		c.Impact.Preserves = append(c.Impact.Preserves, "timer remains disabled", "Portainer Server updates remain manual")
+	case "enable":
+		if isLegacy || m.Enabled || m.Active || cfg.Core != nil && cfg.Core.PortainerAutoUpdate {
+			return fail("enable is limited to the inactive Core timer without server auto-updates")
+		}
+		c.Impact.Changes = []string{"enable persistent daily systemd maintenance at 04:00 UTC plus up to 15 minutes; a missed run may start immediately"}
+		c.Impact.Verification = append(c.Impact.Verification, "check timer activation")
+		fallthrough
+	case "update":
+		if cfg.Core != nil {
+			c.Impact.Changes = append(c.Impact.Changes, "pull Traefik latest and replace only when the image changes")
+			c.Impact.Restarts = append(c.Impact.Restarts, "stacksmith_traefik")
+		}
+		if c.WithAgent {
+			c.Impact.Changes = append(c.Impact.Changes, "match the running Portainer Server version, refusing an agent downgrade")
+			c.Impact.Restarts = append(c.Impact.Restarts, "portainer_agent")
+		}
+		c.Impact.Preserves = append(c.Impact.Preserves, "Portainer Server and existing update policy")
+		c.Impact.Downtime = "brief routing or management interruption if an image changes"
+		c.Impact.Recovery = "The updater attempts scoped rollback on failure. Preserve pending journals and review recovery before retrying."
+	case "update-server":
+		if cfg.Core == nil || !digest.MatchString(server.ImageID) || !plan.ValidID.MatchString(server.ID) {
+			return fail("server update requires a recognized core project and image ID")
+		}
+		c.ServerImage = server.ImageID
+		c.ServerID = server.ID
+		id, err := verify(c.ServerImage)
+		if err != nil || id == "" {
+			return fail("Portainer update requires a recent verified backup for the running server image")
+		}
+		c.Receipt = id
+		c.Impact.Changes = []string{"pull Portainer CE latest and replace the server if the image changes"}
+		c.Impact.Restarts = []string{"stacksmith_portainer"}
+		c.Impact.BackupRequired = true
+		c.Impact.Downtime = "Portainer management unavailable during replacement or migration"
+		c.Impact.Recovery = "No automatic database downgrade. Preserve the transaction journal and restore a compatible backup after manual review."
+		c.Impact.Verification = []string{"confirm the running server image matches the backup before replacement", "verify Portainer HTTPS response after startup"}
+	default:
+		return fail("unknown maintenance operation")
+	}
+	return c, nil
+}

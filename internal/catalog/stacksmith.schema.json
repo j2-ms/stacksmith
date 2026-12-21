@@ -1,0 +1,134 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Stacksmith service preparation v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "name",
+    "access",
+    "backup"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": 1
+    },
+    "name": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9][a-zA-Z0-9 .+()_-]{0,79}$"
+    },
+    "access": {
+      "enum": [
+        "private",
+        "personal",
+        "management",
+        "machine",
+        "internal",
+        "outbound",
+        "public"
+      ]
+    },
+    "backup": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_-]{0,62}$"
+    },
+    "requires": {
+      "type": "array",
+      "maxItems": 16,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9_-]{0,62}$"
+      }
+    },
+    "inputs": {
+      "type": "array",
+      "maxItems": 64,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Z][A-Za-z0-9_]{1,95}$"
+      }
+    },
+    "directories": {
+      "type": "array",
+      "maxItems": 16,
+      "uniqueItems": true,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "variable",
+          "uid",
+          "gid"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,62}$"
+          },
+          "variable": {
+            "allOf": [
+              {
+                "type": "string",
+                "pattern": "^[A-Z][A-Za-z0-9_]{1,95}$"
+              },
+              {
+                "pattern": "_DIR$"
+              }
+            ]
+          },
+          "uid": {
+            "type": "integer",
+            "minimum": 1000,
+            "maximum": 65533
+          },
+          "gid": {
+            "type": "integer",
+            "minimum": 1000,
+            "maximum": 65533
+          }
+        }
+      }
+    },
+    "secrets": {
+      "type": "array",
+      "maxItems": 32,
+      "uniqueItems": true,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "variable",
+          "bytes"
+        ],
+        "properties": {
+          "variable": {
+            "allOf": [
+              {
+                "type": "string",
+                "pattern": "^[A-Z][A-Za-z0-9_]{1,95}$"
+              },
+              {
+                "pattern": "_(KEY|PASSWORD|TOKEN|SECRET|SALT|KEY_BASE|password)$"
+              }
+            ]
+          },
+          "bytes": {
+            "enum": [
+              32,
+              64
+            ]
+          },
+          "prefix": {
+            "enum": [
+              "",
+              "sk-"
+            ]
+          }
+        }
+      }
+    }
+  }
+}
