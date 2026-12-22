@@ -29,7 +29,7 @@ type Inventory struct {
 }
 
 var word = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,252}$`)
-var address = regexp.MustCompile(`^([a-z_][a-z0-9_-]*@)?[a-zA-Z0-9][a-zA-Z0-9._-]{0,252}$`)
+var address = regexp.MustCompile(`^([a-z_][a-z0-9_-]*@)?[a-zA-Z0-9][a-zA-Z0-9.-]{0,252}$`)
 var argument = regexp.MustCompile(`^[a-zA-Z0-9@/._=-]{1,1000}$`)
 
 func Read(path string) (Inventory, error) {

@@ -40,6 +40,19 @@ func observeTailscale(ctx context.Context, s *Snapshot, p probes) {
 		s.issue("tailscale.serve-unknown")
 		return
 	}
+	// Web handlers use the TCP listeners above. Other sections (including
+	// Foreground and Services) may add listeners or Funnel exposure.
+	var sections map[string]json.RawMessage
+	if json.Unmarshal(out, &sections) != nil {
+		s.issue("tailscale.serve-unknown")
+		return
+	}
+	for key := range sections {
+		if key != "TCP" && key != "AllowFunnel" && key != "Web" {
+			s.issue("tailscale.serve-unknown")
+			return
+		}
+	}
 	t.ServeKnown = true
 	for port, entry := range serve.TCP {
 		n, err := strconv.ParseUint(port, 10, 16)

@@ -60,8 +60,18 @@ tar -C "$work" -czf "$work/private.tar.gz" payload
 sudo install -m 0600 "$work/private.tar.gz" "$data/private.tar.gz"
 approve backup fixture
 snapshot="$(sudo jq -er '.Snapshot' "$state/latest.json")"
+# A pending server migration must allow isolated staging while blocking writes.
+journal=/var/lib/stacksmith-maintenance
+sudo mkdir -m 0700 "$journal"
+printf '%s' '{"pending":{"phase":"failed"}}' | sudo install -m 0600 /dev/stdin "$journal/portainer.json"
+if ss plan backup fixture; then echo 'pending journal ignored'; exit 1; fi
 approve restore fixture
 approve recover "fixture@$snapshot"
+sudo rm "$journal/portainer.json"
+sudo rmdir "$journal"
+docker stop ss-smoke
+if ss plan backup fixture; then echo 'stopped application accepted'; exit 1; fi
+docker start ss-smoke
 sudo find "$state" -name VERIFIED.json | grep -c VERIFIED.json | grep -x 2
 sudo find "$state" -name fixture.tar.gz -exec cmp '{}' "$work/private.tar.gz" ';' -print | grep -c fixture.tar.gz | grep -x 2
 sudo touch -d '2 days ago' "$data/private.tar.gz"

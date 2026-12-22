@@ -30,7 +30,14 @@ The script and unit files on existing hosts are never rewritten.
   and running image. The updater rechecks the image before replacement.
   No timer installed here can take that branch. A failed or interrupted
   server migration requires manual recovery. Never just remove the journal
-  or downgrade a possibly migrated database.
+  or downgrade a possibly migrated database. While a transaction is pending,
+  restore and recover can still stage archives for isolated verification.
+  Neither action clears the journal or replaces live data.
+
+Bootstrap uses the moving `portainer/portainer-ce:latest` and `traefik:latest`
+tags expected by the updater and Traefik rollback. A fresh install can pull
+a different major version. Record the image digests and check compatibility
+before bootstrap. Pinned Compose projects require manual image management.
 
 Use the normal CLI plan and approval controls for all actions. Before
 installing, check for custom schedulers under other names. Core cannot

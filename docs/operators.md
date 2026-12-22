@@ -41,7 +41,7 @@ sudo stacksmith plan adopt --component maintenance
 
 Review the host, components, existing owners, storage, current images, listener bindings, timer and active transactions. A plan writes only private metadata. To proceed, supply the complete ID in the returned command. Run `sudo stacksmith doctor` again. Repeat for `portainer`, `agent`, `traefik` or `applications` as applicable, or use `adopt` for all recognized components.
 
-Adoption records an initial comparison point under `/var/lib/stacksmith/baseline`. It leaves containers, credentials, projects, routes, volumes, timers and the original script untouched. The original baseline remains available after updates. Investigate drift before changing anything. Preserve project names and volume identities. Never run a fresh bootstrap over an existing deployment.
+Adoption records an initial comparison point under `/var/lib/stacksmith/baseline`. It leaves containers, credentials, projects, routes, volumes, timers and the original script untouched. Baselines are write-once and include container and image IDs. After an update, doctor can still report drift and adopting all components can fail with "baseline differs". Use `stacksmith plan adopt --component maintenance` to adopt just maintenance, or specify another component that has no baseline. Existing baselines remain unchanged. Investigate drift before changing anything. Preserve project names and volume identities. Never run a fresh bootstrap over an existing deployment.
 
 ## Before taking over updates
 

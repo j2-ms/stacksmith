@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import platform
+import posixpath
 import stat
 import subprocess
 
@@ -46,7 +47,7 @@ template = '{"Id":{{json .Id}},"Name":{{json .Name}},"Image":{{json .Image}},' +
     '"NetworkSettings":{"Ports":{{json .NetworkSettings.Ports}},"Networks":{ ' + \
     '{{range $k,$v := .NetworkSettings.Networks}}{{json $k}}:{},{{end}}"_":{}}},' + \
     '"Mounts":[{{range .Mounts}}{"Type":{{json .Type}},"Name":{{json (index . "Name")}},"RW":{{json .RW}},' + \
-    '"Source":{{if eq .Source "/"}}"/"{{else}}""{{end}},"Destination":{{json .Destination}}},{{end}}{}],' + \
+    '"Source":{{json .Source}},"Destination":{{json .Destination}}},{{end}}{}],' + \
     '"Config":{"Image":{{json .Config.Image}},"Labels":{'
 for key in ["com.docker.compose.project", "com.docker.compose.service", "com.docker.compose.config-hash",
             "io.stacksmith.managed", "traefik.http.routers.traefik-dashboard.service",
@@ -64,8 +65,14 @@ try:
             item = json.loads(line)
             item["NetworkSettings"]["Networks"].pop("_")
             for m in item["Mounts"]:
-                if not m.get("Destination", "").endswith("/docker.sock"):
-                    m.pop("Destination", None)
+                # Export only canonical risk markers, never arbitrary host paths.
+                source = posixpath.normpath(m.pop("Source", ""))
+                if source in ("/", "/run", "/var", "/var/run"):
+                    m["Source"] = source
+                elif source.endswith("/docker.sock"):
+                    m["Source"] = "/docker.sock"
+                if posixpath.normpath(m.pop("Destination", "")).endswith("/docker.sock"):
+                    m["Destination"] = "/docker.sock"
             labels = item["Config"]["Labels"]
             k = "com.docker.compose.project.working_dir"
             labels[k] = "/data/compose/" if (labels[k] or "").startswith("/data/compose/") else ""
@@ -107,10 +114,12 @@ except (KeyError, ValueError, OSError):
 try:
     status = json.loads(run("tailscale", "status", "--json", "--peers=false"))
     out["tailscale"] = {k: status[k] for k in ("BackendState", "TailscaleIPs")}
-    serve = json.loads(run("tailscale", "serve", "status", "--json")) or {}
+    serve = json.loads(run("tailscale", "serve", "status", "--json"))
+    if not isinstance(serve, dict) or serve.keys() - {"TCP", "AllowFunnel", "Web"}:
+        raise ValueError
     out["serve"] = {"TCP": {k: {"TCPForward": "127.0.0.1:9001" if v.get("TCPForward") == "127.0.0.1:9001" else "",
                                "TerminateTLS": "on" if v.get("TerminateTLS") else ""} for k, v in serve.get("TCP", {}).items()},
                     "AllowFunnel": {"local:9001": any(v for k, v in serve.get("AllowFunnel", {}).items() if k.endswith(":9001"))}}
-except (KeyError, ValueError, OSError, subprocess.SubprocessError):
+except (KeyError, ValueError, OSError, subprocess.SubprocessError, AttributeError, TypeError):
     pass
 print(json.dumps(out, separators=(",", ":")))

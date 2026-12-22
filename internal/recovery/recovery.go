@@ -171,8 +171,8 @@ func Plan(ctx context.Context, s discovery.Snapshot, action, target string) (Cha
 			if v.Name != container {
 				continue
 			}
-			if c.ContainerID != "" || name == server && (v.Kind != "portainer" || v.State != "running") {
-				return Change{}, errors.New("expected one running Portainer server")
+			if c.ContainerID != "" || v.State != "running" || name == server && v.Kind != "portainer" {
+				return Change{}, errors.New("expected one running container matching the backup target")
 			}
 			c.ImageID = v.ImageID
 			c.ContainerID = v.ID
@@ -285,9 +285,7 @@ func publish(dir string, r receipt) error {
 
 // VerifyServerBackup re-reads the complete snapshot, without creating locks,
 // writing cache data or relying on an application's claimed last-backup date.
-func VerifyServerBackup(imageID string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
-	defer cancel()
+func VerifyServerBackup(ctx context.Context, imageID string) (string, error) {
 	cfg, err := readSettings(server)
 	if err != nil {
 		return "", err

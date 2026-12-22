@@ -57,6 +57,9 @@ func command(ctx context.Context, stdin []byte, exe string, args ...string) (str
 	cmd.Stdin = bytes.NewReader(stdin)
 	cmd.Cancel = func() error { return cmd.Process.Signal(termSignal) }
 	cmd.WaitDelay = 30 * time.Second
+	if exe == "python3" {
+		isolateUpdater(cmd)
+	}
 	b, err := cmd.Output()
 	// Never forward raw child diagnostics, Docker inspect output or environment.
 	if err != nil {
@@ -158,7 +161,9 @@ func Plan(ctx context.Context, s discovery.Snapshot, target string) (Change, err
 	if err := composeTrust(cfg); err != nil {
 		return Change{}, err
 	}
-	return prepare(s, target, cfg, recovery.VerifyServerBackup)
+	return prepare(s, target, cfg, func(imageID string) (string, error) {
+		return recovery.VerifyServerBackup(ctx, imageID)
+	})
 }
 
 func install(ctx context.Context, c Change) error {

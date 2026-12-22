@@ -10,9 +10,8 @@ maintenance timers. It never disables an existing job.
 
 Use a separate Linux management machine or the server host. Run as a
 trusted operator with root access and an approved SSH identity with
-known host keys for each selected agent. The SSH account must already
-be able to run the privileged Stacksmith planning and apply commands
-non-interactively. Keep the SSH configuration, executable and inventory
+known host keys for each selected agent. Use a root SSH session on each agent.
+Fleet commands invoke /usr/local/bin/stacksmith directly without sudo. Keep the SSH configuration, executable and inventory
 under the operator's control. No credentials go into the inventory.
 
 Each selected inventory name must be the exact hostname returned by

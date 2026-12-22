@@ -32,6 +32,11 @@ jobs:
           bash tests/verify-release.sh
           go test -race -count=1 -v ./...
           python3 -m unittest discover -s internal/maintenance/assets -v
+          python3 -m unittest discover -s internal/discovery -v
+      - name: Verify catalogue directory ownership and permissions
+        run: |
+          go test -c -o "$RUNNER_TEMP/catalog.test" ./internal/catalog
+          sudo "$RUNNER_TEMP/catalog.test" -test.v -test.run '^TestDirectories$'
       - name: Build both architectures
         run: |
           CGO_ENABLED=0 GOARCH=amd64 go build -trimpath -o stacksmith ./cmd/stacksmith

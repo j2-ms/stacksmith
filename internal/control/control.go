@@ -39,7 +39,9 @@ func prepare(ctx context.Context, s discovery.Snapshot, r plan.Request) (operati
 	if !s.Docker || s.OS != "linux" {
 		return operation{}, errors.New("complete local Linux Docker inventory required")
 	}
-	if len(s.Maintenance.Pending) > 0 || slices.Contains(s.Issues, "maintenance.journal-unreadable") {
+	// Restore and recover only stage private archives for isolated verification.
+	pending := len(s.Maintenance.Pending) > 0 || slices.Contains(s.Issues, "maintenance.journal-unreadable")
+	if pending && r.Action != "restore" && r.Action != "recover" {
 		return operation{}, errors.New("resolve maintenance recovery before further operations")
 	}
 	switch r.Action {

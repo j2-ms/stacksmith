@@ -16,7 +16,7 @@ func TestNoFleetWideMutation(t *testing.T) {
 }
 func TestInventory(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "test.yml")
-	for _, host := range []string{"user@machine.example.ts.net", "-oProxyCommand=x", "user@host;ls", "host:9001"} {
+	for _, host := range []string{"user@machine.example.ts.net", "-oProxyCommand=x", "user@host;ls", "host:9001", "user@bad_host"} {
 		if err := os.WriteFile(path, []byte("schemaVersion: 1\nhosts:\n  app:\n    role: agent\n    address: "+host+"\n"), 0600); err != nil {
 			t.Fatal(err)
 		}

@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"path"
 	"regexp"
 	"sort"
 	"strconv"
@@ -204,10 +205,18 @@ func container(raw inspect) (Container, bool) {
 		c.Networks = append(c.Networks, network)
 	}
 	for _, mount := range raw.Mounts {
-		if mount.Type == "bind" && mount.Source == "/" && mount.RW {
-			c.WritableHostRoot = true
+		source := path.Clean(mount.Source)
+		if mount.Type == "bind" {
+			if source == "/" && mount.RW {
+				c.WritableHostRoot = true
+			}
+			// Read-only directory binds still permit connecting to sockets.
+			switch source {
+			case "/", "/run", "/var", "/var/run":
+				c.DockerSocket = true
+			}
 		}
-		if strings.HasSuffix(mount.Source, "/docker.sock") || strings.HasSuffix(mount.Destination, "/docker.sock") {
+		if strings.HasSuffix(source, "/docker.sock") || strings.HasSuffix(path.Clean(mount.Destination), "/docker.sock") {
 			c.DockerSocket = true
 		}
 		if mount.Type == "volume" {

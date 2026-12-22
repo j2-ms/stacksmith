@@ -247,3 +247,46 @@ func TestBoundedReads(t *testing.T) {
 		t.Fatal("unbounded command")
 	}
 }
+
+func TestSocketDirectoryBinds(t *testing.T) {
+	var raw inspect
+	if err := json.Unmarshal([]byte(`{
+		"Name":"/client","Image":"sha256:`+agentID+`","State":{"Status":"running"},
+		"Config":{"Image":"client:1"},"HostConfig":{},"NetworkSettings":{},
+		"Mounts":[{"Type":"bind","Destination":"/host"}]
+	}`), &raw); err != nil {
+		t.Fatal(err)
+	}
+	for _, source := range []string{"/", "/var", "/var/run", "/run", "/run/", "/private/docker.sock", "/run/user", "/var/lib"} {
+		for _, rw := range []bool{true, false} {
+			raw.Mounts[0].Source, raw.Mounts[0].RW = source, rw
+			c, ok := container(raw)
+			exposed := source != "/run/user" && source != "/var/lib"
+			if !ok || c.DockerSocket != exposed || c.WritableHostRoot != (source == "/" && rw) {
+				t.Fatalf("source %s rw %v: %+v", source, rw, c)
+			}
+		}
+	}
+}
+
+func TestUnsupportedServeSections(t *testing.T) {
+	for _, config := range []string{
+		`{"Foreground":{"session":{"AllowFunnel":{"host:9001":true}}}}`,
+		`{"Services":{"svc:app":{"TCP":{"443":{"HTTPS":true}}}}}`,
+		`{"Future":{}}`,
+	} {
+		p := fixture(t)
+		run := p.run
+		p.run = func(ctx context.Context, cmd string, args ...string) ([]byte, error) {
+			if cmd == "tailscale" && args[0] == "serve" {
+				return []byte(config), nil
+			}
+			return run(ctx, cmd, args...)
+		}
+		var s Snapshot
+		observeTailscale(t.Context(), &s, p)
+		if !s.Tailscale.Known || s.Tailscale.ServeKnown || !hasIssue(s, "tailscale.serve-unknown") {
+			t.Fatalf("accepted %s: %+v", config, s)
+		}
+	}
+}
