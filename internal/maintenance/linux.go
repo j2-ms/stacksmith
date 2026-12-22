@@ -5,8 +5,8 @@ package maintenance
 import (
 	"os"
 	"os/exec"
-	"time"
 	"syscall"
+	"time"
 )
 
 var termSignal = os.Signal(syscall.SIGTERM)
