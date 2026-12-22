@@ -1,4 +1,4 @@
-module github.com/MichaelSchmidle/stacksmith-core
+module github.com/j2-ms/stacksmith
 
 go 1.26.0
 

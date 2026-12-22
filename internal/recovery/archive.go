@@ -17,7 +17,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/MichaelSchmidle/stacksmith-core/internal/state"
+	"github.com/j2-ms/stacksmith/internal/state"
 )
 
 type repository struct{ root, target, password string }

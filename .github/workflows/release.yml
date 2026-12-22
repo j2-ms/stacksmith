@@ -19,7 +19,7 @@ concurrency:
 
 jobs:
   build:
-    if: github.repository == 'MichaelSchmidle/stacksmith-core' && github.ref_type == 'tag'
+    if: github.repository == 'j2-ms/stacksmith' && github.ref_type == 'tag'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:

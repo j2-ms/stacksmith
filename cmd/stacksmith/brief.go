@@ -1,7 +1,7 @@
 package main
 
 import (
-	"github.com/MichaelSchmidle/stacksmith-core/internal/discovery"
+	"github.com/j2-ms/stacksmith/internal/discovery"
 	"time"
 )
 

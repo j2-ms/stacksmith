@@ -16,7 +16,7 @@ commit="$(git rev-parse --verify HEAD)"
 git verify-tag "$tag"
 test "$(git rev-parse "$tag^{commit}")" = "$commit"
 assets="$(mktemp -d)"
-gh release download "$tag" --repo MichaelSchmidle/stacksmith-core --dir "$assets" \
+gh release download "$tag" --repo j2-ms/stacksmith --dir "$assets" \
   --pattern 'stacksmith-linux-*' --pattern 'SHA256SUMS*'
 bash scripts/verify-release.sh "$tag" "$commit" "$assets"
 ```
@@ -31,7 +31,7 @@ Check that the tag signature belongs to the approved maintainer. The verifier ch
 4. Dispatch **Release Core** from the exact tag. Supply the reviewed commit ID and the acknowledgement `publish vX.Y.Z with public Sigstore metadata`, substituting the real tag. The following example is a publication command.
 
 ```bash
-gh workflow run release.yml --repo MichaelSchmidle/stacksmith-core --ref "$tag" \
+gh workflow run release.yml --repo j2-ms/stacksmith --ref "$tag" \
   -f reviewed_commit="$commit" -f publish="publish $tag with public Sigstore metadata"
 ```
 

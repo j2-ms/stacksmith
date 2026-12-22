@@ -12,7 +12,7 @@ directory=$3
 [[ "$tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || die 'expected a stable vX.Y.Z tag'
 [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || die 'expected the full, independently reviewed commit SHA'
 [[ -d "$directory" && ! -L "$directory" ]] || die 'use a real download directory'
-identity="https://github.com/MichaelSchmidle/stacksmith-core/.github/workflows/release.yml@refs/tags/$tag"
+identity="https://github.com/j2-ms/stacksmith/.github/workflows/release.yml@refs/tags/$tag"
 cosign_path=$(type -P cosign) || die 'install and verify Cosign first'
 [[ "$cosign_path" == /* ]] || die 'use a trusted absolute PATH for Cosign'
 cd -- "$directory"

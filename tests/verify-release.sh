@@ -16,7 +16,7 @@ cat > "$work/cosign" <<'MOCK'
 #!/usr/bin/env bash
 set -euo pipefail
 [[ $# == 12 && "$1" == verify-blob && "$2" == --bundle && "$3" == "${12}.sigstore.json" ]]
-[[ "$4" == --certificate-identity && "$5" == https://github.com/MichaelSchmidle/stacksmith-core/.github/workflows/release.yml@refs/tags/v1.2.3 ]]
+[[ "$4" == --certificate-identity && "$5" == https://github.com/j2-ms/stacksmith/.github/workflows/release.yml@refs/tags/v1.2.3 ]]
 [[ "$6" == --certificate-oidc-issuer && "$7" == https://token.actions.githubusercontent.com ]]
 [[ "$8" == --certificate-github-workflow-sha && "$9" == 0123456789012345678901234567890123456789 ]]
 [[ "${10}" == --certificate-github-workflow-trigger && "${11}" == workflow_dispatch ]]

@@ -6,7 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"github.com/MichaelSchmidle/stacksmith-core/internal/state"
+	"github.com/j2-ms/stacksmith/internal/state"
 	"io/fs"
 	"net/netip"
 	"net/url"

@@ -12,7 +12,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/MichaelSchmidle/stacksmith-core/internal/state"
+	"github.com/j2-ms/stacksmith/internal/state"
 )
 
 var fileNames = []string{"ca.crt", "ca.key", "proxy.yaml", "probes.json"}

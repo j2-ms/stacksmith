@@ -3,8 +3,8 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"github.com/MichaelSchmidle/stacksmith-core/internal/discovery"
-	"github.com/MichaelSchmidle/stacksmith-core/internal/fleet"
+	"github.com/j2-ms/stacksmith/internal/discovery"
+	"github.com/j2-ms/stacksmith/internal/fleet"
 	"strings"
 	"testing"
 )

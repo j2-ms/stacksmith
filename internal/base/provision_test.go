@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/MichaelSchmidle/stacksmith-core/internal/discovery"
+	"github.com/j2-ms/stacksmith/internal/discovery"
 	"go.yaml.in/yaml/v3"
 )
 

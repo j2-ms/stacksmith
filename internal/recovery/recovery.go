@@ -16,9 +16,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/MichaelSchmidle/stacksmith-core/internal/discovery"
-	"github.com/MichaelSchmidle/stacksmith-core/internal/plan"
-	"github.com/MichaelSchmidle/stacksmith-core/internal/state"
+	"github.com/j2-ms/stacksmith/internal/discovery"
+	"github.com/j2-ms/stacksmith/internal/plan"
+	"github.com/j2-ms/stacksmith/internal/state"
 )
 
 const (

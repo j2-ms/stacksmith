@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/MichaelSchmidle/stacksmith-core/internal/discovery"
+	"github.com/j2-ms/stacksmith/internal/discovery"
 )
 
 func waitFor(ctx context.Context, attempts int, ok func() bool, message string) error {

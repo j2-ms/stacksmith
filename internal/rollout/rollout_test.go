@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/MichaelSchmidle/stacksmith-core/internal/discovery"
-	"github.com/MichaelSchmidle/stacksmith-core/internal/fleet"
-	"github.com/MichaelSchmidle/stacksmith-core/internal/plan"
+	"github.com/j2-ms/stacksmith/internal/discovery"
+	"github.com/j2-ms/stacksmith/internal/fleet"
+	"github.com/j2-ms/stacksmith/internal/plan"
 )
 
 type harness struct {
