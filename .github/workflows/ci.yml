@@ -1,0 +1,53 @@
+name: Core
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: core-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@41e2045f44d1441a8cb244d4c0502659aa3d7960
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - name: Install recovery test dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends restic
+      - name: Validate and test
+        run: |
+          go mod verify
+          test -z "$(gofmt -l cmd internal)" || { gofmt -l cmd internal; exit 1; }
+          go vet ./...
+          bash tests/verify-release.sh
+          go test -race -count=1 -v ./...
+          python3 -m unittest discover -s internal/maintenance/assets -v
+          python3 -m unittest discover -s internal/discovery -v
+      - name: Verify catalogue directory ownership and permissions
+        run: |
+          go test -c -o "$RUNNER_TEMP/catalog.test" ./internal/catalog
+          sudo "$RUNNER_TEMP/catalog.test" -test.v -test.run '^TestDirectories$'
+      - name: Build both architectures
+        run: |
+          CGO_ENABLED=0 GOARCH=amd64 go build -trimpath -o stacksmith ./cmd/stacksmith
+          CGO_ENABLED=0 GOARCH=arm64 go build -trimpath -o stacksmith-arm64 ./cmd/stacksmith
+      - name: Confirm adoption, refusal on drift, replay protection and secret handling
+        run: bash tests/adoption.sh
+      - name: Verify encrypted backup and isolated recovery
+        run: bash internal/recovery/smoke.sh
+      - name: Test Traefik discovery through the Unix filter
+        run: bash tests/live-filter.sh
+      - name: Adopt an existing management host without changing its controller
+        run: bash tests/live-adoption.sh
+      - name: Confirm observer access without Docker permissions
+        run: bash tests/observer.sh

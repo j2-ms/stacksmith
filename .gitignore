@@ -1,0 +1,13 @@
+/stacksmith
+/stacksmith.exe
+/dist/
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+__pycache__/
+*.tar*
+*.age
+*.test
+*.out

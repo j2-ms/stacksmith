@@ -1,0 +1,233 @@
+package rollout
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/j2-ms/stacksmith/internal/discovery"
+	"github.com/j2-ms/stacksmith/internal/fleet"
+	"github.com/j2-ms/stacksmith/internal/plan"
+)
+
+type harness struct {
+	coordinator
+	clock     time.Time
+	stored    progress
+	snapshots map[string]discovery.Snapshot
+	applied   []string
+	plans     map[string]string
+	unhealthy string
+	server    string
+	calls     int
+}
+
+func newHarness(t *testing.T) *harness {
+	t.Helper()
+	cfg := settings{Server: "https://management.example.com", Endpoints: map[string]int{"charlie": 10, "alpha": 11, "bravo": 12}, BatchSize: 2}
+	h := &harness{clock: time.Unix(1800000000, 0).UTC(), snapshots: map[string]discovery.Snapshot{}, plans: map[string]string{}, server: "2.99.2"}
+	h.inv = fleet.Inventory{SchemaVersion: 1, Hosts: map[string]fleet.Host{"core": {Address: "core.ts.net", Role: "combined"}}}
+	h.config = cfg
+	for n, id := range cfg.Endpoints {
+		h.inv.Hosts[n] = fleet.Host{Role: "agent", Address: n + ".ts.net"}
+		h.snapshots[n] = discovery.Snapshot{
+			SchemaVersion: 1, Host: n, Docker: true, Role: "agent", OS: "linux",
+			Maintenance: discovery.Maintenance{Installed: true, ConfigKnown: true, TimerKnown: true, StatusURL: cfg.Server + "/api/status"},
+			Containers:  []discovery.Container{{ID: fmt.Sprintf("%064x", id), Kind: "agent", Name: "portainer_agent", Image: "portainer/agent:2.99.1", State: "running"}},
+		}
+	}
+	h.now = func() time.Time { return h.clock }
+	h.status = func(context.Context) (string, error) { return h.server, nil }
+	h.check = func(ctx context.Context, id int, a discovery.Container) error {
+		for n, endpoint := range h.config.Endpoints {
+			if endpoint == id && h.snapshots[n].Containers[0].ID == a.ID && !(h.unhealthy == n && slices.Contains(h.applied, n)) {
+				return nil
+			}
+		}
+		return errors.New("unverified")
+	}
+	h.save = func(p progress) error {
+		b, _ := json.Marshal(p)
+		h.stored = progress{}
+		return json.Unmarshal(b, &h.stored)
+	}
+	h.remote = func(ctx context.Context, inv fleet.Inventory, n string, args []string) ([]fleet.Result, error) {
+		h.calls++
+		if n == "" || inv.Hosts[n].Role != "agent" {
+			t.Fatalf("unscoped or non-agent call: %q", n)
+		}
+		var reply any
+		switch args[0] {
+		case "discover":
+			reply = h.snapshots[n]
+		case "plan":
+			if !slices.Equal(args, []string{"plan", "maintenance", "agent-v2.99.2"}) {
+				t.Fatalf("unbound plan %v", args)
+			}
+			p := plan.New(h.clock, plan.Request{Action: "maintenance", Target: args[2]}, h.snapshots[n], "test", plan.Impact{Restarts: []string{"portainer_agent"}})
+			h.plans[n] = p.ID
+			reply = p
+		case "apply":
+			if !slices.Equal(args, []string{"apply", "--plan", h.plans[n]}) || h.stored.Pending != n {
+				t.Fatal("unapproved or unjournalled apply")
+			}
+			h.applied = append(h.applied, n)
+			h.snapshots[n].Containers[0].Image = "portainer/agent:2.99.2"
+			h.snapshots[n].Containers[0].ID = plan.Digest(n)
+			reply = map[string]any{"schemaVersion": 1, "action": "maintenance", "target": "agent-v2.99.2", "id": h.plans[n], "host": n, "status": "applied"}
+		default:
+			t.Fatal(args)
+		}
+		out, _ := json.Marshal(reply)
+		return []fleet.Result{{Name: n, Role: "agent", Output: out}}, nil
+	}
+	return h
+}
+func (h *harness) step(target string) error {
+	_, err := h.run(context.Background(), h.stored, target)
+	return err
+}
+func (h *harness) must(t *testing.T, target string) {
+	t.Helper()
+	if err := h.step(target); err != nil {
+		t.Fatalf("%s: %s", target, err)
+	}
+}
+func TestCanaryThenApproval(t *testing.T) {
+	h := newHarness(t)
+	h.must(t, "start:bravo")
+	if len(h.stored.Batch) != 1 || h.stored.Batch[0].Host != "bravo" || len(h.applied) != 0 {
+		t.Fatal(h.stored)
+	}
+	if h.step("approve:abc") == nil {
+		t.Fatal("partial ID accepted")
+	}
+	first := "approve:" + h.stored.Approval
+	h.must(t, first)
+	if len(h.applied) != 1 || h.stored.Status != "verified" || h.step(first) == nil {
+		t.Fatal(h.stored)
+	}
+	h.must(t, "next")
+	if len(h.stored.Batch) != 2 || h.stored.Batch[0].Host != "alpha" || len(h.applied) != 1 {
+		t.Fatal(h.stored)
+	}
+	h.must(t, "approve:"+h.stored.Approval)
+	if !slices.Equal(h.applied, []string{"bravo", "alpha", "charlie"}) || h.stored.Status != "complete" || len(h.stored.Verified) != 3 {
+		t.Fatal(h.stored)
+	}
+}
+func TestHaltOnUncertainApply(t *testing.T) {
+	h := newHarness(t)
+	h.must(t, "start:bravo")
+	h.must(t, "approve:"+h.stored.Approval)
+	h.must(t, "next")
+	h.unhealthy = "alpha"
+	approve := "approve:" + h.stored.Approval
+	if h.step(approve) == nil || h.stored.Pending != "alpha" || h.step("next") == nil || h.step(approve) == nil || h.step("resume") == nil {
+		t.Fatal("continued after failed check")
+	}
+	h.unhealthy = ""
+	h.must(t, "resume")
+	if len(h.applied) != 2 || len(h.stored.Verified) != 2 {
+		t.Fatal("resume must never reapply")
+	}
+	h.must(t, "next")
+	h.must(t, "approve:"+h.stored.Approval)
+	if !slices.Equal(h.applied, []string{"bravo", "alpha", "charlie"}) {
+		t.Fatal(h.applied)
+	}
+}
+func TestRolloutDrift(t *testing.T) {
+	for name, change := range map[string]func(*harness){
+		"server":    func(h *harness) { h.server = "2.99.3" },
+		"identity":  func(h *harness) { h.snapshots["alpha"].Containers[0].ID = plan.Digest("other") },
+		"inventory": func(h *harness) { delete(h.inv.Hosts, "core") },
+		"endpoint":  func(h *harness) { h.config.Endpoints["bravo"] = 7 },
+		"expiry":    func(h *harness) { h.clock = h.clock.Add(15 * time.Minute) },
+		"pending": func(h *harness) {
+			s := h.snapshots["alpha"]
+			s.Maintenance.Pending = []string{"agent"}
+			h.snapshots["alpha"] = s
+		},
+		"timer":         func(h *harness) { s := h.snapshots["alpha"]; s.Maintenance.Active = true; h.snapshots["alpha"] = s },
+		"role":          func(h *harness) { s := h.snapshots["alpha"]; s.Role = "combined"; h.snapshots["alpha"] = s },
+		"write failure": func(h *harness) { h.save = func(progress) error { return errors.New("full disk") } },
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			h.must(t, "start:alpha")
+			change(h)
+			if h.step("approve:"+h.stored.Approval) == nil || len(h.applied) > 0 {
+				t.Fatal("drift accepted")
+			}
+		})
+	}
+}
+func TestRejectUntrustedTargets(t *testing.T) {
+	h := newHarness(t)
+	for _, target := range []string{"start", "start:core", "start:", "start:bad", "approve:all", "next"} {
+		if h.step(target) == nil || h.calls != 0 {
+			t.Fatal(target)
+		}
+	}
+	for _, origin := range []string{"https://user@mgmt", "http://mgmt", "https://mgmt/tree", "https://host?token=a", "https://host#api"} {
+		if _, err := readSettings([]byte(`{"server":"` + origin + `"}`)); err == nil {
+			t.Fatal(origin)
+		}
+	}
+}
+
+func TestCanaryExercisesUpgrade(t *testing.T) {
+	h := newHarness(t)
+	for _, tag := range []string{"2.99.2", "2.100.1"} {
+		h.snapshots["bravo"].Containers[0].Image = "portainer/agent:" + tag
+		if h.step("start:bravo") == nil || len(h.plans) > 0 {
+			t.Fatal("planned a noop or downgrade")
+		}
+	}
+}
+
+type transport func(*http.Request) (*http.Response, error)
+
+func (f transport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+func TestManagementProof(t *testing.T) {
+	m := management{"https://example.invalid", "synthetic", &http.Client{Transport: transport(func(r *http.Request) (*http.Response, error) {
+		if r.Method != "GET" || r.URL.Host != "example.invalid" {
+			t.Fatal("unexpected method or destination")
+		}
+		data := `{"Version":"2.99.2"}`
+		switch r.URL.Path {
+		case "/api/status":
+			if r.Header.Get("X-API-Key") != "" {
+				t.Fatal("sent unnecessary token")
+			}
+		case "/api/endpoints/3/docker/containers/json":
+			if r.Header.Get("X-API-Key") != "synthetic" {
+				t.Fatal("missing authentication")
+			}
+			data = `[{"Id":"id","Image":"tag","ImageID":"digest","Names":["/portainer_agent"],"State":"running"}]`
+		default:
+			t.Fatal(r.URL.Path)
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(data))}, nil
+	})}}
+	ctx := context.Background()
+	if v, err := m.status(ctx); err != nil || v != "2.99.2" {
+		t.Fatal(v, err)
+	}
+	a := discovery.Container{ID: "id", Image: "tag", ImageID: "digest"}
+	if err := m.check(ctx, 3, a); err != nil {
+		t.Fatal(err)
+	}
+	a.ID = "different"
+	if m.check(ctx, 3, a) == nil {
+		t.Fatal("wrong remote agent accepted")
+	}
+}

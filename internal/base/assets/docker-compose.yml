@@ -1,0 +1,43 @@
+services:
+  portainer:
+    image: portainer/portainer-ce:latest
+    command: --http-enabled --admin-password-file /run/secrets/bootstrap
+    container_name: stacksmith_portainer
+    restart: unless-stopped
+    environment:
+      - AGENT_SECRET=${AGENT_SECRET:?Set AGENT_SECRET}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - portainer-data:/data
+      - type: bind
+        source: ./admin-password
+        target: /run/secrets/bootstrap
+        read_only: true
+        bind:
+          create_host_path: false
+    networks:
+      - management-web
+    labels:
+      - "io.stacksmith.managed=true"
+      - "traefik.enable=true"
+      - "traefik.docker.network=stacksmith_management"
+      - "traefik.http.routers.portainer.rule=Host(`${PORTAINER_HOSTNAME:?Set a private management hostname}`)"
+      - "traefik.http.routers.portainer.entrypoints=websecure-tailscale"
+      - "traefik.http.routers.portainer.tls.certresolver=stacksmith"
+      - "traefik.http.services.portainer.loadbalancer.server.port=9000"
+      - "traefik.http.routers.portainer.middlewares=admin-access@docker,secure-headers@docker"
+      - "traefik.http.middlewares.admin-access.ipallowlist.sourcerange=${PORTAINER_ADMIN_RANGES:?Set administrator IPs or CIDRs}"
+      # The host-local updater needs GET /api/status without an interactive login.
+      - "traefik.http.routers.portainer-status.rule=Host(`${PORTAINER_HOSTNAME}`) && Path(`/api/status`) && Method(`GET`)"
+      - "traefik.http.routers.portainer-status.entrypoints=websecure-tailscale"
+      - "traefik.http.routers.portainer-status.tls.certresolver=stacksmith"
+      - "traefik.http.routers.portainer-status.service=portainer"
+      - "traefik.http.routers.portainer-status.middlewares=status-access@docker,secure-headers@docker"
+      - "traefik.http.middlewares.status-access.ipallowlist.sourcerange=${PORTAINER_ADMIN_RANGES},${PORTAINER_STATUS_RANGES:?Set maintenance host CIDRs}"
+
+networks:
+  management-web:
+    name: stacksmith_management
+
+volumes:
+  portainer-data:

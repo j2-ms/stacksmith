@@ -1,0 +1,67 @@
+services:
+  traefik:
+    image: traefik:latest
+    container_name: stacksmith_traefik
+    restart: unless-stopped
+    command:
+      - --providers.docker=true
+      - --providers.docker.exposedbydefault=false
+      - --providers.docker.endpoint=unix:///run/stacksmith/docker.sock
+      - --providers.file.directory=/dynamic
+      - --providers.file.watch=true
+      - --ping=true
+      - --ping.entrypoint=health
+      - --entrypoints.health.address=127.0.0.2:8082
+      - --entrypoints.web-tailscale.address=${TRAEFIK_TAILSCALE_IP:?Set TRAEFIK_TAILSCALE_IP}:80
+      - --entrypoints.websecure-tailscale.address=${TRAEFIK_TAILSCALE_IP:?Set TRAEFIK_TAILSCALE_IP}:443
+      - --entrypoints.web-secondary.address=${TRAEFIK_SECONDARY_IP:?Set TRAEFIK_SECONDARY_IP}:80
+      - --entrypoints.websecure-secondary.address=${TRAEFIK_SECONDARY_IP:?Set TRAEFIK_SECONDARY_IP}:443
+      - --entrypoints.web-tailscale.http.redirections.entrypoint.to=websecure-tailscale
+      - --entrypoints.web-tailscale.http.redirections.entrypoint.scheme=https
+      - --entrypoints.web-secondary.http.redirections.entrypoint.to=websecure-secondary
+      - --entrypoints.web-secondary.http.redirections.entrypoint.scheme=https
+      - --certificatesresolvers.stacksmith.acme.dnschallenge=true
+      - --certificatesresolvers.stacksmith.acme.dnschallenge.provider=cloudflare
+      - --certificatesresolvers.stacksmith.acme.email=${ACME_EMAIL:?Set ACME_EMAIL}
+      - --certificatesresolvers.stacksmith.acme.storage=/letsencrypt/acme.json
+    network_mode: host
+    environment:
+      - CLOUDFLARE_DNS_API_TOKEN=${CLOUDFLARE_DNS_API_TOKEN:?Set CLOUDFLARE_DNS_API_TOKEN}
+    volumes:
+      # The host filter can replace its socket without invalidating the bind mount.
+      - type: bind
+        source: /run/stacksmith
+        target: /run/stacksmith
+        read_only: true
+        bind:
+          create_host_path: false
+      - traefik-certificates:/letsencrypt
+      - type: bind
+        source: ${TRAEFIK_DYNAMIC_CONFIG_DIR:?Set the host dynamic configuration directory}
+        target: /dynamic
+        read_only: true
+        bind:
+          create_host_path: false
+      - ${TRAEFIK_CERTS_DIR:?Set the host certificate directory}:/certs:ro
+    labels:
+      - "io.stacksmith.managed=true"
+      - "traefik.enable=true"
+      # Define middleware without creating an implicit route to a host port.
+      - "traefik.http.routers.headers-only.rule=Path(`/`) && !Path(`/`)"
+      - "traefik.http.routers.headers-only.entrypoints=websecure-tailscale"
+      - "traefik.http.routers.headers-only.service=noop@internal"
+      - "traefik.http.services.headers-only.loadbalancer.server.port=8080"
+      # Define secure-headers middleware via Docker labels
+      - "traefik.http.middlewares.secure-headers.headers.frameDeny=true"
+      - "traefik.http.middlewares.secure-headers.headers.contentTypeNosniff=true"
+      - "traefik.http.middlewares.secure-headers.headers.browserXssFilter=true"
+      - "traefik.http.middlewares.secure-headers.headers.referrerPolicy=strict-origin-when-cross-origin"
+      - "traefik.http.middlewares.secure-headers.headers.forceSTSHeader=true"
+      - "traefik.http.middlewares.secure-headers.headers.stsSeconds=31536000"
+      - "traefik.http.middlewares.secure-headers.headers.stsIncludeSubdomains=true"
+      - "traefik.http.middlewares.secure-headers.headers.stsPreload=true"
+      - "traefik.http.middlewares.secure-headers.headers.customRequestHeaders.X-Forwarded-Proto=https"
+      - "traefik.http.middlewares.secure-headers.headers.customResponseHeaders.X-Robots-Tag=noindex, nofollow, nosnippet, noarchive"
+      - "traefik.http.middlewares.secure-headers.headers.customResponseHeaders.Permissions-Policy=geolocation=(), microphone=(), camera=()"
+volumes:
+  traefik-certificates:

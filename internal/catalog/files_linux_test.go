@@ -1,0 +1,114 @@
+package catalog
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestOnce(t *testing.T) {
+	root, base := fixture(t, strings.Split(sample, "directories:")[0])
+	plan := func() (Preparation, error) { return Plan([]string{root}, "demo", base) }
+	p, err := plan()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Apply(p); err != nil {
+		t.Fatal(err)
+	}
+	if err := Verify(p); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(p.Handoff)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next, err := plan()
+	if err != nil || len(next.Changes) != 0 {
+		t.Fatalf("replan: %v %v", next, err)
+	}
+	if err := Apply(next); err != nil {
+		t.Fatal(err)
+	}
+	if err := Apply(p); err == nil {
+		t.Fatal("accepted stale apply")
+	}
+	again, _ := os.ReadFile(p.Handoff)
+	if string(raw) != string(again) {
+		t.Fatal("secret changed")
+	}
+	output, _ := json.Marshal(next)
+	if strings.Contains(string(output), strings.SplitN(strings.Split(string(raw), "\n")[0], "=", 2)[1]) {
+		t.Fatal("value disclosed")
+	}
+	if err := os.Chmod(p.Handoff, 0640); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := plan(); err == nil {
+		t.Fatal("group-readable file accepted")
+	}
+	if err := os.Chmod(p.Handoff, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(p.Handoff, p.Handoff+".link"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := plan(); err == nil {
+		t.Fatal("hardlinked file accepted")
+	}
+	if err := os.Remove(p.Handoff); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := plan(); err == nil {
+		t.Fatal("willing to regenerate a missing secret")
+	}
+}
+
+func TestLinkRefusal(t *testing.T) {
+	root, base := fixture(t, sample)
+	plan := func() error { _, err := Plan([]string{root}, "demo", base); return err }
+	if err := os.Symlink(t.TempDir(), base); err != nil {
+		t.Fatal(err)
+	}
+	if plan() == nil {
+		t.Fatal("accepted linked base")
+	}
+	if err := os.Remove(base); err != nil {
+		t.Fatal(err)
+	}
+	manifest := filepath.Join(root, "demo", "stacksmith.yml")
+	if err := os.Rename(manifest, manifest+".old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(manifest+".old", manifest); err != nil {
+		t.Fatal(err)
+	}
+	if plan() == nil {
+		t.Fatal("accepted linked manifest")
+	}
+}
+
+func TestDirectories(t *testing.T) {
+	if os.Geteuid() != 0 && (os.Geteuid() != 1000 || os.Getegid() != 1000) {
+		t.Skip("exercise owner assignment as root or 1000:1000")
+	}
+	root, base := fixture(t, sample)
+	p, err := Plan([]string{root}, "demo", base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Apply(p); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkDirectory(p.Directories[0], 1000, 1000); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(p.Directories[0], 0770); err != nil {
+		t.Fatal(err)
+	}
+	if Verify(p) == nil {
+		t.Fatal("unexpected directory mode")
+	}
+}
