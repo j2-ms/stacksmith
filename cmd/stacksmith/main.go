@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"github.com/j2-ms/stacksmith/internal/adopt"
 	"github.com/j2-ms/stacksmith/internal/catalog"
+	"github.com/j2-ms/stacksmith/internal/cliupdate"
 	"github.com/j2-ms/stacksmith/internal/control"
 	"github.com/j2-ms/stacksmith/internal/discovery"
 	"github.com/j2-ms/stacksmith/internal/filter"
@@ -37,6 +38,8 @@ const help = `Stacksmith   /   infrastructure for humans and agents
             prepare <app> · maintenance install|enable · update [server]
             backup <app> · restore <app> · recover <app>@<snapshot>
             egress init|verify
+  CLI       update cli --tag vX.Y.Z --commit <reviewed 40-character SHA>
+            Plan a local Linux CLI replacement from a signed release
 
   Host changes start with a plan. Review it, then run apply --plan <id>.
   Example   stacksmith plan adopt --component maintenance --json
@@ -55,6 +58,7 @@ type options struct {
 	args, remote, roots         []string
 	asJSON, all, preview        bool
 	id, config, inventory, host string
+	tag, commit                 string
 }
 
 func parse(args []string) (options, error) {
@@ -73,13 +77,19 @@ func parse(args []string) (options, error) {
 			o.asJSON = true
 		case "--fleet":
 			o.all = true
-		case "--inventory", "--host", "--config", "--catalog", "--component":
+		case "--inventory", "--host", "--config", "--catalog", "--component", "--tag", "--commit":
 			i++
 			if i >= len(args) || strings.HasPrefix(args[i], "-") || args[i] == "" {
 				return o, errors.New("missing option value")
 			}
 			v := args[i]
 			switch a {
+			case "--tag":
+				o.tag = v
+				continue
+			case "--commit":
+				o.commit = v
+				continue
 			case "--inventory":
 				o.inventory = v
 				continue
@@ -122,6 +132,20 @@ func parse(args []string) (options, error) {
 			o.args = append(o.args, a)
 			o.remote = append(o.remote, a)
 		}
+	}
+	command := o.args
+	if len(command) > 0 && command[0] == "plan" {
+		command = command[1:]
+	}
+	if len(command) >= 2 && command[0] == "update" && command[1] == "cli" {
+		if len(command) != 2 || o.host != "" || o.all || o.config != "" || len(o.roots) != 0 {
+			return o, errors.New("update cli accepts only local release options")
+		}
+		if err := cliupdate.Validate(o.tag, o.commit); err != nil {
+			return o, err
+		}
+	} else if o.tag != "" || o.commit != "" {
+		return o, errors.New("--tag and --commit require update cli")
 	}
 	if o.all && o.host != "" {
 		return o, errors.New("select one host or the whole fleet")
@@ -324,7 +348,7 @@ func dispatch(ctx context.Context, o options) (any, int, error) {
 		}
 		return s, code, nil
 	case "init", "join", "adopt", "prepare", "maintenance", "update", "backup", "restore", "recover", "egress":
-		r := plan.Request{Action: cmd, Target: target, Config: o.config}
+		r := plan.Request{Action: cmd, Target: target, Config: o.config, Tag: o.tag, Commit: o.commit}
 		if o.config != "" && cmd != "init" && cmd != "join" {
 			return nil, 1, errors.New("bootstrap settings apply only to init and join")
 		}
@@ -445,6 +469,11 @@ func render(out io.Writer, x any) {
 		line("  stacksmith apply --plan %s", v.ID)
 	case control.Receipt:
 		line("✓  %s %s   ·   %s on %s", v.Action, v.Target, v.Status, v.Host)
+		if v.Action == "update" && v.Target == "cli" {
+			line("  Confirm %s with /usr/local/bin/stacksmith --version", v.Tag)
+			line("  Previous executable   %s", v.Previous)
+			return
+		}
 		switch v.Action {
 		case "prepare":
 			line("  Verify with stacksmith verify %s using the same catalogue", v.Target)

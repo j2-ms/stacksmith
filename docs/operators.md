@@ -31,7 +31,7 @@ hosts:
 
 ## Baseline a host
 
-After authorizing installation, place a verified root-owned executable at `/usr/local/bin/stacksmith`. On the host, start with the following.
+After authorizing installation, [verify and install the Linux CLI](release.md#first-install) at `/usr/local/bin/stacksmith`. Use [`update cli`](release.md#update-the-cli) for later CLI replacements. Service maintenance never updates the CLI. On the host, start with the following.
 
 ```sh
 sudo stacksmith discover

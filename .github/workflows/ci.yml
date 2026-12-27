@@ -9,6 +9,43 @@ concurrency:
   group: core-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  cli-release:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - name: Exercise native first install, update, interruption and rollback without a checkout
+        env:
+          CGO_ENABLED: '0'
+          GOTOOLCHAIN: local
+          GOFLAGS: -mod=readonly
+        run: |
+          set -euo pipefail
+          fixture=$(mktemp -d)
+          for tag in v1.2.3 v1.2.4; do
+            mkdir "$fixture/$tag"
+            cp scripts/verify-release.sh "$fixture/$tag/install.sh"
+            for arch in amd64 arm64; do
+              GOARCH="$arch" go build -trimpath -buildvcs=false -ldflags "-buildid= -X main.version=$tag" \
+                -o "$fixture/$tag/stacksmith-linux-$arch" ./cmd/stacksmith
+            done
+          done
+          cp docs/release.md tests/cli-release.py "$fixture/"
+          docker run --rm --network none --security-opt no-new-privileges \
+            --mount "type=bind,src=$fixture,dst=/fixture,readonly" \
+            python:3.13-slim@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f \
+            python3 -IS /fixture/cli-release.py
+
   linux:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -27,7 +64,7 @@ jobs:
       - name: Validate and test
         run: |
           go mod verify
-          test -z "$(gofmt -l cmd internal)" || { gofmt -l cmd internal; exit 1; }
+          test -z "$(gofmt -l cmd internal scripts)" || { gofmt -l cmd internal scripts; exit 1; }
           go vet ./...
           bash tests/verify-release.sh
           go test -race -count=1 -v ./...

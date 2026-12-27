@@ -6,6 +6,8 @@ Manage Portainer hosts one reviewed change at a time. Start by inspecting what i
 
 ## First five minutes
 
+On Linux AMD64 or ARM64, [verify and install a signed release](docs/release.md#first-install) with an independently approved tag and commit. No source checkout is needed. To replace an installed CLI, [plan a CLI update](docs/release.md#update-the-cli) with `stacksmith update cli --tag vX.Y.Z --commit <full-sha>`, review it and apply the returned ID. The previous executable remains available for rollback.
+
 Use a trusted build on the operator's machine. These inspection commands require existing Tailscale SSH access and Python on the target. They install nothing there. A partial result exits with code 2 and explains what is unverified.
 
 ```sh
@@ -55,7 +57,7 @@ For a fresh application, review and apply the plan, then run `sudo stacksmith ve
 | Back up Portainer, validate application exports or stage an isolated restore | [Recovery](internal/recovery/README.md) |
 | Coordinate version-matched Agents after the server upgrade | [Canary and batch approvals](internal/rollout/README.md) |
 | Prepare and check controlled egress | [Iron Proxy](docs/iron-proxy.md) |
-| Verify a published Linux build | [Release process](docs/release.md) |
+| Install, update or recover the Linux CLI | [Signed releases and rollback](docs/release.md) |
 
 ## Build and test
 

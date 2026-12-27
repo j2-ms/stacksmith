@@ -1,0 +1,233 @@
+"""Run only in the disposable, network-disabled CI container, without a checkout."""
+
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+import shutil
+import signal
+import subprocess
+import time
+import unittest
+
+
+fixtures = Path("/fixture")
+releases = Path("/releases")
+live = Path("/usr/local/bin/stacksmith")
+state = Path("/var/lib/stacksmith")
+old, new = "v1.2.3", "v1.2.4"
+commits = {old: "1" * 40, new: "2" * 40}
+names = ["stacksmith-linux-amd64", "stacksmith-linux-arm64"]
+native, other = names if platform.machine() == "x86_64" else names[::-1]
+
+
+def digest(path):
+    with path.open("rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def sign_fixture(tag):
+    # Synthetic signatures bind the blob, filename, tag and approved revision.
+    root = releases / tag
+    (root / "SHA256SUMS").write_text("".join(f"{digest(root / n)}  {n}\n" for n in names))
+    for n in [*names, "SHA256SUMS", "install.sh"]:
+        (root / (n + ".sigstore.json")).write_text(f"{tag} {commits[tag]} {digest(root / n)} {n}")
+
+
+def executable(path, source):
+    path.write_text(source)
+    path.chmod(0o755)
+
+
+def setUpModule():
+    if (not Path("/.dockerenv").exists() or Path(__file__) != fixtures / "cli-release.py"
+            or live.exists() or state.exists() or os.geteuid() != 0):
+        raise RuntimeError("requires the empty release-test container")
+    Path("/etc/machine-id").write_text("0123456789abcdef" * 2 + "\n")
+    for tag in commits:
+        shutil.copytree(fixtures / tag, releases / tag)
+        sign_fixture(tag)
+    executable(live.with_name("curl"), r"""#!/bin/bash
+set -euo pipefail
+[[ "$1 $2 $3 $4 $5" == "-q --proto =https --proto-redir =https" ]]
+[[ "${!#}" == "https://github.com/j2-ms/stacksmith/releases/download/"* ]]
+[[ "${@: -3:1}" == --output ]]
+file=${@: -2:1}
+part=${!#}
+[[ "$part" == */"$file" && "$file" != */* ]]
+cp -- "/releases/${part#*/releases/download/}" "$file"
+""")
+    executable(live.with_name("cosign"), r"""#!/bin/bash
+set -euo pipefail
+[[ $# == 12 && $1 == verify-blob && $2 == --bundle && $3 == "${12}.sigstore.json" ]]
+read -r tag commit checksum file < <(cat "$3"; echo)
+[[ $4 == --certificate-identity && $5 == "https://github.com/j2-ms/stacksmith/.github/workflows/release.yml@refs/tags/$tag" ]]
+[[ $6 == --certificate-oidc-issuer && $7 == https://token.actions.githubusercontent.com ]]
+[[ $8 == --certificate-github-workflow-sha && $9 == "$commit" ]]
+[[ ${10} == --certificate-github-workflow-trigger && ${11} == workflow_dispatch ]]
+[[ "${12}" == "$file" && $(sha256sum "$file") == "$checksum  $file" ]]
+""")
+    for tool in ("docker", "systemctl", "tailscale", "ssh"):
+        executable(live.with_name(tool), "#!/bin/sh\ntouch /service-access\nexit 1\n")
+
+
+class Release(unittest.TestCase):
+    def setUp(self):
+        # Exercise the actual operator instructions including installer verification.
+        guide = (fixtures / "release.md").read_text().split("## First install\n", 1)[1]
+        self.bootstrap = guide.split("```bash\n", 1)[1].split("```", 1)[0]
+        recovery = guide.split("## Interruption and rollback\n", 1)[1]
+        self.rollback = recovery.split("```bash\n", 1)[1].split("```", 1)[0]
+        self.prev = live.with_name("stacksmith.previous-" + digest(fixtures / old / native))
+        self.bundle = releases / new / (other + ".sigstore.json")
+        self.args = ["update", "cli", "--tag", new, "--commit", commits[new]]
+
+    def tearDown(self):
+        self.assertFalse(Path("/service-access").exists())
+        self.assertFalse(list(state.glob(".release-*")))
+        self.assertFalse(list(live.parent.glob(".stacksmith-install.*")))
+        self.assertFalse(list(live.parent.glob(".stacksmith-update-*")))
+        live.unlink(missing_ok=True)
+        self.prev.unlink(missing_ok=True)
+
+    def install(self, ok=True, sha=commits[old]):
+        proc = subprocess.run(["/bin/bash", "-p", "-c", self.bootstrap], text=True,
+                              input=f"{old}\n{sha}\n", capture_output=True, timeout=30)
+        self.assertEqual(proc.returncode == 0, ok, proc)
+        if ok:
+            self.check_live(old)
+
+    def cli(self, *args, ok=True):
+        proc = subprocess.run([live, "--json", *args], capture_output=True, text=True, timeout=30)
+        self.assertEqual(proc.returncode, 0 if ok else 1, proc)
+        self.assertEqual(proc.stderr, "")
+        result = json.loads(proc.stdout)
+        self.assertEqual(result["schemaVersion"], 1)
+        if not ok:
+            self.assertEqual(result["error"]["code"], "operation.failed")
+        return result
+
+    def check_live(self, tag):
+        self.assertEqual(digest(live), digest(fixtures / tag / native))
+        self.assertEqual(live.stat().st_uid, 0)
+        self.assertEqual(live.stat().st_mode & 0o7777, 0o755)
+        self.assertEqual(self.cli("--version")["version"], tag)
+
+    def plan(self):
+        result = self.cli(*self.args)
+        self.assertEqual(result["request"], {"action": "update", "target": "cli",
+                                             "tag": new, "commit": commits[new]})
+        self.assertIn(str(self.prev), result["impact"]["recovery"])
+        self.assertEqual(result["impact"]["restarts"], [])
+        self.check_live(old)
+        return result["id"]
+
+    def test_first_install_verifies_before_execution_and_never_overwrites(self):
+        self.install(ok=False, sha=commits[new])
+        for item in ("install.sh", native, other, "SHA256SUMS"):
+            path = releases / old / item
+            path.write_text("#!/bin/sh\ntouch /executed\n")
+            self.install(ok=False)
+            self.assertFalse(live.exists() or Path("/executed").exists())
+            if item != "SHA256SUMS":
+                shutil.copyfile(fixtures / old / item, path)
+            sign_fixture(old)
+        live.symlink_to("/missing")
+        self.install(ok=False)
+        self.assertTrue(live.is_symlink())
+        live.unlink()
+        self.install()
+        self.install(ok=False)
+        self.check_live(old)
+
+    def test_download_signature_and_plan_drift(self):
+        self.install()
+        self.cli(*self.args[:-1], commits[old], ok=False)
+        plan = self.plan()
+        self.bundle.unlink()
+        self.cli("apply", "--plan", plan, ok=False)
+        self.bundle.write_text("invalid")
+        self.cli("apply", "--plan", plan, ok=False)
+        # Even a newly signed change to just the other architecture invalidates approval.
+        foreign = releases / new / other
+        foreign.write_bytes(b"drift")
+        sign_fixture(new)
+        self.cli("apply", "--plan", plan, ok=False)
+        shutil.copyfile(fixtures / new / other, foreign)
+        sign_fixture(new)
+        self.check_live(old)
+        self.assertFalse(self.prev.exists())
+
+    def test_failed_version_probe_and_conflicting_backup(self):
+        self.install()
+        candidate = releases / new / native
+        shutil.copyfile(fixtures / old / other, candidate)
+        sign_fixture(new)
+        self.cli("apply", "--plan", self.plan(), ok=False)
+        self.check_live(old)
+        shutil.copyfile(fixtures / new / native, candidate)
+        sign_fixture(new)
+        self.prev.write_bytes(b"keep")
+        self.cli("apply", "--plan", self.plan(), ok=False)
+        self.assertEqual(self.prev.read_bytes(), b"keep")
+        self.check_live(old)
+
+    def test_successful_update_then_documented_rollback(self):
+        self.install()
+        original = live.stat().st_ino
+        plan = self.plan()
+        result = self.cli("apply", "--plan", plan)
+        self.assertEqual(result["status"], "applied")
+        self.assertEqual(result["previous"], str(self.prev))
+        self.assertEqual(result["commit"], commits[new])
+        self.assertEqual(self.prev.stat().st_ino, original)
+        self.assertEqual(digest(self.prev), digest(fixtures / old / native))
+        self.cli("apply", "--plan", plan, ok=False)
+        self.cli(*self.args, ok=False)
+        self.check_live(new)
+        proc = subprocess.run(["/bin/bash", "-p", "-c", self.rollback], text=True,
+                              input=digest(fixtures / old / native) + "\n", capture_output=True, timeout=30)
+        self.assertEqual(proc.returncode, 0, proc)
+        self.check_live(old)
+        # Restoring the original binary must not make a consumed approval usable again.
+        self.cli("apply", "--plan", plan, ok=False)
+        self.check_live(old)
+
+    def test_killed_during_staged_probe_then_fresh_update(self):
+        self.install()
+        candidate = releases / new / native
+        candidate.write_text("#!/bin/sh\ntouch /probing\nwhile test -e /probing; do sleep 0.1; done\n")
+        sign_fixture(new)
+        plan = self.plan()
+        self.assertFalse(Path("/probing").exists())
+        with subprocess.Popen([live, "apply", "--plan", plan]) as process:
+            try:
+                for _ in range(200):
+                    if Path("/probing").exists() or process.poll() is not None:
+                        break
+                    time.sleep(0.05)
+                self.assertTrue(Path("/probing").exists())
+                self.cli(*self.args, ok=False)  # The operation lock is still held.
+            finally:
+                process.kill()
+                process.wait(timeout=5)
+                Path("/probing").unlink(missing_ok=True)
+        self.assertEqual(process.returncode, -signal.SIGKILL)
+        self.check_live(old)
+        self.cli("apply", "--plan", plan, ok=False)
+        records = [json.loads(line) for line in (state / "operations.jsonl").read_text().splitlines()]
+        self.assertEqual([r["status"] for r in records if r["id"] == plan], ["started"])
+        for leftover in live.parent.glob(".stacksmith-update-*"):
+            leftover.unlink()
+        shutil.copyfile(fixtures / new / native, candidate)
+        sign_fixture(new)
+        # Model a second interruption just after the old inode was saved.
+        os.link(live, self.prev)
+        self.cli("apply", "--plan", self.plan())
+        self.check_live(new)
+        self.assertEqual(digest(self.prev), digest(fixtures / old / native))
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

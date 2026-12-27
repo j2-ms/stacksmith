@@ -18,6 +18,7 @@ import (
 	"github.com/j2-ms/stacksmith/internal/adopt"
 	"github.com/j2-ms/stacksmith/internal/base"
 	"github.com/j2-ms/stacksmith/internal/catalog"
+	"github.com/j2-ms/stacksmith/internal/cliupdate"
 	"github.com/j2-ms/stacksmith/internal/discovery"
 	"github.com/j2-ms/stacksmith/internal/egress"
 	"github.com/j2-ms/stacksmith/internal/maintenance"
@@ -106,13 +107,34 @@ func prepare(ctx context.Context, s discovery.Snapshot, r plan.Request) (operati
 func build(ctx context.Context, now time.Time, r plan.Request) (plan.Plan, operation, error) {
 	var p plan.Plan
 	var op operation
-	s, err := discovery.Collect(ctx)
-	if err != nil {
-		return p, op, err
-	}
-	op, err = prepare(ctx, s, r)
-	if err != nil {
-		return p, op, err
+	var s discovery.Snapshot
+	if r.Action == "update" && r.Target == "cli" {
+		if r.Config != "" || len(r.Catalogs) != 0 {
+			return p, op, errors.New("unexpected CLI update inputs")
+		}
+		host, err := os.Hostname()
+		if err != nil {
+			return p, op, err
+		}
+		s = discovery.Snapshot{SchemaVersion: 1, Host: host, OS: runtime.GOOS, Arch: runtime.GOARCH}
+		c, err := cliupdate.Plan(ctx, r.Tag, r.Commit)
+		if err != nil {
+			return p, op, err
+		}
+		op = operation{c.Impact(), c, func() error { return c.Apply(ctx) }}
+	} else {
+		if r.Tag != "" || r.Commit != "" {
+			return p, op, errors.New("release inputs require update cli")
+		}
+		var err error
+		s, err = discovery.Collect(ctx)
+		if err != nil {
+			return p, op, err
+		}
+		op, err = prepare(ctx, s, r)
+		if err != nil {
+			return p, op, err
+		}
 	}
 	exe, e := os.Executable()
 	if e != nil {
@@ -169,6 +191,9 @@ type Receipt struct {
 	Host          string    `json:"host"`
 	Status        string    `json:"status"`
 	Time          time.Time `json:"time"`
+	Tag           string    `json:"tag,omitempty"`
+	Commit        string    `json:"commit,omitempty"`
+	Previous      string    `json:"previous,omitempty"`
 }
 
 func Apply(ctx context.Context, id string) (Receipt, error) {
@@ -202,7 +227,10 @@ func Apply(ctx context.Context, id string) (Receipt, error) {
 	if e = p.Verify(time.Now(), id, fresh); e != nil {
 		return rec, e
 	}
-	rec = Receipt{1, id, p.Request.Action, p.Request.Target, p.Host, "started", time.Now().UTC()}
+	rec = Receipt{SchemaVersion: 1, ID: id, Action: p.Request.Action, Target: p.Request.Target, Host: p.Host, Status: "started", Time: time.Now().UTC()}
+	if c, ok := op.inputs.(cliupdate.Change); ok {
+		rec.Tag, rec.Commit, rec.Previous = c.Tag, c.Commit, c.Previous()
+	}
 	if e = state.WriteJSON(plans+"/"+id+".used", rec); e != nil {
 		return rec, errors.New("plan already consumed or cannot create operation journal")
 	}
