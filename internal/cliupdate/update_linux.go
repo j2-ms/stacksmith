@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"syscall"
 	"time"
@@ -16,6 +17,10 @@ import (
 	"github.com/j2-ms/stacksmith/internal/state"
 	"github.com/j2-ms/stacksmith/scripts"
 )
+
+// The verifier ends failures with a short diagnosis built from fixed labels
+// and asset names. Never forward the tools' raw logs, URLs or control bytes.
+var diagnosis = regexp.MustCompile(`(?:^|\n)Verification failed: ([a-zA-Z0-9. -]{1,160})\n$`)
 
 func trustedExecutable(fi os.FileInfo) bool {
 	return fi.Mode().IsRegular() && fi.Mode()&0100 != 0 &&
@@ -79,9 +84,15 @@ func Plan(ctx context.Context, tag, commit string) (Change, error) {
 	cmd.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=" + work, "TMPDIR=" + work}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
-	if err = cmd.Run(); err != nil {
+	if _, err = cmd.Output(); err != nil {
 		if ctx.Err() != nil {
 			return c, ctx.Err()
+		}
+		// Output retains a bounded prefix and suffix of stderr on failure.
+		if exit, ok := err.(*exec.ExitError); ok {
+			if m := diagnosis.FindSubmatch(exit.Stderr); m != nil {
+				return c, fmt.Errorf("cannot verify %s: %s", tag, m[1])
+			}
 		}
 		return c, fmt.Errorf("release download or verification failed for %s (check the approved commit, curl and Cosign): %w", tag, err)
 	}

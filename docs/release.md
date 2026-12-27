@@ -56,7 +56,9 @@ Plan and apply each fetch and verify the two binaries and checksum list with the
 
 Apply stages and syncs the verified candidate next to the live binary, probes its version, then saves the previous executable as a hard link named `/usr/local/bin/stacksmith.previous-<old-sha256>`. It syncs the directory before and after a single atomic rename. Use a local filesystem supporting these operations. A failed probe leaves the original in place. A lost receipt or a failure after rename can mean the new CLI is already active.
 
-Stop other operations. Compare the live file's SHA-256 with the plan, inspect the saved copy and check `/var/lib/stacksmith/operations.jsonl`. A `started` entry alone is inconclusive. Do not replay a consumed plan. If still on the old version, resolve the problem before making a fresh plan. After a hard kill, inspect any abandoned `.release-*` directory under `/var/lib/stacksmith` and `.stacksmith-install.*` or `.stacksmith-update-*` files under `/usr/local/bin`. Remove only confirmed leftovers. Keep backups until recovery is no longer needed.
+Stop other operations. Compare the live file's SHA-256 with the plan, inspect the saved copy and check `/var/lib/stacksmith/operations.jsonl`. A `started` entry alone is inconclusive. Do not replay a consumed plan. If still on the old version, resolve the problem before making a fresh plan. After a hard kill, inspect any abandoned `.release-*` directory under `/var/lib/stacksmith` and `.stacksmith-install.*` or `.stacksmith-update-*` entries under `/usr/local/bin`. Remove only confirmed leftovers.
+
+Backups accumulate by digest. A repeat upgrade can reuse a protected matching backup. Investigate any conflicting file before proceeding. Retain the last known-good binary through the rollback window. Once the replacement is validated and older recovery points are retired, check each old backup against its recorded digest and remove only that named link. Never edit a backup in place.
 
 If rollback is approved, use the **old** SHA-256 from the reviewed plan. In a trusted root Bash session with `flock` available, restore the saved inode without editing either executable in place.
 

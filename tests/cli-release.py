@@ -60,6 +60,7 @@ cp -- "/releases/${part#*/releases/download/}" "$file"
 """)
     executable(live.with_name("cosign"), r"""#!/bin/bash
 set -euo pipefail
+printf 'untrusted tool output\033[31m https://example.invalid/private\n' >&2
 [[ $# == 12 && $1 == verify-blob && $2 == --bundle && $3 == "${12}.sigstore.json" ]]
 read -r tag commit checksum file < <(cat "$3"; echo)
 [[ $4 == --certificate-identity && $5 == "https://github.com/j2-ms/stacksmith/.github/workflows/release.yml@refs/tags/$tag" ]]
@@ -143,12 +144,15 @@ class Release(unittest.TestCase):
 
     def test_download_signature_and_plan_drift(self):
         self.install()
-        self.cli(*self.args[:-1], commits[old], ok=False)
+        error = self.cli(*self.args[:-1], commits[old], ok=False)["error"]
+        self.assertEqual(error["message"], f"cannot verify {new}: signature or workflow identity mismatch for SHA256SUMS")
         plan = self.plan()
         self.bundle.unlink()
-        self.cli("apply", "--plan", plan, ok=False)
+        error = self.cli("apply", "--plan", plan, ok=False)["error"]
+        self.assertEqual(error["message"], f"cannot verify {new}: cannot download {self.bundle.name}")
         self.bundle.write_text("invalid")
-        self.cli("apply", "--plan", plan, ok=False)
+        error = self.cli("apply", "--plan", plan, ok=False)["error"]
+        self.assertEqual(error["message"], f"cannot verify {new}: signature or workflow identity mismatch for {other}")
         # Even a newly signed change to just the other architecture invalidates approval.
         foreign = releases / new / other
         foreign.write_bytes(b"drift")
