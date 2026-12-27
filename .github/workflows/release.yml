@@ -85,6 +85,7 @@ jobs:
             cmp "dist/$out" "$RUNNER_TEMP/$out"
           done
           dist/stacksmith-linux-amd64 --json --version | jq -e '.version == env.GITHUB_REF_NAME'
+          cp scripts/verify-release.sh dist/install.sh
           cd dist
           sha256sum stacksmith-linux-amd64 stacksmith-linux-arm64 > SHA256SUMS
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -128,13 +129,13 @@ jobs:
           set -euo pipefail
           gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$GITHUB_REF_NAME" |
             jq -e '.object.sha == env.TAG_OBJECT'
-      - name: Sign and independently verify the two binaries and checksums
+      - name: Sign and independently verify the installer, two binaries and checksums
         shell: bash
         working-directory: dist
         run: |
           set -euo pipefail
           sha256sum stacksmith-linux-amd64 stacksmith-linux-arm64 | cmp - SHA256SUMS
-          for file in stacksmith-linux-amd64 stacksmith-linux-arm64 SHA256SUMS; do
+          for file in install.sh stacksmith-linux-amd64 stacksmith-linux-arm64 SHA256SUMS; do
             [[ -s "$file" && -f "$file" && ! -L "$file" && ! -e "$file.sigstore.json" ]]
             "$RUNNER_TEMP/cosign" sign-blob --yes --bundle "$file.sigstore.json" "$file"
             "$RUNNER_TEMP/cosign" verify-blob --bundle "$file.sigstore.json" \
@@ -177,5 +178,5 @@ jobs:
           sha256sum stacksmith-linux-amd64 stacksmith-linux-arm64 | cmp - SHA256SUMS
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
             --title "Stacksmith Core $GITHUB_REF_NAME" \
-            --notes "Reviewed commit $GITHUB_SHA. Verify using scripts/verify-release.sh from that commit before installation." \
-            stacksmith-linux-amd64{,.sigstore.json} stacksmith-linux-arm64{,.sigstore.json} SHA256SUMS{,.sigstore.json}
+            --notes "Reviewed commit $GITHUB_SHA. Confirm the tag and commit independently. Verify install.sh before running it. See https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/docs/release.md" \
+            install.sh{,.sigstore.json} stacksmith-linux-amd64{,.sigstore.json} stacksmith-linux-arm64{,.sigstore.json} SHA256SUMS{,.sigstore.json}

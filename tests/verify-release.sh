@@ -48,6 +48,9 @@ for name in SHA256SUMS stacksmith-linux-amd64 stacksmith-linux-arm64; do
   printf '%s\n' "$name" > "$target/$name.sigstore.json"
 done
 cp "$target/SHA256SUMS" "$work/saved"
+tac "$work/saved" > "$target/SHA256SUMS"
+reject "$tag" "$sha" "$target"
+cp "$work/saved" "$target/SHA256SUMS"
 printf 'malicious checksum line\n' >> "$target/SHA256SUMS"
 reject "$tag" "$sha" "$target"
 cp "$work/saved" "$target/SHA256SUMS"
@@ -55,6 +58,25 @@ printf 'modified binary\n' >> "$target/stacksmith-linux-arm64"
 reject "$tag" "$sha" "$target"
 printf 'stacksmith-linux-arm64\n' > "$target/stacksmith-linux-arm64"
 bash "$verify" "$tag" "$sha" "$target"
+export FIXTURE="$target"
+cat > "$work/curl" <<'MOCK'
+#!/usr/bin/env bash
+set -euo pipefail
+[[ "$1 $2 $3 $4 $5" == "-q --proto =https --proto-redir =https" ]]
+[[ "${@: -3:1}" == --output ]]
+file=${@: -2:1}
+[[ "${!#}" == "https://github.com/j2-ms/stacksmith/releases/download/v1.2.3/$file" ]]
+cp -- "$FIXTURE/$file" "$file"
+MOCK
+chmod 700 "$work/curl"
+bash "$verify" --download "$tag" "$sha" "$work/new release"
+reject --download "$tag" "$sha" "$work/new release"
+reject --download "$tag" "$sha" "$target"
+reject --download 'v1.2.3/../other' "$sha" "$work/not-created"
+[[ ! -e "$work/not-created" ]]
+mv "$target/stacksmith-linux-amd64.sigstore.json" "$work/missing"
+reject --download "$tag" "$sha" "$work/incomplete"
+mv "$work/missing" "$target/stacksmith-linux-amd64.sigstore.json"
 if [[ $(uname -s) == Linux ]]; then
   mv "$target/SHA256SUMS" "$work/original"
   ln -s "$work/original" "$target/SHA256SUMS"

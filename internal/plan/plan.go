@@ -17,6 +17,8 @@ type Request struct {
 	Target   string   `json:"target,omitempty"`
 	Catalogs []string `json:"catalogs,omitempty"`
 	Config   string   `json:"config,omitempty"`
+	Tag      string   `json:"tag,omitempty"`
+	Commit   string   `json:"commit,omitempty"`
 }
 type Impact struct {
 	Changes        []string `json:"changes"`

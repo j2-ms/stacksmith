@@ -22,6 +22,37 @@ func TestNoImplicitApply(t *testing.T) {
 		t.Fatal(x, e)
 	}
 }
+
+func TestCLIReleaseRequiresLocalApproval(t *testing.T) {
+	const sha = "0123456789012345678901234567890123456789"
+	const pins = " --tag v1.2.3 --commit " + sha
+	for _, command := range []string{"update cli", "plan update cli", "update cli --plan"} {
+		o, err := parse(strings.Fields(command + pins + " --json"))
+		if err != nil || o.tag != "v1.2.3" || o.commit != sha || o.id != "" || !o.asJSON {
+			t.Fatal(o, err)
+		}
+	}
+	for _, command := range []string{
+		"update cli", "update cli --tag v1.2.3", "update cli --commit " + sha,
+		"update cli --tag latest --commit " + sha, "update cli --tag v1.2.3 --commit main",
+		"update cli --tag v01.2.3 --commit " + sha, "update cli --tag v1.2.3-rc.1 --commit " + sha,
+		"update cli" + pins + "0", "update cli" + pins + " --tag v1.2.4",
+		"update cli" + pins + " --commit " + sha, "update cli" + pins + " extra",
+		"update cli --host host" + pins, "plan update cli --fleet" + pins,
+		"update cli --catalog /tmp" + pins, "update cli --config /tmp/settings" + pins,
+		"update" + pins, "plan update server" + pins, "maintenance install" + pins, "status" + pins,
+	} {
+		if _, err := parse(strings.Fields(command)); err == nil {
+			t.Errorf("accepted %q", command)
+		}
+	}
+	for _, command := range []string{"update", "plan update server", "maintenance install --plan"} {
+		o, err := parse(strings.Fields(command))
+		if err != nil || o.tag != "" || o.commit != "" {
+			t.Fatal(o, err)
+		}
+	}
+}
 func TestEscapeControl(t *testing.T) {
 	if clean("a\x1bb\rc\nd\u009b") != "abcd" {
 		t.Fatal("terminal control characters")

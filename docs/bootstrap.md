@@ -11,7 +11,7 @@ Run `sudo stacksmith status` and `sudo stacksmith doctor` first. If a host alrea
 
 ## Before a plan
 
-Use Linux with systemd, a trusted root-owned executable at `/usr/local/bin/stacksmith`, Docker Engine and Tailscale. Agent hosts need Engine 28 or later and standard storage at `/var/lib/docker`. Routing needs Compose v2 with `up --wait` and `systemd-analyze`. Reserve TCP 80 and 443 on the host's Tailscale address and 127.0.0.2, plus 127.0.0.2 TCP 8082 for Traefik health. Review other host processes separately. Bootstrap checks published Docker ports, existing Serve listeners and containers with Traefik enable labels.
+Use Linux with systemd, a [verified root-owned CLI](release.md#first-install) at `/usr/local/bin/stacksmith`, Docker Engine and Tailscale. Agent hosts need Engine 28 or later and standard storage at `/var/lib/docker`. Routing needs Compose v2 with `up --wait` and `systemd-analyze`. Reserve TCP 80 and 443 on the host's Tailscale address and 127.0.0.2, plus 127.0.0.2 TCP 8082 for Traefik health. Review other host processes separately. Bootstrap checks published Docker ports, existing Serve listeners and containers with Traefik enable labels.
 
 Set a DNS-only A record for the management FQDN to the Server's Tailscale IPv4 address. Ensure the FQDN resolves to exactly this address from every host. For each router, supply a dedicated Cloudflare token scoped to DNS editing and zone reading for its managed zones only. Keep all other DNS records and public proxying separate.
 
