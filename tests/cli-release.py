@@ -194,6 +194,26 @@ class Release(unittest.TestCase):
         self.cli("apply", "--plan", plan, ok=False)
         self.check_live(old)
 
+    def test_revisit_release_with_existing_backup(self):
+        self.install()
+        live.chmod(0o775)
+        self.cli(*self.args, ok=False)
+        live.chmod(0o755)
+        self.cli("apply", "--plan", self.plan())
+        saved = self.prev.stat().st_ino
+        older = self.cli("update", "cli", "--tag", old, "--commit", commits[old])
+        result = self.cli("apply", "--plan", older["id"])
+        self.addCleanup(Path(result["previous"]).unlink)
+        self.check_live(old)
+        self.assertNotEqual(live.stat().st_ino, saved)
+        self.prev.chmod(0o777)
+        self.cli("apply", "--plan", self.plan(), ok=False)
+        self.check_live(old)
+        self.prev.chmod(0o755)
+        self.cli("apply", "--plan", self.plan())
+        self.check_live(new)
+        self.assertEqual(self.prev.stat().st_ino, saved)
+
     def test_killed_during_staged_probe_then_fresh_update(self):
         self.install()
         candidate = releases / new / native

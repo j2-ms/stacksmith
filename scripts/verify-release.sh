@@ -87,10 +87,12 @@ sha256sum stacksmith-linux-amd64 stacksmith-linux-arm64 | cmp - SHA256SUMS ||
 printf 'Verified Stacksmith Core %s, commit %s, Linux amd64 and arm64.\n' "$tag" "$commit"
 if [[ $mode == install ]]; then
   binary=./stacksmith-linux-$arch
+  expected=$(sha256sum "$binary")
   chown 0:0 "$binary"
   chmod 0755 "$binary"
   version=$(timeout -k 5 15 "$binary" --json --version) || die 'release binary did not start'
   [[ "$version" == "{\"schemaVersion\":1,\"version\":\"$tag\"}" ]] || die 'unexpected release version'
+  [[ -f $binary && ! -L $binary && $(sha256sum "$binary") == "$expected" ]] || die 'staged binary changed'
   # Same filesystem, no overwrite, even if another installation won the race.
   sync "$binary"
   ln -T -- "$binary" "$destination"

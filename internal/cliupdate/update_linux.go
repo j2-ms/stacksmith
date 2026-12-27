@@ -17,20 +17,13 @@ import (
 	"github.com/j2-ms/stacksmith/scripts"
 )
 
-func installed() (string, error) {
-	if err := state.CheckPath(filepath.Dir(binary), false); err != nil {
-		return "", err
-	}
-	fi, err := os.Lstat(binary)
-	if err != nil || !fi.Mode().IsRegular() || fi.Mode()&(os.ModeSetuid|os.ModeSetgid|0122) != 0100 || fi.Sys().(*syscall.Stat_t).Uid != 0 {
-		return "", errors.New("expected a protected root-owned executable at " + binary)
-	}
-	// A process waiting for the lock can already be running a replaced inode.
-	running, err := os.Stat("/proc/self/exe")
-	if err != nil || !os.SameFile(fi, running) {
-		return "", errors.New("run the currently installed " + binary)
-	}
-	f, err := os.Open(binary)
+func trustedExecutable(fi os.FileInfo) bool {
+	return fi.Mode().IsRegular() && fi.Mode()&0100 != 0 &&
+		fi.Mode()&(os.ModeSetuid|os.ModeSetgid|0022) == 0 && fi.Sys().(*syscall.Stat_t).Uid == 0
+}
+
+func fileDigest(path string) (string, error) {
+	f, err := os.Open(path)
 	if err != nil {
 		return "", err
 	}
@@ -40,6 +33,22 @@ func installed() (string, error) {
 		return "", err
 	}
 	return fmt.Sprintf("%x", h.Sum(nil)), nil
+}
+
+func installed() (string, error) {
+	if err := state.CheckPath(filepath.Dir(binary), false); err != nil {
+		return "", err
+	}
+	fi, err := os.Lstat(binary)
+	if err != nil || !trustedExecutable(fi) {
+		return "", errors.New("expected a protected root-owned executable at " + binary)
+	}
+	// A process waiting for the lock can already be running a replaced inode.
+	running, err := os.Stat("/proc/self/exe")
+	if err != nil || !os.SameFile(fi, running) {
+		return "", errors.New("run the currently installed " + binary)
+	}
+	return fileDigest(binary)
 }
 
 func Plan(ctx context.Context, tag, commit string) (Change, error) {
@@ -92,9 +101,10 @@ func Plan(ctx context.Context, tag, commit string) (Change, error) {
 		Manifest: fmt.Sprintf("%x", sha256.Sum256(manifest)), payload: data}, nil
 }
 
-// An interrupted attempt may have published the backup but not the new CLI.
-// Reuse only that same inode. Never overwrite a different backup or symlink.
-func preserve(path, backup string) error {
+// A retry may find the very same inode. Returning to a previously installed
+// release can also leave a matching, protected backup with a different inode.
+// Never overwrite either one, or accept a symlink in its place.
+func preserve(path, backup, expected string) error {
 	if err := os.Link(path, backup); !errors.Is(err, os.ErrExist) {
 		return err
 	}
@@ -103,10 +113,15 @@ func preserve(path, backup string) error {
 		return err
 	}
 	saved, err := os.Lstat(backup)
-	if err != nil || !os.SameFile(current, saved) {
-		return errors.New("conflicting backup at " + backup)
+	if err == nil && os.SameFile(current, saved) {
+		return nil
 	}
-	return nil
+	if err == nil && trustedExecutable(saved) && saved.Size() == current.Size() {
+		if digest, err := fileDigest(backup); err == nil && digest == expected {
+			return nil
+		}
+	}
+	return errors.New("conflicting backup at " + backup)
 }
 
 func (c Change) Apply(ctx context.Context) error {
@@ -146,11 +161,18 @@ func (c Change) Apply(ctx context.Context) error {
 	if err != nil || string(out) != fmt.Sprintf("{\"schemaVersion\":1,\"version\":%q}\n", c.Tag) {
 		return errors.New("verified CLI failed the version check before replacement")
 	}
+	fi, err := os.Lstat(stage.Name())
+	if err != nil || !trustedExecutable(fi) || fi.Size() != int64(len(c.payload)) {
+		return errors.New("unsafe staged CLI")
+	}
+	if digest, err := fileDigest(stage.Name()); err != nil || digest != c.After {
+		return errors.New("staged CLI differs from the verified release")
+	}
 	before, err := installed()
 	if err != nil || before != c.Before {
 		return errors.New("installed CLI changed since verification")
 	}
-	if err = preserve(binary, c.Previous()); err != nil {
+	if err = preserve(binary, c.Previous(), c.Before); err != nil {
 		return fmt.Errorf("cannot preserve previous CLI: %w", err)
 	}
 	if err = dir.Sync(); err != nil {
