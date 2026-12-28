@@ -63,10 +63,15 @@ set -eu
 exec "$@"
 """)
     shutil.copyfile(fixtures / "start", releases / "start")
-    executable(live.with_name("curl"), r"""#!/bin/bash
+    # The pinned first command uses only the distribution's trusted PATH.
+    curl = Path("/usr/bin/curl")
+    if curl.exists() or curl.is_symlink():
+        raise RuntimeError("the network-disabled test image must have no curl")
+    executable(curl, r"""#!/bin/bash
 set -euo pipefail
 if [[ ${!#} == "https://raw.githubusercontent.com/j2-ms/stacksmith/v0.3.0/scripts/start" ]]; then
-  [[ $# == 6 && "$1 $2 $3 $4" == "-qfsSm60 --max-filesize 8192 -o" && $5 == /root/ss.* ]]
+  [[ $# == 6 && "$1 $2 $3 $4" == "-qfsm60 --max-filesize 8192 -o" && $5 == /root/ss.* ]]
+  [[ -f /releases/start ]] || { echo 'https://example.invalid/private' >&2; exit 22; }
   cp /releases/start "$5"
   exit
 fi
@@ -186,8 +191,10 @@ class Release(unittest.TestCase):
         launch = releases / "start"
         original = launch.read_bytes()
         try:
+            launch.unlink()
+            self.assertIn("Check curl and GitHub access", self.install(ok=False).stderr)
             launch.write_text("touch /executed\n")
-            self.install(ok=False)
+            self.assertIn("FAILED", self.install(ok=False).stdout)
             self.assertFalse(live.exists() or Path("/executed").exists())
         finally:
             launch.write_bytes(original)
@@ -196,6 +203,33 @@ class Release(unittest.TestCase):
                                     input=answers, capture_output=True, timeout=10)
             self.assertNotEqual(result.returncode, 0)
             self.assertFalse(live.exists() or state.exists())
+
+    def test_save_refuses_legacy_installers_without_recovery_checks(self):
+        for tag in (legacy, previous):
+            result = self.guide_step(self.save, f"{tag}\n{commits[tag]}\n", ok=False)
+            self.assertIn("v0.3.0 or newer", result.stderr)
+            self.assertFalse(live.exists() or state.exists())
+
+    def test_first_install_guards_path_and_reports_a_failed_version_probe_privately(self):
+        directory = Path("/root/untrusted")
+        directory.mkdir()
+        for tool in ("curl", "sha256sum", "mktemp", "rm"):
+            executable(directory / tool, "#!/bin/sh\ntouch /executed\nexit 1\n")
+        binary = releases / old / native
+        try:
+            binary.write_text("#!/bin/sh\necho https://example.invalid/private >&2\nexit 1\n")
+            sign_fixture(old)
+            proc = subprocess.run(["/bin/bash", "-p", "-c", self.bootstrap], text=True,
+                                  env=dict(os.environ, PATH=f"{directory}:{os.environ['PATH']}"),
+                                  input=f"{old}\n{commits[old]}\n", capture_output=True, timeout=30)
+            self.assertEqual(proc.returncode, 1, proc)
+            self.assertIn("release binary did not start", proc.stderr)
+            self.assertIn("mount permissions", proc.stderr)
+            self.assertNotIn("example.invalid", proc.stdout + proc.stderr)
+            self.assertFalse(live.exists() or Path("/executed").exists())
+        finally:
+            shutil.copyfile(fixtures / old / native, binary)
+            sign_fixture(old)
 
     def test_first_install_verifies_before_execution_and_never_overwrites(self):
         failed = self.install(ok=False, sha=commits[new])
@@ -526,7 +560,22 @@ exec /usr/bin/sync "$@"
         original = marker.read_bytes()
         marker.write_bytes(original.replace(b'"started"', b'"applied"'))
         self.check_evidence(directory, plan, before, after, 1)
+        expires = json.loads(marker.with_suffix(".json").read_bytes())["expires"]
+
+        def change(data, **fields):
+            return json.dumps(dict(json.loads(data), **fields)).encode() + b"\n"
+
+        for altered in (change(start, schemaVersion=True), change(start, time="yesterday"),
+                        change(start, time=expires)):
+            marker.write_bytes(altered)
+            journal.write_bytes(altered + end)
+            self.check_evidence(directory, plan, before, after, 1)
         marker.write_bytes(original)
+        for altered in (change(end, schemaVersion=1.0), change(end, time=True),
+                        change(end, time="2000-01-01T00:00:00Z")):
+            journal.write_bytes(start + altered)
+            self.check_evidence(directory, plan, before, after, 1)
+        journal.write_bytes(start + end)
         self.check_evidence(directory, plan, "a" * 64, after, 1)
         with (state / "lock").open("rb") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
@@ -572,6 +621,22 @@ exec /usr/bin/sync "$@"
         self.assertEqual(digest(live), digest(fixtures / new / native))
         self.assertEqual(digest(self.prev), digest(fixtures / old / native))
         self.assertEqual(journal.read_bytes(), first)
+
+    def test_rollback_rechecks_the_consumed_marker_under_lock(self):
+        self.install()
+        plan = self.plan()
+        self.cli("apply", "--plan", plan)
+        marker = state / "plans" / (plan + ".used")
+        original = marker.read_bytes()
+        marker.unlink()
+        for content, mode in ((None, None), (original, 0o644),
+                              (original.replace(b'"started"', b'"failed"'), 0o600)):
+            if content:
+                marker.write_bytes(content)
+                marker.chmod(mode)
+            self.guide_step(self.rollback, self.rollback_inputs(plan), ok=False)
+            self.check_live(new)
+            self.assertEqual(digest(self.prev), digest(fixtures / old / native))
 
     def test_guide_lost_receipt_broken_cli_rollback_removal_and_return(self):
         self.install()

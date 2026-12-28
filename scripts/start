@@ -35,6 +35,9 @@ read -r -p 'Approved release tag ' tag || stop 'Cancelled before download.'
 read -r -p 'Approved commit SHA ' commit || stop 'Cancelled before download.'
 [[ $tag =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] ||
   stop 'Check the independently approved vX.Y.Z tag.'
+if [[ $# == 1 && $tag =~ ^v0\.[012]\. ]]; then
+  stop 'Recovery checks require an approved v0.3.0 or newer installer.'
+fi
 [[ $commit =~ ^[0-9a-f]{40}$ ]] || stop 'Use the full lowercase approved commit SHA.'
 work=$(mktemp -d /root/stacksmith.XXXXXXXX) || stop 'Check space and permissions under /root.'
 trap 'rm -rf -- "$work"' EXIT

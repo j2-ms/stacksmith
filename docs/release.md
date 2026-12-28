@@ -17,12 +17,12 @@ On the **Linux machine that will run the CLI**, use an authorized administrator 
 
 Obtain the stable tag (`vX.Y.Z`) and full lowercase 40-character **commit SHA** from an independent approval record. A lightweight Git tag carries no signature. The installer and updater check Sigstore signatures against the approved tag, commit and release workflow. Never take the approval from the downloaded files, release notes, a moving branch or a tag lookup alone.
 
-On Linux x86_64 or aarch64, provision trusted Bash, GNU coreutils, `cmp`, curl, CA certificates and [Cosign](https://docs.sigstore.dev/cosign/system_config/installation/) (tested with v3.1.7). Keep the tools root-owned under protected system paths, with Cosign a regular executable in `/usr/local/bin` or `/usr/bin`. Allow HTTPS access to GitHub release assets and Sigstore trust metadata. No GitHub login, Git, Go or source checkout is needed.
+On Linux x86_64 or aarch64, provision trusted Bash, GNU coreutils, `cmp`, system curl (`/usr/bin/curl`), CA certificates and [Cosign](https://docs.sigstore.dev/cosign/system_config/installation/) (tested with v3.1.7). Keep the tools root-owned under protected system paths, with Cosign a regular executable in `/usr/local/bin` or `/usr/bin`. Allow HTTPS access to GitHub release assets and Sigstore trust metadata. No GitHub login, Git, Go or source checkout is needed.
 
 Use a local filesystem with free space, hard links and directory sync. Confirm the command and launcher digest against a trusted copy of these instructions. With sudo and a protected `/root`, run the [README command](../README.md#stacksmith-core).
 
 ```bash
-sudo /bin/bash -pec 'f=$(mktemp /root/ss.XXXXXXXX); trap "rm -f $f" EXIT; curl -qfsSm60 --max-filesize 8192 -o "$f" https://raw.githubusercontent.com/j2-ms/stacksmith/v0.3.0/scripts/start; echo "89969bf97f5b5095d59172ab19d3a4311f6eeeb541a0be179cd4780af9d86b29  $f" | sha256sum -c -; /bin/bash -p "$f"'
+sudo /bin/bash -pec 'PATH=/usr/bin:/bin; f=$(mktemp /root/ss.XXXXXXXX); trap "rm -f $f" EXIT; curl -qfsm60 --max-filesize 8192 -o "$f" https://raw.githubusercontent.com/j2-ms/stacksmith/v0.3.0/scripts/start 2>/dev/null || { echo "Check curl and GitHub access" >&2; exit 1; }; echo "9a942973a7721b088e6b3ce55ca009e0dc449bbbefff3d1e0c20789ca2b41dc7  $f" | sha256sum -c --quiet -; /bin/bash -p "$f"'
 ```
 
 The first download is the small [v0.3.0 launcher](../scripts/start). Bash stops on a download error or if GNU `sha256sum` finds a single different byte. Only a matching file runs, from a private temporary path. The pin comes from the trusted instructions. An attacker able to replace both the command and the pin could replace the launcher. Never copy a command from an untrusted page.
@@ -37,7 +37,7 @@ The first download is the small [v0.3.0 launcher](../scripts/start). Bash stops 
 Before upgrading or removing the CLI, save this guide privately off-host. With independently approved values for **v0.3.0 or newer**, use this variation of the first command on the target. It verifies the installer and saves it with its bundle under a new private directory in `/root`. It leaves the installed path alone.
 
 ```bash
-sudo /bin/bash -pec 'f=$(mktemp /root/ss.XXXXXXXX); trap "rm -f $f" EXIT; curl -qfsSm60 --max-filesize 8192 -o "$f" https://raw.githubusercontent.com/j2-ms/stacksmith/v0.3.0/scripts/start; echo "89969bf97f5b5095d59172ab19d3a4311f6eeeb541a0be179cd4780af9d86b29  $f" | sha256sum -c -; /bin/bash -p "$f" --save'
+sudo /bin/bash -pec 'PATH=/usr/bin:/bin; f=$(mktemp /root/ss.XXXXXXXX); trap "rm -f $f" EXIT; curl -qfsm60 --max-filesize 8192 -o "$f" https://raw.githubusercontent.com/j2-ms/stacksmith/v0.3.0/scripts/start 2>/dev/null || { echo "Check curl and GitHub access" >&2; exit 1; }; echo "9a942973a7721b088e6b3ce55ca009e0dc449bbbefff3d1e0c20789ca2b41dc7  $f" | sha256sum -c --quiet -; /bin/bash -p "$f" --save'
 ```
 
 Keep the printed directory and a protected copy of its contents. Save the host, tag, commit, full plan ID, original SHA-256, proposed SHA-256 for updates and recovery path independently at review. A v0.3.0 verifier can check earlier releases and plans. Keep using the same trusted verifier if the CLI stops working.
@@ -158,7 +158,7 @@ The offline check takes a shared, nonblocking host lock and compares the live fi
 3. Stop and [seek help](#report-a-problem) for an unknown digest, missing or conflicting evidence, an unfinished operation, an unsafe path or uncertain data compatibility. Preserve journals and files. Review abandoned `.release-*` directories under `/var/lib/stacksmith` and `.stacksmith-install.*`, `.stacksmith-update-*` or `.stacksmith-restore.*` entries under `/usr/local/bin`. Remove only confirmed leftovers after separate review.
 4. Reverting the executable leaves services, databases, configuration, backups, journals and completed changes in place. An older CLI might not understand newer state. Confirm compatibility independently. Never use binary rollback to undo a database migration.
 
-After explicit rollback approval for this host and a confirmed applied update, run the following in **root Bash** with `flock`, GNU coreutils and a trusted system Python 3. Use the old and new digests and full ID from the reviewed update. This checks the live file, saved copy, private plan and both journal entries again under the host lock. It leaves the recovery link intact.
+After explicit rollback approval for this host and a confirmed applied update, run the following in **root Bash** with `flock`, GNU coreutils and a trusted system Python 3. Use the old and new digests and full ID from the reviewed update. This checks the live file, saved copy, private plan, consumed marker and both journal entries again under the host lock. It leaves the recovery link intact.
 
 ```bash
 (
@@ -174,49 +174,60 @@ After explicit rollback approval for this host and a confirmed applied update, r
     local mode
     [[ ! -L $1 && $(stat -c %u "$1") == 0 ]] || return 1
     mode=$(stat -c %a "$1") || return 1
-    (( (8#$mode & 06022) == 0 ))
+    (( (8#$mode & ${2:-06022}) == 0 ))
   }
   state=/var/lib/stacksmith
-  for dir in / /var /var/lib "$state" /usr /usr/local /usr/local/bin; do
+  for dir in / /var /var/lib /usr /usr/local /usr/local/bin; do
     [[ -d $dir ]] && protected "$dir" || exit 1
   done
-  for file in "$state/lock" "$state/operations.jsonl"; do
-    [[ -f $file ]] && protected "$file" || exit 1
-  done
-  exec 9<>"$state/lock"
+  [[ -d $state ]] && protected "$state" 06077 || exit 1
+  [[ -f $state/lock ]] && protected "$state/lock" 06077 || exit 1
+  exec 9<"$state/lock"
   flock -n 9
+  [[ $state/lock -ef /proc/self/fd/9 ]]
+  [[ -d $state/plans ]] && protected "$state/plans" 06077 || exit 1
+  for file in "$state/operations.jsonl" "$state/plans/$id.json" "$state/plans/$id.used"; do
+    [[ -f $file ]] && protected "$file" 06077 || exit 1
+  done
   cd /usr/local/bin
   saved="stacksmith.previous-$old"
   [[ -f $saved && -x $saved && -f stacksmith ]]
   protected "$saved"
   protected stacksmith
-  [[ -d $state/plans ]] && protected "$state/plans" || exit 1
-  [[ -f $state/plans/$id.json ]] && protected "$state/plans/$id.json" || exit 1
   PATH=/usr/bin:/bin:/usr/local/bin python3 -ISB - "$state" "$id" "$old" "$new" <<'PY'
-import json, os, sys
+import hashlib, json, os, sys
 state, plan_id, old, new = sys.argv[1:]
 with open(state + "/plans/" + plan_id + ".json") as f:
     plan = json.load(f)
+with open(state + "/plans/" + plan_id + ".used") as f:
+    marker = json.load(f)
+encoded = json.dumps(dict(plan, id=""), ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+for c in "<>&\u2028\u2029":
+    encoded = encoded.replace(c, "\\u%04x" % ord(c))
+if hashlib.sha256(encoded.encode()).hexdigest() != plan_id:
+    sys.exit("Stop. Saved plan differs from the reviewed ID.")
 changes = plan["impact"]["changes"]
 if (plan["id"] != plan_id or plan["schemaVersion"] != 1 or plan["host"] != os.uname().nodename
         or plan["request"]["action"] != "update" or plan["request"]["target"] != "cli"
         or (changes[-4:] != ["Current SHA-256", old, "Proposed SHA-256", new]
             and changes[-1] != "SHA256 " + old + " -> " + new)):
     sys.exit("Stop. Check the host, saved plan and reviewed digests.")
-expected = dict(schemaVersion=1, host=plan["host"], previous="/usr/local/bin/stacksmith.previous-" + old)
+expected = dict(schemaVersion=1, id=plan_id, host=plan["host"], previous="/usr/local/bin/stacksmith.previous-" + old)
 for key in ("action", "target", "tag", "commit"):
     expected[key] = plan["request"][key]
-statuses = []
+records = []
 with open(state + "/operations.jsonl") as journal:
     for line in journal:
         record = json.loads(line)
         if not line.endswith("\n"):
             sys.exit("Stop. Incomplete operation journal.")
         if record.get("id") == plan_id:
-            if any(record.get(k) != v for k, v in expected.items()):
+            if (len(records) == 2 or type(record.get("schemaVersion")) is not int or not record.get("time")
+                    or record != dict(expected, status=record["status"], time=record["time"])):
                 sys.exit("Stop. Journal and plan disagree.")
-            statuses.append(record["status"])
-if statuses != ["started", "applied"]:
+            records.append(record)
+if ([r["status"] for r in records] != ["started", "applied"]
+        or type(marker.get("schemaVersion")) is not int or marker != records[0]):
     sys.exit("Stop. Cannot confirm the applied update.")
 PY
   printf '%s  %s\n' "$old" "$saved" "$new" stacksmith | sha256sum -c -

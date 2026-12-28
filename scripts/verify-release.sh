@@ -37,6 +37,7 @@ offline() {
   export PATH=/usr/bin:/bin:/usr/local/bin
   need python3
   python3 -ISB - 3<&0 <<'PY'
+from datetime import datetime, timedelta
 import fcntl
 import hashlib
 import json
@@ -103,11 +104,26 @@ def read(path):
         return document(f.read(limit + 1))
 
 
+def version_one(record):
+    # JSON true and 1.0 also compare equal to Python's integer 1.
+    return type(record["schemaVersion"]) is int and record["schemaVersion"] == 1
+
+
+def instant(value):
+    # Stacksmith writes UTC RFC3339. Keep all nine Go fractional digits
+    # when checking the approval boundary and the order of the receipts.
+    stamp = re.fullmatch(r"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(?:\.([0-9]{1,9}))?Z", value)
+    check(stamp)
+    return datetime.fromisoformat(stamp[1]), (stamp[2] or "").ljust(9, "0")
+
+
 def evidence(plan_id, old, new):
     path = plans / (plan_id + ".json")
     protected(path)
     plan = read(path)
-    check(plan["id"] == plan_id and plan["schemaVersion"] == 1 and plan["host"] == os.uname().nodename)
+    check(plan["id"] == plan_id and version_one(plan) and plan["host"] == os.uname().nodename)
+    created, expires = instant(plan["created"]), instant(plan["expires"])
+    check(expires == (created[0] + timedelta(minutes=15), created[1]))
     # Recreate plan.Digest using the key order written by state.WriteJSON.
     # Go escapes HTML and the two JavaScript line separators in JSON strings.
     plan["id"] = ""
@@ -132,7 +148,8 @@ def evidence(plan_id, old, new):
     marker_path = path.with_suffix(".used")
     marker = read(marker_path) if protected(marker_path, optional=True) else None
     if marker is not None:
-        check(marker.get("time") and marker == dict(expected, time=marker["time"], status="started"))
+        check(version_one(marker) and marker == dict(expected, time=marker["time"], status="started"))
+        check(created <= instant(marker["time"]) < expires, "Start outside the approval window.")
     records = []
     journal = state / "operations.jsonl"
     if protected(journal, optional=True):
@@ -140,17 +157,18 @@ def evidence(plan_id, old, new):
             while line := f.readline(limit + 1):
                 rec = document(line)
                 if rec.get("action") == "rollout" and "id" not in rec:
-                    check(rec["progress"]["schemaVersion"] == 1 and rec["progress"]["status"])
+                    check(version_one(rec["progress"]) and rec["progress"]["status"])
                     continue
                 check(re.fullmatch("[a-f0-9]{64}", rec["id"]))
                 if rec["id"] == plan_id:
-                    check(len(records) < 2 and rec.get("time") and
+                    check(len(records) < 2 and version_one(rec) and
                           rec == dict(expected, time=rec["time"], status=rec["status"]))
                     records.append(rec)
     if records:
         check(records[0] == marker)
     if len(records) == 2:
-        check(records[1]["status"] in ("applied", "failed"))
+        check(records[1]["status"] in ("applied", "failed") and
+              instant(records[1]["time"]) >= instant(marker["time"]))
     result = records[-1]["status"] if records else "marker only" if marker else "no marker or receipt"
     print("Reviewed plan and host match. Operation:", action, "cli")
     print("Consumed marker:", "present" if marker else "absent")
@@ -173,7 +191,9 @@ def evidence(plan_id, old, new):
         print("Applied receipt agrees with disk. Directory sync reported successful.")
         return
     check(marker is not None or not changed, "Path changed without a consumed marker.")
-    print("Outcome:", result + ". A failed operation can still change the path.")
+    print("Outcome:", result)
+    if result == "failed":
+        print("A failed operation can still change the path.")
     print("Durability unconfirmed. Check the filesystem and reconcile privately before further work.")
     raise SystemExit(2)
 
@@ -207,7 +227,7 @@ try:
     main()
 except BlockingIOError:
     stop("Another operation is active.")
-except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError, RecursionError):
+except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError, RecursionError, OverflowError):
     stop("Cannot confirm the private evidence.")
 PY
 }
@@ -334,8 +354,12 @@ if [[ $mode == install ]]; then
   expected=$(sha256sum "$binary")
   chown 0:0 "$binary"
   chmod 0755 "$binary"
-  version=$(timeout -k 5 15 "$binary" --json --version) || die 'release binary did not start'
-  [[ "$version" == "{\"schemaVersion\":1,\"version\":\"$tag\"}" ]] || die 'unexpected release version'
+  version=$(timeout -k 5 15 "$binary" --json --version 2>/dev/null) || {
+    [[ $? != 124 ]] || die 'release version check timed out' 'Stop and check host health.'
+    die 'release binary did not start' 'Check the architecture and executable mount permissions.'
+  }
+  [[ "$version" == "{\"schemaVersion\":1,\"version\":\"$tag\"}" ]] ||
+    die 'unexpected release version' 'Stop and check the approved build privately.'
   [[ -f $binary && ! -L $binary && $(sha256sum "$binary") == "$expected" ]] || die 'staged binary changed'
   # Same filesystem, no overwrite, even if another installation won the race.
   sync "$binary"

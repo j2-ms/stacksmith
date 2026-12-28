@@ -7,10 +7,10 @@
 
 Inspect Linux Docker hosts, spot gaps in their setup and review one change at a time. Stacksmith can prepare a new host or help look after an existing one. **Portainer keeps deploying your applications.**
 
-**First install on Linux AMD64 or ARM64** · An authorized administrator with sudo, Bash, GNU coreutils, curl, `cmp`, CA certificates and [Cosign](docs/release.md#first-install) can install one executable at `/usr/local/bin/stacksmith`. Have the independently approved release tag and full commit ready.
+**First install on Linux AMD64 or ARM64** · An authorized administrator with sudo, Bash, GNU coreutils, system curl, `cmp`, CA certificates and [Cosign](docs/release.md#first-install) can install one executable at `/usr/local/bin/stacksmith`. Have the independently approved release tag and full commit ready.
 
 ```bash
-sudo /bin/bash -pec 'f=$(mktemp /root/ss.XXXXXXXX); trap "rm -f $f" EXIT; curl -qfsSm60 --max-filesize 8192 -o "$f" https://raw.githubusercontent.com/j2-ms/stacksmith/v0.3.0/scripts/start; echo "89969bf97f5b5095d59172ab19d3a4311f6eeeb541a0be179cd4780af9d86b29  $f" | sha256sum -c -; /bin/bash -p "$f"'
+sudo /bin/bash -pec 'PATH=/usr/bin:/bin; f=$(mktemp /root/ss.XXXXXXXX); trap "rm -f $f" EXIT; curl -qfsm60 --max-filesize 8192 -o "$f" https://raw.githubusercontent.com/j2-ms/stacksmith/v0.3.0/scripts/start 2>/dev/null || { echo "Check curl and GitHub access" >&2; exit 1; }; echo "9a942973a7721b088e6b3ce55ca009e0dc449bbbefff3d1e0c20789ca2b41dc7  $f" | sha256sum -c --quiet -; /bin/bash -p "$f"'
 ```
 
 Use the command from a trusted copy of this README. Its SHA-256 pin checks the launcher before it runs. The launcher verifies the signed installer for the release you enter. The installer verifies both binaries and the exact checksum list, refuses an existing path and prints the installed version and first check. [Review the checks and save recovery instructions](docs/release.md#first-install).
