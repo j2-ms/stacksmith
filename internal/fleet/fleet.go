@@ -7,7 +7,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"go.yaml.in/yaml/v3"
 	"io"
 	"os"
 	"os/exec"
@@ -17,6 +16,9 @@ import (
 	"strings"
 	"time"
 
+	"go.yaml.in/yaml/v3"
+
+	"github.com/j2-ms/stacksmith/internal/discovery"
 	"github.com/j2-ms/stacksmith/internal/plan"
 	"github.com/j2-ms/stacksmith/internal/progress"
 )
@@ -32,7 +34,6 @@ type Inventory struct {
 }
 
 var word = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,252}$`)
-var address = regexp.MustCompile(`^([a-z_][a-z0-9_-]*@)?[a-zA-Z0-9][a-zA-Z0-9.-]{0,252}$`)
 var argument = regexp.MustCompile(`^[a-zA-Z0-9@/._=-]{1,1000}$`)
 
 func Read(path string) (Inventory, error) {
@@ -53,7 +54,7 @@ func Read(path string) (Inventory, error) {
 	}
 	seen := map[string]bool{}
 	for n, h := range inv.Hosts {
-		if !word.MatchString(n) || !address.MatchString(h.Address) || seen[h.Address] || !slices.Contains([]string{"agent", "server", "combined"}, h.Role) {
+		if !word.MatchString(n) || !discovery.ValidDestination(h.Address) || seen[h.Address] || !slices.Contains([]string{"agent", "server", "combined"}, h.Role) {
 			return inv, errors.New("invalid or duplicate fleet host")
 		}
 		seen[h.Address] = true
@@ -112,6 +113,7 @@ func Run(ctx context.Context, inv Inventory, name string, args []string) ([]Resu
 		r := Result{Name: n, Role: h.Role, Code: 1}
 		t, cancel := context.WithTimeout(ctx, 30*time.Minute)
 		cmd := exec.CommandContext(t, "ssh", "-T", "-oBatchMode=yes", "-oConnectTimeout=10", "-oClearAllForwardings=yes", "-oForwardAgent=no", "-oStrictHostKeyChecking=yes", "--", h.Address, "/usr/local/bin/stacksmith "+strings.Join(args, " ")+" --json")
+		cmd.WaitDelay = time.Second
 		var buf capped
 		cmd.Stdout = &buf
 		e := cmd.Run()
@@ -126,12 +128,44 @@ func Run(ctx context.Context, inv Inventory, name string, args []string) ([]Resu
 				r.Error = "apply outcome uncertain. Check the host and /var/lib/stacksmith/operations.jsonl before acting. Do not replay"
 			}
 			r.Code = 1
+		} else if !matchesObservation(buf.Bytes(), r, args) {
+			r.Error = "unexpected response. Check the inventory, host identity and installed version"
+			r.Code = 1
 		} else {
 			r.Output = buf.Bytes()
 		}
 		out = append(out, r)
 	}
 	return out, nil
+}
+
+// Validate observations before counting successes or handing the rows to
+// automation. An unreachable Docker daemon leaves the role unknown.
+func matchesObservation(data []byte, r Result, args []string) bool {
+	switch args[0] {
+	case "discover", "status":
+		var s discovery.Snapshot
+		if json.Unmarshal(data, &s) != nil || s.SchemaVersion != 1 || s.Host != r.Name || s.Containers == nil {
+			return false
+		}
+		if !s.Docker {
+			return r.Code == 2 && (s.Role == "unknown" || s.Role == r.Role)
+		}
+		return s.Role == r.Role
+	case "verify":
+		if len(args) > 1 { // Application verification returns a preparation, not a host report.
+			return true
+		}
+		fallthrough
+	case "doctor":
+		var report struct {
+			SchemaVersion int
+			Host          string
+			Findings      []discovery.Finding
+		}
+		return json.Unmarshal(data, &report) == nil && report.SchemaVersion == 1 && report.Host == r.Name && report.Findings != nil
+	}
+	return true
 }
 
 func confirmedReceipt(data []byte, host, id string) bool {

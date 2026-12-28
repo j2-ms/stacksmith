@@ -101,6 +101,21 @@ func (p printer) wrap(style, s string) {
 // that would change when printed. Only use local selections in suggestions.
 var simpleArg = regexp.MustCompile(`^[a-zA-Z0-9_./@:=+-]+$`)
 
+func quoteArg(arg string, windows bool) string {
+	if simpleArg.MatchString(arg) && !strings.HasPrefix(arg, "@") {
+		return arg
+	}
+	if windows {
+		// PowerShell also treats typographic apostrophes as delimiters.
+		for _, quote := range []string{"'", "‘", "’", "‚", "‛"} {
+			arg = strings.ReplaceAll(arg, quote, quote+quote)
+		}
+	} else {
+		arg = strings.ReplaceAll(arg, "'", `'\''`)
+	}
+	return "'" + arg + "'"
+}
+
 func (p printer) command(args ...string) {
 	parts := make([]string, len(args))
 	for i, arg := range args {
@@ -108,14 +123,7 @@ func (p printer) command(args ...string) {
 			p.warn("Check the selected path or target before continuing.")
 			return
 		}
-		if !simpleArg.MatchString(arg) {
-			escape := `'\''`
-			if runtime.GOOS == "windows" {
-				escape = "''" // PowerShell
-			}
-			arg = "'" + strings.ReplaceAll(arg, "'", escape) + "'"
-		}
-		parts[i] = arg
+		parts[i] = quoteArg(arg, runtime.GOOS == "windows")
 	}
 	p.raw(strings.Join(parts, " "))
 }

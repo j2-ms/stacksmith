@@ -210,6 +210,11 @@ func execute(ctx context.Context, args []string, out, errOut io.Writer) int {
 }
 
 func dispatch(ctx context.Context, o options) (any, int, error) {
+	// Early flags may follow a complete remote request. Never read an
+	// inventory or forward the preceding arguments for help or version.
+	if o.args[0] == "version" {
+		return map[string]any{"schemaVersion": 1, "version": version}, 0, nil
+	}
 	if o.args[0] == "help" {
 		var b bytes.Buffer
 		err := (printer{out: &b, width: 80, ascii: true}).help(o.args[1:])
@@ -287,8 +292,6 @@ func dispatch(ctx context.Context, o options) (any, int, error) {
 	case "inspect":
 		s, e := discovery.Observe(ctx, target)
 		return s, 2, e
-	case "version":
-		return map[string]any{"schemaVersion": 1, "version": version}, 0, nil
 	case "socket-filter":
 		if len(args) != 1 || o.preview || o.asJSON {
 			return nil, 1, errors.New("socket-filter requires systemd socket activation")

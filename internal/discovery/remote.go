@@ -30,6 +30,7 @@ func Observe(ctx context.Context, host string) (Snapshot, error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "tailscale", "ssh", host, "/usr/bin/python3 -I -B -")
+	cmd.WaitDelay = time.Second
 	cmd.Stdin = bytes.NewReader(remoteProbe)
 	var out cappedBuffer
 	cmd.Stdout = &out

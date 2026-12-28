@@ -215,6 +215,9 @@ func (p printer) fleet(rows []fleet.Result, o options) {
 		totals[rank(r)]++
 	}
 	p.title(fmt.Sprintf("Fleet%s%d hosts", p.sep(), len(rows)))
+	if o.args[0] == "export" {
+		p.warn("Export incomplete. Keep the existing inventory.")
+	}
 	p.text(fmt.Sprintf("%d failed, %d partial, %d succeeded", totals[0], totals[1], totals[2]))
 	for _, r := range rows {
 		p.raw("")
@@ -255,6 +258,18 @@ func (p printer) fleet(rows []fleet.Result, o options) {
 
 func (p printer) remoteResult(r fleet.Result, o options) bool {
 	switch o.args[0] {
+	case "export":
+		apps, err := r.ExportedApps(r.Role)
+		if err != nil {
+			return false
+		}
+		p.title(r.Name + p.sep() + r.Role)
+		p.text(fmt.Sprintf("%d application projects reported", len(apps)))
+		if o.verbose {
+			for _, app := range apps {
+				p.text(app)
+			}
+		}
 	case "status", "discover", "inspect":
 		var s discovery.Snapshot
 		if json.Unmarshal(r.Output, &s) != nil || s.SchemaVersion != 1 || s.Host != r.Name {

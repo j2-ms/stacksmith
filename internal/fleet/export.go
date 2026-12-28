@@ -6,32 +6,46 @@ import (
 	"slices"
 )
 
+var invalidExport = errors.New("incomplete fleet export or identity mismatch; inspect each host")
+
+// ExportedApps validates a single observation even when another host failed
+// and the operator can only review the individual results.
+func (r Result) ExportedApps(expectedRole string) ([]string, error) {
+	var x Inventory
+	if r.Code != 0 && r.Code != 2 || r.Error != "" || json.Unmarshal(r.Output, &x) != nil || x.SchemaVersion != 1 || len(x.Hosts) != 1 {
+		return nil, invalidExport
+	}
+	observed, ok := x.Hosts[r.Name]
+	if !ok || observed.Role != expectedRole || observed.Address != r.Name {
+		return nil, invalidExport
+	}
+	apps := observed.Applications
+	slices.Sort(apps)
+	for i, app := range apps {
+		if !word.MatchString(app) || i > 0 && apps[i-1] == app {
+			return nil, invalidExport
+		}
+	}
+	return apps, nil
+}
+
 // Merge preserves trusted addresses and accepts only observations for the
 // declared identity and role. Remote output can never redirect future SSH.
 func Merge(expected Inventory, rows []Result) (Inventory, error) {
 	result := Inventory{SchemaVersion: 1, Hosts: map[string]Host{}}
-	bad := errors.New("incomplete fleet export or identity mismatch; inspect each host")
 	if len(rows) == 0 {
-		return Inventory{}, bad
+		return Inventory{}, invalidExport
 	}
 	for _, r := range rows {
-		var x Inventory
 		h, ok := expected.Hosts[r.Name]
-		if !ok || r.Code < 0 || r.Code > 2 || r.Code == 1 || r.Error != "" || json.Unmarshal(r.Output, &x) != nil || x.SchemaVersion != 1 || len(x.Hosts) != 1 {
-			return Inventory{}, bad
+		if !ok || result.Hosts[r.Name].Role != "" {
+			return Inventory{}, invalidExport
 		}
-		observed, ok := x.Hosts[r.Name]
-		if !ok || observed.Role != h.Role || observed.Address != r.Name || result.Hosts[r.Name].Role != "" {
-			return Inventory{}, bad
+		apps, err := r.ExportedApps(h.Role)
+		if err != nil {
+			return Inventory{}, err
 		}
-		h.Applications = nil
-		for _, app := range observed.Applications {
-			if !word.MatchString(app) || slices.Contains(h.Applications, app) {
-				return Inventory{}, bad
-			}
-			h.Applications = append(h.Applications, app)
-		}
-		slices.Sort(h.Applications)
+		h.Applications = apps
 		result.Hosts[r.Name] = h
 	}
 	return result, nil

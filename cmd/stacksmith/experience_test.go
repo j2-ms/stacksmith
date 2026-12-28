@@ -49,12 +49,47 @@ func TestFocusedHelp(t *testing.T) {
 	}
 }
 
+func TestShellArgumentQuoting(t *testing.T) {
+	for _, tc := range []struct{ arg, posix, powershell string }{
+		{"operator@compute", "operator@compute", "operator@compute"},
+		{"@fleet", "'@fleet'", "'@fleet'"},
+		{"O'Neil", `'O'\''Neil'`, "'O''Neil'"},
+		{"O’Neil", "'O’Neil'", "'O’’Neil'"},
+		{"my fleet.yml", "'my fleet.yml'", "'my fleet.yml'"},
+	} {
+		if quoteArg(tc.arg, false) != tc.posix || quoteArg(tc.arg, true) != tc.powershell {
+			t.Error(tc)
+		}
+	}
+}
+
+func TestBootstrapConfigShownForReview(t *testing.T) {
+	const config = "/trusted/private bootstrap.yml"
+	for _, action := range []string{"init", "join"} {
+		var out bytes.Buffer
+		g := guide{ctx: t.Context(), defaults: options{config: config}, input: bufio.NewReader(strings.NewReader("\n")), p: printer{out: &out, width: 44}, diag: printer{out: io.Discard}}
+		g.run = func(_ context.Context, o options) (any, int, error) {
+			if o.config != config {
+				t.Fatal("lost selected settings", o)
+			}
+			x := plan.New(time.Now(), plan.Request{Action: action, Config: o.config}, discovery.Snapshot{Host: "test-host"}, nil, plan.Impact{})
+			return x, 0, nil
+		}
+		if err := g.task([]string{"plan", action}); err != nil && !errors.Is(err, back) {
+			t.Fatal(err)
+		}
+		if !strings.Contains(out.String(), "\n"+config+"\n") {
+			t.Fatal(out.String())
+		}
+	}
+}
+
 func TestJSONAnywhereAndRedirects(t *testing.T) {
 	for _, tc := range []struct {
 		args string
 		code int
 	}{
-		{"--version --json", 0}, {"inspect --help --json", 0}, {"--json --help", 0},
+		{"--version --json", 0}, {"status --host probe --inventory missing-fleet.yml --version --json", 0}, {"inspect --help --json", 0}, {"--json --help", 0},
 		{"--host invalid --inventory missing status --json", 1}, {"inspect --json", 1},
 		{"--bad --json", 1}, {"apply --plan bad --json", 1}, {"uninstall --json", 1},
 		{"uninstall cli --host spark --json", 1}, {"plan uninstall cli --fleet --json", 1},
@@ -170,7 +205,7 @@ func TestReviewAndFreshDecision(t *testing.T) {
 		code    int
 	}{
 		{"", false, 1}, {"apply " + x.ID, false, 1}, {"\nq\n", false, 0}, {"apply\nq\n", false, 0}, {"b\nq\n", false, 0},
-		{"apply " + strings.Repeat("a", 64) + "\nq\n", false, 0}, {"apply " + x.ID + "\nq\n", true, 0},
+		{"apply " + strings.Repeat("a", 64) + "\nq\n", false, 0}, {"apply " + x.ID + "\n1\nq\n", true, 1},
 	} {
 		var out, diag bytes.Buffer
 		g := guide{ctx: t.Context(), input: bufio.NewReader(strings.NewReader("3\nmistake\nmaintenance\n" + tc.input)), p: printer{out: &out, width: 44, color: true}, diag: printer{out: &diag, width: 44}}
@@ -233,7 +268,7 @@ func TestWorkstationCorrectionsAndDuplicateSource(t *testing.T) {
 	out.Reset()
 	diag.Reset()
 	code = execute(t.Context(), []string{"secrets", "list", "app", "--catalog", roots[0], "--catalog", roots[1]}, &out, &diag)
-	if code != 1 || !strings.Contains(diag.String(), "stacksmith catalog list --catalog") || !strings.Contains(diag.String(), roots[1]) {
+	if code != 1 || !strings.Contains(diag.String(), "stacksmith catalog search app --catalog") || !strings.Contains(diag.String(), roots[1]) {
 		t.Fatal(code, diag.String())
 	}
 	if _, err := catalog.Describe(roots, "app", "/srv"); !errors.Is(err, catalog.ErrAmbiguous) {
@@ -295,5 +330,19 @@ func TestUrgentHealthCheckPrecedesRepetitiveFailures(t *testing.T) {
 	if !strings.Contains(out.String(), "6 failed") || strings.Index(out.String(), "network.agent.funnel") < 0 ||
 		strings.Index(out.String(), "network.agent.funnel") > strings.Index(out.String(), "container.health") || r.Findings[0].ID != "container.health" {
 		t.Fatal(out.String(), r.Findings)
+	}
+}
+
+func TestPartialFleetExport(t *testing.T) {
+	rows := []fleet.Result{
+		{Name: "compute", Role: "agent", Output: json.RawMessage(`{"schemaVersion":1,"hosts":{"compute":{"address":"compute","role":"agent","applications":["app"]}}}`)},
+		{Name: "other", Role: "server", Code: 1, Error: "SSH failed"},
+	}
+	var out bytes.Buffer
+	(printer{out: &out, width: 44, ascii: true}).fleet(rows, options{args: []string{"export"}, inventory: "work.yml", all: true, verbose: true})
+	for _, want := range []string{"Export incomplete", "other - Failed", "compute - agent", "\napp\n", "stacksmith status --host other --inventory work.yml"} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatal(want, out.String())
+		}
 	}
 }

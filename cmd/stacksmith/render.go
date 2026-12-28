@@ -70,7 +70,7 @@ func (p printer) failure(o options, err error) {
 	switch {
 	case errors.Is(err, catalog.ErrAmbiguous):
 		p.text("Compare the sources, then pass just one --catalog path.")
-		p.next("Find the sources", withRoots(o.command("catalog", "list"), o.roots)...)
+		p.next("Find the sources", withRoots(o.command("catalog", "search", o.args[len(o.args)-1]), o.roots)...)
 	case len(o.args) > 0 && o.args[0] == "apply":
 		p.text("If the receipt is missing, the outcome is uncertain. Do not replay. Check the host and its journal first.")
 		p.raw("/var/lib/stacksmith/operations.jsonl")
@@ -166,6 +166,10 @@ func (p printer) review(x plan.Plan, o options) {
 		}
 	}
 	p.text("Saved a private plan. No change applied.")
+	if x.Request.Config != "" {
+		p.text("Private bootstrap settings")
+		p.raw(x.Request.Config)
+	}
 	for _, root := range x.Request.Catalogs {
 		p.text("Catalogue")
 		p.raw(root)

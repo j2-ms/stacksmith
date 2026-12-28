@@ -57,7 +57,7 @@ func Sources(roots []string, id string) ([]string, error) {
 	}
 	var matches []string
 	for _, root := range roots {
-		if err := checkCheckout(root); err != nil {
+		if err := CheckCheckout(root); err != nil {
 			return nil, err
 		}
 		dir, err := os.Lstat(filepath.Join(root, id))

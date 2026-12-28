@@ -31,6 +31,7 @@ class Terminal:
             os.close(err)
         self.buffers = {self.stdout: b"", self.stderr: b""}
         self.transcript = self.buffers.copy()
+        self.open_fds = set(self.buffers)
 
     def expect(self, text, *, error=False, timeout=15):
         target = self.stderr if error else self.stdout
@@ -39,7 +40,7 @@ class Terminal:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise AssertionError((text, self.transcript))
-            ready, _, _ = select.select(list(self.buffers), [], [], remaining)
+            ready, _, _ = select.select(self.open_fds, [], [], remaining)
             for fd in ready:
                 try:
                     part = os.read(fd, 8192)
@@ -48,7 +49,10 @@ class Terminal:
                         raise
                     part = b""
                 if not part:
-                    raise AssertionError((text, self.process.poll(), self.transcript))
+                    self.open_fds.remove(fd)
+                    if fd == target:
+                        raise AssertionError((text, self.process.poll(), self.transcript))
+                    continue
                 self.buffers[fd] += part
                 self.transcript[fd] += part
         before, _, self.buffers[target] = self.buffers[target].partition(text.encode())
@@ -103,6 +107,12 @@ with open(os.environ["CALLS"], "a") as log:
 if Path(sys.argv[0]).name == "tailscale":
     assert args[0] == "ssh" and args[2:] == ["/usr/bin/python3 -I -B -"]
     assert "docker" in sys.stdin.read()
+    if args[1] == "operator@busy":
+        if os.fork() == 0:
+            time.sleep(8)  # Hold the stdout pipe open after the helper exits.
+            os._exit(0)
+        Path(os.environ["CALLS"] + ".ready").touch()
+        time.sleep(12)
     time.sleep(0.2)
     if args[1] == "operator@lost":
         print("private SSH error", file=sys.stderr)
@@ -113,6 +123,9 @@ if Path(sys.argv[0]).name == "tailscale":
     sys.exit(0)
 assert "-oStrictHostKeyChecking=yes" in args and "-oBatchMode=yes" in args
 assert args[-1].startswith("/usr/local/bin/stacksmith ") and args[-1].endswith(" --json")
+if args[-2] == "operator@wrong":
+    print(json.dumps(dict(schemaVersion=1, host="unrelated", findings=[])))
+    sys.exit(0)
 if args[-2] == "operator@lost" or " apply " in args[-1]:
     print("untrusted remote stderr", file=sys.stderr)
     sys.exit(255)
@@ -187,6 +200,38 @@ sys.exit(2)
                 term.finish(1)
         self.assertEqual(self.log.read_text(), "")
 
+    def test_interrupted_helper_cannot_hold_terminal_open(self):
+        ready = Path(str(self.log) + ".ready")
+        with Terminal([self.cli, "inspect", "operator@busy"], self.env, 44) as term:
+            term.expect("Inspecting", error=True)
+            deadline = time.monotonic() + 10
+            while not ready.exists():
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(0.02)
+            term.process.send_signal(signal.SIGINT)
+            term.expect("Interrupted", error=True, timeout=4)
+            term.finish(1)
+        self.assertEqual(len(self.log.read_text().splitlines()), 1)
+
+    def test_wrong_host_does_not_count_as_success(self):
+        inventory = self.inv.with_name("wrong.yml")
+        inventory.write_text(self.inv.read_text().replace("lost", "wrong"))
+        args = [self.cli, "doctor", "--fleet", "--inventory", inventory]
+        for as_json in (False, True):
+            result = subprocess.run([*args, *(["--json"] if as_json else [])], env=self.env,
+                                    capture_output=True, text=True, timeout=15)
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(result.stderr, "")
+            if as_json:
+                first, second = json.loads(result.stdout)
+                self.assertEqual(first["output"]["host"], "compute")
+                self.assertEqual(second["exitCode"], 1)
+                self.assertIn("unexpected response", second["error"])
+            else:
+                self.assertIn("1 failed, 1 partial, 0 succeeded", result.stdout)
+                self.assertIn("compute - Health", result.stdout)
+                self.assertNotIn("unrelated", result.stdout)
+
     def test_interactive_fleet_waits_and_unknown_apply(self):
         args = ["doctor", "--fleet", "--inventory", self.inv]
         with Terminal([self.cli, *args], self.env, 44) as term:
@@ -196,6 +241,10 @@ sys.exit(2)
             term.finish(1)
         self.log.write_text("")
         args = ["apply", "--plan", "a" * 64, "--host", "compute", "--inventory", self.inv]
+        version = subprocess.run([self.cli, *args, "--version", "--json"], env=self.env,
+                                 text=True, capture_output=True, check=True, timeout=15)
+        self.assertEqual(json.loads(version.stdout), {"schemaVersion": 1, "version": "dev"})
+        self.assertEqual(self.log.read_text(), "")
         result = subprocess.run([self.cli, *args], env=self.env, text=True, capture_output=True, timeout=15)
         self.assertEqual(result.returncode, 1)
         self.assertIn("outcome uncertain", result.stdout)

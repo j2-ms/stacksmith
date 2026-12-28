@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -31,8 +30,9 @@ type guide struct {
 }
 
 var (
-	back = errors.New("back")
-	quit = errors.New("quit")
+	back        = errors.New("back")
+	quit        = errors.New("quit")
+	applyFailed = errors.New("apply failed")
 )
 
 // A line is an answer only after Enter. A signal must also cancel a blocked
@@ -147,11 +147,7 @@ func (g *guide) application(task string) ([]string, error) {
 				if s == "" {
 					s = cwd
 				}
-				if !filepath.IsAbs(s) {
-					return errors.New("enter an absolute directory path")
-				}
-				_, err := catalog.Search([]string{s}, "")
-				return err
+				return catalog.CheckCheckout(s)
 			}})
 			if err != nil {
 				return nil, err
@@ -319,6 +315,9 @@ func (g *guide) task(args []string) error {
 		return err
 	}
 	o.verbose = g.defaults.verbose
+	if len(o.args) > 1 && o.args[0] == "plan" && (o.args[1] == "init" || o.args[1] == "join") {
+		o.config = g.defaults.config
+	}
 	g.p.raw("")
 	if o.args[0] == "help" {
 		return g.p.help(nil)
@@ -326,6 +325,11 @@ func (g *guide) task(args []string) error {
 	result, code, err := g.run(g.ctx, o)
 	if err != nil {
 		g.diag.failure(o, err)
+		// A failed sync or audit may follow a successful commit. Stop here,
+		// including when the old executable may already have been replaced.
+		if o.id != "" {
+			return applyFailed
+		}
 		return back
 	}
 	g.p.render(result, o, code)
@@ -372,6 +376,8 @@ func (g *guide) home(workstation bool) int {
 			}
 		}
 		switch {
+		case errors.Is(err, applyFailed):
+			return 1
 		case errors.Is(err, quit):
 			return 0
 		case errors.Is(err, back) && g.ctx.Err() == nil:
