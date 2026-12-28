@@ -59,6 +59,18 @@ jobs:
         with:
           go-version: '1.27.5'
           cache: false
+      - name: Check workflows and release scripts
+        shell: bash
+        run: |
+          set -euo pipefail
+          shellcheck scripts/verify-release.sh tests/verify-release.sh
+          tools=$(mktemp -d "$RUNNER_TEMP/actionlint.XXXXXXXX")
+          curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 \
+            https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz \
+            -o "$tools/actionlint.tar.gz"
+          echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  $tools/actionlint.tar.gz" | sha256sum -c -
+          tar -xzf "$tools/actionlint.tar.gz" -C "$tools" actionlint
+          "$tools/actionlint" -shellcheck "$(command -v shellcheck)" .github/workflows/*.yml
       - name: Install recovery test dependencies
         run: |
           sudo apt-get update -qq
@@ -66,7 +78,8 @@ jobs:
       - name: Validate and test
         run: |
           go mod verify
-          test -z "$(gofmt -l licenses.go cmd internal scripts)" || { gofmt -l licenses.go cmd internal scripts; exit 1; }
+          test -z "$(gofmt -l licenses.go cmd internal scripts tests)" || { gofmt -l licenses.go cmd internal scripts tests; exit 1; }
+          command -v jq
           go vet ./...
           bash tests/verify-release.sh
           go test -race -count=1 -v ./...
