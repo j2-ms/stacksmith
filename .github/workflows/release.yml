@@ -61,6 +61,11 @@ jobs:
           set -euo pipefail
           fail() { echo "::error::$1"; exit 1; }
           api="repos/$GITHUB_REPOSITORY"
+          # Only tokens with push access can also see draft releases.
+          gh api --paginate "$api/releases?per_page=100" |
+            jq -se 'length > 0 and all(.[]; type == "array" and
+              all(.[]; .tag_name | type == "string" and . != env.GITHUB_REF_NAME))' ||
+            fail "Cannot confirm the absence of an existing release for this tag"
           gh api "$api/branches/main" | jq -e '.commit.sha == env.GITHUB_SHA' ||
             fail "Cannot confirm the approved commit is still the tip of main"
           gh api "$api/git/matching-refs/heads/$GITHUB_REF_NAME" |

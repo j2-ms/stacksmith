@@ -14,6 +14,10 @@ import (
 // Only the read endpoints used by the release checks are available in the fixture.
 const apiFixture = `
 gh() {
+  if [[ $# == 3 && $1 == api && $2 == --paginate && $3 == "repos/j2-ms/stacksmith/releases?per_page=100" ]]; then
+    echo "$RELEASES"
+    return
+  fi
   [[ $# == 2 && $1 == api ]] || return 1
   case "$2" in
     "repos/j2-ms/stacksmith/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=$GITHUB_SHA&per_page=1") echo "$RUNS" ;;
@@ -93,7 +97,7 @@ func TestReleaseWorkflow(t *testing.T) {
 				"GITHUB_REF_NAME=v0.1.0", "GITHUB_REF=refs/tags/v0.1.0", "GITHUB_SHA=" + commit,
 				"GITHUB_OUTPUT=output", "COMMIT=" + commit, "CONSENT=publish v0.1.0 with public Sigstore metadata",
 				"RUNS=" + runs, "REF=" + ref, "TAG=" + tag, "ANNOTATION=" + annotation,
-				`MAIN={"commit":{"sha":"` + commit + `"}}`, "BRANCHES=[]",
+				`MAIN={"commit":{"sha":"` + commit + `"}}`, "BRANCHES=[]", "RELEASES=[]",
 			}, changes...)
 			out, err := cmd.CombinedOutput()
 			if (err == nil) != (want != "") {
@@ -107,8 +111,12 @@ func TestReleaseWorkflow(t *testing.T) {
 			}
 		})
 	}
-	check("lightweight", "build", commit, `BRANCHES=[{"ref":"refs/heads/v0.1.01"}]`)
+	check("lightweight", "build", commit, `BRANCHES=[{"ref":"refs/heads/v0.1.01"}]`, `RELEASES=[{"tag_name":"v0.1.01"}]`)
 	check("signed", "build", annotation, "REF="+annotated)
+	check("existing release on later page", "build", "", `RELEASES=[{"tag_name":"v0.2.0"}] [{"tag_name":"v0.1.0"}]`)
+	check("missing release list", "build", "", "RELEASES=")
+	check("invalid release list", "build", "", "RELEASES=null")
+	check("release without a tag name", "build", "", `RELEASES=[{"draft":true}]`)
 	check("prerelease", "build", "", "GITHUB_REF_NAME=v0.1.0-rc.1", "GITHUB_REF=refs/tags/v0.1.0-rc.1",
 		"CONSENT=publish v0.1.0-rc.1 with public Sigstore metadata", "REF="+strings.ReplaceAll(ref, "v0.1.0", "v0.1.0-rc.1"))
 	check("different approval", "build", "", "COMMIT="+other)
@@ -130,6 +138,8 @@ func TestReleaseWorkflow(t *testing.T) {
 	for _, job := range []string{"sign", "publish"} {
 		check(job+"/unchanged", job, commit, "PINNED_TAG_SHA="+commit)
 		check(job+"/unchanged annotation", job, annotation, "PINNED_TAG_SHA="+annotation, "REF="+annotated)
+		check(job+"/existing release", job, "", "PINNED_TAG_SHA="+commit, `RELEASES=[{"tag_name":"v0.1.0"}]`)
+		check(job+"/visible draft", job, "", "PINNED_TAG_SHA="+commit, `RELEASES=[{"tag_name":"v0.1.0","draft":true}]`)
 		check(job+"/replaced tag at same commit", job, "", "PINNED_TAG_SHA="+commit, "REF="+annotated)
 		check(job+"/moved tag", job, "", "PINNED_TAG_SHA="+commit, "REF="+strings.ReplaceAll(ref, commit, other))
 		check(job+"/missing pin", job, "", "PINNED_TAG_SHA=")
