@@ -77,6 +77,31 @@ func TestReleaseWorkflow(t *testing.T) {
 		}
 	}
 
+	if len(build.Steps) < 4 || build.Steps[3].ID != "launcher" {
+		t.Fatal("verify the pinned launcher after checkout and before building")
+	}
+	for _, outcome := range []string{"match", "changed", "unavailable", "transfer error"} {
+		t.Run("launcher/"+outcome, func(t *testing.T) {
+			const fixture = `
+curl() {
+  [[ ${!#} == https://raw.githubusercontent.com/j2-ms/stacksmith/v0.3.0/scripts/start ]] || return 1
+  case "$OUTCOME" in
+    match) cat scripts/start ;;
+    changed) echo "different launcher" ;;
+    unavailable) return 22 ;;
+    "transfer error") cat scripts/start; return 18 ;;
+  esac
+}
+`
+			cmd := exec.CommandContext(t.Context(), "bash", "-p", "-c", fixture+build.Steps[3].Run)
+			cmd.Dir = ".."
+			cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "OUTCOME=" + outcome}
+			if out, err := cmd.CombinedOutput(); (err == nil) != (outcome == "match") {
+				t.Fatalf("unexpected launcher result %v, output %s", err, out)
+			}
+		})
+	}
+
 	const commit = "0123456789012345678901234567890123456789"
 	const annotation = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	const other = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"

@@ -44,7 +44,7 @@ A maintainer may explicitly delegate tagging and publication for one named versi
 ```
 
 3. Stop if any check failed. A signed annotated tag is also supported when GitHub verifies the signature and the tag directly names the approved commit. Always supply the **commit SHA** as `reviewed_commit`. The workflow pins the exact Git object behind the tag and rechecks it and the current `main` tip before signing and again before publication.
-4. Dispatch **Release Core** from the exact tag. The following command authorizes signing, public transparency logging and publication.
+4. Dispatch **Release Core** from the exact tag. Before signing, the build fetches the launcher's public README URL and compares the bytes with `scripts/start` from the approved commit. Core CI checks that file against the pins in both guides. If the download fails or differs, stop and check the URL, tag and pins. The following command authorizes signing, public transparency logging and publication.
 
 ```bash
 gh workflow run release.yml --repo j2-ms/stacksmith --ref "$tag" \

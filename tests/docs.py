@@ -60,7 +60,7 @@ class Docs(unittest.TestCase):
         self.assertEqual(len(command.splitlines()), 1)
         self.assertEqual(BLOCK.findall(guide)[0][1], command)
         self.assertEqual(BLOCK.findall(guide)[1][1], command[:-1] + " --save'")
-        self.assertIn("stacksmith/v0.3.0/scripts/start", command)
+        self.assertIn(" https://raw.githubusercontent.com/j2-ms/stacksmith/v0.3.0/scripts/start ", command)
         self.assertNotIn("/latest", command)
         pin = hashlib.sha256((ROOT / "scripts/start").read_bytes()).hexdigest()
         self.assertIn(pin, command)
