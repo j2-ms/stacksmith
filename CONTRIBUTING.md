@@ -52,7 +52,7 @@ Use a **disposable Linux runner** for [Core CI](.github/workflows/ci.yml). Never
 
 - The Linux job checks privileged catalogue ownership, Docker adoption, refusal on drift and replay, encrypted recovery, Traefik routing, timer preservation and observer permissions. Some scripts create services, bind ports, manipulate accounts or start containers.
 - The native AMD64 and ARM64 release jobs build two versions, then exercise the documented installer, update, interruption, rollback, removal and reinstall inside a network-disabled disposable container. `tests/cli-release.py` writes system paths inside that fixture. Run it through the job, never directly on a host.
-- For a change to the operator path, also use the [first-use trial](docs/first-run-trial.md). Keep observed hesitations separate from automated assertions. Public signing, real DNS, tailnet access, authenticated Portainer rollout and recovery cutover remain separate operator decisions.
+- For changes to the operator path, check the [terminal walkthrough](tests/terminal.py) and [documentation tests](tests/docs.py). Feedback from operators and contributors after release informs subsequent versions. Public signing, real DNS, tailnet access, authenticated Portainer rollout and recovery cutover remain separate operator decisions.
 
 ## Submit a pull request
 
