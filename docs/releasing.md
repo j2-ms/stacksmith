@@ -6,7 +6,9 @@ The [repository](https://github.com/j2-ms/stacksmith) and published release asse
 
 The [Sigstore signing service](https://docs.sigstore.dev/cosign/signing/signing_with_blobs/) records public evidence including workflow identity, source revision, ref, artifact digests and timestamps. Only dispatch after approving that disclosure. Signing uses GitHub Actions OIDC without a stored signing key. Evidence may persist even if publication fails.
 
-Before requesting approval, update the change and compatibility summary in the [release workflow](../.github/workflows/release.yml). State the prior version, supported builds, any migration, plan or rollback limits and important fixes. Check that every operator link in the generated notes points to the reviewed commit. Include these edits in the normal PR and run the [contributor checks](../CONTRIBUTING.md#safe-tests). Preserve public links to older instructions.
+Before requesting approval, review the operator introduction and compatibility guidance in the [release workflow](../.github/workflows/release.yml). Cover supported builds, important fixes, script and exit code changes, migrations and limits on plans or rollback. Check the example and verify that every operator link points to the reviewed commit. Include edits in the normal PR and run the [contributor checks](../CONTRIBUTING.md#safe-tests). Preserve public links to older instructions.
+
+GitHub appends a change list for the selected release tag to this introduction using `--generate-notes`. Review the comparison with the previous release and the included pull request titles for accuracy and public disclosure before dispatch. Check the generated notes on the published release. The change list is informational. It cannot authorize an installation.
 
 ## Maintainer procedure
 
@@ -75,6 +77,6 @@ Use the clean tagged source on Linux with Go 1.27.5. The workflow rebuilds with 
 
 When changing Go or dependencies, review the licenses and update `NOTICE` with the applicable texts and attributions. `tests/verify-licenses.py` checks the Apache text, Go and YAML notices and the external module list for both architectures.
 
-Core CI runs actionlint and ShellCheck. `go test -count=1 ./tests` parses the release workflow and exercises its Bash checks with jq and simulated GitHub responses. `bash tests/verify-release.sh` exercises installer policy and tampering checks offline.
+Core CI runs actionlint and ShellCheck. `python3 tests/docs.py` renders the operator introduction and checks links without publishing. `go test -count=1 ./tests` parses the release workflow and exercises its Bash checks with jq and simulated GitHub responses. `bash tests/verify-release.sh` exercises installer policy and tampering checks offline.
 
-Core CI runs `tests/cli-release.py` in disposable, network-disabled containers on native AMD64 and ARM64 runners with real binaries and mock downloads and signatures. It checks the embedded license files after first install, update and rollback. It also exercises refusal and removal, retained state and reinstallation. Only an authorized release run exercises GitHub's execution of the shared steps, tag ID transfer between jobs, Stacksmith OIDC issuance, public log inclusion and publication.
+Core CI runs `tests/cli-release.py` in disposable, network-disabled containers on native AMD64 and ARM64 runners with real binaries and mock downloads and signatures. It checks the embedded license files after first install, update and rollback. It also exercises refusal and removal, retained state and reinstallation. Only an authorized release run exercises GitHub's execution of the shared steps, tag ID transfer between jobs, Stacksmith OIDC issuance, public log inclusion, generated change list and publication.

@@ -4,6 +4,8 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import tempfile
+import textwrap
 import unittest
 
 
@@ -50,8 +52,10 @@ class Docs(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
         self.assertIn('source="https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA"', workflow)
         self.assertIn('guide="$source/docs/release.md"', workflow)
-        self.assertIn('--notes-file "$RUNNER_TEMP/notes.md"', workflow)
+        self.assertIn('gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag', workflow)
+        self.assertIn('--generate-notes --notes-file "$RUNNER_TEMP/notes.md"', workflow)
         notes = workflow.split('cat > "$RUNNER_TEMP/notes.md" <<EOF\n')[1].split("\n          EOF")[0]
+        self.assertNotRegex(notes, r"(?i)\bsince v\d+\.\d+\.\d+\b")
         links = LINK.findall(notes)
         for link in links:
             self.assertTrue(link.startswith(("$source/", "$guide#")), link)
@@ -60,6 +64,25 @@ class Docs(unittest.TestCase):
         for anchor in ("first-install", "first-check", "update-the-cli", "interruption-and-rollback",
                        "uninstall-the-cli", "troubleshooting"):
             self.assertIn("$guide#" + anchor, links)
+
+    @unittest.skipUnless(shutil.which("bash"), "Bash required to render the release introduction")
+    def test_release_introduction(self):
+        workflow = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        # Render only the introduction. Never invoke the publication command.
+        start = workflow.index('          source="https://github.com/')
+        script = textwrap.dedent(workflow[start:workflow.index("          gh release create", start)])
+        commit = "a" * 40
+        with tempfile.TemporaryDirectory() as work:
+            result = subprocess.run(["bash", "-peu", "-c", script], cwd=work, capture_output=True,
+                                    env={"GITHUB_REPOSITORY": "j2-ms/stacksmith", "GITHUB_SHA": commit,
+                                         "RUNNER_TEMP": "."})
+            self.assertEqual((result.returncode, result.stderr), (0, b""))
+            notes = (Path(work) / "notes.md").read_text(encoding="utf-8")
+        for example in ("`stacksmith inspect operator@compute`", "`status --fleet`", "`discover --fleet`",
+                        "exit 1", "exit 2", "unknown role", "Other hosts' results"):
+            self.assertIn(example, notes)
+        for link in LINK.findall(notes):
+            self.assertTrue(link.startswith(f"https://github.com/j2-ms/stacksmith/blob/{commit}/"), link)
 
     @unittest.skipUnless(shutil.which("bash"), "Bash required for syntax checks")
     def test_shell_examples_parse(self):
