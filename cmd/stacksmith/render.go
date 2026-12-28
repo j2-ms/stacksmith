@@ -64,6 +64,8 @@ func (p printer) failure(o options, err error) {
 	p.warn("Stacksmith" + p.sep() + "Request failed")
 	if errors.Is(err, context.Canceled) {
 		p.text("Interrupted.")
+	} else if helpTopic(o.args) == "uninstall" {
+		p.detail(err.Error())
 	} else {
 		p.text(err.Error())
 	}

@@ -9,6 +9,7 @@ import platform
 import runpy
 import shutil
 import signal
+import socket
 import subprocess
 import time
 import unittest
@@ -84,6 +85,7 @@ class Release(unittest.TestCase):
         self.rollback = recovery.split("```bash\n", 1)[1].split("```", 1)[0]
         self.upgrade = guide.split("## Update the CLI\n", 1)[1].split("```bash\n", 1)[1].split("```", 1)[0]
         self.preview = guide.split("## Uninstall the CLI\n", 1)[1].split("```sh\n", 1)[1].split("```", 1)[0]
+        self.reconcile = guide.split("## Reconcile interrupted work before removal\n", 1)[1].split("```bash\n", 1)[1].split("```", 1)[0]
         self.verify_removed = guide.split("## Verify removal and reinstall\n", 1)[1].split("```bash\n", 1)[1].split("```", 1)[0]
         self.assertFalse(state.exists())
         self.prev = live.with_name("stacksmith.previous-" + digest(fixtures / old / native))
@@ -189,6 +191,23 @@ class Release(unittest.TestCase):
             sign_fixture(old)
         self.assertFalse(live.exists())
 
+    def test_first_install_reports_linked_binary_when_directory_sync_fails(self):
+        sync = live.with_name("sync")
+        self.assertFalse(sync.exists())
+        executable(sync, """#!/bin/sh
+if [ "$1" = /usr/local/bin ]; then exit 1; fi
+exec /usr/bin/sync "$@"
+""")
+        try:
+            result = self.install(ok=False)
+            self.assertIn(f"Installed {old} at {live}", result.stderr)
+            self.assertIn("directory sync is unconfirmed", result.stderr)
+            self.assertIn("Do not rerun", result.stderr)
+            self.assertNotIn("Verification failed", result.stderr)
+            self.check_live(old)
+        finally:
+            sync.unlink()
+
     def test_download_signature_and_plan_drift(self):
         self.install()
         error = self.cli(*self.args[:-1], commits[old], ok=False)["error"]
@@ -259,6 +278,21 @@ class Release(unittest.TestCase):
         self.assertEqual(result.returncode == 0, ok, result)
         self.assertNotIn("\033", result.stdout + result.stderr)
         return result
+
+    def test_rollback_refuses_a_start_without_a_final_receipt(self):
+        self.install()
+        plan = self.plan()
+        self.cli("apply", "--plan", plan)
+        # Both hashes match but the final record did not survive the crash.
+        journal = state / "operations.jsonl"
+        first, _ = journal.read_bytes().splitlines(keepends=True)
+        journal.write_bytes(first)
+        live.chmod(0o644)
+        result = self.guide_step(self.rollback, self.rollback_inputs(plan), ok=False)
+        self.assertIn("Cannot confirm the applied update", result.stderr)
+        self.assertEqual(digest(live), digest(fixtures / new / native))
+        self.assertEqual(digest(self.prev), digest(fixtures / old / native))
+        self.assertEqual(journal.read_bytes(), first)
 
     def test_guide_lost_receipt_broken_cli_rollback_removal_and_return(self):
         self.install()
@@ -405,6 +439,23 @@ class Release(unittest.TestCase):
                 self.assertFalse(live.exists())
                 self.assertTrue(self.prev.is_file())
 
+    def test_filter_socket_alone_blocks_preview_and_apply(self):
+        self.install()
+        path = Path("/run/stacksmith/docker.sock")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        plan = self.cli("uninstall", "cli")["id"]
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+            sock.bind(str(path))
+            try:
+                for args in (("uninstall", "cli"), ("apply", "--plan", plan)):
+                    response = self.cli(*args, ok=False)
+                    self.assertIn("filter socket", response["error"]["message"])
+                    self.assertTrue(path.is_socket())
+                    self.check_live(old)
+                self.assertFalse((state / "plans" / (plan + ".used")).exists())
+            finally:
+                path.unlink()
+
     def test_removal_checks_dependencies_at_preview_and_apply(self):
         self.install()
         units = Path("/etc/systemd/system")
@@ -501,6 +552,94 @@ printf 'LoadState=not-found\\nActiveState=inactive\\n'
         self.assertTrue((state / "plans" / (other_plan + ".json")).exists())
         self.check_live(old)
 
+    def interrupted_removal(self, *, start_persisted=True):
+        self.install()
+        plan = self.cli("uninstall", "cli")["id"]
+        self.cli("apply", "--plan", plan)
+        # Model the durable state after unlink but before the final append.
+        # For a marker-only crash, model the earlier cut before either append
+        # or unlink by restoring the original installation as well.
+        journal = state / "operations.jsonl"
+        first, last = journal.read_bytes().splitlines(keepends=True)
+        self.assertEqual([json.loads(row)["status"] for row in (first, last)], ["started", "applied"])
+        if start_persisted:
+            journal.write_bytes(first)
+            self.guide_step(self.verify_removed)
+        else:
+            journal.unlink()
+        self.install()
+        self.cli("apply", "--plan", plan, ok=False)
+        error = self.cli("uninstall", "cli", ok=False)["error"]["message"]
+        self.assertIn(plan, error)
+        return plan
+
+    def test_reinstalled_cli_can_retire_after_interruption_review(self):
+        interrupted = self.interrupted_removal()
+        journal = state / "operations.jsonl"
+        before = journal.read_bytes()
+        marker = state / "plans" / (interrupted + ".used")
+        original = marker.read_bytes()
+        self.guide_step(self.reconcile, interrupted, ok=False)  # EOF does not confirm a full ID.
+        self.cli("uninstall", "cli", "--reconciled", "a" * 64, ok=False)
+        self.cli("uninstall", "cli", "--reconciled", interrupted, "--reconciled", interrupted, ok=False)
+        for invalid in (b"{}", original.replace(b'"started"', b'"failed"'),
+                        original.replace(b'"uninstall"', b'"update"')):
+            marker.write_bytes(invalid)
+            self.cli("uninstall", "cli", "--reconciled", interrupted, ok=False)
+        marker.write_bytes(original)
+        preview = self.guide_step(self.reconcile, interrupted + "\n").stdout
+        self.assertIn("Interrupted uninstall cli", preview)
+        self.assertIn("\n" + interrupted + "\n", preview)
+        removal = preview.split("Single-use plan ID\n")[1].splitlines()[0]
+        self.assertNotEqual(removal, interrupted)
+        saved = json.loads((state / "plans" / (removal + ".json")).read_text())
+        self.assertEqual(saved["request"]["reconciled"], [interrupted])
+        self.assertEqual(journal.read_bytes(), before)
+        self.check_live(old)
+        # Approval still cannot strand a dependent unit.
+        unit = Path("/etc/systemd/system/stacksmith-filter.service")
+        unit.parent.mkdir(parents=True, exist_ok=True)
+        unit.write_text("preserve")
+        try:
+            self.assertIn(unit.name, self.cli("apply", "--plan", removal, ok=False)["error"]["message"])
+            self.check_live(old)
+        finally:
+            unit.unlink()
+        self.cli("apply", "--plan", removal)
+        self.guide_step(self.verify_removed)
+        self.assertEqual(marker.read_bytes(), original)
+        self.assertTrue(journal.read_bytes().startswith(before))
+        records = [json.loads(line) for line in journal.read_text().splitlines()]
+        self.assertEqual([(r["id"], r["status"]) for r in records],
+                         [(interrupted, "started"), (removal, "started"), (removal, "applied")])
+        self.install()
+        # Neither a fabricated final receipt nor a lasting exemption.
+        self.cli("uninstall", "cli", ok=False)
+        self.cli("uninstall", "cli", "--reconciled", interrupted, "--reconciled", removal, ok=False)
+        self.cli("apply", "--plan", interrupted, ok=False)
+        self.check_live(old)
+
+    def test_reconciliation_requires_unchanged_history_and_marker(self):
+        interrupted = self.interrupted_removal()
+        removal = self.cli("uninstall", "cli", "--reconciled", interrupted)["id"]
+        marker = state / "plans" / (interrupted + ".used")
+        marker.rename(marker.with_suffix(".saved"))
+        self.cli("apply", "--plan", removal, ok=False)
+        marker.with_suffix(".saved").rename(marker)
+        journal = state / "operations.jsonl"
+        with journal.open("a") as f:
+            f.write('{"action":"rollout","progress":{"schemaVersion":1,"status":"complete"}}\n')
+        error = self.cli("apply", "--plan", removal, ok=False)["error"]["message"]
+        self.assertIn("approval does not match", error)
+        self.assertFalse((state / "plans" / (removal + ".used")).exists())
+        self.check_live(old)
+
+    def test_reconciliation_accepts_only_a_valid_marker_before_first_append(self):
+        interrupted = self.interrupted_removal(start_persisted=False)
+        removal = self.cli("uninstall", "cli", "--reconciled", interrupted)["id"]
+        self.cli("apply", "--plan", removal)
+        self.assertFalse(live.exists())
+
     def test_removal_approval_does_not_follow_a_reinstall(self):
         self.install()
         plan = self.cli("uninstall", "cli")["id"]
@@ -555,6 +694,7 @@ printf 'LoadState=not-found\\nActiveState=inactive\\n'
         self.cli("apply", "--plan", plan, ok=False)
         records = [json.loads(line) for line in (state / "operations.jsonl").read_text().splitlines()]
         self.assertEqual([r["status"] for r in records if r["id"] == plan], ["started"])
+        self.assertIn("outcome uncertain", self.cli("uninstall", "cli", ok=False)["error"]["message"])
         for leftover in live.parent.glob(".stacksmith-update-*"):
             leftover.unlink()
         shutil.copyfile(fixtures / new / native, candidate)
@@ -564,6 +704,12 @@ printf 'LoadState=not-found\\nActiveState=inactive\\n'
         self.cli("apply", "--plan", self.plan())
         self.check_live(new)
         self.assertEqual(digest(self.prev), digest(fixtures / old / native))
+        # Reconcile the interrupted probe explicitly after checking the two
+        # digests. Never reuse its approval, even after a successful update.
+        self.cli("uninstall", "cli", ok=False)
+        removal = self.cli("uninstall", "cli", "--reconciled", plan)["id"]
+        self.cli("apply", "--plan", removal)
+        self.assertFalse(live.exists())
 
 
 if __name__ == "__main__":

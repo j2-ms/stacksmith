@@ -207,7 +207,7 @@ func (c coordinator) stage(ctx context.Context, p *Progress) error {
 		id := req.ID
 		now := c.now()
 		if !req.Matches(id) || req.Host != name || req.Request.Action != "maintenance" || req.Request.Target != target ||
-			req.Request.Config != "" || len(req.Request.Catalogs) != 0 || !slices.Equal(req.Impact.Restarts, []string{"portainer_agent"}) ||
+			req.Request.Config != "" || len(req.Request.Catalogs) != 0 || len(req.Request.Reconciled) != 0 || !slices.Equal(req.Impact.Restarts, []string{"portainer_agent"}) ||
 			now.Before(req.Created) || !now.Before(req.Expires) {
 			return fmt.Errorf("unexpected, expired or non-agent plan from %s", name)
 		}

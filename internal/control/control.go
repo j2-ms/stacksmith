@@ -113,6 +113,9 @@ func build(ctx context.Context, now time.Time, r plan.Request, current string) (
 	if err != nil {
 		return p, op, err
 	}
+	if len(r.Reconciled) > 0 && (r.Action != "uninstall" || r.Target != "cli") {
+		return p, op, errors.New("reconciliation is only available for CLI removal")
+	}
 	if r.ChangesCLI() {
 		if r.Config != "" || len(r.Catalogs) != 0 {
 			return p, op, errors.New("unexpected CLI management inputs")
@@ -127,14 +130,23 @@ func build(ctx context.Context, now time.Time, r plan.Request, current string) (
 				return p, op, errors.New("unexpected release inputs for removal")
 			}
 			progress.Report(ctx, "Checking outstanding work and CLI dependencies")
-			if err = checkRetirement(current); err != nil {
+			history, err := checkRetirement(current, host, r.Reconciled)
+			if err != nil {
 				return p, op, err
 			}
 			c, err := cliupdate.PlanRemoval(ctx)
 			if err != nil {
 				return p, op, err
 			}
-			op = operation{c.Impact(), c, func() error { return c.Apply(ctx) }}
+			impact := c.Impact()
+			if len(r.Reconciled) > 0 {
+				impact.Verification = append(impact.Verification, "Approval confirms independent reconciliation for this removal only. Earlier outcomes remain unconfirmed in the journal.")
+				for _, id := range r.Reconciled {
+					marker := history.Reviewed[id]
+					impact.Verification = append(impact.Verification, fmt.Sprintf("Interrupted %s %s on %s at %s", marker.Action, marker.Target, marker.Host, marker.Time.Format(time.RFC3339)), id)
+				}
+			}
+			op = operation{impact, []any{c, history}, func() error { return c.Apply(ctx) }}
 		} else {
 			c, err := cliupdate.Plan(ctx, r.Tag, r.Commit)
 			if err != nil {

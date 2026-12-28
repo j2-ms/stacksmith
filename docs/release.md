@@ -6,7 +6,7 @@
 | Install a Linux build | [First install](#first-install) · [Find the active copy](#find-the-active-copy) · [First check](#first-check) |
 | Replace an installed CLI | [Before upgrading](#before-upgrading) · [Update the CLI](#update-the-cli) |
 | Connection lost or new CLI broken | [Interruption and rollback](#interruption-and-rollback) |
-| Retire or return | [Uninstall the CLI](#uninstall-the-cli) · [Verify removal and reinstall](#verify-removal-and-reinstall) |
+| Retire or return | [Uninstall the CLI](#uninstall-the-cli) · [Interrupted work](#reconcile-interrupted-work-before-removal) · [Verify removal and reinstall](#verify-removal-and-reinstall) |
 | Review assets or ask for help | [Operator verification](#operator-verification) · [Troubleshooting](#troubleshooting) · [Report a problem](../CONTRIBUTING.md#report-a-problem) |
 
 Use the instructions linked from the [release page](https://github.com/j2-ms/stacksmith/releases) for your version. Keep this guide and the approval record somewhere available **without the installed CLI**. Release notes and a tag lookup alone cannot authorize a download.
@@ -73,7 +73,7 @@ Use a local filesystem with free space for both downloads, hard links and direct
 )
 ```
 
-The installer verifies both Linux binaries and `SHA256SUMS` under the same policy, recomputes both hashes, compares the entire list and checks the verified native binary's version. Expect the approved version and installed path. On failure [check the cause](#troubleshooting) before continuing.
+The installer verifies both Linux binaries and `SHA256SUMS` under the same policy, recomputes both hashes, compares the entire list and checks the verified native binary's version. Expect the approved version and installed path. If the directory sync fails after installation, the new path already exists but may not survive a crash. Check the filesystem and compare the installed digest with the verified native release before running it. Avoid repeating the installer. On failure [check the cause](#troubleshooting) before continuing.
 
 ## Find the active copy
 
@@ -235,9 +235,29 @@ Before approval, resolve any blocker and review callers that this machine cannot
 - **Filter service or socket** — keep the CLI while Traefik uses the filtered endpoint. Arrange another least-privilege discovery path, verify routing and access controls and hand off the socket and service under separate authorization. Avoid exposing the raw Docker socket.
 - **Observer timer or service** — move consumers to a verified replacement health feed. Separately retire the schedule and service after any running job finishes. Both installed and active units can block removal, even when a timer is currently idle. Have the service owner retire the old unit files and reload the manager after handoff.
 - **Fleet and external jobs** — review coordinator inventories, SSH commands, cron, custom units, scripts and monitoring with their owners. Move or retire every caller and verify the replacement. Local checks cannot establish this. Approval confirms you completed this review.
-- **Pending work** — inspect active locks, saved plans, rollout status, updater journals and operation receipts. Finish approved work or let unused plans expire. Resolve uncertain outcomes with the operator before continuing. Keep the evidence. A blocked preview or changed dependency requires another check, never a force flag.
+- **Pending work** — inspect active locks, saved plans, rollout status, updater journals and operation receipts. Finish approved work or let unused plans expire. [Reconcile interrupted operations](#reconcile-interrupted-work-before-removal) with the responsible operator. Keep the evidence. A blocked preview or changed dependency requires another check, never a force flag.
 
 Compare the host, digest, removal path and retained resources. Only after independent approval use the displayed apply command and its full ID within 15 minutes. Apply rechecks the installation and dependencies. Save the receipt off-host.
+
+## Reconcile interrupted work before removal
+
+A **missing receipt** blocks ordinary removal, even after reinstall or plan expiry. Waiting cannot establish the outcome. The host writes a private `.used` marker before the `started` journal entry, then performs the action and appends `applied` or `failed`. A crash can leave just the marker or a start without a final entry. Never edit the records or replay the ID.
+
+1. Stop competing work. On the same host, have the authorized operator compare the full ID, host, action, target and timing in `/var/lib/stacksmith/plans/<id>.json`, `<id>.used` and `/var/lib/stacksmith/operations.jsonl` with the independent approval record. Inspect them privately. Confirm that the operation has stopped.
+2. Establish the actual state and finish any recovery separately. For an update, [compare the live and saved digests](#interruption-and-rollback). For removal, [check the exact path](#verify-removal-and-reinstall). If it is absent, there is nothing more to remove. For service work, check the service, its own journals and any pending rollout. A missing receipt alone proves neither success nor failure.
+3. **Stop and [seek help](../CONTRIBUTING.md#report-a-problem)** for a missing plan or marker, conflicting evidence, a damaged journal or an outcome you cannot establish. Otherwise record the evidence and reconciliation decision independently. Keep the original journal, plans and markers.
+
+Only if the CLI is installed and removal is still intended, request a **new preview** on that Linux host. Use the interrupted operation's full ID below. Repeat `--reconciled` once for each independently checked interruption, including any from an older installation.
+
+```bash
+(
+  set -euo pipefail
+  read -r -p 'Independently reconciled plan ID ' interrupted
+  sudo /usr/local/bin/stacksmith uninstall cli --reconciled "$interrupted"
+)
+```
+
+Review every listed interruption and the normal removal checks. Approval of the **new** plan records your confirmation only for this removal. The private plan binds the reviewed IDs and journal to that approval. A changed journal requires fresh review. All service, pending work and installation checks still apply. The CLI leaves the old outcomes unconfirmed and the old IDs consumed. Any later removal requires a fresh decision.
 
 ## Verify removal and reinstall
 
@@ -260,7 +280,7 @@ hash -r
 )
 ```
 
-An absent path and matching applied receipt confirm removal. `type -a` can report no command or reveal another copy. Leave unrelated files alone. If the path remains, confirm the original digest, review dependencies and resolve the outcome before a fresh plan. If the evidence disagrees or the last entry is only `started`, stop and ask for help. Never replay the ID.
+An absent path and matching applied receipt confirm removal. `type -a` can report no command or reveal another copy. Leave unrelated files alone. If the path remains, confirm the original digest, review dependencies and resolve the outcome before a fresh plan. If the evidence disagrees, stop and ask for help. For a lone `started` entry or consumed marker, [reconcile the interruption](#reconcile-interrupted-work-before-removal) before further changes. Never replay the ID.
 
 To return, check compatibility with retained `/etc/stacksmith`, `/var/lib/stacksmith` and maintenance state. Repeat [first install](#first-install) for the approved build, confirm the path and version, then use `status` and `doctor` before resuming any caller. Existing data stays in place. Avoid reinitializing an existing host.
 
@@ -270,6 +290,7 @@ To return, check compatibility with retained `/etc/stacksmith`, `/var/lib/stacks
 | --- | --- |
 | Missing command or unsupported platform | Have an administrator provision the trusted prerequisites, or use a [workstation build](../README.md#build-and-test). |
 | Permission denied or unsafe directory | Check the authorized account, owner, parent directories, mount options and space. Keep protections in place. |
+| Installed but directory sync unconfirmed | Check disk health and the installed digest against the verified build. Recheck the path after a restart before acting. |
 | Download failed | Check the exact approved tag, HTTPS and CA trust. Use a fresh private directory. |
 | Signature, workflow or checksum check failed | Stop. Confirm the independent record, trusted verifier and Sigstore connectivity. Preserve a sanitized description and report discrepancies privately. |
 | Already installed or old command found | [Identify the copy](#find-the-active-copy) and use a reviewed update for trusted installations. |

@@ -13,12 +13,13 @@ import (
 )
 
 type Request struct {
-	Action   string   `json:"action"`
-	Target   string   `json:"target,omitempty"`
-	Catalogs []string `json:"catalogs,omitempty"`
-	Config   string   `json:"config,omitempty"`
-	Tag      string   `json:"tag,omitempty"`
-	Commit   string   `json:"commit,omitempty"`
+	Action     string   `json:"action"`
+	Target     string   `json:"target,omitempty"`
+	Catalogs   []string `json:"catalogs,omitempty"`
+	Config     string   `json:"config,omitempty"`
+	Tag        string   `json:"tag,omitempty"`
+	Commit     string   `json:"commit,omitempty"`
+	Reconciled []string `json:"reconciled,omitempty"`
 }
 
 func (r Request) ChangesCLI() bool {

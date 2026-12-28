@@ -123,7 +123,11 @@ if [[ $mode == install ]]; then
   phase 'Installing the CLI without overwriting an existing path'
   ln -T -- "$binary" "$destination" ||
     die 'cannot install without overwriting' 'Check the destination, permissions and hard link support.'
-  sync /usr/local/bin || die 'installed path may already exist' 'Check the live digest and filesystem before continuing.'
+  if ! sync /usr/local/bin; then
+    printf 'Installed %s at %s, but directory sync is unconfirmed.\n' "$tag" "$destination" >&2
+    printf 'Check the filesystem and installed digest before continuing. Do not rerun the installer.\n' >&2
+    exit 1
+  fi
   printf 'Installed %s\n%s\n\nConfirm the version\n%s --version\n' "$tag" "$destination" "$destination"
   printf '\nRead this Linux host without changing it\n%s status\n' "$destination"
 fi

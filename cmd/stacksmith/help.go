@@ -103,8 +103,8 @@ var topics = map[string]topic{
 		"On the installed Linux host, supply a separately approved stable tag and full 40-character commit. Plan and apply download and verify both signed builds. Apply replaces only the CLI and retains a recovery copy. Finish pending work first.",
 		"sudo /usr/local/bin/stacksmith update cli --tag \"$tag\" --commit \"$commit\""},
 	"uninstall": {
-		"uninstall cli",
-		"On the installed Linux host, preview removal of only /usr/local/bin/stacksmith. Hand off filter, observer, fleet and job dependencies first. Apply stops no services and preserves data, backups and journals.",
+		"uninstall cli [--reconciled ID ...]",
+		"On the installed Linux host, preview removal of only /usr/local/bin/stacksmith. Hand off filter, observer, fleet and job dependencies first. Apply stops no services and preserves data, backups and journals. For interrupted work, check the host, saved plan and journal first. Only after independent reconciliation, repeat --reconciled once per unresolved full plan ID. This records your review for this removal only.",
 		"sudo /usr/local/bin/stacksmith uninstall cli"},
 	"backup": {
 		"backup APP",

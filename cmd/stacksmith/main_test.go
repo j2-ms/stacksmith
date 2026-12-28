@@ -17,6 +17,25 @@ func TestInvalidCommandsFailClosed(t *testing.T) {
 		}
 	}
 }
+
+func TestReconciledIDsAreOnlyForLocalRemovalPreview(t *testing.T) {
+	first, second := strings.Repeat("1", 64), strings.Repeat("2", 64)
+	valid := []string{"uninstall", "cli", "--reconciled", first}
+	o, err := parse(append(valid, "--reconciled", second))
+	if err != nil || len(o.reconciled) != 2 || o.reconciled[0] != first || o.reconciled[1] != second {
+		t.Fatal(o, err)
+	}
+	for _, args := range [][]string{
+		{"--reconciled", first}, {"status", "--reconciled", first}, {"plan", "adopt", "--reconciled", first},
+		{"apply", "--plan", second, "--reconciled", first},
+		{"uninstall", "cli", "--reconciled"}, {"uninstall", "cli", "--reconciled", "short"},
+		append(valid, "--host", "compute"), append(valid, "--fleet"), append(valid, "--reconciled", first),
+	} {
+		if _, err := parse(args); err == nil {
+			t.Error("accepted", args)
+		}
+	}
+}
 func TestNoImplicitApply(t *testing.T) {
 	x, e := parse([]string{"plan", "adopt", "--component", "maintenance", "--json"})
 	if e != nil || !x.asJSON || x.id != "" || strings.Join(x.args, " ") != "plan adopt maintenance" {

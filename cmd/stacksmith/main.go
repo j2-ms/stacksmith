@@ -35,7 +35,7 @@ func isChange(s string) bool {
 }
 
 type options struct {
-	args, remote, roots                  []string
+	args, remote, roots, reconciled      []string
 	asJSON, all, preview, verbose, ascii bool
 	id, config, inventory, host          string
 	tag, commit                          string
@@ -46,7 +46,7 @@ func parse(args []string) (options, error) {
 	seen := map[string]bool{}
 	for i := 0; i < len(args); i++ {
 		a := args[i]
-		if strings.HasPrefix(a, "--") && a != "--catalog" {
+		if strings.HasPrefix(a, "--") && a != "--catalog" && a != "--reconciled" {
 			if seen[a] {
 				return o, errors.New("duplicate option")
 			}
@@ -59,13 +59,19 @@ func parse(args []string) (options, error) {
 			o.verbose = true
 		case "--fleet":
 			o.all = true
-		case "--inventory", "--host", "--config", "--catalog", "--component", "--tag", "--commit":
+		case "--inventory", "--host", "--config", "--catalog", "--component", "--tag", "--commit", "--reconciled":
 			i++
 			if i >= len(args) || strings.HasPrefix(args[i], "-") || args[i] == "" {
 				return o, errors.New("missing option value")
 			}
 			v := args[i]
 			switch a {
+			case "--reconciled":
+				if !plan.ValidID.MatchString(v) || slices.Contains(o.reconciled, v) {
+					return o, errors.New("supply each reconciled full plan ID exactly once")
+				}
+				o.reconciled = append(o.reconciled, v)
+				continue
 			case "--tag":
 				o.tag = v
 				continue
@@ -127,6 +133,8 @@ func parse(args []string) (options, error) {
 		if !slices.Equal(command, []string{"uninstall", "cli"}) || o.host != "" || o.all || len(o.roots) > 0 || o.config != "" {
 			return o, errors.New("use uninstall cli on the installed Linux host")
 		}
+	} else if len(o.reconciled) != 0 {
+		return o, errors.New("--reconciled is only for a local uninstall cli preview")
 	}
 	if len(command) > 0 && command[0] == "licenses" {
 		if len(o.args) != 1 || o.host != "" || o.all || o.config != "" || len(o.roots) != 0 {
@@ -371,7 +379,7 @@ func dispatch(ctx context.Context, o options) (any, int, error) {
 		}
 		return s, code, nil
 	case "init", "join", "adopt", "prepare", "maintenance", "update", "uninstall", "backup", "restore", "recover", "egress":
-		r := plan.Request{Action: cmd, Target: target, Config: o.config, Tag: o.tag, Commit: o.commit}
+		r := plan.Request{Action: cmd, Target: target, Config: o.config, Tag: o.tag, Commit: o.commit, Reconciled: o.reconciled}
 		if o.config != "" && cmd != "init" && cmd != "join" {
 			return nil, 1, errors.New("bootstrap settings apply only to init and join")
 		}
