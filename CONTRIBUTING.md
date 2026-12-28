@@ -51,7 +51,7 @@ bash tests/verify-release.sh
 Use a **disposable Linux runner** for [Core CI](.github/workflows/ci.yml). Never run live scripts with access to a workstation, production Docker socket, real tailnet, production credentials or existing service state. Use only synthetic inventories, identities and data. Destroy the isolated environment after collecting sanitized results.
 
 - The Linux job checks privileged catalogue ownership, Docker adoption, refusal on drift and replay, encrypted recovery, Traefik routing, timer preservation and observer permissions. Some scripts create services, bind ports, manipulate accounts or start containers.
-- The native AMD64 and ARM64 release jobs build two versions, then exercise the documented installer, update, interruption, rollback, removal and reinstall inside a network-disabled disposable container. `tests/cli-release.py` writes system paths inside that fixture. Run it through the job, never directly on a host.
+- The native AMD64 and ARM64 jobs [rebuild v0.1.0](docs/releasing.md#reproduction-and-tests) and run the documented upgrade to the v0.2.0 candidate and rollback. Two additional builds from the current checkout cover interruption, refusal, removal and reinstall. `tests/cli-release.py` writes system paths inside a network-disabled disposable container with simulated downloads and signatures. Run it through the job, never directly on a host.
 - For changes to the operator path, check the [terminal walkthrough](tests/terminal.py) and [documentation tests](tests/docs.py). Feedback from operators and contributors after release informs subsequent versions. Public signing, real DNS, tailnet access, authenticated Portainer rollout and recovery cutover remain separate operator decisions.
 
 ## Submit a pull request

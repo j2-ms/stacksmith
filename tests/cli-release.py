@@ -19,6 +19,8 @@ fixtures = Path("/fixture")
 releases = Path("/releases")
 live = Path("/usr/local/bin/stacksmith")
 state = Path("/var/lib/stacksmith")
+previous, candidate = "v0.1.0", "v0.2.0"
+# A separate pair built from current source exercises feature and failure cases.
 old, new = "v1.2.3", "v1.2.4"
 commits = {old: "1" * 40, new: "2" * 40}
 names = ["stacksmith-linux-amd64", "stacksmith-linux-arm64"]
@@ -48,6 +50,8 @@ def setUpModule():
             or live.exists() or state.exists() or os.geteuid() != 0):
         raise RuntimeError("requires the empty release-test container")
     Path("/etc/machine-id").write_text("0123456789abcdef" * 2 + "\n")
+    for tag in (previous, candidate):
+        commits[tag] = (fixtures / (tag + ".commit")).read_text().strip()
     for tag in commits:
         shutil.copytree(fixtures / tag, releases / tag)
         sign_fixture(tag)
@@ -83,7 +87,9 @@ class Release(unittest.TestCase):
         self.bootstrap = guide.split("```bash\n", 1)[1].split("```", 1)[0]
         recovery = guide.split("## Interruption and rollback\n", 1)[1]
         self.rollback = recovery.split("```bash\n", 1)[1].split("```", 1)[0]
-        self.upgrade = guide.split("## Update the CLI\n", 1)[1].split("```bash\n", 1)[1].split("```", 1)[0]
+        update = guide.split("## Update the CLI\n", 1)[1].split("## Interruption and rollback\n", 1)[0]
+        self.upgrade, self.approve = (part.split("```", 1)[0] for part in update.split("```bash\n")[1:])
+        self.after_upgrade = update.split("```sh\n", 1)[1].split("```", 1)[0]
         self.preview = guide.split("## Uninstall the CLI\n", 1)[1].split("```sh\n", 1)[1].split("```", 1)[0]
         self.reconcile = guide.split("## Reconcile interrupted work before removal\n", 1)[1].split("```bash\n", 1)[1].split("```", 1)[0]
         self.verify_removed = guide.split("## Verify removal and reinstall\n", 1)[1].split("```bash\n", 1)[1].split("```", 1)[0]
@@ -103,9 +109,12 @@ class Release(unittest.TestCase):
             # Keep evidence from each simulated host until the container exits.
             state.rename(Path("/root") / self._testMethodName)
 
+    def run_installer(self, tag, sha):
+        return subprocess.run(["/bin/bash", "-p", "-c", self.bootstrap], text=True,
+                              input=f"{tag}\n{sha}\n", capture_output=True, timeout=30)
+
     def install(self, ok=True, sha=commits[old]):
-        proc = subprocess.run(["/bin/bash", "-p", "-c", self.bootstrap], text=True,
-                              input=f"{old}\n{sha}\n", capture_output=True, timeout=30)
+        proc = self.run_installer(old, sha)
         self.assertEqual(proc.returncode == 0, ok, proc)
         self.assertNotIn("example.invalid", proc.stdout + proc.stderr)
         self.assertNotIn("Working -", proc.stderr)
@@ -278,6 +287,77 @@ exec /usr/bin/sync "$@"
         self.assertEqual(result.returncode == 0, ok, result)
         self.assertNotIn("\033", result.stdout + result.stderr)
         return result
+
+    def install_previous(self):
+        self.prev = live.with_name("stacksmith.previous-" + digest(fixtures / previous / native))
+        # The older installer forwards tool diagnostics and predates the new
+        # next-step text. Capture its output without relaying it to the CI log.
+        installed = self.run_installer(previous, commits[previous])
+        self.assertEqual(installed.returncode, 0)
+        self.assertIn(f"Installed {previous} at {live}.", installed.stdout)
+        self.check_live(previous)
+
+    def test_published_v010_rechecks_candidate_signature_on_apply(self):
+        self.install_previous()
+        plan = self.cli("update", "cli", "--tag", candidate, "--commit", commits[candidate])["id"]
+        bundle = releases / candidate / "SHA256SUMS.sigstore.json"
+        original = bundle.read_bytes()
+        try:
+            bundle.write_text("invalid")
+            failed = self.guide_step(self.approve, plan + "\n", ok=False)
+            self.assertIn("signature or workflow identity mismatch for SHA256SUMS", failed.stderr)
+        finally:
+            bundle.write_bytes(original)
+        self.assertFalse((state / "plans" / (plan + ".used")).exists())
+        self.assertFalse(self.prev.exists())
+        self.check_live(previous)
+
+    def test_upgrade_from_published_v010_to_v020_and_rollback(self):
+        self.install_previous()
+        before, after = (digest(fixtures / tag / native) for tag in (previous, candidate))
+        review = self.guide_step(self.upgrade, f"{candidate}\n{commits[candidate]}\n").stdout
+        version, _ = json.JSONDecoder().raw_decode(review)
+        self.assertEqual(version["version"], previous)
+        self.assertIn(f"Replace {live} with {candidate}", review)
+        self.assertIn(commits[candidate], review)
+        self.assertIn(f"SHA256 {before} -> {after}", review)
+        self.assertIn(str(self.prev), review)
+        # Use the exact ID the operator saw. A second JSON plan would have
+        # a different ID and would not test the documented transition.
+        command = review.splitlines()[-1].strip()
+        self.assertRegex(command, r"^stacksmith apply --plan [0-9a-f]{64}$")
+        plan = command.split()[-1]
+        self.guide_step(self.approve, plan, ok=False)  # EOF before Enter
+        short = self.guide_step(self.approve, plan[:-1] + "\n", ok=False)
+        self.assertIn("apply requires a plan ID", short.stderr)
+        marker = state / "plans" / (plan + ".used")
+        self.assertFalse(marker.exists())
+        self.check_live(previous)
+
+        receipt = self.guide_step(self.approve, plan + "\n").stdout
+        self.assertIn(f"Confirm {candidate}", receipt)
+        self.assertIn(str(self.prev), receipt)
+        self.check_live(candidate)
+        self.assertEqual(digest(self.prev), before)
+        self.check_licenses()
+        check = self.guide_step(self.after_upgrade, ok=False)
+        self.assertEqual(check.returncode, 2)  # No Docker in this container.
+        self.assertIn(f"Stacksmith {candidate}", check.stdout)
+        self.assertIn("Partial inspection", check.stdout)
+
+        journal = state / "operations.jsonl"
+        audit = journal.read_bytes()
+        entries = [json.loads(line) for line in audit.splitlines()]
+        self.assertEqual([(r["id"], r["status"]) for r in entries], [(plan, "started"), (plan, "applied")])
+        self.assertEqual(entries[-1]["commit"], commits[candidate])
+        self.assertEqual(entries[-1]["previous"], str(self.prev))
+        self.guide_step(self.rollback, f"{before}\n{after}\n{plan}\n")
+        self.check_live(previous)
+        refused = self.cli("apply", "--plan", plan, ok=False)
+        self.assertIn("already consumed", refused["error"]["message"])
+        self.assertTrue(marker.is_file())
+        self.assertEqual(journal.read_bytes(), audit)
+        self.check_live(previous)
 
     def test_rollback_refuses_a_start_without_a_final_receipt(self):
         self.install()

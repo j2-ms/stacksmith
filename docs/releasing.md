@@ -8,6 +8,8 @@ The [Sigstore signing service](https://docs.sigstore.dev/cosign/signing/signing_
 
 Before requesting approval, review the operator introduction and compatibility guidance in the [release workflow](../.github/workflows/release.yml). Cover supported builds, important fixes, script and exit code changes, migrations and limits on plans or rollback. Check the example and verify that every operator link points to the reviewed commit. Include edits in the normal PR and run the [contributor checks](../CONTRIBUTING.md#safe-tests). Preserve public links to older instructions.
 
+Keep highlights and upgrade advice for a specific release under its exact tag in the introduction. The build takes its version from the tag. Run `python3 tests/docs.py` with Bash to check the intended tag and confirm that a later tag omits that advice.
+
 GitHub appends a change list for the selected release tag to this introduction using `--generate-notes`. Review the comparison with the previous release and the included pull request titles for accuracy and public disclosure before dispatch. Check the generated notes on the published release. The change list is informational. It cannot authorize an installation.
 
 ## Maintainer procedure
@@ -79,4 +81,6 @@ When changing Go or dependencies, review the licenses and update `NOTICE` with t
 
 Core CI runs actionlint and ShellCheck. `python3 tests/docs.py` renders the operator introduction and checks links without publishing. `go test -count=1 ./tests` parses the release workflow and exercises its Bash checks with jq and simulated GitHub responses. `bash tests/verify-release.sh` exercises installer policy and tampering checks offline.
 
-Core CI runs `tests/cli-release.py` in disposable, network-disabled containers on native AMD64 and ARM64 runners with real binaries and mock downloads and signatures. It checks the embedded license files after first install, update and rollback. It also exercises refusal and removal, retained state and reinstallation. Only an authorized release run exercises GitHub's execution of the shared steps, tag ID transfer between jobs, Stacksmith OIDC issuance, public log inclusion, generated change list and publication.
+On native AMD64 and ARM64 runners, [Core CI](../.github/workflows/ci.yml) rebuilds the [v0.1.0 source](https://github.com/j2-ms/stacksmith/tree/f376d63f09375eca20c02c2e68dd4573dfea64ce) with Go 1.27.5 and checks its installer and both binaries against the [published digests](../tests/v0.1.0.sha256). Keep that build on its original toolchain when updating Go. For the next upgrade test, check the previous release commit and asset digests independently before updating the fixture.
+
+`tests/cli-release.py` runs the guide in a network-disabled container with mock downloads and signatures. It uses the ID printed by v0.1.0 to install the current checkout built as v0.2.0, restores the previous CLI and checks replay refusal. Separate fixtures exercise embedded licenses, interruption, removal, retained state and reinstallation. Only an authorized release run exercises GitHub's execution of the shared steps, tag ID transfer between jobs, Stacksmith OIDC issuance, public log inclusion, generated change list and publication.

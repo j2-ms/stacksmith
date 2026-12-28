@@ -128,7 +128,19 @@ On the installed Linux host obtain **new**, independently approved values. Use y
 
 Compare host, current and proposed versions, architecture, approved commit, hashes and recovery path. Both planning and apply use the **installed** verifier to fetch and verify the signed binaries and complete checksum list. Identical bytes are refused. An older release requires its own approval and compatibility check.
 
-Only with fresh authorization, run the displayed `sudo /usr/local/bin/stacksmith apply --plan` command with its **full ID**. It is single-use and expires after 15 minutes. A changed input requires new review. A successful receipt names the tag and previous executable. Both commands support `--json`. Confirm the active copy and repeat the first check.
+**Upgrading from v0.1.0?** The version check prints JSON. The plan ends with `stacksmith apply --plan <id>`. Copy just the **full 64-character ID** from that line. If v0.1.0 reports `apply requires a plan ID`, check for missing characters or extra text against the approved plan. Newer versions also show the ID under `Single-use plan ID`.
+
+Only after fresh approval, use the installed path on the same Linux host. The plan is single-use and expires after 15 minutes. A changed input requires new review.
+
+```bash
+(
+  set -euo pipefail
+  read -r -p 'Approved plan ID ' id
+  sudo /usr/local/bin/stacksmith apply --plan "$id"
+)
+```
+
+A successful receipt names the tag and previous executable. Both planning and apply support `--json`. If the receipt is missing, [check the host and journal](#interruption-and-rollback) before acting. Otherwise confirm the active copy and repeat the first check.
 
 ```sh
 /usr/local/bin/stacksmith --version
