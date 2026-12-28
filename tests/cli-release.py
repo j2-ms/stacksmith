@@ -115,6 +115,16 @@ class Release(unittest.TestCase):
         self.assertEqual(live.stat().st_mode & 0o7777, 0o755)
         self.assertEqual(self.cli("--version")["version"], tag)
 
+    def check_licenses(self):
+        metadata = self.cli("licenses")
+        self.assertEqual(metadata["spdx"], "Apache-2.0")
+        expected = (fixtures / "licenses.sha256").read_text()
+        actual = "".join(f"{hashlib.sha256(metadata[k].encode()).hexdigest()}  {k.upper()}\n"
+                         for k in ("license", "notice"))
+        self.assertEqual(actual, expected)
+        text = subprocess.check_output([live, "licenses"], timeout=10)
+        self.assertEqual(text, (metadata["license"] + "\n" + metadata["notice"]).encode())
+
     def plan(self):
         result = self.cli(*self.args)
         self.assertEqual(result["request"], {"action": "update", "target": "cli",
@@ -179,6 +189,7 @@ class Release(unittest.TestCase):
 
     def test_successful_update_then_documented_rollback(self):
         self.install()
+        self.check_licenses()
         original = live.stat().st_ino
         plan = self.plan()
         result = self.cli("apply", "--plan", plan)
@@ -190,10 +201,12 @@ class Release(unittest.TestCase):
         self.cli("apply", "--plan", plan, ok=False)
         self.cli(*self.args, ok=False)
         self.check_live(new)
+        self.check_licenses()
         proc = subprocess.run(["/bin/bash", "-p", "-c", self.rollback], text=True,
                               input=digest(fixtures / old / native) + "\n", capture_output=True, timeout=30)
         self.assertEqual(proc.returncode, 0, proc)
         self.check_live(old)
+        self.check_licenses()
         # Restoring the original binary must not make a consumed approval usable again.
         self.cli("apply", "--plan", plan, ok=False)
         self.check_live(old)

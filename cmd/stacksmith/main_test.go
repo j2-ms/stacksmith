@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 )
@@ -20,6 +21,44 @@ func TestNoImplicitApply(t *testing.T) {
 	x, e := parse([]string{"plan", "adopt", "--component", "maintenance", "--json"})
 	if e != nil || !x.asJSON || x.id != "" || strings.Join(x.args, " ") != "plan adopt maintenance" {
 		t.Fatal(x, e)
+	}
+}
+
+func TestLicenses(t *testing.T) {
+	license, err := os.ReadFile("../../LICENSE")
+	if err != nil {
+		t.Fatal(err)
+	}
+	notice, err := os.ReadFile("../../NOTICE")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(t.TempDir())
+	var out, stderr bytes.Buffer
+	if code := execute(t.Context(), []string{"licenses"}, &out, &stderr); code != 0 || stderr.Len() != 0 || out.String() != string(license)+"\n"+string(notice) {
+		t.Fatalf("licenses exit %d, stderr %q, output length %d", code, stderr.String(), out.Len())
+	}
+	out.Reset()
+	if code := execute(t.Context(), []string{"licenses", "--json"}, &out, &stderr); code != 0 || stderr.Len() != 0 {
+		t.Fatalf("licenses --json exit %d, stderr %q", code, stderr.String())
+	}
+	var result struct {
+		SchemaVersion         int
+		SPDX, License, Notice string
+	}
+	if err := json.Unmarshal(out.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.SchemaVersion != 1 || result.SPDX != "Apache-2.0" || result.License != string(license) || result.Notice != string(notice) {
+		t.Error("JSON is missing license information")
+	}
+	for _, command := range []string{
+		"licenses extra", "licenses --host server", "licenses --fleet", "plan licenses --fleet",
+		"licenses --plan", "licenses --config settings", "licenses --catalog path", "licenses --inventory fleet.yml",
+	} {
+		if _, err := parse(strings.Fields(command)); err == nil {
+			t.Errorf("accepted %q", command)
+		}
 	}
 }
 

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/j2-ms/stacksmith"
 	"github.com/j2-ms/stacksmith/internal/adopt"
 	"github.com/j2-ms/stacksmith/internal/catalog"
 	"github.com/j2-ms/stacksmith/internal/cliupdate"
@@ -40,6 +41,7 @@ const help = `Stacksmith   /   infrastructure for humans and agents
             egress init|verify
   CLI       update cli --tag vX.Y.Z --commit <reviewed 40-character SHA>
             Plan a local Linux CLI replacement from a signed release
+            licenses                     Show the license and third-party notices
 
   Host changes start with a plan. Review it, then run apply --plan <id>.
   Example   stacksmith plan adopt --component maintenance --json
@@ -137,6 +139,11 @@ func parse(args []string) (options, error) {
 	if len(command) > 0 && command[0] == "plan" {
 		command = command[1:]
 	}
+	if len(command) > 0 && command[0] == "licenses" {
+		if len(o.args) != 1 || o.host != "" || o.all || o.config != "" || len(o.roots) != 0 {
+			return o, errors.New("licenses accepts only --json")
+		}
+	}
 	if len(command) >= 2 && command[0] == "update" && command[1] == "cli" {
 		if len(command) != 2 || o.host != "" || o.all || o.config != "" || len(o.roots) != 0 {
 			return o, errors.New("update cli accepts only local release options")
@@ -202,6 +209,12 @@ func execute(ctx context.Context, args []string, out, errOut io.Writer) int {
 	return 1
 }
 func dispatch(ctx context.Context, o options) (any, int, error) {
+	if o.args[0] == "licenses" {
+		if o.asJSON {
+			return map[string]any{"schemaVersion": 1, "spdx": "Apache-2.0", "license": stacksmith.License, "notice": stacksmith.Notice}, 0, nil
+		}
+		return stacksmith.License + "\n" + stacksmith.Notice, 0, nil
+	}
 	if o.args[0] == "rollout" {
 		if o.preview || o.host != "" || o.all || len(o.args) != 2 || o.config != "" || len(o.roots) != 0 {
 			return nil, 1, errors.New("use rollout start:<canary>, status, next, approve:<id> or resume with --inventory")

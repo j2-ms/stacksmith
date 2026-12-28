@@ -75,6 +75,7 @@ jobs:
           go mod download
           go mod verify
           git diff --exit-code -- go.mod go.sum
+          python3 tests/verify-licenses.py
           bash tests/verify-release.sh
           mkdir dist
           for arch in amd64 arm64; do
@@ -85,6 +86,9 @@ jobs:
             cmp "dist/$out" "$RUNNER_TEMP/$out"
           done
           dist/stacksmith-linux-amd64 --json --version | jq -e '.version == env.GITHUB_REF_NAME'
+          { cat LICENSE; echo; cat NOTICE; } > "$RUNNER_TEMP/licenses"
+          dist/stacksmith-linux-amd64 licenses | cmp - "$RUNNER_TEMP/licenses"
+          cp LICENSE NOTICE dist/
           cp scripts/verify-release.sh dist/install.sh
           cd dist
           sha256sum stacksmith-linux-amd64 stacksmith-linux-arm64 > SHA256SUMS
@@ -129,13 +133,13 @@ jobs:
           set -euo pipefail
           gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$GITHUB_REF_NAME" |
             jq -e '.object.sha == env.TAG_OBJECT'
-      - name: Sign and independently verify the installer, two binaries and checksums
+      - name: Sign and independently verify the installer, binaries, checksums and license files
         shell: bash
         working-directory: dist
         run: |
           set -euo pipefail
           sha256sum stacksmith-linux-amd64 stacksmith-linux-arm64 | cmp - SHA256SUMS
-          for file in install.sh stacksmith-linux-amd64 stacksmith-linux-arm64 SHA256SUMS; do
+          for file in install.sh stacksmith-linux-amd64 stacksmith-linux-arm64 SHA256SUMS LICENSE NOTICE; do
             [[ -s "$file" && -f "$file" && ! -L "$file" && ! -e "$file.sigstore.json" ]]
             "$RUNNER_TEMP/cosign" sign-blob --yes --bundle "$file.sigstore.json" "$file"
             "$RUNNER_TEMP/cosign" verify-blob --bundle "$file.sigstore.json" \
@@ -179,4 +183,5 @@ jobs:
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
             --title "Stacksmith Core $GITHUB_REF_NAME" \
             --notes "Reviewed commit $GITHUB_SHA. Confirm the tag and commit independently. Verify install.sh before running it. See https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/docs/release.md" \
-            install.sh{,.sigstore.json} stacksmith-linux-amd64{,.sigstore.json} stacksmith-linux-arm64{,.sigstore.json} SHA256SUMS{,.sigstore.json}
+            install.sh{,.sigstore.json} stacksmith-linux-amd64{,.sigstore.json} stacksmith-linux-arm64{,.sigstore.json} \
+            SHA256SUMS{,.sigstore.json} LICENSE{,.sigstore.json} NOTICE{,.sigstore.json}
