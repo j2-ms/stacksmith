@@ -123,6 +123,11 @@ if Path(sys.argv[0]).name == "tailscale":
     sys.exit(0)
 assert "-oStrictHostKeyChecking=yes" in args and "-oBatchMode=yes" in args
 assert args[-1].startswith("/usr/local/bin/stacksmith ") and args[-1].endswith(" --json")
+if args[-1].startswith("/usr/local/bin/stacksmith plan "):
+    assert args[-2] == "operator@compute"
+    assert args[-1] == "/usr/local/bin/stacksmith plan adopt --component maintenance --json"
+    print(os.environ["SAVED_PLAN"])
+    sys.exit(0)
 if args[-2] == "operator@wrong":
     print(json.dumps(dict(schemaVersion=1, host="unrelated", findings=[])))
     sys.exit(0)
@@ -251,6 +256,62 @@ sys.exit(2)
         self.assertIn("/var/lib/stacksmith/operations.jsonl", result.stdout)
         self.assertNotIn("untrusted remote stderr", result.stdout + result.stderr)
         self.assertEqual(len(self.log.read_text().splitlines()), 1)
+
+    def test_named_host_plan(self):
+        fixture = subprocess.run([self.helper, "-test.run=^TestSavedPlanFixture$"],
+                                 env={**self.env, "STACKSMITH_TEST_PLAN": "1"},
+                                 text=True, capture_output=True, check=True, timeout=15)
+        saved = json.loads(fixture.stdout.splitlines()[0])
+        env = {**self.env, "SAVED_PLAN": json.dumps(saved)}
+        request = [self.cli, "adopt", "--component", "maintenance", "--plan"]
+        args = [*request, "--host", "compute", "--inventory", self.inv]
+        command = f"stacksmith apply --plan {saved['id']} --host compute --inventory '{self.inv}'"
+        with Terminal(args, env, 44) as term:
+            term.expect("Running plan", error=True)
+            review = term.expect(command)
+            self.assertIn("Review adopt maintenance", review)
+            self.assertIn(f"\n{saved['id']}\n", review)
+            term.finish()
+        plain = subprocess.run(args, env=env, text=True, capture_output=True, check=True, timeout=15)
+        self.assertEqual(plain.stderr, "")
+        self.assertIn(f"\n{command}\n", plain.stdout)
+        result = subprocess.run([*args, "--json"], env=env, text=True, capture_output=True,
+                                check=True, timeout=15)
+        self.assertEqual(result.stderr, "")
+        row, = json.loads(result.stdout)
+        self.assertEqual(row["exitCode"], 0)
+        self.assertEqual(row["output"], saved)
+        self.assertEqual(len(self.log.read_text().splitlines()), 3)
+
+        tampered = {**env, "SAVED_PLAN": json.dumps({**saved, "id": "a" * 64})}
+        result = subprocess.run([*args, "--json"], env=tampered, capture_output=True, text=True, timeout=15)
+        self.assertEqual(result.returncode, 1)
+        row, = json.loads(result.stdout)
+        self.assertEqual(row["exitCode"], 1)
+        self.assertNotIn("output", row)
+
+        # A valid document from a different host cannot authorize the next step.
+        inventory = self.inv.with_name("other-host.yml")
+        inventory.write_text(self.inv.read_text().replace("compute:", "other:"))
+        other = [*request, "--host", "other", "--inventory", inventory]
+        for flags in ([], ["--json"]):
+            result = subprocess.run([*other, *flags], env=env, capture_output=True, text=True, timeout=15)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("unexpected plan", result.stdout)
+            self.assertNotIn(saved["id"], result.stdout)
+            if flags:
+                row, = json.loads(result.stdout)
+                self.assertEqual(row["exitCode"], 1)
+                self.assertNotIn("output", row)
+
+    def test_remote_preview_requires_explicit_scope(self):
+        for args in (["adopt", "--host", "compute"], ["adopt", "--plan", "--fleet"],
+                     ["uninstall", "cli", "--plan", "--host", "compute"]):
+            result = subprocess.run([self.cli, *args, "--inventory", self.inv, "--json"],
+                                    env=self.env, capture_output=True, text=True, timeout=15)
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(json.loads(result.stdout)["error"]["code"], "operation.failed")
+        self.assertEqual(self.log.read_text(), "")
 
     def test_json_and_pipes(self):
         for args, code in [(["--version"], 0), (["inspect", "operator@compute"], 2),

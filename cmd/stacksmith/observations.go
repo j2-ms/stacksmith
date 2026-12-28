@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"path"
 	"slices"
 	"strings"
 	"time"
@@ -256,6 +257,32 @@ func (p printer) fleet(rows []fleet.Result, o options) {
 	p.followUp(o)
 }
 
+// Check the complete plan against the local request before reporting a
+// successful row to scripts or suggesting an apply command to an operator.
+func (o options) remotePlan(r fleet.Result) (plan.Plan, bool) {
+	var x plan.Plan
+	if r.Code != 0 || len(o.args) < 2 || len(o.args) > 3 ||
+		json.Unmarshal(r.Output, &x) != nil || !x.Matches(x.ID) ||
+		x.Host != r.Name || (o.host != "" && o.host != r.Name) {
+		return plan.Plan{}, false
+	}
+	target := ""
+	if len(o.args) == 3 {
+		target = o.args[2]
+	}
+	req := x.Request
+	if !isChange(req.Action) || req.Action == "plan" || req.Action != o.args[1] ||
+		req.Target != target || req.Config != o.config || req.ChangesCLI() ||
+		req.Tag != "" || req.Commit != "" || len(req.Reconciled) != 0 {
+		return plan.Plan{}, false
+	}
+	// With no explicit catalogue the remote Linux CLI selects its own cwd.
+	if req.Action == "prepare" && len(o.roots) == 0 {
+		return x, len(req.Catalogs) == 1 && path.IsAbs(req.Catalogs[0])
+	}
+	return x, slices.Equal(o.roots, req.Catalogs)
+}
+
 func (p printer) remoteResult(r fleet.Result, o options) bool {
 	switch o.args[0] {
 	case "export":
@@ -302,13 +329,8 @@ func (p printer) remoteResult(r fleet.Result, o options) bool {
 		p.title(r.Name)
 		p.brief(b, o.verbose)
 	case "plan":
-		var x plan.Plan
-		if json.Unmarshal(r.Output, &x) != nil || !x.Matches(x.ID) || x.Host != r.Name {
-			return false
-		}
-		if len(o.args) < 2 || x.Request.Action != o.args[1] || x.Request.Config != o.config ||
-			(len(o.args) > 2 && x.Request.Target != o.args[2]) || (len(o.args) == 2 && x.Request.Target != "") ||
-			(len(o.roots) > 0 && !slices.Equal(o.roots, x.Request.Catalogs)) {
+		x, ok := o.remotePlan(r)
+		if !ok {
 			return false
 		}
 		p.review(x, o)

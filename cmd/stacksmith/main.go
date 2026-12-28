@@ -160,6 +160,14 @@ func parse(args []string) (options, error) {
 	if o.preview && (len(o.args) == 0 || !isChange(o.args[0])) {
 		return o, errors.New("--plan requires a host change")
 	}
+	// Only a named host gets the --plan shorthand. Send the same plan
+	// command that the transport already accepts and the renderer reviews.
+	if o.preview && o.host != "" && o.args[0] != "plan" {
+		o.args = append([]string{"plan"}, o.args...)
+		o.remote = slices.DeleteFunc(o.remote, func(s string) bool { return s == "--plan" })
+		o.remote = append([]string{"plan"}, o.remote...)
+		o.preview = false
+	}
 	if len(o.args) > 0 && o.args[0] == "doctor" && len(o.args) > 1 && (o.host != "" || o.all) {
 		return o, errors.New("choose one inspection method")
 	}
@@ -258,7 +266,13 @@ func dispatch(ctx context.Context, o options) (any, int, error) {
 		}
 		rows, e := fleet.Run(ctx, inv, o.host, o.remote)
 		code := 0
-		for _, r := range rows {
+		for i := range rows {
+			r := &rows[i]
+			if o.args[0] == "plan" && r.Code != 1 {
+				if _, ok := o.remotePlan(*r); !ok {
+					r.Code, r.Output, r.Error = 1, nil, "unexpected plan. Check the host and requested change"
+				}
+			}
 			if r.Code == 1 {
 				code = 1
 			} else if r.Code == 2 && code == 0 {
