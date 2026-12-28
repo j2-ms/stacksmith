@@ -81,8 +81,7 @@ func ReadRemote(data []byte, id string, roots []string, verify bool) (Preparatio
 		return p, false
 	}
 	if legacy {
-		p.FileStatus = want
-		p.Unchecked = p.unchecked()
+		p.setFileStatus(want)
 	}
 	return p, p.FileStatus == want && slices.Equal(p.Unchecked, p.unchecked())
 }

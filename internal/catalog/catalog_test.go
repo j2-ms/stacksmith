@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -88,6 +89,15 @@ func TestFindAndPlan(t *testing.T) {
 	if p.Handoff != filepath.Join(base, "demo", "secrets.env") || len(p.Secrets) != 2 || len(p.Inputs) != 1 || len(p.Directories) != 1 {
 		t.Fatalf("%+v", p)
 	}
+	want := []string{"deployment", "runtimeHealth", "operatorInputs", "managedFiles"}
+	if d.FileStatus != FilesProposed || !slices.Equal(d.Unchecked, want) || p.FileStatus != FilesMissing || !slices.Equal(p.Unchecked, want) {
+		t.Fatalf("catalogue %s %v, plan %s %v", d.FileStatus, d.Unchecked, p.FileStatus, p.Unchecked)
+	}
+	withoutDigest := p
+	withoutDigest.Digest = ""
+	if p.Digest != digest(withoutDigest) || p.Entry.Digest != d.Entry.Digest {
+		t.Fatal("expected the complete preparation and unchanged catalogue entry")
+	}
 	if _, err := os.Lstat(base); !os.IsNotExist(err) {
 		t.Fatal("plan wrote files")
 	}
@@ -108,6 +118,18 @@ func TestFindAndPlan(t *testing.T) {
 	}
 	if Apply(p) == nil {
 		t.Fatal("accepted catalogue drift")
+	}
+}
+
+func TestInputsOnlyScope(t *testing.T) {
+	root, base := fixture(t, strings.Split(sample, "secrets:")[0])
+	p, err := Plan([]string{root}, "demo", base)
+	if err != nil || p.FileStatus != FilesNone || !slices.Equal(p.Unchecked, []string{"deployment", "runtimeHealth", "operatorInputs"}) {
+		t.Fatal(p, err)
+	}
+	checked, err := Check([]string{root}, "demo", base)
+	if err != nil || checked.Digest == "" || checked.Digest != p.Digest || !slices.Equal(checked.Unchecked, p.Unchecked) {
+		t.Fatal(checked, err)
 	}
 }
 
@@ -148,7 +170,8 @@ func TestDirectoryOnlyHandoff(t *testing.T) {
 	manifest := strings.Split(sample, "inputs:")[0] + "directories:" + strings.Split(sample, "directories:")[1]
 	root, base := fixture(t, manifest)
 	p, m, err := inspect(root, "demo", base)
-	if err != nil || len(p.Inputs)+len(p.Secrets) != 0 || len(p.DirectoryVariables) != 1 || p.FileStatus != FilesMissing {
+	if err != nil || len(p.Inputs)+len(p.Secrets) != 0 || len(p.DirectoryVariables) != 1 || p.FileStatus != FilesMissing ||
+		!slices.Equal(p.Unchecked, []string{"deployment", "runtimeHealth", "managedFiles"}) {
 		t.Fatal(p, err)
 	}
 	d := p.DirectoryVariables[0]

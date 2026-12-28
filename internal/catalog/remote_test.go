@@ -17,7 +17,7 @@ func TestRemoteHandoffMatchesLocalLayout(t *testing.T) {
 		if verify {
 			p.FileStatus = FilesVerified
 			p.Digest = strings.Repeat("a", 64)
-			p.Unchecked = p.unchecked()
+			p.Unchecked = []string{"deployment", "runtimeHealth", "operatorInputs"}
 		}
 		data, _ := json.Marshal(p)
 		read := func(raw []byte) bool {

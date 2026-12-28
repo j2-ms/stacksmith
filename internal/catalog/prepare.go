@@ -103,9 +103,8 @@ func describe(root, id, base string, local bool) (Preparation, descriptor, error
 	p := Preparation{
 		Entry: e, Base: base, Inputs: m.Inputs, Secrets: []string{}, Directories: []string{},
 		DirectoryVariables: []DirectoryVariable{}, Changes: []string{},
-		FileStatus: FilesNone,
 	}
-	p.Unchecked = p.unchecked()
+	p.setFileStatus(FilesNone)
 	if len(m.Secrets)+len(m.Directories) == 0 {
 		p.Digest = digest(p)
 		return p, m, nil
@@ -125,15 +124,14 @@ func describe(root, id, base string, local bool) (Preparation, descriptor, error
 	}
 	p.Handoff = join(dir, "secrets.env")
 	if !local {
-		p.FileStatus = FilesProposed
-		p.Unchecked = p.unchecked()
+		p.setFileStatus(FilesProposed)
 		return p, m, nil
 	}
 	if err := validateBase(base); err != nil {
 		return p, m, err
 	}
 	if _, err := os.Lstat(dir); errors.Is(err, os.ErrNotExist) {
-		p.FileStatus = FilesMissing
+		p.setFileStatus(FilesMissing)
 		p.Changes = append(p.Changes, "Create private service directory "+dir)
 		for _, d := range p.DirectoryVariables {
 			p.Changes = append(p.Changes, fmt.Sprintf("Create %s for %s with owner %d:%d (0700)", d.Path, d.Variable, d.UID, d.GID))
@@ -147,10 +145,15 @@ func describe(root, id, base string, local bool) (Preparation, descriptor, error
 	} else if err := verifyFiles(p, m); err != nil {
 		return p, m, fmt.Errorf("existing service resources need review: %w", err)
 	} else {
-		p.FileStatus = FilesVerified
+		p.setFileStatus(FilesVerified)
 	}
 	p.Digest = digest(p)
 	return p, m, nil
+}
+
+func (p *Preparation) setFileStatus(status string) {
+	p.FileStatus = status
+	p.Unchecked = p.unchecked()
 }
 
 func (p Preparation) unchecked() []string {
@@ -158,7 +161,7 @@ func (p Preparation) unchecked() []string {
 	if len(p.Inputs) > 0 {
 		gaps = append(gaps, "operatorInputs")
 	}
-	if p.FileStatus == FilesProposed {
+	if p.FileStatus == FilesProposed || p.FileStatus == FilesMissing {
 		gaps = append(gaps, "managedFiles")
 	}
 	return gaps

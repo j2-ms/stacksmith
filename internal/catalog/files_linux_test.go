@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -81,7 +82,8 @@ func TestCheckOnlyReportsVerifiedFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err := check()
-	if err != nil || got.FileStatus != FilesVerified || got.Handoff != p.Handoff || len(got.Changes) != 0 {
+	if err != nil || got.FileStatus != FilesVerified || got.Handoff != p.Handoff || len(got.Changes) != 0 ||
+		!slices.Equal(got.Unchecked, []string{"deployment", "runtimeHealth", "operatorInputs"}) {
 		t.Fatal(got, err)
 	}
 	// Describing a catalogue never infers that the handoff exists.

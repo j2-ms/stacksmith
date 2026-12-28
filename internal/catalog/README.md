@@ -36,8 +36,10 @@ With `--json`, `directoryVariables` pairs each name with its path, `uid`
 and `gid`. The `directories` list still contains just the paths. Read
 `fileStatus` to distinguish `proposed` from `verified`. An app with only
 operator inputs or no variables returns `none` for both commands. There
-is no private handoff to generate or verify for that app. The `unchecked`
-list includes deployment and runtime health even on a successful check.
+is no private handoff to generate or verify for that app. A proposed
+handoff lists `managedFiles` under `unchecked`. Missing files cause
+`verify` to fail. Deployment and runtime health stay unchecked even
+after successful verification.
 
 ## Private handoff on Linux
 
