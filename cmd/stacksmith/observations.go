@@ -31,6 +31,25 @@ func (p printer) inventory(complete bool, count int) {
 	}
 }
 
+// An SSH alias can legitimately differ from the reported hostname. Keep the
+// operator's selection as the place to check private evidence in that case.
+func (p printer) observationHeading(o options, reported, label string) string {
+	selected := o.host
+	if destination := o.destination(); destination != "" {
+		selected = destination
+		if _, name, ok := strings.Cut(selected, "@"); ok && name == reported {
+			selected = name
+		}
+	}
+	if selected != "" && selected != reported {
+		p.title(selected + p.sep() + label)
+		p.text("Reported hostname " + reported)
+		return selected
+	}
+	p.title(reported + p.sep() + label)
+	return reported
+}
+
 func (p printer) snapshot(s discovery.Snapshot, o options, code int) {
 	label := "Inventory read"
 	if code == 2 {
@@ -38,7 +57,7 @@ func (p printer) snapshot(s discovery.Snapshot, o options, code int) {
 	} else if !s.Docker || len(s.Issues) > 0 {
 		label = "Incomplete inventory"
 	}
-	p.title(s.Host + p.sep() + label)
+	host := p.observationHeading(o, s.Host, label)
 	if s.OS != "" && s.OS != "linux" {
 		p.warn("Local host checks require Linux. Inspect a Linux destination from this workstation.")
 		return
@@ -69,7 +88,7 @@ func (p printer) snapshot(s discovery.Snapshot, o options, code int) {
 	remote := o.args[0] == "inspect"
 	if remote {
 		p.warn("Credentials and journals unchecked")
-		p.text("Check journals directly on " + s.Host)
+		p.text("Check journals directly on " + host)
 	}
 	var gaps []string
 	for _, issue := range s.Issues {
@@ -118,8 +137,8 @@ func (p printer) counts(counts map[string]int) {
 	p.text(fmt.Sprintf("%d recommendations, %d passed", counts["recommendation"], counts["passed"]))
 }
 
-func (p printer) findings(r report, verbose bool) {
-	p.title(r.Host + p.sep() + "Health and access")
+func (p printer) findings(r report, o options) {
+	host := p.observationHeading(o, r.Host, "Health and access")
 	counts := make(map[string]int)
 	for _, f := range r.Findings {
 		counts[f.Status]++
@@ -136,7 +155,7 @@ func (p printer) findings(r report, verbose bool) {
 			if f.Status != status {
 				continue
 			}
-			if !verbose && (status == "passed" || shown >= 3 || f.ID == "remote.journals-unverified" || f.ID == "remote.credentials-unverified") {
+			if !o.verbose && (status == "passed" || shown >= 3 || f.ID == "remote.journals-unverified" || f.ID == "remote.credentials-unverified") {
 				continue
 			}
 			p.raw("")
@@ -147,7 +166,7 @@ func (p printer) findings(r report, verbose bool) {
 		}
 	}
 	if slices.ContainsFunc(r.Findings, func(f discovery.Finding) bool { return f.ID == "remote.journals-unverified" }) {
-		p.warn("Credentials and journals unchecked. Check directly on " + r.Host + ".")
+		p.warn("Credentials and journals unchecked. Check directly on " + host + ".")
 	}
 }
 
@@ -179,17 +198,17 @@ func (p printer) brief(b brief, verbose bool) {
 func (p printer) followUp(o options) {
 	switch o.args[0] {
 	case "inspect":
-		if len(o.args) == 2 {
-			p.next("Review remote findings", "stacksmith", "doctor", o.args[1])
-		} else {
+		if destination := o.destination(); destination != "" {
+			p.next("Review remote findings (shell command)", "stacksmith", "doctor", destination)
+		} else if o.host != "" || o.all {
 			p.next("Review this remote inventory", o.command("inspect", "--verbose")...)
 		}
 	case "discover", "status":
 		p.next("Review health and access", o.command("doctor")...)
 	case "doctor", "verify":
-		if !o.verbose {
+		if !o.verbose && (o.args[0] == "doctor" || len(o.args) == 1) {
 			args := o.command(append(o.args, "--verbose")...)
-			p.next("Review all checks", withRoots(args, o.roots)...)
+			p.next("Review all checks (shell command)", withRoots(args, o.roots)...)
 		}
 	case "brief":
 		if !o.verbose {
@@ -222,6 +241,8 @@ func (p printer) fleet(rows []fleet.Result, o options) {
 	p.text(fmt.Sprintf("%d failed, %d partial, %d succeeded", totals[0], totals[1], totals[2]))
 	for _, r := range rows {
 		p.raw("")
+		host := o
+		host.host, host.all = r.Name, false
 		if r.Error != "" || r.Code == 1 {
 			p.warn(r.Name + p.sep() + "Failed")
 			p.text(r.Error)
@@ -230,13 +251,11 @@ func (p printer) fleet(rows []fleet.Result, o options) {
 				var s discovery.Snapshot
 				if json.Unmarshal(r.Output, &s) == nil {
 					p.text("Expected role " + r.Role + ". Unconfirmed response follows.")
-					p.snapshot(s, o, r.Code)
+					p.snapshot(s, host, r.Code)
 				}
 			}
 			continue
 		}
-		host := o
-		host.host, host.all = r.Name, false
 		if !p.remoteResult(r, host) {
 			p.warn(r.Name + p.sep() + "Cannot confirm this response. Verify the host directly.")
 			continue
@@ -247,10 +266,10 @@ func (p printer) fleet(rows []fleet.Result, o options) {
 	}
 	o.host, o.all = rows[0].Name, false
 	if totals[0] > 0 {
-		if o.args[0] == "inspect" {
-			p.next("After checking the inventory, Tailscale SSH and Python", o.command("inspect", "--verbose")...)
-		} else {
-			p.next("After checking the inventory, SSH host key and installed CLI", o.command("status")...)
+		// Each failed row describes the actual step reached. A local
+		// failure is no evidence of a remote SSH or Python problem.
+		if o.args[0] == "export" {
+			p.next("After resolving the failure, check this host", o.command("status")...)
 		}
 		return
 	}
@@ -320,7 +339,7 @@ func (p printer) remoteResult(r fleet.Result, o options) bool {
 		if json.Unmarshal(r.Output, &x) != nil || x.SchemaVersion != 1 || x.Host != r.Name || x.Findings == nil {
 			return false
 		}
-		p.findings(x, o.verbose)
+		p.findings(x, o)
 	case "brief":
 		var b brief
 		if json.Unmarshal(r.Output, &b) != nil || b.SchemaVersion != 1 || b.Checks == nil {

@@ -28,7 +28,7 @@ var topics = map[string]topic{
 		"stacksmith doctor operator@compute"},
 	"brief": {
 		"brief [--fleet | --host NAME]",
-		"Read local or installed host health counters only. Omits resource names, addresses, labels and messages. Keep the result private.",
+		"Read health counters. The summary omits resource names, addresses, labels and messages. Results with --host or --fleet still identify inventory hosts. Keep the whole result private.",
 		"stacksmith brief --json"},
 	"export": {
 		"export [--fleet | --host NAME]",
@@ -36,7 +36,7 @@ var topics = map[string]topic{
 		"stacksmith export --fleet --inventory fleet.local.yml --json"},
 	"verify": {
 		"verify [APP] [--catalog PATH]",
-		"Check local Linux health or the prepared files for an app. Use the original catalogue. Checks neither deploy an app nor change credentials.",
+		"Check Linux host health. With APP, use the original catalogue to check only declared directories and the private handoff. Operator inputs, deployment and runtime health stay unchecked.",
 		"sudo stacksmith verify paperless --catalog /srv/catalogue"},
 	"catalog": {
 		"catalog list | search TERM",
@@ -48,7 +48,7 @@ var topics = map[string]topic{
 		"stacksmith catalog search paper --catalog /srv/catalogue"},
 	"secrets": {
 		"secrets list APP [--catalog PATH]",
-		"Read names of deployment inputs from a local descriptor. No secret values are read or generated. Select one source for a duplicate ID.",
+		"Review operator inputs, generated secret names, directory variables and intended paths and owners. Reads only the catalogue. No host files checked or secrets generated. Select one source for a duplicate ID.",
 		"stacksmith secrets list paperless --catalog /srv/catalogue"},
 	"plan": {
 		"plan CHANGE [--host NAME]",
@@ -80,7 +80,7 @@ var topics = map[string]topic{
 		"sudo stacksmith join admin.example.net --plan"},
 	"prepare": {
 		"prepare APP [--catalog PATH]",
-		"Apply creates private local resources and a handoff for Portainer. Select a reviewed absolute catalogue path. Portainer still deploys the app.",
+		"For a new deployment, select a reviewed absolute catalogue path. Apply creates only declared directories and a private handoff when needed. Portainer deploys the app. For migration, preserve existing credentials and volumes. Adoption records a baseline only.",
 		"sudo stacksmith prepare paperless --catalog /srv/catalogue --plan"},
 	"maintenance": {
 		"maintenance install | enable",
@@ -104,7 +104,7 @@ var topics = map[string]topic{
 		"sudo /usr/local/bin/stacksmith update cli --tag \"$tag\" --commit \"$commit\""},
 	"uninstall": {
 		"uninstall cli [--reconciled ID ...]",
-		"On the installed Linux host, preview removal of only /usr/local/bin/stacksmith. Hand off filter, observer, fleet and job dependencies first. Apply stops no services and preserves data, backups and journals. For interrupted work, check the host, saved plan and journal first. Only after independent reconciliation, repeat --reconciled once per unresolved full plan ID. This records your review for this removal only.",
+		"On the installed Linux host, preview removal of only /usr/local/bin/stacksmith. Use work removal to check blockers without saving a plan. Hand off filter, observer, fleet and job dependencies first. Apply stops no services and preserves data, backups and journals. For interrupted work, check the host, saved plan and journal first. Only after independent reconciliation, repeat --reconciled once per unresolved full plan ID. This records your review for this removal only.",
 		"sudo /usr/local/bin/stacksmith uninstall cli"},
 	"backup": {
 		"backup APP",
@@ -140,7 +140,7 @@ var topics = map[string]topic{
 		"sudo stacksmith rollout start:spark --inventory fleet.local.yml"},
 	"rollout status": {
 		"rollout status --inventory FILE",
-		"On the trusted Linux coordinator, read saved progress without contacting the hosts. Check any pending host before acting.",
+		"On the Linux coordinator, compare saved progress with the selected inventory and protected settings. Reads no API key and contacts no hosts. Check any pending host and its journal before acting.",
 		"sudo stacksmith rollout status --inventory fleet.local.yml"},
 	"rollout next": {
 		"rollout next --inventory FILE",
@@ -154,6 +154,14 @@ var topics = map[string]topic{
 		"rollout resume --inventory FILE",
 		"On the trusted Linux coordinator, verify the pending host and save confirmed progress without repeating an apply. Review the host journal first.",
 		"sudo stacksmith rollout resume --inventory fleet.local.yml"},
+	"work": {
+		"work [ID | removal]",
+		"On this Linux host, use authorized root access to read unfinished work and recent receipts. Use a full ID for the original impact or --verbose for all records. Use work removal to check blockers. No plan or approval is created.",
+		"sudo /usr/local/bin/stacksmith work"},
+	"work removal": {
+		"work removal",
+		"Read local CLI removal blockers as an authorized Linux root operator. Exit 2 means a dependency or missing evidence. Review external callers separately. This check saves no plan and removes nothing.",
+		"sudo /usr/local/bin/stacksmith work removal"},
 	"licenses": {
 		"licenses", "Read embedded license and third-party notices offline. No root access or host changes.", "stacksmith licenses"},
 	"version": {
@@ -186,20 +194,20 @@ func (p printer) help(args []string) error {
 	if name == "" || name == "help" {
 		p.title("Stacksmith" + p.sep() + "Portainer host toolkit")
 		p.text("Read a host without installing there")
-		p.raw("stacksmith inspect operator@compute")
+		p.shell("stacksmith inspect operator@compute")
 		p.raw("")
 		p.title("Workstation")
 		p.text("inspect, doctor, catalog, secrets list")
 		p.title("Linux host")
 		p.text("status, discover, doctor, brief, export, verify")
-		p.text("plan, adopt, init, join, prepare, apply")
+		p.text("plan, adopt, init, join, prepare, apply, work")
 		p.text("maintenance, update, rollout, egress")
 		p.text("backup, restore, recover")
 		p.title("CLI")
 		p.text("update cli, uninstall cli, licenses, --version")
 		p.raw("")
 		p.text("Use --help after a command for details.")
-		p.raw("stacksmith update cli --help")
+		p.shell("stacksmith update cli --help")
 		p.text("--host NAME or --fleet with --inventory FILE (default fleet.yml)")
 		p.text("--catalog PATH selects a local source")
 		p.text("--json returns one value without prompts")
@@ -209,10 +217,10 @@ func (p printer) help(args []string) error {
 	}
 	t, ok := topics[name]
 	if !ok {
-		return errors.New("unknown command. Use stacksmith --help")
+		return errors.New("unknown command")
 	}
 	p.title("Stacksmith" + p.sep() + name)
-	p.raw("stacksmith " + t.usage)
+	p.shell("stacksmith " + t.usage)
 	p.raw("")
 	p.text(t.effect)
 	if isChange(args[0]) {
@@ -220,7 +228,7 @@ func (p printer) help(args []string) error {
 	}
 	p.raw("")
 	p.title("Example")
-	p.raw(t.example)
+	p.shell(t.example)
 	p.raw("")
 	if name != "socket-filter" {
 		p.text("Use --json for scripts. Use --verbose for detail.")

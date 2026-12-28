@@ -30,6 +30,8 @@ import (
 
 var version = "dev"
 
+var errRolloutPending = errors.New("Check the pending host and its operation journal. Do not replay.")
+
 func isChange(s string) bool {
 	return slices.Contains([]string{"plan", "adopt", "init", "join", "prepare", "maintenance", "update", "uninstall", "backup", "restore", "recover", "egress"}, s)
 }
@@ -100,7 +102,7 @@ func parse(args []string) (options, error) {
 			if len(o.args) > 0 && o.args[0] == "apply" {
 				i++
 				if i >= len(args) || !plan.ValidID.MatchString(args[i]) {
-					return o, errors.New("apply requires a plan ID")
+					return o, errors.New("apply requires the full 64-character plan ID")
 				}
 				o.id = args[i]
 				o.remote = append(o.remote, o.id)
@@ -168,8 +170,17 @@ func parse(args []string) (options, error) {
 		o.remote = append([]string{"plan"}, o.remote...)
 		o.preview = false
 	}
-	if len(o.args) > 0 && o.args[0] == "doctor" && len(o.args) > 1 && (o.host != "" || o.all) {
-		return o, errors.New("choose one inspection method")
+	if len(o.args) > 0 {
+		switch o.args[0] {
+		case "doctor", "inspect":
+			if len(o.args) > 1 && (o.host != "" || o.all) {
+				return o, errors.New("use inventory addresses or a single SSH destination")
+			}
+		case "apply":
+			if len(o.args) != 1 || o.id == "" || o.config != "" || o.all || len(o.roots) > 0 {
+				return o, errors.New("expected apply --plan <id> on one host")
+			}
+		}
 	}
 	return o, nil
 }
@@ -242,26 +253,40 @@ func dispatch(ctx context.Context, o options) (any, int, error) {
 		}
 		return stacksmith.License + "\n" + stacksmith.Notice, 0, nil
 	}
+	if o.args[0] == "work" {
+		return work(ctx, o)
+	}
 	if o.args[0] == "rollout" {
 		if o.preview || o.host != "" || o.all || len(o.args) != 2 || o.config != "" || len(o.roots) != 0 {
 			return nil, 1, errors.New("use rollout start:<canary>, status, next, approve:<id> or resume with --inventory")
 		}
-		inv, e := fleet.Read(o.inventory)
+		inv, e := readInventory(o.inventory)
 		if e != nil {
+			if o.args[1] != "status" {
+				return nil, 1, e
+			}
+			// A bad selection must not hide an uncertain apply. Never use a
+			// partially decoded inventory when comparing the saved scope.
+			inv = fleet.Inventory{}
+		}
+		x, err := rollout.Run(ctx, inv, o.args[1])
+		if e != nil && (err != nil || x.Status == "idle") {
 			return nil, 1, e
 		}
-		x, e := rollout.Run(ctx, inv, o.args[1])
-		return x, 0, e
+		if err != nil && x.Pending != "" {
+			return nil, 1, fmt.Errorf("%w. %w", err, errRolloutPending)
+		}
+		return x, 0, err
 	}
 	if o.all || o.host != "" {
-		inv, e := fleet.Read(o.inventory)
+		inv, e := readInventory(o.inventory)
 		if e != nil {
 			return nil, 1, e
 		}
+		if _, ok := inv.Hosts[o.host]; o.host != "" && !ok {
+			return nil, 1, inventoryError{"Unknown inventory host", o.inventory}
+		}
 		if o.args[0] == "inspect" {
-			if len(o.args) != 1 {
-				return nil, 1, errors.New("use inventory addresses or a single SSH destination")
-			}
 			return inspectFleet(ctx, inv, o.host, discovery.Observe)
 		}
 		rows, e := fleet.Run(ctx, inv, o.host, o.remote)
@@ -303,10 +328,11 @@ func dispatch(ctx context.Context, o options) (any, int, error) {
 	if len(args) > 2 && cmd != "catalog" && cmd != "secrets" {
 		return nil, 1, errors.New("unexpected additional arguments")
 	}
-	if len(o.roots) == 0 {
+	needsCatalog := cmd == "catalog" || cmd == "secrets" || cmd == "prepare" || cmd == "verify" && target != ""
+	if needsCatalog && len(o.roots) == 0 {
 		root, e := os.Getwd()
 		if e != nil {
-			return nil, 1, e
+			return nil, 1, errors.New("current directory unavailable. Select an absolute --catalog path")
 		}
 		o.roots = []string{root}
 	}
@@ -336,12 +362,9 @@ func dispatch(ctx context.Context, o options) (any, int, error) {
 		p, e := catalog.Describe(o.roots, args[2], control.ServiceBase)
 		return p, 0, e
 	case "apply":
-		if len(args) != 1 || o.preview || o.id == "" || o.config != "" {
-			return nil, 1, errors.New("expected apply --plan <id>")
-		}
 		r, e := control.Apply(ctx, o.id)
-		if e != nil && r.ID != "" {
-			return nil, 1, fmt.Errorf("%w. Apply may have changed the host. Check %s and /var/lib/stacksmith/operations.jsonl before any further action", e, r.Host)
+		if _, attempted := errors.AsType[*control.ApplyError](e); e != nil && !attempted {
+			return nil, 1, fmt.Errorf("Apply stopped before dispatch. %w", e)
 		}
 		return r, 0, e
 	case "status", "discover", "export", "doctor", "verify", "brief":
@@ -356,11 +379,8 @@ func dispatch(ctx context.Context, o options) (any, int, error) {
 			return nil, 1, errors.New("unexpected target")
 		}
 		if target != "" {
-			p, e := catalog.Plan(o.roots, target, control.ServiceBase)
-			if e != nil {
-				return nil, 1, e
-			}
-			return p, 0, catalog.Verify(p)
+			p, e := catalog.Check(o.roots, target, control.ServiceBase)
+			return p, 0, e
 		}
 		s, e := discovery.Collect(ctx)
 		if e != nil {
@@ -408,7 +428,7 @@ func dispatch(ctx context.Context, o options) (any, int, error) {
 		p, e := control.Stage(ctx, r)
 		return p, 0, e
 	}
-	return nil, 1, errors.New("unknown command; see stacksmith --help")
+	return nil, 1, errors.New("unknown command")
 }
 
 type report struct {

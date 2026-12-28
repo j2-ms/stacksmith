@@ -16,8 +16,8 @@ import (
 	"github.com/j2-ms/stacksmith/internal/base"
 	"github.com/j2-ms/stacksmith/internal/catalog"
 	"github.com/j2-ms/stacksmith/internal/cliupdate"
+	"github.com/j2-ms/stacksmith/internal/control"
 	"github.com/j2-ms/stacksmith/internal/discovery"
-	"github.com/j2-ms/stacksmith/internal/fleet"
 	"github.com/j2-ms/stacksmith/internal/plan"
 )
 
@@ -127,7 +127,7 @@ func (g *guide) inventory() ([]string, error) {
 		if strings.HasPrefix(s, "-") {
 			return errors.New("use a file path")
 		}
-		_, err := fleet.Read(s)
+		_, err := readInventory(s)
 		return err
 	}})
 	return []string{"inspect", "--fleet", "--inventory", file}, err
@@ -250,6 +250,7 @@ func (g *guide) selectTask(workstation bool, choice int) ([]string, error) {
 	case 4:
 		return g.application("list")
 	case 5:
+		g.p.text("For a new deployment only. If migrating, preserve credentials and volumes. Adoption records a baseline only.")
 		return g.application("prepare")
 	case 6:
 		role, err := g.ask(question{"Role (server, combined, filter)", "", oneOf("server", "combined", "filter")})
@@ -275,6 +276,8 @@ func (g *guide) selectTask(workstation bool, choice int) ([]string, error) {
 		return g.release()
 	case 12:
 		return []string{"uninstall", "cli"}, nil
+	case 13:
+		return []string{"work"}, nil
 	}
 	return []string{"help"}, nil
 }
@@ -336,24 +339,49 @@ func (g *guide) task(args []string) error {
 	if x, ok := result.(plan.Plan); ok {
 		return g.review(x)
 	}
+	if x, ok := result.(control.WorkReport); ok && len(o.args) == 1 {
+		return g.chooseWork(x)
+	}
+	if destination := o.destination(); o.args[0] == "inspect" && destination != "" {
+		// Offer a second read of the operator's destination, never of a
+		// hostname supplied by the remote response. Enter leaves it alone.
+		g.p.raw("")
+		g.p.title("Menu")
+		g.p.text("r  Review findings for " + destination)
+		choice, err := g.ask(question{"Enter goes back. q quits.", "", func(s string) error {
+			if s != "" && s != "r" {
+				return errors.New("choose r to review or Enter to go back")
+			}
+			return nil
+		}})
+		if err != nil || choice != "r" {
+			return err
+		}
+		return g.task([]string{"doctor", destination})
+	}
 	return nil
 }
 
 func (g *guide) home(workstation bool) int {
 	title := "Linux host"
 	names := []string{
-		"Inspect this host (read only)", "Check health and access", "Plan adoption",
-		"Browse applications", "Plan app preparation", "Plan a new host",
+		"Inspect this host (read only)", "Check local health and access", "Plan adoption",
+		"Browse applications", "Plan files for a new app", "Plan a new host",
 		"Plan joining a server", "Plan service maintenance", "Command reference",
 		"Inspect a host over Tailscale", "Plan a signed CLI update", "Preview CLI removal",
+		"Saved work and removal checks",
 	}
 	if workstation {
 		title = "Operator workstation"
 		names = []string{"Inspect a host over Tailscale", "Review remote findings", "Inspect a fleet", "Browse applications", "Show deployment inputs", "Command reference"}
 	}
-	for {
+	for first := true; ; first = false {
 		g.p.raw("")
-		g.p.title("Stacksmith" + g.p.sep() + title)
+		if first {
+			g.p.greeting(g.ctx, title)
+		} else {
+			g.p.title("Stacksmith" + g.p.sep() + title)
+		}
 		for i, n := range names {
 			g.p.text(fmt.Sprintf("%d  %s", i+1, n))
 		}

@@ -1,23 +1,20 @@
 package main
 
 import (
-	"github.com/j2-ms/stacksmith/internal/discovery"
 	"time"
+
+	"github.com/j2-ms/stacksmith/internal/discovery"
 )
 
-type brief struct {
-	SchemaVersion           int                       `json:"schemaVersion"`
-	ObservedAt              time.Time                 `json:"observedAt"`
-	Role                    string                    `json:"role"`
-	CompleteDockerInventory bool                      `json:"completeDockerInventory"`
-	Containers              int                       `json:"containers"`
-	Checks                  map[string]map[string]int `json:"checks"`
-}
+type brief = discovery.Brief
 
 // Publish counters keyed by built-in IDs only. No free-form messages, labels,
 // resource names, addresses or data from applications cross this boundary.
 func summarize(s discovery.Snapshot, findings []discovery.Finding) brief {
-	b := brief{1, time.Now().UTC(), s.Role, s.Docker, len(s.Containers), map[string]map[string]int{}}
+	b := brief{
+		SchemaVersion: 1, ObservedAt: time.Now().UTC(), Role: s.Role,
+		CompleteDockerInventory: s.Docker, Containers: len(s.Containers), Checks: map[string]map[string]int{},
+	}
 	for _, f := range findings {
 		if b.Checks[f.Status] == nil {
 			b.Checks[f.Status] = map[string]int{}
