@@ -46,6 +46,12 @@ func PrivateDir(path string) error {
 	if err := os.Mkdir(path, 0700); err != nil && !errors.Is(err, os.ErrExist) {
 		return err
 	}
+	return CheckPrivateDir(path)
+}
+
+// CheckPrivateDir checks the same directory contract as PrivateDir without
+// creating it on first use.
+func CheckPrivateDir(path string) error {
 	if err := CheckPath(path, false); err != nil {
 		return err
 	}

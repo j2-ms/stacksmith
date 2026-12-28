@@ -67,21 +67,7 @@ func prepare(ctx context.Context, s discovery.Snapshot, r plan.Request) (operati
 		if err != nil {
 			return operation{}, err
 		}
-		if len(p.Changes) > 0 && len(p.Secrets) > 0 {
-			for _, item := range s.Containers {
-				id := strings.ReplaceAll(r.Target, "-", "_")
-				if item.Project == r.Target || item.Service == r.Target || strings.HasPrefix(item.Name, "stacksmith_"+id) {
-					return operation{}, errors.New("existing application detected; preserve its credentials and adopt before migration")
-				}
-			}
-		}
-		i := plan.Impact{Changes: p.Changes, Restarts: []string{}, Downtime: "None", Preserves: []string{"Portainer remains deployment owner. No application containers started."}, Recovery: "Preserve generated secrets. Only host prerequisites are prepared.", Verification: []string{"Validate private resources for " + p.Entry.ComposePath, "Supply separately in Portainer: " + strings.Join(p.Inputs, ", ")}}
-		return operation{i, p, func() error {
-			if e := catalog.Apply(p); e != nil {
-				return e
-			}
-			return catalog.Verify(p)
-		}}, nil
+		return prepareApplication(s, p)
 	case "update", "maintenance":
 		target := r.Target
 		if r.Action == "update" {
@@ -120,7 +106,7 @@ func build(ctx context.Context, now time.Time, r plan.Request, current string) (
 		if r.Config != "" || len(r.Catalogs) != 0 {
 			return p, op, errors.New("unexpected CLI management inputs")
 		}
-		host, err := os.Hostname()
+		host, err := discovery.LocalHostname()
 		if err != nil {
 			return p, op, err
 		}
@@ -130,12 +116,9 @@ func build(ctx context.Context, now time.Time, r plan.Request, current string) (
 				return p, op, errors.New("unexpected release inputs for removal")
 			}
 			progress.Report(ctx, "Checking outstanding work and CLI dependencies")
-			history, err := checkRetirement(current, host, r.Reconciled)
-			if err != nil {
-				return p, op, err
-			}
-			c, err := cliupdate.PlanRemoval(ctx)
-			if err != nil {
+			history, historyErr := checkRetirement(ctx, current, host, r.Reconciled)
+			c, installationErr := cliupdate.PlanRemoval(ctx)
+			if err := errors.Join(historyErr, installationErr); err != nil {
 				return p, op, err
 			}
 			impact := c.Impact()
@@ -167,11 +150,19 @@ func build(ctx context.Context, now time.Time, r plan.Request, current string) (
 			return p, op, err
 		}
 	}
-	machine, e := os.ReadFile("/etc/machine-id")
-	if e != nil || len(strings.TrimSpace(string(machine))) < 16 {
-		return p, op, errors.New("machine identity unavailable")
+	machine, e := machineIdentity()
+	if e != nil {
+		return p, op, e
 	}
 	return plan.New(now, r, s, []any{op.inputs, digest, machine}, op.impact), op, nil
+}
+
+func machineIdentity() ([]byte, error) {
+	machine, err := os.ReadFile("/etc/machine-id")
+	if err != nil || len(strings.TrimSpace(string(machine))) < 16 {
+		return nil, errors.New("machine identity unavailable")
+	}
+	return machine, nil
 }
 
 // A long-lived menu may outlast an update. On Linux os.Executable can
@@ -247,6 +238,48 @@ type Receipt struct {
 	Catalogs []string `json:"-"`
 }
 
+// ApplyError distinguishes a consumed approval from an attempted change.
+// Even a failed marker write can leave a durable marker behind.
+type ApplyError struct {
+	Host       string
+	Dispatched bool
+	step       string
+	cause      error
+}
+
+func (e *ApplyError) Unwrap() error { return e.cause }
+
+func (e *ApplyError) Error() string {
+	step := e.step
+	if step == "" {
+		step = "Apply stopped"
+	}
+	outcome := "No host action started. The approval may have been consumed."
+	if e.Dispatched {
+		outcome = "Apply may have changed the host."
+	}
+	return fmt.Sprintf("%s. %s Check %s and %s before further action. Do not replay.", step, outcome, e.Host, journalPath)
+}
+
+func applyFailure(r Receipt, dispatched bool, err error) *ApplyError {
+	step := "Apply failed during " + r.Action
+	switch {
+	case !dispatched:
+		step = "Interrupted before dispatch"
+	case errors.Is(err, context.Canceled):
+		step = "Interrupted during " + r.Action
+	case errors.Is(err, context.DeadlineExceeded):
+		step = "Timed out during " + r.Action
+	default:
+		if message, ok := errors.AsType[progress.Failure](err); ok {
+			step += ". " + message.Error()
+		} else if r.Action == "prepare" {
+			step += ". Preserve existing credentials, volumes and any private files"
+		}
+	}
+	return &ApplyError{Host: r.Host, Dispatched: dispatched, step: step, cause: err}
+}
+
 func Apply(ctx context.Context, id string) (Receipt, error) {
 	var rec Receipt
 	if e := authorized(); e != nil {
@@ -261,12 +294,9 @@ func Apply(ctx context.Context, id string) (Receipt, error) {
 	}
 	defer unlock()
 	b, e := state.Read(plans + "/" + id + ".json")
-	if e != nil {
-		return rec, e
-	}
 	var p plan.Plan
-	if json.Unmarshal(b, &p) != nil {
-		return rec, errors.New("cannot read approved plan")
+	if e != nil || json.Unmarshal(b, &p) != nil {
+		return rec, errors.New("cannot read the approved plan. Check saved work and private state on this host")
 	}
 	if e = p.Verify(time.Now(), id, p); e != nil {
 		return rec, e
@@ -275,29 +305,42 @@ func Apply(ctx context.Context, id string) (Receipt, error) {
 		return rec, errors.New("plan already consumed or cannot confirm its availability. Check the host and operation journal")
 	}
 	progress.Report(ctx, "Rechecking the approved plan on "+p.Host)
+	// A missing marker does not make a journaled operation reusable. CLI
+	// removal performs this check as part of its full history review.
+	if p.Request.Action != "uninstall" {
+		journal, _, err := loadJournal(ctx, id)
+		if err != nil {
+			return rec, err
+		}
+		if _, used := journal[id]; used {
+			return rec, errors.New("plan already recorded in the journal without its marker. Check the host and operation history. Do not replay")
+		}
+	}
 	fresh, op, e := build(ctx, p.Created, p.Request, id)
 	if e != nil {
 		return rec, e
 	}
-	if e = p.Verify(time.Now(), id, fresh); e != nil {
+	approvedAt := time.Now().UTC()
+	if e = p.Verify(approvedAt, id, fresh); e != nil {
 		return rec, e
 	}
 	if ctx.Err() != nil {
 		return rec, ctx.Err()
 	}
-	rec = Receipt{SchemaVersion: 1, ID: id, Action: p.Request.Action, Target: p.Request.Target, Host: p.Host, Status: "started", Time: time.Now().UTC(), Catalogs: p.Request.Catalogs}
+	rec = Receipt{SchemaVersion: 1, ID: id, Action: p.Request.Action, Target: p.Request.Target, Host: p.Host, Status: "started", Time: approvedAt, Catalogs: p.Request.Catalogs}
 	if c, ok := op.inputs.(cliupdate.Change); ok {
 		rec.Tag, rec.Commit, rec.Previous = c.Tag, c.Commit, c.Previous()
 	}
 	if e = state.WriteJSON(plans+"/"+id+".used", rec); e != nil {
-		return rec, errors.New("plan already consumed or cannot create operation journal")
+		return rec, &ApplyError{Host: rec.Host, step: "Could not confirm the consumed marker", cause: e}
 	}
 	if e = state.Audit(rec); e != nil {
-		return rec, e
+		return rec, &ApplyError{Host: rec.Host, step: "Could not confirm the journal start", cause: e}
 	}
 	progress.Report(ctx, "Applying "+rec.Action+" on "+rec.Host)
 	err := ctx.Err()
-	if err == nil {
+	dispatched := err == nil
+	if dispatched {
 		err = op.run()
 	}
 	rec.Time = time.Now().UTC()
@@ -306,7 +349,14 @@ func Apply(ctx context.Context, id string) (Receipt, error) {
 		rec.Status = "failed"
 	}
 	if e = state.Audit(rec); e != nil {
-		return rec, fmt.Errorf("operation %s, audit write failed: %w", rec.Status, e)
+		step := "Could not confirm the final " + rec.Status + " receipt"
+		if err != nil {
+			step = applyFailure(rec, dispatched, err).step + ". " + step
+		}
+		return rec, &ApplyError{Host: rec.Host, Dispatched: dispatched, step: step, cause: errors.Join(err, e)}
 	}
-	return rec, err
+	if err != nil {
+		return rec, applyFailure(rec, dispatched, err)
+	}
+	return rec, nil
 }

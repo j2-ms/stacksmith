@@ -12,26 +12,19 @@ import (
 	"time"
 
 	"github.com/j2-ms/stacksmith/internal/discovery"
+	"github.com/j2-ms/stacksmith/internal/progress"
 	"github.com/j2-ms/stacksmith/internal/state"
 )
 
-func PlanRemoval(ctx context.Context) (Removal, error) {
-	unlock, err := lockForRemoval(ctx)
-	if err != nil {
-		return Removal{}, err
-	}
+func CheckRemoval(ctx context.Context) (Removal, RemovalChecks) {
+	r, checks, unlock := inspectRemoval(ctx)
 	defer unlock()
-	return inspectRemoval()
+	return r, checks
 }
 
 // The independent Python updater uses this flock. Never create a maintenance
 // directory or lock file on a machine without it.
-func lockForRemoval(ctx context.Context) (func(), error) {
-	// Do the potentially slow manager probes first. An updater may have
-	// created its first lock and started work during these checks.
-	if err := dependencies(ctx); err != nil {
-		return nil, err
-	}
+func lockForRemoval() (func(), error) {
 	const dir = "/var/lib/stacksmith-maintenance"
 	if err := state.CheckPath(dir, false); errors.Is(err, os.ErrNotExist) {
 		return func() {}, nil
@@ -55,10 +48,31 @@ func lockForRemoval(ctx context.Context) (func(), error) {
 	return func() { f.Close() }, nil
 }
 
-func inspectRemoval() (Removal, error) {
-	if err := discovery.CheckJournals(); err != nil {
-		return Removal{}, err
+// Run slow service checks first. Maintenance may have created its first
+// lock in the meantime. Apply holds that lock through the final unlink.
+func inspectRemoval(ctx context.Context) (Removal, RemovalChecks, func()) {
+	checks := dependencies(ctx)
+	unlock, err := lockForRemoval()
+	if err != nil {
+		checks.Unavailable = append(checks.Unavailable, "maintenance lock busy or unavailable. Check the updater before removal")
+		unlock = func() {}
+	} else {
+		pending, unreadable := discovery.MaintenanceJournals()
+		for _, name := range pending {
+			checks.Blockers = append(checks.Blockers, "pending "+name+" maintenance journal. Resolve recovery before removal")
+		}
+		for _, name := range unreadable {
+			checks.Unavailable = append(checks.Unavailable, "unreadable "+name+" maintenance journal. Check recovery before removal")
+		}
 	}
+	r, err := installation()
+	if err != nil {
+		checks.Unavailable = append(checks.Unavailable, "cannot confirm the active, protected installation at "+binary)
+	}
+	return r, checks, unlock
+}
+
+func installation() (Removal, error) {
 	digest, err := installed()
 	if err != nil {
 		return Removal{}, err
@@ -71,33 +85,47 @@ func inspectRemoval() (Removal, error) {
 	return Removal{digest, uint64(stat.Dev), stat.Ino, stat.Ctim.Nano()}, nil
 }
 
-func dependencies(ctx context.Context) error {
+func dependencies(ctx context.Context) RemovalChecks {
+	checks := RemovalChecks{Blockers: []string{}, Unavailable: []string{}}
 	// A stopped service may still be activated tomorrow. Also check the unit
 	// files on disk when the system manager is offline or needs a reload.
-	if _, err := os.Lstat("/run/stacksmith/docker.sock"); !errors.Is(err, os.ErrNotExist) {
-		return errors.New("filter socket present or unreadable. Hand off Traefik discovery before CLI removal")
+	if _, err := os.Lstat("/run/stacksmith/docker.sock"); err == nil {
+		checks.Blockers = append(checks.Blockers, "filter socket present. Hand off Traefik discovery before CLI removal")
+	} else if !errors.Is(err, os.ErrNotExist) {
+		checks.Unavailable = append(checks.Unavailable, "cannot check the filter socket. Check Traefik discovery before removal")
 	}
 	init, err := os.ReadFile("/proc/1/comm")
 	if err != nil {
-		return errors.New("cannot establish the service manager. Check CLI dependencies before removal")
+		checks.Unavailable = append(checks.Unavailable, "cannot establish the service manager. Check CLI dependencies before removal")
 	}
 	_, err = os.Stat("/run/systemd/system")
 	running := !errors.Is(err, os.ErrNotExist) || strings.TrimSpace(string(init)) == "systemd"
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
 	for _, unit := range []string{"stacksmith-filter.socket", "stacksmith-filter.service", "stacksmith-observer.timer", "stacksmith-observer.service"} {
-		blocked := fmt.Errorf("%s may need this CLI. Hand off its consumers and retire the unit separately", unit)
+		present, unknown := false, false
 		for _, dir := range []string{"/etc/systemd/system", "/run/systemd/system", "/usr/local/lib/systemd/system", "/usr/lib/systemd/system", "/lib/systemd/system"} {
-			if _, err := os.Lstat(filepath.Join(dir, unit)); !errors.Is(err, os.ErrNotExist) {
-				return blocked
+			if _, err := os.Lstat(filepath.Join(dir, unit)); err == nil {
+				present = true
+				break
+			} else if !errors.Is(err, os.ErrNotExist) {
+				unknown = true
 			}
 		}
-		if running && !unitAbsent(ctx, unit) {
-			return blocked
+		if running && !present {
+			exists, known := unitStatus(ctx, unit)
+			present, unknown = exists, unknown || !known
+		}
+		if present {
+			checks.Blockers = append(checks.Blockers, fmt.Sprintf("%s present. Hand off its consumers and retire the unit separately", unit))
+		} else if unknown {
+			checks.Unavailable = append(checks.Unavailable, "cannot confirm absence of "+unit+". Check the unit files and service manager")
 		}
 	}
-	return ctx.Err()
+	return checks
 }
 
-func unitAbsent(ctx context.Context, unit string) bool {
+func unitStatus(ctx context.Context, unit string) (present, known bool) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "/usr/bin/systemctl", "show", "--no-pager", "--property=LoadState,ActiveState,UnitFileState", unit)
@@ -106,40 +134,42 @@ func unitAbsent(ctx context.Context, unit string) bool {
 	cmd.WaitDelay = time.Second
 	out, err := cmd.Output()
 	if err != nil {
-		return false
+		return false, false
 	}
+	return parseUnit(out)
+}
+
+func parseUnit(out []byte) (present, known bool) {
 	var missing, inactive bool
 	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
 		switch line {
+		case "LoadState=loaded", "LoadState=masked", "ActiveState=active", "ActiveState=activating", "ActiveState=reloading", "UnitFileState=enabled", "UnitFileState=static", "UnitFileState=disabled":
+			return true, true
 		case "LoadState=not-found":
 			missing = true
 		case "ActiveState=inactive":
 			inactive = true
 		case "UnitFileState=":
 		default:
-			return false
+			return false, false
 		}
 	}
-	return missing && inactive
+	return false, missing && inactive
 }
 
 func (r Removal) Apply(ctx context.Context) error {
-	unlock, err := lockForRemoval(ctx)
-	if err != nil {
-		return err
-	}
-	defer unlock()
 	dir, err := os.Open(filepath.Dir(binary))
 	if err != nil {
 		return err
 	}
 	defer dir.Close()
-	fresh, err := inspectRemoval()
-	if err != nil {
-		return err
+	fresh, checks, unlock := inspectRemoval(ctx)
+	defer unlock()
+	if !checks.Clear() {
+		return checks.Err()
 	}
 	if fresh != r {
-		return errors.New("installed CLI changed. Review a fresh removal plan")
+		return progress.Failure("Installed CLI changed. Review the active installation")
 	}
 	if err = ctx.Err(); err != nil {
 		return err
@@ -150,10 +180,10 @@ func (r Removal) Apply(ctx context.Context) error {
 		return err
 	}
 	if err = dir.Sync(); err != nil {
-		return errors.New("CLI unlinked but directory sync failed. Check the installed path and operation journal")
+		return progress.Failure("CLI unlinked but directory sync failed. Check the installed path")
 	}
 	if _, err = os.Lstat(binary); !errors.Is(err, os.ErrNotExist) {
-		return errors.New("cannot confirm CLI removal. Check the installed path and operation journal")
+		return progress.Failure("Cannot confirm CLI removal. Check the installed path")
 	}
 	return nil
 }

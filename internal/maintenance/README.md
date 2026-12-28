@@ -62,11 +62,3 @@ and `journalctl -u stacksmith-maintenance.service`. For pending transactions,
 retain `/var/lib/stacksmith-maintenance`, original images and stopped recovery
 containers. Follow the installed updater's established recovery procedure.
 The plan refuses to start new maintenance while a journal is pending.
-
-## Tests
-
-Run `go test ./internal/maintenance` and, on Linux,
-`python3 -m unittest discover -s internal/maintenance/assets -v`.
-Fixtures exercise the legacy transaction logic and the generated policy.
-Live timers, actual Docker replacements and topology-specific route checks
-need separate verification in an isolated environment.

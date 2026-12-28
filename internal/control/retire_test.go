@@ -1,77 +1,211 @@
 package control
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"os"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/j2-ms/stacksmith/internal/cliupdate"
+	"github.com/j2-ms/stacksmith/internal/discovery"
+	"github.com/j2-ms/stacksmith/internal/plan"
+	"github.com/j2-ms/stacksmith/internal/progress"
 )
 
-func TestAccountedOperations(t *testing.T) {
-	id := strings.Repeat("1", 64)
-	record := func(status string) string {
-		data, err := json.Marshal(Receipt{SchemaVersion: 1, ID: id, Action: "update", Host: "compute", Status: status})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return string(data) + "\n"
+func savedWork() (plan.Plan, Receipt) {
+	p := plan.New(time.Date(2026, 12, 25, 15, 4, 0, 0, time.UTC),
+		plan.Request{Action: "uninstall", Target: "cli"}, discovery.Snapshot{Host: "compute"}, nil, plan.Impact{Recovery: "Retain state"})
+	return p, Receipt{SchemaVersion: 1, ID: p.ID, Action: p.Request.Action, Target: p.Request.Target, Host: p.Host, Status: "started", Time: p.Created.Add(time.Minute)}
+}
+
+func line(t *testing.T, value any) string {
+	t.Helper()
+	b, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
 	}
-	start, finish := record("started"), record("applied")
+	return string(b) + "\n"
+}
+
+func TestWorkEvidence(t *testing.T) {
+	p, r := savedWork()
+	saved := line(t, p)
+	start := line(t, r)
+	r.Time = r.Time.Add(time.Minute)
+	r.Status = "applied"
+	finish := line(t, r)
+	r.Status = "failed"
+	failed := line(t, r)
+	other := strings.Replace(start, "compute", "other", 1)
 	batch := `{"action":"rollout","progress":{"schemaVersion":1,"status":"complete"}}` + "\n"
-	for _, data := range []string{start + finish, start + batch + record("failed")} {
-		got, err := accountedOperations(strings.NewReader(data), nil)
-		if err != nil || !got[id] {
-			t.Fatal(err, got)
-		}
-	}
-	for _, data := range []string{
-		start, start + batch, finish, start + start + finish, start + finish + finish,
-		start + record("bad"), "{}\n", start + strings.TrimSpace(finish), `{"action":"rollout"}` + "\n",
-		start + strings.Replace(finish, "compute", "other", 1), start + strings.Replace(finish, "update", "restore", 1),
+
+	for _, tc := range []struct {
+		name, saved, marker, journal string
+		now                          time.Time
+		status                       string
+		reviewable                   bool
+	}{
+		{"deferred", saved, "", "", p.Created, "unused", false},
+		{"expired", saved, "", batch, p.Expires, "expired", false},
+		{"future", saved, "", "", p.Created.Add(-1), "uncertain", false},
+		{"applied", saved, start, start + finish, p.Expires, "applied", false},
+		{"failed", saved, start, start + batch + failed, p.Expires, "failed", false},
+		{"marker only", saved, start, "", p.Expires, "uncertain", true},
+		{"missing receipt", saved, start, start + batch, p.Created, "uncertain", true},
+		{"no plan", "", start, start + finish, p.Created, "uncertain", false},
+		{"changed plan", strings.Replace(saved, "compute", "other", 1), start, start + finish, p.Created, "uncertain", false},
+		{"missing marker", saved, "", start + finish, p.Created, "uncertain", false},
+		{"malformed marker", saved, "{}", start + finish, p.Created, "uncertain", false},
+		{"wrong marker host", saved, other, start + finish, p.Created, "uncertain", false},
+		{"wrong marker status", saved, finish, "", p.Created, "uncertain", false},
+		{"conflicting start", saved, start, other, p.Created, "uncertain", false},
+		{"conflicting start time", saved, start, strings.Replace(start, "15:05", "15:06", 1), p.Created, "uncertain", false},
+		{"conflicting start action", saved, start, strings.Replace(start, "uninstall", "update", 1), p.Created, "uncertain", false},
+		{"conflicting final", saved, start, start + strings.Replace(finish, "compute", "other", 1), p.Created, "uncertain", false},
+		{"conflicting final action", saved, start, start + strings.Replace(finish, "uninstall", "restore", 1), p.Created, "uncertain", false},
+		{"marker but no start", saved, start, finish, p.Created, "uncertain", false},
+		{"duplicate start", saved, start, start + start + finish, p.Created, "uncertain", false},
+		{"duplicate receipt", saved, start, start + finish + finish, p.Created, "uncertain", false},
+		{"invalid status", saved, start, start + strings.Replace(finish, "applied", "bad", 1), p.Created, "uncertain", false},
+		{"torn receipt", saved, start, start + strings.TrimSpace(finish), p.Created, "uncertain", false},
+		{"malformed journal", saved, "", "{}\n", p.Created, "uncertain", false},
+		{"malformed rollout", saved, "", `{"action":"rollout"}` + "\n", p.Created, "uncertain", false},
 	} {
-		if _, err := accountedOperations(strings.NewReader(data), nil); err == nil {
-			t.Errorf("accepted an uncertain operation %q", data)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			read := func(path string) ([]byte, error) {
+				data := map[string]string{plans + "/" + p.ID + ".json": tc.saved, plans + "/" + p.ID + ".used": tc.marker}[path]
+				if data == "" {
+					return nil, os.ErrNotExist
+				}
+				return []byte(data), nil
+			}
+			records, err := scanJournal(t.Context(), strings.NewReader(tc.journal), "")
+			for _, detail := range []bool{false, true} {
+				item, interrupted := inspectItem(p.ID, records[p.ID], err == nil, tc.now, detail, read)
+				if item.Status != tc.status || (interrupted != nil) != tc.reviewable {
+					t.Fatalf("item %+v, interrupted %v, journal error %v", item, interrupted, err)
+				}
+				if tc.saved == saved && ((item.Impact != nil) != detail || item.Host != p.Host || !item.Expires.Equal(p.Expires)) {
+					t.Fatal("lost original scope or exposed impact in summary", item)
+				}
+				if tc.status == "failed" && !strings.Contains(item.Explanation, "may have changed") {
+					t.Fatal("failure implied no change", item)
+				}
+				if tc.status == "uncertain" && item.Explanation == "" {
+					t.Fatal("no reason for uncertainty")
+				}
+			}
+		})
 	}
 }
 
 func TestLongJournal(t *testing.T) {
 	line := `{"action":"rollout","progress":{"schemaVersion":1,"status":"complete","verified":["` + strings.Repeat("a", 1<<16) + `"]}}` + "\n"
-	if _, err := accountedOperations(strings.NewReader(strings.Repeat(line, 128)), nil); err != nil {
+	if _, err := scanJournal(t.Context(), strings.NewReader(strings.Repeat(line, 128)), ""); err != nil {
 		t.Fatal(err)
 	}
 }
 
-func TestReviewedInterruptionMatchesOnlyTheUnfinishedOperation(t *testing.T) {
-	id := strings.Repeat("a", 64)
-	marker := Receipt{SchemaVersion: 1, ID: id, Host: "compute", Action: "uninstall", Target: "cli", Status: "started"}
-	reviewed := map[string]Receipt{id: marker}
-	line := func(r Receipt) string {
-		raw, err := json.Marshal(r)
-		if err != nil {
+func TestRemovalChecksKeepEveryBlocker(t *testing.T) {
+	p, r := savedWork()
+	current, other := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	h := history{
+		WorkReport: WorkReport{Items: []WorkItem{
+			{ID: current, Status: "unused", Expires: p.Expires},
+			{ID: other, Status: "unused", Expires: p.Expires},
+			{ID: p.ID, Status: "uncertain"},
+			{ID: strings.Repeat("c", 64), Status: "uncertain", Explanation: "Conflicting records."},
+			{Status: "expired"}, {Status: "failed"}, {Status: "applied"},
+		}, Unavailable: []string{"unfinished write"}},
+		interrupted: map[string]Receipt{p.ID: r},
+	}
+	checks := h.blockers("", nil)
+	if len(checks.Blockers) != 3 || len(checks.Unavailable) != 2 || checks.Err() == nil {
+		t.Fatal(checks)
+	}
+	// Only the current plan and explicitly reconciled interruption are exempt.
+	checks = h.blockers(current, h.interrupted)
+	if len(checks.Blockers) != 1 || !strings.Contains(checks.Blockers[0], other) || len(checks.Unavailable) != 2 {
+		t.Fatal(checks)
+	}
+}
+
+func TestUpdateMarkerMatchesTheSavedBackup(t *testing.T) {
+	c := cliupdate.Change{Before: strings.Repeat("c", 64), Tag: "v0.2.0", Commit: strings.Repeat("a", 40)}
+	p := plan.New(time.Now(), plan.Request{Action: "update", Target: "cli", Tag: c.Tag, Commit: c.Commit}, discovery.Snapshot{Host: "compute"}, nil, c.Impact())
+	marker := Receipt{SchemaVersion: 1, Host: p.Host, Action: "update", Target: "cli", Tag: c.Tag, Commit: c.Commit, Previous: c.Previous(), Time: p.Created.Add(time.Minute)}
+	if !marker.matches(p) {
+		t.Fatal("valid backup refused")
+	}
+	for _, previous := range []string{"", "/tmp/private", c.Previous() + ".other", strings.Replace(c.Previous(), c.Before, strings.Repeat("a", 64), 1)} {
+		marker.Previous = previous
+		if marker.matches(p) {
+			t.Fatalf("accepted %q", previous)
+		}
+	}
+}
+
+func TestRecentWorkRetainsOldUnfinishedRecords(t *testing.T) {
+	r := WorkReport{}
+	for range 12 {
+		r.Items = append(r.Items, WorkItem{Status: "applied"})
+	}
+	r.Items = append(r.Items, WorkItem{Status: "uncertain"}, WorkItem{Status: "unused"})
+	r.recent()
+	if r.Omitted != 2 || len(r.Items) != 12 || !r.Incomplete() || r.Items[11].Status != "unused" {
+		t.Fatal(r)
+	}
+}
+
+func TestApplyErrorIncludesDispatchBoundary(t *testing.T) {
+	cause := errors.New("private audit diagnostic")
+	for _, dispatched := range []bool{false, true} {
+		err := &ApplyError{Host: "compute", Dispatched: dispatched, step: "Journal write failed", cause: cause}
+		if !errors.Is(err, cause) || strings.Contains(err.Error(), "private") ||
+			!strings.Contains(err.Error(), journalPath) || !strings.Contains(err.Error(), "compute") ||
+			strings.Contains(err.Error(), "may have changed") != dispatched || strings.Contains(err.Error(), "No host action") == dispatched {
 			t.Fatal(err)
 		}
-		return string(raw) + "\n"
 	}
-	start := line(marker)
-	for _, history := range []string{"", start} {
-		got, err := accountedOperations(strings.NewReader(history), reviewed)
-		if err != nil || !got[id] {
-			t.Fatal(err, got)
-		}
-	}
-	other := marker
-	other.ID = strings.Repeat("b", 64)
-	for _, history := range []string{
-		start + line(other),
-		strings.Replace(start, "compute", "other", 1),
-		strings.Replace(start, "uninstall", "update", 1),
-		strings.Replace(start, "0001-01-01", "2026-01-01", 1),
-		start + strings.Replace(start, "started", "applied", 1),
-		start + strings.Replace(start, "started", "failed", 1),
-		start + start, strings.TrimSpace(start),
+}
+
+func TestApplyFailureShowsOnlyCuratedDiagnostics(t *testing.T) {
+	r := Receipt{Action: "update", Host: "compute"}
+	for _, tc := range []struct {
+		cause error
+		want  string
+	}{
+		{errors.New("private output\x1b[31m"), "Apply failed during update"},
+		{&os.PathError{Op: "open", Path: "/private/staging", Err: os.ErrPermission}, "Apply failed during update"},
+		{progress.Failure("CLI replaced but directory sync failed"), "directory sync failed"},
+		{context.Canceled, "Interrupted during update"},
 	} {
-		if _, err := accountedOperations(strings.NewReader(history), reviewed); err == nil {
-			t.Errorf("accepted conflicting or incomplete evidence %q", history)
+		err := applyFailure(r, true, tc.cause)
+		if !errors.Is(err, tc.cause) || !strings.Contains(err.Error(), tc.want) ||
+			strings.Contains(err.Error(), "private") || !strings.Contains(err.Error(), "Do not replay") {
+			t.Fatal(err)
 		}
+	}
+}
+
+func TestJournalKeepsConflictsLocalAndChecksCancellation(t *testing.T) {
+	p, marker := savedWork()
+	start := line(t, marker)
+	other := strings.Replace(start, p.ID, strings.Repeat("b", 64), 1)
+	records, err := scanJournal(t.Context(), strings.NewReader(other+other+start), "")
+	if err != nil || !records[strings.Repeat("b", 64)].conflict || records[p.ID].conflict {
+		t.Fatal(records, err)
+	}
+	records, err = scanJournal(t.Context(), strings.NewReader(other+other+start), p.ID)
+	if err != nil || len(records) != 1 || records[p.ID].start == nil {
+		t.Fatal(records, err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err = scanJournal(ctx, strings.NewReader(start), ""); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
 	}
 }

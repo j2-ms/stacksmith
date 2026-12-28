@@ -50,5 +50,3 @@ For local staging use `restore portainer`. On a replacement Linux Docker host wi
 2. Prepare an isolated Docker environment with fresh storage and the recorded compatible image. Block access to real agents, automation, scanner inputs and live data.
 3. Import the staged Portainer archive through the fresh server's restore flow or follow the service's native importer runbook. Avoid extracting archives as root.
 4. Verify login, representative data and permissions. Record the generation and rehearsal result. Require a separate cutover decision. Never start an older image against migrated production data.
-
-For a disposable integration test, run `go test -count=1 -run TestRestic ./internal/recovery` with restic installed. It initializes a temporary repository, exercises encrypted backup and exact readback, and checks rejection of invalid payloads and passwords.
