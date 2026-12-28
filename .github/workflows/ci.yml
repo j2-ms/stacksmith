@@ -31,7 +31,9 @@ jobs:
           GOFLAGS: -mod=readonly
         run: |
           set -euo pipefail
+          python3 tests/verify-licenses.py
           fixture=$(mktemp -d)
+          sha256sum LICENSE NOTICE > "$fixture/licenses.sha256"
           for tag in v1.2.3 v1.2.4; do
             mkdir "$fixture/$tag"
             cp scripts/verify-release.sh "$fixture/$tag/install.sh"
@@ -64,7 +66,7 @@ jobs:
       - name: Validate and test
         run: |
           go mod verify
-          test -z "$(gofmt -l cmd internal scripts)" || { gofmt -l cmd internal scripts; exit 1; }
+          test -z "$(gofmt -l licenses.go cmd internal scripts)" || { gofmt -l licenses.go cmd internal scripts; exit 1; }
           go vet ./...
           bash tests/verify-release.sh
           go test -race -count=1 -v ./...

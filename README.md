@@ -74,3 +74,9 @@ go build -trimpath -o stacksmith ./cmd/stacksmith
 Windows workstations can use `go build -o stacksmith.exe ./cmd/stacksmith` for inventory inspection and catalogue browsing. Host changes require Linux and authorized root access. Build from reviewed sources separately from the privilege needed to install. The release workflow is manual.
 
 CI runs race tests, the updater's Python suite, Linux AMD64 and ARM64 builds, real Docker adoption and replay checks, encrypted recovery, Traefik routing through the filter, Portainer and timer preservation, and observer permissions on disposable runners. Do not run integration scripts against a workstation or live server. Authenticated fleet rollouts, public signing, production DNS, certificate issuance, tailnet authorization and recovery cutover require separate operator verification.
+
+## License
+
+Stacksmith Core is licensed under the [Apache License, Version 2.0](LICENSE). See [NOTICE](NOTICE) for third-party licenses and attribution. The separate application catalogue, container images and external tools retain their own terms.
+
+Run `stacksmith licenses` to read both files offline, or `stacksmith licenses --json` for machine-readable output. Each [signed release](docs/release.md) also provides both files for review before installation.

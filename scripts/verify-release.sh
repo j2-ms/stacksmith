@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
 # Published as install.sh and embedded in the CLI. Verify this script first.
 # Only --install executes a binary, after every signature and checksum passes.
 set -euo pipefail

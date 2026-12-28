@@ -1,6 +1,8 @@
 # Stacksmith Core releases
 
-The [repository](https://github.com/j2-ms/stacksmith) and published release assets are **public**. Each release includes `install.sh`, `stacksmith-linux-amd64`, `stacksmith-linux-arm64` and `SHA256SUMS`, each with its own `.sigstore.json` verification bundle. The checksum list covers exactly the two binaries in that order. Publication is manual and never deploys to hosts.
+The [repository](https://github.com/j2-ms/stacksmith) and published release assets are **public**. Each release includes `install.sh`, `stacksmith-linux-amd64`, `stacksmith-linux-arm64`, `SHA256SUMS`, [LICENSE](../LICENSE) and [NOTICE](../NOTICE), each with its own `.sigstore.json` verification bundle. The checksum list covers exactly the two binaries in that order. Publication is manual and never deploys to hosts.
+
+The signed `LICENSE` and `NOTICE` files let you review the Apache-2.0 license and third-party notices before installation. Both files are also embedded in each CLI. Run `stacksmith licenses` offline without root access to read them. With `--json`, the `license` and `notice` fields contain the full texts.
 
 The [Sigstore signing service](https://docs.sigstore.dev/cosign/signing/signing_with_blobs/) records public evidence including workflow identity, source revision, ref, artifact digests and timestamps. Only dispatch after approving that disclosure. Signing uses GitHub Actions OIDC without a stored signing key. Evidence may persist even if publication fails.
 
@@ -38,7 +40,7 @@ In a clean, authorized root Bash session, run this block and enter the approved 
 )
 ```
 
-The installer verifies all three remaining bundles against the same policy, recomputes both hashes and compares the entire checksum list. It starts only the verified native binary with `--json --version`, checks the tag and installs it as root with mode 0755. It refuses an existing `/usr/local/bin/stacksmith`, including a symlink. Confirm the version at that path. Installation leaves Docker, services, timers and host configuration alone.
+The installer verifies the bundles for both binaries and `SHA256SUMS` against the same policy, recomputes both hashes and compares the entire checksum list. It starts only the verified native binary with `--json --version`, checks the tag and installs it as root with mode 0755. It refuses an existing `/usr/local/bin/stacksmith`, including a symlink. Confirm the version at that path. Installation leaves Docker, services, timers and host configuration alone.
 
 ## Update the CLI
 
@@ -97,6 +99,8 @@ bash ./install.sh "$tag" "$commit" "$assets"
 
 These modes check the [Cosign bundles](https://docs.sigstore.dev/cosign/verifying/verify/) and signed checksums without running either binary. A successful check authorizes no installation.
 
+Installation and updates do not download the separate license files. To check those copies, download `LICENSE`, `NOTICE` and their bundles into a fresh directory. Repeat the `cosign verify-blob` command from [First install](#first-install) for each file, replacing both occurrences of `install.sh` with the file name. Keep the same approved tag and commit.
+
 ## Maintainer procedure
 
 1. Review the release workflow and verifier themselves, including pinned tool and action identities. Restrict write access to trusted maintainers. Enable immutable releases and tag protection if available. Repository writers able to change this workflow can change its guards.
@@ -115,12 +119,13 @@ The workflow builds on a read-only runner, signs on a separate OIDC-enabled runn
 
 ## Reproduction and tests
 
-Use the clean tagged source on Linux with Go 1.27.5. The workflow rebuilds with a fresh compiler cache, compares binaries byte-for-byte and checks the amd64 CLI version. Compare the signed installer with `scripts/verify-release.sh` as well. Signatures include ephemeral credentials and timestamps.
+Use the clean tagged source on Linux with Go 1.27.5. The workflow rebuilds with a fresh compiler cache, compares binaries byte-for-byte and checks the amd64 CLI version and embedded license files. Compare the signed installer with `scripts/verify-release.sh` and the signed license files with `LICENSE` and `NOTICE` in the tagged source. Signatures include ephemeral credentials and timestamps.
 
 ```bash
 export GOTOOLCHAIN=local GOFLAGS=-mod=readonly CGO_ENABLED=0 GOOS=linux
 go mod download
 go mod verify
+python3 tests/verify-licenses.py
 for arch in amd64 arm64; do
   GOARCH="$arch" go build -trimpath -buildvcs=false \
     -ldflags "-buildid= -X main.version=$tag" -o "$assets/rebuild-$arch" ./cmd/stacksmith
@@ -128,4 +133,6 @@ for arch in amd64 arm64; do
 done
 ```
 
-`bash tests/verify-release.sh` exercises the policy and tampering checks offline. Core CI runs `tests/cli-release.py` in disposable, network-disabled containers on native AMD64 and ARM64 runners with real binaries and mock downloads and signatures. Only a deliberately authorized release run tests Stacksmith OIDC issuance, public log inclusion and publication.
+When changing Go or dependencies, review the licenses and update `NOTICE` with the applicable texts and attributions. `tests/verify-licenses.py` checks the Apache text, Go and YAML notices and the external module list for both architectures.
+
+`bash tests/verify-release.sh` exercises the policy and tampering checks offline. Core CI runs `tests/cli-release.py` in disposable, network-disabled containers on native AMD64 and ARM64 runners with real binaries and mock downloads and signatures. It checks the embedded license files after first install, update and rollback. Only a deliberately authorized release run tests Stacksmith OIDC issuance, public log inclusion and publication.
