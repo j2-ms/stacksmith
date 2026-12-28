@@ -10,10 +10,12 @@ import (
 	"time"
 
 	"github.com/j2-ms/stacksmith/internal/catalog"
+	"github.com/j2-ms/stacksmith/internal/cliupdate"
 	"github.com/j2-ms/stacksmith/internal/control"
 	"github.com/j2-ms/stacksmith/internal/discovery"
 	"github.com/j2-ms/stacksmith/internal/fleet"
 	"github.com/j2-ms/stacksmith/internal/plan"
+	"github.com/j2-ms/stacksmith/internal/progress"
 	"github.com/j2-ms/stacksmith/internal/rollout"
 )
 
@@ -39,7 +41,7 @@ func (p printer) render(result any, o options, code int) {
 		}
 		p.followUp(o)
 	case report:
-		p.findings(x, o.verbose)
+		p.findings(x, o)
 		p.followUp(o)
 	case brief:
 		p.brief(x, o.verbose)
@@ -48,13 +50,14 @@ func (p printer) render(result any, o options, code int) {
 		p.catalogue(x, o)
 	case catalog.Preparation:
 		p.preparation(x)
-		if o.args[0] == "verify" {
-			p.text("Local preparation verified. Check runtime health separately.")
-		}
 	case plan.Plan:
 		p.review(x, o)
 	case control.Receipt:
 		p.receipt(x, o)
+	case control.WorkReport:
+		p.work(x, len(o.args) > 1)
+	case control.RemovalReport:
+		p.removal(x)
 	case rollout.Progress:
 		p.rollout(x, o)
 	}
@@ -62,27 +65,53 @@ func (p printer) render(result any, o options, code int) {
 
 func (p printer) failure(o options, err error) {
 	p.warn("Stacksmith" + p.sep() + "Request failed")
+	// These errors already explain the last confirmed step. In particular,
+	// a cancelled operation may need a journal check after dispatch.
+	if failure, ok := errors.AsType[*control.ApplyError](err); ok {
+		p.detail(failure.Error())
+		return
+	}
+	if failure, ok := errors.AsType[*discovery.InspectionError](err); ok {
+		p.text(failure.Error())
+		return
+	}
+	if failure, ok := errors.AsType[inventoryError](err); ok {
+		if safeInventoryPath(failure.path) {
+			p.text(failure.problem + ". Check this inventory file")
+			p.raw(failure.path)
+		} else {
+			p.text(failure.Error())
+		}
+		return
+	}
+	if errors.Is(err, cliupdate.ErrVerification) {
+		p.text(err.Error())
+		return
+	}
+	if errors.Is(err, errRolloutPending) {
+		p.text(err.Error())
+		if safeInventoryPath(o.inventory) {
+			p.next("Review coordinator progress", o.command("rollout", "status")...)
+		}
+		return
+	}
 	if errors.Is(err, context.Canceled) {
 		p.text("Interrupted.")
-	} else if helpTopic(o.args) == "uninstall" {
+		return
+	}
+	if helpTopic(o.args) == "uninstall" {
 		p.detail(err.Error())
+		if _, blocked := errors.AsType[progress.Failure](err); blocked {
+			p.next("Check removal without saving a plan", "sudo", installedCLI, "work", "removal")
+			return
+		}
 	} else {
 		p.text(err.Error())
 	}
 	switch {
-	case errors.Is(err, catalog.ErrAmbiguous):
+	case errors.Is(err, catalog.ErrAmbiguous) && len(o.args) > 1:
 		p.text("Compare the sources, then pass just one --catalog path.")
 		p.next("Find the sources", withRoots(o.command("catalog", "search", o.args[len(o.args)-1]), o.roots)...)
-	case len(o.args) > 0 && o.args[0] == "apply":
-		p.text("If the receipt is missing, the outcome is uncertain. Do not replay. Check the host and its journal first.")
-		p.raw("/var/lib/stacksmith/operations.jsonl")
-	case len(o.args) > 0 && o.args[0] == "rollout":
-		p.text("Check the pending host and its journal before continuing.")
-		p.next("Review coordinator progress", o.command("rollout", "status")...)
-	case helpTopic(o.args) == "update cli" || strings.Contains(err.Error(), "cannot verify"):
-		p.text("Confirm the approved tag and commit, access to GitHub and trusted curl and Cosign. Stop on any verification mismatch.")
-	case len(o.args) > 0 && o.args[0] == "inspect":
-		p.text("Check Tailscale SSH access and /usr/bin/python3 on the destination. No adoption is required.")
 	case len(o.args) > 0 && topics[helpTopic(o.args)].usage != "":
 		p.next("Review usage", append([]string{"stacksmith"}, append(strings.Fields(helpTopic(o.args)), "--help")...)...)
 	default:
@@ -117,25 +146,54 @@ func (p printer) catalogue(entries []catalog.Entry, o options) {
 
 func (p printer) preparation(x catalog.Preparation) {
 	p.title(x.Entry.Name + p.sep() + x.Entry.Access)
+	switch x.FileStatus {
+	case catalog.FilesNone:
+		p.text("No managed files declared.")
+	case catalog.FilesProposed:
+		p.text("Catalogue only. Host files unchecked.")
+	case catalog.FilesVerified:
+		p.text("Managed files verified.")
+	default:
+		p.warn("File checks unconfirmed.")
+	}
 	p.text("Source and Compose file")
 	p.raw(x.Entry.Root)
 	p.raw(x.Entry.ComposePath)
 	if len(x.Entry.Requires) > 0 {
 		p.text("Needs " + strings.Join(x.Entry.Requires, ", "))
 	}
-	if len(x.Secrets) > 0 {
-		p.text("Generated names " + strings.Join(x.Secrets, ", "))
-	}
 	if len(x.Inputs) > 0 {
-		p.text("Supply privately " + strings.Join(x.Inputs, ", "))
+		p.text("Operator inputs (values unchecked)")
+		p.text(strings.Join(x.Inputs, ", "))
+	}
+	if len(x.Secrets) > 0 {
+		p.text("Generated secret names")
+		p.text(strings.Join(x.Secrets, ", "))
+	}
+	if len(x.DirectoryVariables) > 0 {
+		p.text("Directory variables")
+		for _, d := range x.DirectoryVariables {
+			p.text(fmt.Sprintf("%s%sowner %d:%d (0700)", d.Variable, p.sep(), d.UID, d.GID))
+			p.raw(d.Path)
+		}
+	} else if len(x.Directories) > 0 {
+		p.text("Directory paths. This CLI did not report variable names or owners.")
+		for _, target := range x.Directories {
+			p.raw(target)
+		}
 	}
 	if x.Handoff != "" {
-		p.text("Private handoff path")
+		if x.FileStatus == catalog.FilesVerified {
+			p.text("Verified private handoff (0600)")
+		} else {
+			p.text("Proposed private handoff (0600)")
+		}
 		p.raw(x.Handoff)
 	}
-	if len(x.Secrets)+len(x.Inputs) == 0 {
+	if len(x.Secrets)+len(x.Inputs)+len(x.Directories) == 0 {
 		p.text("No variables declared. Check the application guide.")
 	}
+	p.text("Deployment and runtime health unchecked.")
 	p.text("Recovery" + p.sep() + x.Entry.Backup)
 }
 
@@ -159,20 +217,12 @@ func (p printer) detail(s string) {
 	}
 }
 
-func (p printer) review(x plan.Plan, o options) {
-	p.title(x.Host + p.sep() + "Review " + x.Request.Action + " " + x.Request.Target)
-	if x.Request.ChangesCLI() && o.host == "" {
-		p.text("Current CLI " + version)
-		if x.Request.Action == "update" {
-			p.text("Resolve pending operations before approval. Other plans bound to this executable need fresh review after replacement.")
-		}
-	}
-	p.text("Saved a private plan. No change applied.")
-	if x.Request.Config != "" {
+func (p printer) impact(r plan.Request, i plan.Impact) {
+	if r.Config != "" {
 		p.text("Private bootstrap settings")
-		p.raw(x.Request.Config)
+		p.raw(r.Config)
 	}
-	for _, root := range x.Request.Catalogs {
+	for _, root := range r.Catalogs {
 		p.text("Catalogue")
 		p.raw(root)
 	}
@@ -186,25 +236,36 @@ func (p printer) review(x plan.Plan, o options) {
 			p.detail(item)
 		}
 	}
-	i := x.Impact
 	section("Changes", i.Changes)
 	section("Preserved", i.Preserves)
 	section("Restarts", i.Restarts)
 	p.text("Downtime" + p.sep() + i.Downtime)
 	if i.BackupRequired {
 		p.warn("Verified backup required")
-	} else if x.Request.ChangesCLI() && x.Request.Action == "update" {
-		p.text("The current executable is saved before replacement.")
+	} else if r.ChangesCLI() && r.Action == "update" {
+		p.text("The plan saves the current executable before replacement.")
 	} else {
 		p.text("No backup required by this plan")
 	}
 	section("Recovery", []string{i.Recovery})
 	section("Verification", i.Verification)
+}
+
+func (p printer) review(x plan.Plan, o options) {
+	p.title(x.Host + p.sep() + "Review " + x.Request.Action + " " + x.Request.Target)
+	if x.Request.ChangesCLI() && o.host == "" {
+		p.text("Current CLI " + version)
+		if x.Request.Action == "update" {
+			p.text("Resolve pending operations before approval. Other plans bound to this executable need fresh review after replacement.")
+		}
+	}
+	p.text("Saved a private plan. No change applied.")
+	p.impact(x.Request, x.Impact)
 	if x.Request.Action == "prepare" {
 		if o.host == "" {
-			p.command(withRoots([]string{"sudo", "stacksmith", "verify", x.Request.Target}, x.Request.Catalogs)...)
+			p.next("After apply, check any managed files", withRoots([]string{"sudo", installedCLI, "verify", x.Request.Target}, x.Request.Catalogs)...)
 		} else if len(o.args) == 3 && len(o.roots) > 0 {
-			p.command(withRoots(o.command("verify", o.args[2]), o.roots)...)
+			p.next("After apply, check any managed files", withRoots(o.command("verify", o.args[2]), o.roots)...)
 		}
 	}
 	p.raw("")
@@ -212,14 +273,7 @@ func (p printer) review(x plan.Plan, o options) {
 	p.raw(x.ID)
 	p.text("Expires " + x.Expires.Format(time.RFC3339))
 	if plan.ValidID.MatchString(x.ID) && time.Now().Before(x.Expires) {
-		args := o.command("apply", "--plan", x.ID)
-		if o.host == "" {
-			if x.Request.ChangesCLI() {
-				args[0] = "/usr/local/bin/stacksmith"
-			}
-			args = append([]string{"sudo"}, args...)
-		}
-		p.next("Only after separate approval on "+x.Host, args...)
+		p.next("Only after separate approval on "+x.Host, o.command("apply", "--plan", x.ID)...)
 	} else {
 		p.warn("Plan invalid or expired. Review a fresh plan.")
 	}
@@ -236,12 +290,12 @@ func (p printer) receipt(x control.Receipt, o options) {
 		p.text("Previous executable")
 		p.raw(x.Previous)
 		p.text("Review fresh plans for outstanding work.")
-		p.next("Confirm "+x.Tag, "/usr/local/bin/stacksmith", "--version")
+		p.next("Confirm "+x.Tag, installedCLI, "--version")
 	case x.Action == "prepare":
 		if len(x.Catalogs) == 0 {
-			p.text("Verify the app on the host using the catalogue in the reviewed plan.")
+			p.text("Use the reviewed catalogue to check any managed files on that host.")
 		} else {
-			p.next("Check local files", withRoots([]string{"sudo", "stacksmith", "verify", x.Target}, x.Catalogs)...)
+			p.next("Check any managed files", withRoots([]string{"sudo", installedCLI, "verify", x.Target}, x.Catalogs)...)
 		}
 	default:
 		p.next("Check health and access", o.command("doctor")...)
@@ -249,7 +303,26 @@ func (p printer) receipt(x control.Receipt, o options) {
 }
 
 func (p printer) rollout(x rollout.Progress, o options) {
-	p.title("Agent rollout" + p.sep() + x.Status)
+	action, advice := x.Guidance(time.Now())
+	label := x.Status
+	if x.Status == "approval-required" && action == "next" {
+		label = "batch expired"
+	}
+	if x.Scope == "" {
+		p.title("Agent rollout" + p.sep() + label)
+	} else {
+		if x.Scope != "matched" {
+			label = "scope " + x.Scope
+		}
+		p.title("Saved Agent rollout" + p.sep() + label)
+		if safeInventoryPath(o.inventory) {
+			p.text("Selected inventory")
+			p.raw(o.inventory)
+		}
+		if x.Scope == "matched" {
+			p.text("Inventory and protected settings match.")
+		}
+	}
 	if x.Status == "idle" {
 		p.text("No rollout saved. Confirm the server upgrade before choosing a canary.")
 		return
@@ -257,6 +330,9 @@ func (p printer) rollout(x rollout.Progress, o options) {
 	if x.Pending != "" {
 		p.warn("Unconfirmed apply on " + x.Pending + ". Check that host and its journal before verifying. Never replay.")
 		p.raw("/var/lib/stacksmith/operations.jsonl")
+	}
+	if action == "" {
+		p.warn(advice)
 	}
 	p.text("Server " + x.Version + p.sep() + "canary " + x.Canary)
 	p.text(fmt.Sprintf("%d verified, %d in batch", len(x.Verified), len(x.Batch)))
@@ -274,27 +350,9 @@ func (p printer) rollout(x rollout.Progress, o options) {
 			p.raw(v.PlanID)
 		}
 	}
-	switch x.Status {
-	case "approval-required":
-		if !plan.ValidID.MatchString(x.Approval) {
-			p.warn("Invalid approval ID. Stop and check the saved rollout.")
-			return
-		}
-		action := "approve:" + x.Approval
-		label := "Only after batch approval"
-		for _, b := range x.Batch {
-			if !time.Now().Before(b.Expires) {
-				action = "next"
-				label = "Expired. Stage for fresh review"
-				break
-			}
-		}
-		p.next(label, o.command("rollout", action)...)
-	case "verification-required":
-		p.next("Verify without replay", o.command("rollout", "resume")...)
-	case "verified":
-		p.next("Stage the next batch for review", o.command("rollout", "next")...)
-	case "complete":
-		p.text("Confirm the environments in Portainer.")
+	if action == "status" {
+		p.text(advice)
+	} else if action != "" {
+		p.next(advice, o.command("rollout", action)...)
 	}
 }

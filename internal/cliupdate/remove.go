@@ -1,6 +1,37 @@
 package cliupdate
 
-import "github.com/j2-ms/stacksmith/internal/plan"
+import (
+	"context"
+	"slices"
+	"strings"
+
+	"github.com/j2-ms/stacksmith/internal/plan"
+	"github.com/j2-ms/stacksmith/internal/progress"
+)
+
+// RemovalChecks keeps positive evidence separate from checks that could
+// not establish absence. Either prevents preview and apply.
+type RemovalChecks struct {
+	Blockers    []string `json:"blockers"`
+	Unavailable []string `json:"unavailable"`
+}
+
+func (c RemovalChecks) Clear() bool { return len(c.Blockers)+len(c.Unavailable) == 0 }
+
+func (c RemovalChecks) Err() error {
+	if c.Clear() {
+		return nil
+	}
+	return progress.Failure(strings.Join(slices.Concat(c.Blockers, c.Unavailable), ". "))
+}
+
+func PlanRemoval(ctx context.Context) (Removal, error) {
+	r, checks := CheckRemoval(ctx)
+	if err := ctx.Err(); err != nil {
+		return Removal{}, err
+	}
+	return r, checks.Err()
+}
 
 // Bind approval to this installation, even if a later reinstall has
 // identical bytes. Neither the executable nor its backups are edited.

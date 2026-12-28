@@ -7,6 +7,8 @@ import os
 from pathlib import Path
 import re
 import select
+import shlex
+import shutil
 import signal
 import struct
 import subprocess
@@ -117,6 +119,10 @@ if Path(sys.argv[0]).name == "tailscale":
     if args[1] == "operator@lost":
         print("private SSH error", file=sys.stderr)
         sys.exit(1)
+    if args[1] == "operator@unreadable":
+        print("private\x1b[32mremote output")
+        print("private SSH error", file=sys.stderr)
+        sys.exit(0)
     print(json.dumps(dict(host="compute", arch="amd64", os="linux", containers=[],
                           script="absent", absent=True, timer="LoadState=not-found",
                           service="LoadState=not-found")))
@@ -165,6 +171,7 @@ sys.exit(2)
                         home = term.expect("> ")
                         self.assertIn("Operator workstation" if workstation else "Linux host", home)
                         self.assertEqual("\033[" in home, color)
+                        self.assertEqual("Stacksmith dev" in home, color)
                         if ascii_only:
                             self.assertTrue(home.isascii())
                         for line in re.sub(r"\033\[[0-9;]+m", "", home).splitlines():
@@ -179,18 +186,105 @@ sys.exit(2)
                         term.expect("Try again", error=True)
                         term.expect("> ")
                         self.assertEqual(self.log.read_text(), "")
-                        term.send("operator@compute\n")
+                        term.send("operator@alias\n")
                         term.expect("Inspecting", error=True)
                         self.assertIsNone(term.process.poll())
-                        result = term.expect("Choose [1]")
+                        result = term.expect("> ")
                         self.assertIn("Partial inspection (exit 2)", result)
                         self.assertIn("0 containers seen", result)
                         self.assertIn("Tailscale status unknown", result)
-                        self.assertIn("\nstacksmith doctor operator@compute\n", result)
+                        self.assertIn("Review remote findings (shell command)", result)
+                        self.assertIn(f"\n{argv[0]} doctor operator@alias\n", result)
+                        self.assertIn("Review findings for operator@alias", result)
+                        self.assertNotIn("doctor compute", result)
                         self.assertNotIn("Working", result)
+                        self.assertEqual(len(self.log.read_text().splitlines()), 1)
+                        term.send("r\n")
+                        findings = term.expect("Choose [1]")
+                        self.assertIn("Health and access", findings)
+                        self.assertNotIn("Stacksmith dev", findings)
+                        self.assertIn(f"\n{argv[0]} doctor operator@alias --verbose\n", findings)
+                        if not workstation:
+                            self.assertIn("Check local health and access", findings)
                         term.send("q\n")
                         term.finish()
-                    self.assertEqual(len(self.log.read_text().splitlines()), 1)
+                    calls = self.log.read_text().splitlines()
+                    self.assertEqual(len(calls), 2)
+                    self.assertTrue(all("operator@alias" in call for call in calls))
+
+    def test_leaving_the_review_prompt_never_reconnects(self):
+        for answer in ("b\n", "\n", "q\n", "\x04"):
+            self.log.write_text("")
+            with Terminal([self.cli], self.env, 44) as term:
+                term.expect("> ")
+                term.send("10\n")
+                term.expect("> ")
+                term.send("operator@alias\n")
+                term.expect("Review findings for operator@alias")
+                term.expect("> ")
+                term.send(answer)
+                if answer in ("b\n", "\n"):
+                    term.expect("Choose [1]")
+                    term.send("q\n")
+                term.finish(1 if answer == "\x04" else 0)
+            self.assertEqual(len(self.log.read_text().splitlines()), 1)
+
+    def test_selected_executable_with_missing_or_conflicting_path(self):
+        # Exercise a bare local build and paths containing shell punctuation.
+        # Only run the exact checked argument list against synthetic clients.
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            tools = root / "tools"
+            tools.mkdir()
+            shutil.copy(self.cli.parent / "tailscale", tools / "tailscale")
+            env = {**self.env, "PATH": str(tools)}
+            build = root / "O'Neil & Co"
+            build.mkdir()
+            shutil.copy(self.cli, build / "stacksmith")
+            for conflicting in (False, True):
+                if conflicting:
+                    other = tools / "stacksmith"
+                    other.write_text("#!/bin/sh\nexit 89\n")
+                    other.chmod(0o700)
+                for cwd, executable in ((build, "./stacksmith"), (root, "./O'Neil & Co/stacksmith"),
+                                        (root, str(build / "stacksmith"))):
+                    result = subprocess.run([executable, "inspect", "operator@alias"], env=env, cwd=cwd,
+                                            capture_output=True, text=True, timeout=15)
+                    self.assertEqual(result.returncode, 2)
+                    self.assertEqual(result.stderr, "")
+                    command = result.stdout.splitlines()[-1]
+                    self.assertEqual(shlex.split(command), [executable, "doctor", "operator@alias"])
+                    checked = subprocess.run(["/bin/bash", "--noprofile", "--norc", "-c", command],
+                                             env=env, cwd=cwd, capture_output=True, text=True, timeout=15)
+                    self.assertEqual(checked.returncode, 2, checked)
+                    self.assertIn("Health and access", checked.stdout)
+                    self.assertNotIn("Choose [1]", checked.stdout)
+            self.assertEqual(len(self.log.read_text().splitlines()), 12)
+
+            unsafe = root / "unsafe\nname"
+            shutil.copy(self.cli, unsafe)
+            result = subprocess.run([unsafe, "inspect", "operator@alias"], env=env,
+                                    capture_output=True, text=True, timeout=15)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("Choose the trusted Stacksmith executable", result.stdout)
+            self.assertNotIn("unsafe", result.stdout)
+            self.assertNotIn("stacksmith doctor", result.stdout)
+
+    def test_inspection_failure_distinguishes_connection_from_invalid_reply(self):
+        for destination, step in (("operator@lost", "Tailscale SSH inspection failed"),
+                                  ("operator@unreadable", "Could not read the remote observation")):
+            for flags in ([], ["--json"]):
+                result = subprocess.run([self.cli, "inspect", destination, *flags], env=self.env,
+                                        capture_output=True, text=True, timeout=15)
+                self.assertEqual(result.returncode, 1)
+                if flags:
+                    self.assertEqual(result.stderr, "")
+                    self.assertEqual(json.loads(result.stdout)["error"]["code"], "operation.failed")
+                else:
+                    self.assertEqual(result.stdout, "")
+                self.assertIn(step, result.stderr + result.stdout)
+                self.assertNotIn("private", result.stderr + result.stdout)
+                self.assertNotIn("\x1b", result.stderr + result.stdout)
 
     def test_signals_and_eof_never_choose_defaults(self):
         for signal_input in (False, True):
@@ -250,12 +344,21 @@ sys.exit(2)
                                  text=True, capture_output=True, check=True, timeout=15)
         self.assertEqual(json.loads(version.stdout), {"schemaVersion": 1, "version": "dev"})
         self.assertEqual(self.log.read_text(), "")
-        result = subprocess.run([self.cli, *args], env=self.env, text=True, capture_output=True, timeout=15)
-        self.assertEqual(result.returncode, 1)
-        self.assertIn("outcome uncertain", result.stdout)
-        self.assertIn("/var/lib/stacksmith/operations.jsonl", result.stdout)
-        self.assertNotIn("untrusted remote stderr", result.stdout + result.stderr)
-        self.assertEqual(len(self.log.read_text().splitlines()), 1)
+        for flags in ([], ["--json"]):
+            self.log.write_text("")
+            result = subprocess.run([self.cli, *args, *flags], env=self.env,
+                                    text=True, capture_output=True, timeout=15)
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(result.stderr, "")
+            if flags:
+                row, = json.loads(result.stdout)
+                self.assertEqual(row["exitCode"], 1)
+                self.assertNotIn("output", row)
+            self.assertIn("outcome uncertain", result.stdout)
+            self.assertIn("/var/lib/stacksmith/operations.jsonl", result.stdout)
+            self.assertIn("Do not replay", result.stdout)
+            self.assertNotIn("untrusted remote stderr", result.stdout)
+            self.assertEqual(len(self.log.read_text().splitlines()), 1)
 
     def test_named_host_plan(self):
         fixture = subprocess.run([self.helper, "-test.run=^TestSavedPlanFixture$"],
@@ -265,7 +368,7 @@ sys.exit(2)
         env = {**self.env, "SAVED_PLAN": json.dumps(saved)}
         request = [self.cli, "adopt", "--component", "maintenance", "--plan"]
         args = [*request, "--host", "compute", "--inventory", self.inv]
-        command = f"stacksmith apply --plan {saved['id']} --host compute --inventory '{self.inv}'"
+        command = f"{self.cli} apply --plan {saved['id']} --host compute --inventory '{self.inv}'"
         with Terminal(args, env, 44) as term:
             term.expect("Running plan", error=True)
             review = term.expect(command)
@@ -337,7 +440,7 @@ sys.exit(2)
         self.assertEqual(result.stderr, "")
         self.assertNotIn("\033", result.stdout)
         self.assertNotIn("Working", result.stdout)
-        self.assertIn("stacksmith doctor operator@compute", result.stdout)
+        self.assertIn(f"\n{self.cli} doctor operator@compute\n", result.stdout)
 
 
 if __name__ == "__main__":

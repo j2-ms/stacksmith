@@ -1,6 +1,7 @@
 package cliupdate
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -19,9 +20,26 @@ import (
 	"github.com/j2-ms/stacksmith/scripts"
 )
 
-// The verifier ends failures with a short diagnosis built from fixed labels
-// and asset names. Never forward the tools' raw logs, URLs or control bytes.
-var diagnosis = regexp.MustCompile(`(?:^|\n)Verification failed: ([a-zA-Z0-9. -]{1,160})\n$`)
+// Only accept the verifier's known failure classes and fixed asset names.
+// Even apparently printable stderr from a tool can contain a private URL.
+var diagnosis = regexp.MustCompile(`(?:^|\n)Verification failed: (cannot download|download timed out for|cannot confirm signature for|signature check timed out for|missing or unsafe file) ((?:SHA256SUMS|stacksmith-linux-(?:amd64|arm64))(?:\.sigstore\.json)?)\n$`)
+
+func verificationFailure(tag string, stderr []byte) error {
+	reason := "check the trusted Bash, curl and Cosign installation"
+	if m := diagnosis.FindSubmatch(stderr); m != nil {
+		action := "Check the approved tag, network and free space"
+		switch string(m[1]) {
+		case "cannot confirm signature for", "signature check timed out for":
+			action = "Stop and check approval and Sigstore access"
+		case "missing or unsafe file":
+			action = "Stop and check the release and download directory"
+		}
+		reason = fmt.Sprintf("%s %s. %s", m[1], m[2], action)
+	} else if bytes.HasSuffix(stderr, []byte("Verification failed: unexpected file list or checksum mismatch\n")) {
+		reason = "unexpected file list or checksum mismatch. Stop and report the discrepancy privately"
+	}
+	return fmt.Errorf("%w %s: %s", ErrVerification, tag, reason)
+}
 
 func trustedExecutable(fi os.FileInfo) bool {
 	return fi.Mode().IsRegular() && fi.Mode()&0100 != 0 &&
@@ -87,16 +105,17 @@ func Plan(ctx context.Context, tag, commit string) (Change, error) {
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	progress.Report(ctx, "Downloading and verifying "+tag+" and signed checksums")
 	if _, err = cmd.Output(); err != nil {
+		if ctx.Err() == context.DeadlineExceeded {
+			return c, fmt.Errorf("%w %s: release verification timed out. Check network and Sigstore access", ErrVerification, tag)
+		}
 		if ctx.Err() != nil {
 			return c, ctx.Err()
 		}
 		// Output retains a bounded prefix and suffix of stderr on failure.
 		if exit, ok := err.(*exec.ExitError); ok {
-			if m := diagnosis.FindSubmatch(exit.Stderr); m != nil {
-				return c, fmt.Errorf("cannot verify %s: %s", tag, m[1])
-			}
+			return c, verificationFailure(tag, exit.Stderr)
 		}
-		return c, fmt.Errorf("release download or verification failed for %s (check the approved commit, curl and Cosign): %w", tag, err)
+		return c, fmt.Errorf("%w %s: local verifier could not start. Check /bin/bash and the private staging directory", ErrVerification, tag)
 	}
 	manifest, err := os.ReadFile(filepath.Join(dir, "SHA256SUMS"))
 	if err != nil {
@@ -139,30 +158,30 @@ func preserve(path, backup, expected string) error {
 
 func (c Change) Apply(ctx context.Context) error {
 	if ctx.Err() != nil {
-		return ctx.Err()
+		return beforeChange(ctx.Err())
 	}
 	dir, err := os.Open(filepath.Dir(binary))
 	if err != nil {
-		return err
+		return beforeChange(err)
 	}
 	defer dir.Close()
 	stage, err := os.CreateTemp(dir.Name(), ".stacksmith-update-*")
 	if err != nil {
-		return err
+		return beforeChange(err)
 	}
 	defer os.Remove(stage.Name())
 	defer stage.Close()
 	if _, err = stage.Write(c.payload); err != nil {
-		return err
+		return beforeChange(err)
 	}
 	if err = stage.Chmod(0755); err != nil {
-		return err
+		return beforeChange(err)
 	}
 	if err = stage.Sync(); err != nil {
-		return err
+		return beforeChange(err)
 	}
 	if err = stage.Close(); err != nil {
-		return err
+		return beforeChange(err)
 	}
 	// Probe only the verified candidate, before touching the live name.
 	progress.Report(ctx, "Checking the staged CLI version")
@@ -173,35 +192,35 @@ func (c Change) Apply(ctx context.Context) error {
 	cmd.Env = []string{"PATH=/usr/bin:/bin"}
 	out, err := cmd.Output()
 	if err != nil || string(out) != fmt.Sprintf("{\"schemaVersion\":1,\"version\":%q}\n", c.Tag) {
-		return errors.New("verified CLI failed the version check before replacement")
+		return beforeChange(progress.Failure("Verified CLI failed the version check before replacement"))
 	}
 	fi, err := os.Lstat(stage.Name())
 	if err != nil || !trustedExecutable(fi) || fi.Size() != int64(len(c.payload)) {
-		return errors.New("unsafe staged CLI")
+		return beforeChange(progress.Failure("Unsafe staged CLI"))
 	}
 	if digest, err := fileDigest(stage.Name()); err != nil || digest != c.After {
-		return errors.New("staged CLI differs from the verified release")
+		return beforeChange(progress.Failure("Staged CLI differs from the verified release"))
 	}
 	before, err := installed()
 	if err != nil || before != c.Before {
-		return errors.New("installed CLI changed since verification")
+		return beforeChange(progress.Failure("Installed CLI changed since verification"))
 	}
 	progress.Report(ctx, "Saving the recovery copy before replacement")
 	if err = preserve(binary, c.Previous(), c.Before); err != nil {
-		return fmt.Errorf("cannot preserve previous CLI: %w", err)
+		return beforeChange(progress.Failure("Cannot preserve the previous CLI. Check the recovery copy before replacement"))
 	}
 	if err = dir.Sync(); err != nil {
-		return err
+		return beforeChange(progress.Failure("Cannot confirm the recovery copy is durable. Replacement stopped"))
 	}
 	// The rename is the commit point. The live path never goes missing.
 	if err = ctx.Err(); err != nil {
-		return err
+		return beforeChange(err)
 	}
 	if err = os.Rename(stage.Name(), binary); err != nil {
 		return err
 	}
 	if err = dir.Sync(); err != nil {
-		return fmt.Errorf("CLI replaced but directory sync failed, inspect %s and %s: %w", binary, c.Previous(), err)
+		return progress.Failure("CLI replaced but directory sync failed. Inspect the installed path and the recovery copy")
 	}
 	return nil
 }

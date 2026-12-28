@@ -44,7 +44,10 @@ func Read(path string) (Inventory, error) {
 	}
 	defer f.Close()
 	b, e := io.ReadAll(io.LimitReader(f, 1048577))
-	if e != nil || len(b) > 1048576 {
+	if e != nil {
+		return inv, e
+	}
+	if len(b) > 1048576 {
 		return inv, errors.New("invalid fleet file size")
 	}
 	d := yaml.NewDecoder(bytes.NewReader(b))
@@ -109,63 +112,50 @@ func Run(ctx context.Context, inv Inventory, name string, args []string) ([]Resu
 			return out, ctx.Err()
 		}
 		h := inv.Hosts[n]
-		progress.Report(ctx, "Running "+args[0]+" over SSH on "+n)
 		r := Result{Name: n, Role: h.Role, Code: 1}
 		t, cancel := context.WithTimeout(ctx, 30*time.Minute)
 		cmd := exec.CommandContext(t, "ssh", "-T", "-oBatchMode=yes", "-oConnectTimeout=10", "-oClearAllForwardings=yes", "-oForwardAgent=no", "-oStrictHostKeyChecking=yes", "--", h.Address, "/usr/local/bin/stacksmith "+strings.Join(args, " ")+" --json")
 		cmd.WaitDelay = time.Second
 		var buf capped
 		cmd.Stdout = &buf
-		e := cmd.Run()
+		if cmd.Start() != nil {
+			r.Error = "Could not start local ssh. No remote request sent. Check that the SSH client is installed and on PATH."
+			if t.Err() != nil {
+				r.Error = "Interrupted before SSH started. No remote request sent."
+			}
+			cancel()
+			out = append(out, r)
+			continue
+		}
+		progress.Report(ctx, "Running "+args[0]+" over SSH on "+n)
+		e := cmd.Wait()
+		cause := t.Err()
 		cancel()
 		if cmd.ProcessState != nil {
 			r.Code = cmd.ProcessState.ExitCode()
 		}
-		if e != nil && r.Code != 2 || !json.Valid(buf.Bytes()) ||
+		if e != nil && r.Code != 2 || buf.overflow || !json.Valid(buf.Bytes()) ||
 			args[0] == "apply" && (r.Code != 0 || !confirmedReceipt(buf.Bytes(), n, args[2])) {
-			r.Error = "remote command failed or returned invalid data"
-			if args[0] == "apply" {
+			switch {
+			case args[0] == "apply":
 				r.Error = "apply outcome uncertain. Check the host and /var/lib/stacksmith/operations.jsonl before acting. Do not replay"
+			case cause == context.Canceled:
+				r.Error = "Interrupted during SSH. No result confirmed."
+			case cause == context.DeadlineExceeded:
+				r.Error = "SSH timed out. Check connectivity to the selected host."
+			case r.Code == 1 && !buf.overflow && appCheckFailed(buf.Bytes(), args):
+				r.Error = "Application files unverified. Check the catalogue and any managed files on this host. Deployment and runtime health unchecked."
+			default:
+				r.Error = "Could not confirm the SSH response. Check access and the installed CLI on this host."
 			}
-			r.Code = 1
-		} else if !matchesObservation(buf.Bytes(), r, args) {
-			r.Error = "unexpected response. Check the inventory, host identity and installed version"
 			r.Code = 1
 		} else {
 			r.Output = buf.Bytes()
+			r.validateObservation(args)
 		}
 		out = append(out, r)
 	}
 	return out, nil
-}
-
-// Validate observations before counting successes or handing the rows to
-// automation. An unreachable Docker daemon leaves the role unknown.
-func matchesObservation(data []byte, r Result, args []string) bool {
-	switch args[0] {
-	case "discover", "status":
-		var s discovery.Snapshot
-		if json.Unmarshal(data, &s) != nil || s.SchemaVersion != 1 || s.Host != r.Name || s.Containers == nil {
-			return false
-		}
-		if !s.Docker {
-			return r.Code == 2 && (s.Role == "unknown" || s.Role == r.Role)
-		}
-		return s.Role == r.Role
-	case "verify":
-		if len(args) > 1 { // Application verification returns a preparation, not a host report.
-			return true
-		}
-		fallthrough
-	case "doctor":
-		var report struct {
-			SchemaVersion int
-			Host          string
-			Findings      []discovery.Finding
-		}
-		return json.Unmarshal(data, &report) == nil && report.SchemaVersion == 1 && report.Host == r.Name && report.Findings != nil
-	}
-	return true
 }
 
 func confirmedReceipt(data []byte, host, id string) bool {
@@ -177,10 +167,14 @@ func confirmedReceipt(data []byte, host, id string) bool {
 		receipt.ID == id && receipt.Status == "applied" && receipt.Action != ""
 }
 
-type capped struct{ bytes.Buffer }
+type capped struct {
+	bytes.Buffer
+	overflow bool
+}
 
 func (b *capped) Write(p []byte) (int, error) {
 	if b.Len()+len(p) > 8<<20 {
+		b.overflow = true
 		return 0, errors.New("remote output too large")
 	}
 	return b.Buffer.Write(p)

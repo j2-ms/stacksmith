@@ -19,7 +19,7 @@ fixtures = Path("/fixture")
 releases = Path("/releases")
 live = Path("/usr/local/bin/stacksmith")
 state = Path("/var/lib/stacksmith")
-previous, candidate = "v0.1.0", "v0.2.0"
+legacy, previous, candidate = "v0.1.0", "v0.2.0", "v0.3.0"
 # A separate pair built from current source exercises feature and failure cases.
 old, new = "v1.2.3", "v1.2.4"
 commits = {old: "1" * 40, new: "2" * 40}
@@ -36,7 +36,7 @@ def sign_fixture(tag):
     # Synthetic signatures bind the blob, filename, tag and approved revision.
     root = releases / tag
     (root / "SHA256SUMS").write_text("".join(f"{digest(root / n)}  {n}\n" for n in names))
-    for n in [*names, "SHA256SUMS", "install.sh"]:
+    for n in [*names, "SHA256SUMS", "install.sh", "LICENSE", "NOTICE"]:
         (root / (n + ".sigstore.json")).write_text(f"{tag} {commits[tag]} {digest(root / n)} {n}")
 
 
@@ -50,13 +50,31 @@ def setUpModule():
             or live.exists() or state.exists() or os.geteuid() != 0):
         raise RuntimeError("requires the empty release-test container")
     Path("/etc/machine-id").write_text("0123456789abcdef" * 2 + "\n")
-    for tag in (previous, candidate):
+    for tag in (legacy, previous, candidate):
         commits[tag] = (fixtures / (tag + ".commit")).read_text().strip()
     for tag in commits:
         shutil.copytree(fixtures / tag, releases / tag)
         sign_fixture(tag)
-    executable(live.with_name("curl"), r"""#!/bin/bash
+    # The release-test container already runs as root. Exercise the exact
+    # README commands with a narrow stand-in for sudo and no network.
+    executable(live.with_name("sudo"), r"""#!/bin/bash
+set -eu
+[[ $1 == /bin/bash || $1 == /usr/local/bin/stacksmith ]]
+exec "$@"
+""")
+    shutil.copyfile(fixtures / "start", releases / "start")
+    # The pinned first command uses only the distribution's trusted PATH.
+    curl = Path("/usr/bin/curl")
+    if curl.exists() or curl.is_symlink():
+        raise RuntimeError("the network-disabled test image must have no curl")
+    executable(curl, r"""#!/bin/bash
 set -euo pipefail
+if [[ ${!#} == "https://raw.githubusercontent.com/j2-ms/stacksmith/v0.3.0/scripts/start" ]]; then
+  [[ $# == 6 && "$1 $2 $3 $4" == "-qfsm60 --max-filesize 8192 -o" && $5 == /root/ss.* ]]
+  [[ -f /releases/start ]] || { echo 'https://example.invalid/private' >&2; exit 22; }
+  cp /releases/start "$5"
+  exit
+fi
 [[ "$1 $2 $3 $4 $5" == "-q --proto =https --proto-redir =https" ]]
 [[ "${!#}" == "https://github.com/j2-ms/stacksmith/releases/download/"* ]]
 [[ "${@: -3:1}" == --output ]]
@@ -83,11 +101,17 @@ read -r tag commit checksum file < <(cat "$3"; echo)
 class Release(unittest.TestCase):
     def setUp(self):
         # Exercise the actual operator instructions including installer verification.
+        readme = (fixtures / "README.md").read_text()
+        self.bootstrap = readme.split("```bash\n", 1)[1].split("```", 1)[0]
+        self.menu = readme.split("### Update or remove the CLI\n")[1].split("```sh\n")[1].split("```")[0]
         guide = (fixtures / "release.md").read_text().split("## First install\n", 1)[1]
-        self.bootstrap = guide.split("```bash\n", 1)[1].split("```", 1)[0]
+        self.assertEqual(self.bootstrap, guide.split("```bash\n", 1)[1].split("```", 1)[0])
+        self.save = guide.split("## Save the recovery tool\n")[1].split("```bash\n")[1].split("```")[0]
+        checks = guide.split("## Check the installed file\n")[1].split("## Interruption and rollback\n")[0]
+        self.online, self.offline = (part.split("```", 1)[0] for part in checks.split("```bash\n")[1:])
         recovery = guide.split("## Interruption and rollback\n", 1)[1]
         self.rollback = recovery.split("```bash\n", 1)[1].split("```", 1)[0]
-        update = guide.split("## Update the CLI\n", 1)[1].split("## Interruption and rollback\n", 1)[0]
+        update = guide.split("## Update the CLI\n", 1)[1].split("## Check the installed file\n", 1)[0]
         self.upgrade, self.approve = (part.split("```", 1)[0] for part in update.split("```bash\n")[1:])
         self.after_upgrade = update.split("```sh\n", 1)[1].split("```", 1)[0]
         self.preview = guide.split("## Uninstall the CLI\n", 1)[1].split("```sh\n", 1)[1].split("```", 1)[0]
@@ -100,6 +124,7 @@ class Release(unittest.TestCase):
 
     def tearDown(self):
         self.assertFalse(Path("/service-access").exists())
+        self.assertFalse(list(Path("/root").glob("ss.*")))
         self.assertFalse(list(state.glob(".release-*")))
         self.assertFalse(list(live.parent.glob(".stacksmith-install.*")))
         self.assertFalse(list(live.parent.glob(".stacksmith-update-*")))
@@ -158,6 +183,85 @@ class Release(unittest.TestCase):
         self.assertEqual(result["impact"]["restarts"], [])
         self.check_live(old)
         return result["id"]
+
+    def test_rollout_status_with_bad_inventory_and_damaged_progress(self):
+        self.install()
+        state.mkdir(mode=0o700)
+        inventory = state / "fleet.yml"
+        progress = state / "rollout.json"
+        args = ["rollout", "status", "--inventory", str(inventory)]
+        idle = self.cli(*args, ok=False)["error"]["message"]
+        self.assertIn("Inventory file not found", idle)
+        self.assertNotIn("unreadable rollout state", idle)
+
+        corrupt = '{"schemaVersion":0,"pending":"do-not-echo","next":"rollout approve:stale"}'
+        progress.write_text(corrupt)
+        progress.chmod(0o600)
+        for problem in ("Inventory file not found", "Invalid v1 fleet inventory"):
+            if problem.startswith("Invalid"):
+                inventory.write_text("private: do-not-echo\n")
+            human = subprocess.run([live, *args], capture_output=True, text=True, timeout=10)
+            self.assertEqual((human.returncode, human.stdout), (1, ""), human)
+            for message in (" ".join(human.stderr.split()), self.cli(*args, ok=False)["error"]["message"]):
+                self.assertIn(problem, message)
+                self.assertIn(str(inventory), message)
+                self.assertIn("unreadable rollout state", message)
+                self.assertIn("preserve it and review manually", message)
+                self.assertNotIn("do-not-echo", message)
+                self.assertNotIn("approve:", message)
+            self.assertEqual(progress.read_text(), corrupt)
+
+        progress.write_text('{"schemaVersion":1,"status":"verification-required","pending":"worker"}')
+        pending = self.cli(*args)
+        self.assertEqual((pending["pending"], pending["scope"], pending["next"]), ("worker", "unknown", ""))
+        self.assertFalse((state / "lock").exists())
+
+    def test_work_history_and_removal_readiness(self):
+        runpy.run_path(str(fixtures / "work.py"))["run"](self)
+
+    def test_bootstrap_pin_and_cancellation(self):
+        launch = releases / "start"
+        original = launch.read_bytes()
+        try:
+            launch.unlink()
+            self.assertIn("Check curl and GitHub access", self.install(ok=False).stderr)
+            launch.write_text("touch /executed\n")
+            self.assertIn("FAILED", self.install(ok=False).stdout)
+            self.assertFalse(live.exists() or Path("/executed").exists())
+        finally:
+            launch.write_bytes(original)
+        for answers in ("", old + "\n", old + "\n" + commits[old], "latest\n" + commits[old] + "\n"):
+            result = subprocess.run(["/bin/bash", "-p", "-c", self.bootstrap], text=True,
+                                    input=answers, capture_output=True, timeout=10)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertFalse(live.exists() or state.exists())
+
+    def test_save_refuses_legacy_installers_without_recovery_checks(self):
+        for tag in (legacy, previous):
+            result = self.guide_step(self.save, f"{tag}\n{commits[tag]}\n", ok=False)
+            self.assertIn("v0.3.0 or newer", result.stderr)
+            self.assertFalse(live.exists() or state.exists())
+
+    def test_first_install_guards_path_and_reports_a_failed_version_probe_privately(self):
+        directory = Path("/root/untrusted")
+        directory.mkdir()
+        for tool in ("curl", "sha256sum", "mktemp", "rm"):
+            executable(directory / tool, "#!/bin/sh\ntouch /executed\nexit 1\n")
+        binary = releases / old / native
+        try:
+            binary.write_text("#!/bin/sh\necho https://example.invalid/private >&2\nexit 1\n")
+            sign_fixture(old)
+            proc = subprocess.run(["/bin/bash", "-p", "-c", self.bootstrap], text=True,
+                                  env=dict(os.environ, PATH=f"{directory}:{os.environ['PATH']}"),
+                                  input=f"{old}\n{commits[old]}\n", capture_output=True, timeout=30)
+            self.assertEqual(proc.returncode, 1, proc)
+            self.assertIn("release binary did not start", proc.stderr)
+            self.assertIn("mount permissions", proc.stderr)
+            self.assertNotIn("example.invalid", proc.stdout + proc.stderr)
+            self.assertFalse(live.exists() or Path("/executed").exists())
+        finally:
+            shutil.copyfile(fixtures / old / native, binary)
+            sign_fixture(old)
 
     def test_first_install_verifies_before_execution_and_never_overwrites(self):
         failed = self.install(ok=False, sha=commits[new])
@@ -220,14 +324,15 @@ exec /usr/bin/sync "$@"
     def test_download_signature_and_plan_drift(self):
         self.install()
         error = self.cli(*self.args[:-1], commits[old], ok=False)["error"]
-        self.assertEqual(error["message"], f"cannot verify {new}: signature or workflow identity mismatch for SHA256SUMS")
+        self.assertIn(f"cannot verify {new}: cannot confirm signature for SHA256SUMS", error["message"])
+        self.assertNotIn("example.invalid", error["message"])
         plan = self.plan()
         self.bundle.unlink()
         error = self.cli("apply", "--plan", plan, ok=False)["error"]
-        self.assertEqual(error["message"], f"cannot verify {new}: cannot download {self.bundle.name}")
+        self.assertIn(f"cannot verify {new}: cannot download {self.bundle.name}", error["message"])
         self.bundle.write_text("invalid")
         error = self.cli("apply", "--plan", plan, ok=False)["error"]
-        self.assertEqual(error["message"], f"cannot verify {new}: signature or workflow identity mismatch for {other}")
+        self.assertIn(f"cannot verify {new}: cannot confirm signature for {other}", error["message"])
         # Even a newly signed change to just the other architecture invalidates approval.
         foreign = releases / new / other
         foreign.write_bytes(b"drift")
@@ -238,17 +343,38 @@ exec /usr/bin/sync "$@"
         self.check_live(old)
         self.assertFalse(self.prev.exists())
 
+    def check_stopped(self, plan, step, proposed):
+        failure = self.cli("apply", "--plan", plan, ok=False)["error"]
+        self.assertEqual(failure["stoppedBefore"], step)
+        self.assertNotIn("may have changed", failure["message"])
+        start, final = map(json.loads, (state / "operations.jsonl").read_bytes().splitlines())
+        self.assertNotIn("stoppedBefore", start)
+        self.assertEqual((final["id"], final["status"], final["stoppedBefore"]), (plan, "failed", step))
+        item = self.cli("work", plan)["items"][0]
+        self.assertEqual((item["status"], item["journal"], item["stoppedBefore"]), ("failed", "failed", step))
+        report = self.guide_step(f"{live} work {plan}")
+        text = " ".join((report.stdout + report.stderr).split())
+        self.assertIn("did not attempt", text)
+        self.assertIn("Do not replay", text)
+        self.assertNotIn("may have changed", text)
+        output = self.check_evidence(self.save_tool(), plan, digest(live), proposed, 2)
+        self.assertIn(f"Stopped before {step}", output)
+        self.assertNotIn("reconcile", output)
+        self.cli("apply", "--plan", plan, ok=False)
+        return failure["message"]
+
     def test_failed_version_probe_and_conflicting_backup(self):
         self.install()
         candidate = releases / new / native
         shutil.copyfile(fixtures / old / other, candidate)
         sign_fixture(new)
-        self.cli("apply", "--plan", self.plan(), ok=False)
+        self.assertIn("version check", self.check_stopped(self.plan(), "rename", digest(candidate)))
         self.check_live(old)
         shutil.copyfile(fixtures / new / native, candidate)
         sign_fixture(new)
         self.prev.write_bytes(b"keep")
-        self.cli("apply", "--plan", self.plan(), ok=False)
+        failure = self.cli("apply", "--plan", self.plan(), ok=False)["error"]
+        self.assertEqual(failure["stoppedBefore"], "rename")
         self.assertEqual(self.prev.read_bytes(), b"keep")
         self.check_live(old)
 
@@ -280,24 +406,23 @@ exec /usr/bin/sync "$@"
         return f"{digest(fixtures / old / native)}\n{digest(fixtures / new / native)}\n{plan}\n"
 
     def guide_step(self, script, answers="", ok=True):
-        # The fixture is already root. Stand in for sudo only on the live CLI.
-        script = 'sudo() { [[ $1 == /usr/local/bin/stacksmith ]] && "$@"; }\n' + script
         result = subprocess.run(["/bin/bash", "-p", "-c", script], input=answers, text=True,
                                 capture_output=True, timeout=30)
         self.assertEqual(result.returncode == 0, ok, result)
         self.assertNotIn("\033", result.stdout + result.stderr)
         return result
 
-    def install_previous(self):
-        self.prev = live.with_name("stacksmith.previous-" + digest(fixtures / previous / native))
+    def install_previous(self, tag=previous):
+        self.prev = live.with_name("stacksmith.previous-" + digest(fixtures / tag / native))
         # The older installer forwards tool diagnostics and predates the new
         # next-step text. Capture its output without relaying it to the CI log.
-        installed = self.run_installer(previous, commits[previous])
+        installed = self.run_installer(tag, commits[tag])
         self.assertEqual(installed.returncode, 0)
-        self.assertIn(f"Installed {previous} at {live}.", installed.stdout)
-        self.check_live(previous)
+        self.assertIn("Installed " + tag, installed.stdout)
+        self.assertIn(str(live), installed.stdout)
+        self.check_live(tag)
 
-    def test_published_v010_rechecks_candidate_signature_on_apply(self):
+    def test_published_v020_rechecks_candidate_signature_on_apply(self):
         self.install_previous()
         plan = self.cli("update", "cli", "--tag", candidate, "--commit", commits[candidate])["id"]
         bundle = releases / candidate / "SHA256SUMS.sigstore.json"
@@ -312,12 +437,12 @@ exec /usr/bin/sync "$@"
         self.assertFalse(self.prev.exists())
         self.check_live(previous)
 
-    def test_upgrade_from_published_v010_to_v020_and_rollback(self):
-        self.install_previous()
-        before, after = (digest(fixtures / tag / native) for tag in (previous, candidate))
+    def test_upgrade_from_published_v010_to_v030_and_rollback(self):
+        self.install_previous(legacy)
+        before, after = (digest(fixtures / tag / native) for tag in (legacy, candidate))
         review = self.guide_step(self.upgrade, f"{candidate}\n{commits[candidate]}\n").stdout
         version, _ = json.JSONDecoder().raw_decode(review)
-        self.assertEqual(version["version"], previous)
+        self.assertEqual(version["version"], legacy)
         self.assertIn(f"Replace {live} with {candidate}", review)
         self.assertIn(commits[candidate], review)
         self.assertIn(f"SHA256 {before} -> {after}", review)
@@ -332,7 +457,7 @@ exec /usr/bin/sync "$@"
         self.assertIn("apply requires a plan ID", short.stderr)
         marker = state / "plans" / (plan + ".used")
         self.assertFalse(marker.exists())
-        self.check_live(previous)
+        self.check_live(legacy)
 
         receipt = self.guide_step(self.approve, plan + "\n").stdout
         self.assertIn(f"Confirm {candidate}", receipt)
@@ -351,13 +476,193 @@ exec /usr/bin/sync "$@"
         self.assertEqual([(r["id"], r["status"]) for r in entries], [(plan, "started"), (plan, "applied")])
         self.assertEqual(entries[-1]["commit"], commits[candidate])
         self.assertEqual(entries[-1]["previous"], str(self.prev))
+        self.check_evidence(self.save_tool(), plan, before, after)
         self.guide_step(self.rollback, f"{before}\n{after}\n{plan}\n")
-        self.check_live(previous)
+        self.check_live(legacy)
         refused = self.cli("apply", "--plan", plan, ok=False)
         self.assertIn("already consumed", refused["error"]["message"])
         self.assertTrue(marker.is_file())
         self.assertEqual(journal.read_bytes(), audit)
+        self.check_live(legacy)
+
+    def save_tool(self):
+        saved = self.guide_step(self.save, f"{candidate}\n{commits[candidate]}\n")
+        directory = Path(saved.stdout.split("saved under\n")[1].splitlines()[0])
+        self.assertEqual(directory.parent, Path("/root"))
+        self.assertEqual(directory.stat().st_mode & 0o777, 0o700)
+        self.assertEqual({p.name for p in directory.iterdir()}, {"install.sh", "install.sh.sigstore.json"})
+        self.assertEqual(digest(directory / "install.sh"), digest(fixtures / candidate / "install.sh"))
+        return directory
+
+    def check_evidence(self, directory, plan, before, after, code=0):
+        def snapshot():
+            files = [live, self.prev, *directory.iterdir(), state / "operations.jsonl",
+                     state / "lock", *(state / "plans").iterdir()]
+            return {p: (p.lstat().st_ino, p.lstat().st_mtime_ns, p.lstat().st_mode,
+                        os.readlink(p) if p.is_symlink() else digest(p))
+                    for p in files if p.is_symlink() or p.exists()}
+        original = snapshot()
+        proc = subprocess.run(["/bin/bash", "-p", "-c", self.offline], cwd=directory,
+                              input=f"{plan}\n{before}\n{after}\n", text=True, capture_output=True, timeout=15)
+        self.assertEqual(proc.returncode, code, proc)
+        self.assertIn("Signatures unavailable", proc.stdout)
+        self.assertNotIn("Traceback", proc.stderr)
+        self.assertNotIn("example.invalid", proc.stdout + proc.stderr)
+        self.assertFalse(Path("/executed").exists())
+        if code == 0:
+            self.assertIn("Applied receipt agrees", proc.stdout)
+        if code == 2:
+            self.assertIn("Durability unconfirmed", proc.stdout)
+        self.assertEqual(snapshot(), original)
+        return proc.stdout + proc.stderr
+
+    def test_upgrade_from_published_v020_using_readme_then_rollback(self):
+        directory = self.save_tool()
+        self.assertFalse(live.exists() or state.exists())
+        self.install_previous()
+        before, after = (digest(fixtures / t / native) for t in (previous, candidate))
+        terminal = runpy.run_path(str(fixtures / "terminal.py"))["Terminal"]
+        env = {"TERM": "dumb", "PATH": "/usr/local/bin:/usr/bin:/bin"}
+        with terminal(["/bin/bash", "-p", "-c", self.menu], env, 80) as term:
+            term.expect("> ")
+            term.send("11\n")
+            term.expect("> ")
+            term.send(candidate + "\n")
+            term.expect("> ")
+            term.send(commits[candidate] + "\n")
+            review = term.expect("Decision")
+            for value in (before, after, commits[candidate], str(self.prev)):
+                self.assertIn("\n" + value + "\n", review)
+            plan = review.split("Single-use plan ID\n")[1].splitlines()[0]
+            self.check_live(previous)
+            term.send("apply " + plan + "\n")
+            term.expect("applied")
+            term.finish()
+        self.check_live(candidate)
+        self.check_licenses()
+        self.check_evidence(directory, plan, before, after)
+        self.assertEqual(self.cli("work", plan)["items"][0]["status"], "applied")
+        self.guide_step(self.rollback, f"{before}\n{after}\n{plan}\n")
         self.check_live(previous)
+        self.cli("apply", "--plan", plan, ok=False)
+        self.check_live(previous)
+
+    def test_online_check_compares_bytes_and_never_runs_an_installed_or_downloaded_file(self):
+        directory = self.save_tool()
+
+        def compare(tag, ok=False):
+            proc = subprocess.run(["/bin/bash", "-p", "-c", self.online], cwd=directory,
+                                  input=f"{tag}\n{commits[tag]}\n", text=True, capture_output=True, timeout=30)
+            self.assertEqual(proc.returncode, 0 if ok else 1, proc)
+            self.assertNotIn("example.invalid", proc.stdout + proc.stderr)
+            self.assertFalse(Path("/executed").exists() or state.exists())
+            return proc.stdout + proc.stderr
+
+        self.assertIn("path absent", compare(old))
+        self.install()
+        live.chmod(0o644)  # Cannot start.
+        self.assertIn(f"Installed bytes match {old}", compare(old, ok=True))
+        self.assertEqual(live.stat().st_mode & 0o777, 0o644)
+        self.assertIn("installed bytes differ", compare(new))
+        # A working copy reporting the same version can still have different bytes.
+        live.chmod(0o755)
+        with live.open("ab") as f:
+            f.write(b"other build")
+        self.assertEqual(self.cli("--version")["version"], old)
+        self.assertIn("installed bytes differ", compare(old))
+        # Even two identical executable scripts must only be compared as files.
+        payload = releases / old / native
+        try:
+            executable(live, "#!/bin/sh\ntouch /executed\n")
+            shutil.copyfile(live, payload)
+            sign_fixture(old)
+            self.assertIn("Installed bytes match", compare(old, ok=True))
+            self.assertEqual(digest(payload), digest(live))
+            live.unlink()
+            live.symlink_to(payload)
+            self.assertIn("unsafe installed", compare(old))
+            self.assertTrue(live.is_symlink())
+        finally:
+            shutil.copyfile(fixtures / old / native, payload)
+            sign_fixture(old)
+
+    def test_offline_interrupted_rename_and_conflicting_evidence(self):
+        directory = self.save_tool()
+        self.install()
+        plan = self.plan()
+        before, after = (digest(fixtures / t / native) for t in (old, new))
+        self.assertIn("Live file: old", self.check_evidence(directory, plan, before, after, 2))
+        self.cli("apply", "--plan", plan)
+        journal = state / "operations.jsonl"
+        start, end = journal.read_bytes().splitlines(keepends=True)
+        live.chmod(0o644)
+        self.assertIn("Live file: new", self.check_evidence(directory, plan, before, after))
+        journal.write_bytes(start)  # Lose the final receipt after rename.
+        self.assertIn("Journal: started", self.check_evidence(directory, plan, before, after, 2))
+        journal.write_bytes(b"")
+        self.assertIn("marker only", self.check_evidence(directory, plan, before, after, 2))
+        journal.write_bytes(start + end.replace(b'"applied"', b'"failed"'))  # Late directory sync failure.
+        output = self.check_evidence(directory, plan, before, after, 2)
+        self.assertIn("Live file: new", output)
+        self.assertIn("Journal: failed", output)
+        for invalid in (start + end[:-1], end, start + end + end, start + end.replace(b'"cli"', b'"other"')):
+            journal.write_bytes(invalid)
+            self.check_evidence(directory, plan, before, after, 1)
+        journal.write_bytes(start + end)
+        marker = state / "plans" / (plan + ".used")
+        original = marker.read_bytes()
+        marker.write_bytes(original.replace(b'"started"', b'"applied"'))
+        self.check_evidence(directory, plan, before, after, 1)
+        expires = json.loads(marker.with_suffix(".json").read_bytes())["expires"]
+
+        def change(data, **fields):
+            return json.dumps(dict(json.loads(data), **fields)).encode() + b"\n"
+
+        for altered in (change(start, schemaVersion=True), change(start, time="yesterday"),
+                        change(start, stoppedBefore="dispatch"),
+                        change(start, time=expires)):
+            marker.write_bytes(altered)
+            journal.write_bytes(altered + end)
+            self.check_evidence(directory, plan, before, after, 1)
+        marker.write_bytes(original)
+        for altered in (change(end, schemaVersion=1.0), change(end, time=True),
+                        change(end, stoppedBefore="rename"),
+                        change(end, status="failed", stoppedBefore="rename"),  # New bytes are live.
+                        change(end, status="failed", stoppedBefore="unlink"),
+                        change(end, time="2000-01-01T00:00:00Z")):
+            journal.write_bytes(start + altered)
+            self.check_evidence(directory, plan, before, after, 1)
+        journal.write_bytes(start + end)
+        self.check_evidence(directory, plan, "a" * 64, after, 1)
+        with (state / "lock").open("rb") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.assertIn("active", self.check_evidence(directory, plan, before, after, 1))
+        live.chmod(0o777)
+        self.assertIn("Unsafe", self.check_evidence(directory, plan, before, after, 1))
+        executable(live, "#!/bin/sh\ntouch /executed\n")
+        self.assertIn("Live file: unknown", self.check_evidence(directory, plan, before, after, 1))
+        shutil.copyfile(fixtures / new / native, live)
+        self.prev.unlink()
+        self.assertIn("missing", self.check_evidence(directory, plan, before, after, 1))
+        self.prev.symlink_to(live)
+        self.assertIn("Unsafe", self.check_evidence(directory, plan, before, after, 1))
+
+    def test_offline_interrupted_unlink(self):
+        directory = self.save_tool()
+        self.install_previous()
+        before = digest(live)
+        plan = self.cli("uninstall", "cli")["id"]
+        self.cli("apply", "--plan", plan)
+        self.assertIn("Live file: absent", self.check_evidence(directory, plan, before, "-"))
+        journal = state / "operations.jsonl"
+        start, end = journal.read_bytes().splitlines(keepends=True)
+        journal.write_bytes(start)
+        self.assertIn("Live file: absent", self.check_evidence(directory, plan, before, "-", 2))
+        journal.write_bytes(start + end.replace(b'"applied"', b'"failed"'))
+        output = self.check_evidence(directory, plan, before, "-", 2)
+        self.assertIn("Live file: absent", output)
+        self.assertIn("Journal: failed", output)
+        self.assertFalse(live.exists())
 
     def test_rollback_refuses_a_start_without_a_final_receipt(self):
         self.install()
@@ -373,6 +678,22 @@ exec /usr/bin/sync "$@"
         self.assertEqual(digest(live), digest(fixtures / new / native))
         self.assertEqual(digest(self.prev), digest(fixtures / old / native))
         self.assertEqual(journal.read_bytes(), first)
+
+    def test_rollback_rechecks_the_consumed_marker_under_lock(self):
+        self.install()
+        plan = self.plan()
+        self.cli("apply", "--plan", plan)
+        marker = state / "plans" / (plan + ".used")
+        original = marker.read_bytes()
+        marker.unlink()
+        for content, mode in ((None, None), (original, 0o644),
+                              (original.replace(b'"started"', b'"failed"'), 0o600)):
+            if content:
+                marker.write_bytes(content)
+                marker.chmod(mode)
+            self.guide_step(self.rollback, self.rollback_inputs(plan), ok=False)
+            self.check_live(new)
+            self.assertEqual(digest(self.prev), digest(fixtures / old / native))
 
     def test_guide_lost_receipt_broken_cli_rollback_removal_and_return(self):
         self.install()
@@ -500,7 +821,7 @@ exec /usr/bin/sync "$@"
         terminal = runpy.run_path(str(fixtures / "terminal.py"))["Terminal"]
         env = {"TERM": "dumb", "PATH": "/usr/local/bin:/usr/bin:/bin"}
         for choice in ("11", "12"):
-            with terminal([live], env, 44) as term:
+            with terminal(["/bin/bash", "-p", "-c", self.menu], env, 44) as term:
                 term.expect("> ")
                 term.send(choice + "\n")
                 if choice == "11":
@@ -590,14 +911,15 @@ if [ "$(wc -l </run/probes)" -eq 8 ]; then
 fi
 printf 'LoadState=not-found\\nActiveState=inactive\\n'
 """)
-            response = self.cli("apply", "--plan", plan, ok=False)
-            self.assertIn("maintenance journal", response["error"]["message"])
+            self.assertIn("maintenance journal", self.check_stopped(plan, "unlink", "-"))
             self.assertTrue(journal.is_file())
             self.check_live(old)
         finally:
             systemctl.unlink(missing_ok=True)
             manager.rmdir()
             journal.unlink(missing_ok=True)
+        self.assertTrue(self.cli("work", "removal")["localChecksPassed"])
+        self.cli("uninstall", "cli", "--reconciled", plan, ok=False)
 
     def test_removal_refuses_unconfirmed_work_or_changed_install(self):
         self.install()

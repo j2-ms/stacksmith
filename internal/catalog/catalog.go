@@ -31,16 +31,35 @@ type Entry struct {
 	Backup      string   `json:"backup"`
 }
 
+type DirectoryVariable struct {
+	Variable string `json:"variable"`
+	Path     string `json:"path"`
+	UID      int    `json:"uid"`
+	GID      int    `json:"gid"`
+}
+
+const (
+	FilesNone     = "none"
+	FilesProposed = "proposed"
+	FilesMissing  = "missing"
+	FilesVerified = "verified"
+)
+
 // Preparation contains names and paths only, never supplied or generated values.
+// Keep directories as paths for existing clients. DirectoryVariables also
+// identifies each assignment and the Linux owner to review before deployment.
 type Preparation struct {
-	Entry       Entry    `json:"entry"`
-	Base        string   `json:"base"`
-	Directories []string `json:"directories"`
-	Secrets     []string `json:"secrets"`
-	Inputs      []string `json:"inputs"`
-	Handoff     string   `json:"handoff,omitempty"`
-	Changes     []string `json:"changes"`
-	Digest      string   `json:"digest"`
+	Entry              Entry               `json:"entry"`
+	Base               string              `json:"base"`
+	Directories        []string            `json:"directories"`
+	DirectoryVariables []DirectoryVariable `json:"directoryVariables"`
+	Secrets            []string            `json:"secrets"`
+	Inputs             []string            `json:"inputs"`
+	Handoff            string              `json:"handoff,omitempty"`
+	FileStatus         string              `json:"fileStatus"`
+	Unchecked          []string            `json:"unchecked"`
+	Changes            []string            `json:"changes"`
+	Digest             string              `json:"digest"`
 }
 
 type descriptor struct {
@@ -212,6 +231,18 @@ func load(root, id string) (e Entry, m descriptor, err error) {
 	return
 }
 
+func validAccess(s string) bool {
+	return slices.Contains([]string{"private", "personal", "management", "machine", "internal", "outbound", "public"}, s)
+}
+
+func validOwner(uid, gid int) bool {
+	return uid >= 1000 && gid >= 1000 && uid <= 65533 && gid <= 65533
+}
+
+func validCounts(dirs, secrets, requires, inputs int) bool {
+	return dirs <= 16 && secrets <= 32 && requires <= 16 && inputs <= 64
+}
+
 func parse(raw, env, compose []byte) (descriptor, error) {
 	var m descriptor
 	var doc yaml.Node
@@ -223,8 +254,7 @@ func parse(raw, env, compose []byte) (descriptor, error) {
 	dec = yaml.NewDecoder(bytes.NewReader(raw))
 	dec.KnownFields(true)
 	if dec.Decode(&m) != nil || m.Version != 1 || !title.MatchString(m.Name) || !slug.MatchString(m.Backup) ||
-		!slices.Contains([]string{"private", "personal", "management", "machine", "internal", "outbound", "public"}, m.Access) ||
-		len(m.Directories) > 16 || len(m.Secrets) > 32 || len(m.Requires) > 16 || len(m.Inputs) > 64 {
+		!validAccess(m.Access) || !validCounts(len(m.Directories), len(m.Secrets), len(m.Requires), len(m.Inputs)) {
 		return m, invalid
 	}
 	names := map[string]bool{}
@@ -253,7 +283,7 @@ func parse(raw, env, compose []byte) (descriptor, error) {
 	paths := map[string]bool{}
 	for _, d := range m.Directories {
 		if !take(d.Variable) || !strings.HasSuffix(d.Variable, "_DIR") || !slug.MatchString(d.Name) || paths[d.Name] ||
-			d.UID < 1000 || d.GID < 1000 || d.UID > 65533 || d.GID > 65533 {
+			!validOwner(d.UID, d.GID) {
 			return m, errors.New("invalid directory declaration")
 		}
 		paths[d.Name] = true

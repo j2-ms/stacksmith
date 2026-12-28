@@ -6,6 +6,12 @@ Start on one host. Keep Portainer in charge of its Git stacks and keep its exist
 
 Use a trusted operator workstation. Tailscale SSH must already work, and the remote Linux host needs Python 3 and the Docker CLI for a container inventory.
 
+Run `stacksmith` in a terminal for the menu. The little anvil appears once on a color terminal. Use `stacksmith --ascii` or set `NO_COLOR` to skip it. Choose **Inspect a host over Tailscale** and enter your destination. On Linux, **Check local health and access** stays on your current machine.
+
+After inspection, press **r** to review findings for the same destination. This makes a second read-only connection, even if the host reported a different name. Enter or **b** goes back. **q** quits. To run the printed shell command, leave the menu first. It uses the executable you started, including a local build such as `./stacksmith` or `.\stacksmith.exe`. If the path cannot be displayed safely, choose your trusted copy and supply the indicated arguments.
+
+For a direct inspection, replace `operator@compute` with your Tailscale SSH destination.
+
 ```sh
 stacksmith inspect operator@compute
 stacksmith doctor operator@compute --json
@@ -15,6 +21,8 @@ stacksmith inspect --fleet --inventory fleet.local.yml
 The embedded probe runs via standard input without installing anything. It selects Docker attributes, known dashboard labels, updater and systemd metadata and the local Tailscale configuration. It skips application environments, commands, private transaction journals, authentication and connectivity tests. SSH and system services may log the connection. Keep the returned inventory private. An untrusted host can falsify its report.
 
 Expect exit 2 even with a complete container list. Credential presence, command flags and pending transactions remain unknown. Do not infer absence from false or empty fields. A loopback binding and a Serve forward establish a local route. Test allowed and denied clients independently.
+
+If inspection stops before connecting, check the command syntax, selected inventory file or local Tailscale installation indicated by the diagnostic. Once a connection starts, an unreadable reply leaves the host unverified. Keep raw SSH output private.
 
 Use each machine's exact hostname for inventory keys. Keep this file private. It contains addresses and project names only. Network credentials and API keys stay elsewhere.
 
@@ -34,12 +42,12 @@ hosts:
 After authorizing installation, [verify and install the Linux CLI](release.md#first-install) at `/usr/local/bin/stacksmith`. Use [`update cli`](release.md#update-the-cli) for later CLI replacements. Service maintenance never updates the CLI. On the host, start with the following.
 
 ```sh
-sudo stacksmith discover
-sudo stacksmith doctor
-sudo stacksmith plan adopt --component maintenance
+sudo /usr/local/bin/stacksmith discover
+sudo /usr/local/bin/stacksmith doctor
+sudo /usr/local/bin/stacksmith plan adopt --component maintenance
 ```
 
-Review the host, components, existing owners, storage, current images, listener bindings, timer and active transactions. A plan writes only private metadata. To proceed, supply the complete ID in the returned command. Run `sudo stacksmith doctor` again. Repeat for `portainer`, `agent`, `traefik` or `applications` as applicable, or use `adopt` for all recognized components.
+Review the host, components, existing owners, storage, current images, listener bindings, timer and active transactions. A plan writes only private metadata. To proceed, supply the complete ID in the returned command. Run `sudo /usr/local/bin/stacksmith doctor` again. Repeat for `portainer`, `agent`, `traefik` or `applications` as applicable, or use `adopt` for all recognized components.
 
 Adoption records an initial comparison point under `/var/lib/stacksmith/baseline`. It leaves containers, credentials, projects, routes, volumes, timers and the original script untouched. Baselines are write-once and include container and image IDs. After an update, doctor can still report drift and adopting all components can fail with "baseline differs". Use `stacksmith plan adopt --component maintenance` to adopt just maintenance, or specify another component that has no baseline. Existing baselines remain unchanged. Investigate drift before changing anything. Preserve project names and volume identities. Never run a fresh bootstrap over an existing deployment.
 
@@ -64,11 +72,32 @@ Use explicit arguments and `--json`. The CLI returns one JSON value and never pr
 
 A host plan includes `id`, `host`, `request`, `created`, `expires`, `fingerprint` and `impact`. Review changes, preserved resources, restarts, downtime, backup requirements and recovery. A plan ID is a consistency check. Whoever has unrestricted root can produce and apply a plan. Keep authorization outside the agent.
 
-Use `stacksmith apply --plan <full-id> --json` only with approval. Apply rechecks the current host, machine identity, binary, observed inventory and operation inputs. IDs expire after 15 minutes. After a lost connection, inspect the host and `/var/lib/stacksmith/operations.jsonl` before taking further action. A started record without a terminal receipt means the outcome is uncertain. Never auto-retry or silently replan. The private local audit is writable by root. Retain independent approval and audit records. [Reconcile interrupted work before removal](release.md#reconcile-interrupted-work-before-removal) only after independent verification on the host. Never automate that decision.
+On the Linux host, use the trusted installed copy. Only after approval run `sudo /usr/local/bin/stacksmith apply --plan "$id" --json` with the full ID. Apply rechecks the current host, machine identity, binary, observed inventory and operation inputs. IDs expire after 15 minutes. After a lost connection, inspect the host and `/var/lib/stacksmith/operations.jsonl` before taking further action. A started record without a terminal receipt means the outcome is uncertain. Never auto-retry or silently replan. The private local audit is writable by root. Retain independent approval and audit records. [Reconcile interrupted work before removal](release.md#reconcile-interrupted-work-before-removal) only after independent verification on the host. Never automate that decision.
+
+When local apply records a confirmed stop, `error.stoppedBefore` names the step it never attempted. See [saved work](work.md#scripts) for the values. The plan is still consumed.
 
 Installed fleet commands use existing SSH identities, strict known host keys and `/usr/local/bin/stacksmith`. They never insert sudo. Use `status --fleet`, `doctor --fleet` or `export --fleet --json` with `--inventory <path>`. Export preserves approved addresses and checks observed identities. Review project names before saving. For a single named host, `plan adopt --component maintenance --host spark` and `adopt --component maintenance --plan --host spark` both request a preview. After review and approval use `apply --plan <id> --host spark` with the same inventory. Whole-fleet apply is refused. The explicit rollout coordinator has its own single-batch approval protocol.
 
-For `status --fleet` and `discover --fleet`, read each row's `exitCode`. If a reported hostname or observed role differs from the inventory, the row carries an `error` instead of the snapshot and the command exits 1. Check the destination and inventory before acting. Other hosts' results remain available. A matching host that reports Docker unavailable and role `unknown` with exit 2 keeps its partial snapshot. The command exits 2 for partial results unless a row failed.
+### Read fleet results
+
+Use `--host NAME` for one inventory entry or `--fleet` for every entry.
+Check each row's `exitCode`. One failed row makes the command exit 1, even
+when other hosts returned partial results. A partial fleet with no failures
+exits 2. Confirmed results remain available. An incompatible row carries a
+short `error` and omits the unconfirmed output.
+
+| Command | What to check |
+| --- | --- |
+| `status`, `discover` | Reported host and observed role must match the inventory. A matching host with incomplete Docker evidence can return a partial snapshot with role `unknown`. |
+| `brief` | The CLI checks the summary version, counters, Docker coverage and known role. A local summary omits resource names. **Fleet rows still identify inventory hosts.** Keep the whole result private. |
+| `verify APP` | The reported app must match. If you pass `--catalog`, the selected source must be one of those paths on the remote host. Read [the file check scope](../internal/catalog/README.md#read-the-declarations) before drawing conclusions about deployment. |
+
+For example, check the files on a single installed host using its local
+catalogue and an SSH account authorized to read the private handoff.
+
+```sh
+stacksmith verify paperless --host compute --catalog /srv/catalogue --inventory fleet.local.yml --json
+```
 
 ## Co-located automation
 

@@ -19,12 +19,20 @@ const MaxProbeBytes = 2 << 20
 
 var identifier = regexp.MustCompile("^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,254}$")
 
+func LocalHostname() (string, error) {
+	host, err := os.Hostname()
+	if err != nil || !identifier.MatchString(host) {
+		return "", errors.New("cannot establish a safe host name")
+	}
+	return host, nil
+}
+
 // Collect addresses the local Linux host only. An unavailable data source is
 // represented as an issue and never treated as evidence of an empty host.
 func Collect(ctx context.Context) (Snapshot, error) {
-	host, err := os.Hostname()
-	if err != nil || !identifier.MatchString(host) {
-		return Snapshot{}, errors.New("cannot establish a safe host name")
+	host, err := LocalHostname()
+	if err != nil {
+		return Snapshot{}, err
 	}
 	return collect(ctx, Snapshot{Host: host, OS: runtime.GOOS, Arch: runtime.GOARCH}, localProbes())
 }

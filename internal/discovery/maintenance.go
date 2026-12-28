@@ -173,19 +173,23 @@ func parseTimer(data []byte, m *Maintenance) bool {
 	return m.Schedule != ""
 }
 
-// CheckJournals checks only maintenance transactions, without running
-// discovery tools, contacting Docker or reading application configuration.
-func CheckJournals() error {
-	var s Snapshot
-	observeJournals(&s, readFile)
-	if len(s.Issues) > 0 || len(s.Maintenance.Pending) > 0 {
-		return errors.New("pending or unreadable maintenance journal. Resolve recovery before removal")
-	}
-	return nil
+// MaintenanceJournals reports component names only. A pending transaction
+// and an unreadable journal are different removal blockers.
+func MaintenanceJournals() (pending, unreadable []string) {
+	pending, unreadable, _ = checkJournals(readFile)
+	return pending, unreadable
 }
 
 func observeJournals(s *Snapshot, read func(string) ([]byte, error)) {
-	m := &s.Maintenance
+	pending, unreadable, installed := checkJournals(read)
+	s.Maintenance.Installed = s.Maintenance.Installed || installed
+	s.Maintenance.Pending = append(s.Maintenance.Pending, pending...)
+	if len(unreadable) > 0 {
+		s.issue("maintenance.journal-unreadable")
+	}
+}
+
+func checkJournals(read func(string) ([]byte, error)) (pending, unreadable []string, installed bool) {
 	for _, comp := range []string{"agent", "portainer", "traefik"} {
 		data, err := read(stateDir + comp + ".json")
 		if errors.Is(err, fs.ErrNotExist) {
@@ -193,12 +197,13 @@ func observeJournals(s *Snapshot, read func(string) ([]byte, error)) {
 		}
 		var state map[string]json.RawMessage
 		if err != nil || json.Unmarshal(data, &state) != nil || state == nil {
-			s.issue("maintenance.journal-unreadable")
+			unreadable = append(unreadable, comp)
 			continue
 		}
-		m.Installed = true
+		installed = true
 		if _, ok := state["pending"]; ok {
-			m.Pending = append(m.Pending, comp)
+			pending = append(pending, comp)
 		}
 	}
+	return pending, unreadable, installed
 }

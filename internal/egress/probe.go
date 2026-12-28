@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/j2-ms/stacksmith/internal/discovery"
+	"github.com/j2-ms/stacksmith/internal/progress"
 )
 
 const defaultProbes = `{"host":"example.com","allowed":"/","denied":"/blocked"}`
@@ -115,11 +116,11 @@ func check(ctx context.Context, p Probe, do func(*http.Request) (*http.Response,
 		}
 		resp, err := do(req)
 		if err != nil {
-			return errors.New("Iron HTTPS probe failed; verify proxy health, key, client network and policy")
+			return progress.Failure("Iron HTTPS probe failed. Verify proxy health, key, client network and policy")
 		}
 		resp.Body.Close()
 		if resp.StatusCode != test.want {
-			return fmt.Errorf("Iron policy test expected HTTP %d but received %d", test.want, resp.StatusCode)
+			return progress.Failure(fmt.Sprintf("Iron policy test expected HTTP %d but received %d", test.want, resp.StatusCode))
 		}
 	}
 	return nil

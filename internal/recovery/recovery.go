@@ -18,6 +18,7 @@ import (
 
 	"github.com/j2-ms/stacksmith/internal/discovery"
 	"github.com/j2-ms/stacksmith/internal/plan"
+	"github.com/j2-ms/stacksmith/internal/progress"
 	"github.com/j2-ms/stacksmith/internal/state"
 )
 
@@ -246,10 +247,10 @@ func Apply(ctx context.Context, c Change) error {
 			err = closeErr
 		}
 		if err != nil {
-			return errors.New("incomplete recovery archive, do not use without VERIFIED.json")
+			return progress.Failure("Incomplete recovery archive. Do not use without VERIFIED.json")
 		}
 		if r, e := pendingReceipt(c.Target); e == nil && r.Snapshot == c.Snapshot && r.Checksum != sum {
-			return errors.New("archive checksum differs from receipt")
+			return progress.Failure("Archive checksum differs from receipt. Do not use the archive")
 		}
 		return state.WriteJSON(filepath.Join(stage, "VERIFIED.json"), map[string]string{"snapshot": c.Snapshot, "sha256": sum, "target": c.Target})
 	}

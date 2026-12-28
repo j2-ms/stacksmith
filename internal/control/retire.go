@@ -1,18 +1,15 @@
 package control
 
 import (
-	"bufio"
-	"bytes"
-	"crypto/sha256"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
-	"strings"
 	"time"
 
-	"github.com/j2-ms/stacksmith/internal/plan"
+	"github.com/j2-ms/stacksmith/internal/cliupdate"
+	"github.com/j2-ms/stacksmith/internal/progress"
 	"github.com/j2-ms/stacksmith/internal/rollout"
 	"github.com/j2-ms/stacksmith/internal/state"
 )
@@ -24,186 +21,115 @@ type removalHistory struct {
 	Reviewed      map[string]Receipt
 }
 
-func (r Receipt) sameOperation(other Receipt) bool {
-	return r.ID == other.ID && r.Host == other.Host && r.Action == other.Action &&
-		r.Target == other.Target && r.Tag == other.Tag && r.Commit == other.Commit && r.Previous == other.Previous
+type RemovalReport struct {
+	SchemaVersion int    `json:"schemaVersion"`
+	Host          string `json:"host"`
+	State         string `json:"state"`
+	cliupdate.RemovalChecks
+	LocalChecksPassed bool     `json:"localChecksPassed"`
+	ExternalReview    []string `json:"externalReview"`
 }
 
-// A consumed marker is written before the first append, so an interruption
-// can leave either a marker alone or a marker plus a matching journal start.
-func accountedOperations(journal io.Reader, reviewed map[string]Receipt) (map[string]bool, error) {
-	pending := map[string]Receipt{}
-	done := map[string]bool{}
-	invalid := errors.New("cannot confirm operation history. Preserve and inspect " + state.Home + "/operations.jsonl")
-	lines := bufio.NewScanner(journal)
-	lines.Buffer(nil, 8<<20)
-	// A missing final newline may mean the last audit write was interrupted.
-	lines.Split(func(data []byte, atEOF bool) (int, []byte, error) {
-		if i := bytes.IndexByte(data, '\n'); i >= 0 {
-			return i + 1, data[:i], nil
-		}
-		if atEOF && len(data) != 0 {
-			return 0, nil, io.ErrUnexpectedEOF
-		}
-		return 0, nil, nil
+// RemovalReadiness is a snapshot. No operation lock, plan or journal is
+// created. Preview and apply must always recheck under the host lock.
+func RemovalReadiness(ctx context.Context) (RemovalReport, error) {
+	var report RemovalReport
+	host, err := localOperator()
+	if err != nil {
+		return report, err
+	}
+	report = RemovalReport{SchemaVersion: 1, Host: host, ExternalReview: []string{
+		"Hand off SSH and fleet callers, external jobs and custom services that use this CLI.",
+	}}
+	// A writer may stage work during slow service probes. Take the private
+	// snapshot last, without holding the operation lock during those probes.
+	progress.Report(ctx, "Checking the installed CLI, service dependencies and maintenance")
+	_, dependencies := cliupdate.CheckRemoval(ctx)
+	if err := ctx.Err(); err != nil {
+		return report, err
+	}
+	progress.Report(ctx, "Checking saved work and rollout progress")
+	err = state.ReadLocked(func() {
+		h := inspectHistory(ctx, host, "")
+		report.State = h.State
+		report.RemovalChecks = h.blockers("", nil)
+		checkRollout(&report.RemovalChecks)
 	})
-	for lines.Scan() {
-		var r struct {
-			Receipt
-			Progress struct {
-				SchemaVersion int
-				Status        string
-			}
-		}
-		if json.Unmarshal(lines.Bytes(), &r) != nil {
-			return nil, invalid
-		}
-		if r.Action == "rollout" {
-			// The coordinator records separate progress entries in this journal.
-			if r.Progress.SchemaVersion != 1 || r.Progress.Status == "" {
-				return nil, invalid
-			}
-			continue
-		}
-		if r.SchemaVersion != 1 || !plan.ValidID.MatchString(r.ID) || r.Action == "" || r.Host == "" {
-			return nil, invalid
-		}
-		start, active := pending[r.ID]
-		switch r.Status {
-		case "started":
-			if active || done[r.ID] {
-				return nil, invalid
-			}
-			if marker, ok := reviewed[r.ID]; ok && (!r.sameOperation(marker) || !r.Time.Equal(marker.Time)) {
-				return nil, invalid
-			}
-			pending[r.ID] = r.Receipt
-		case "applied", "failed":
-			if !active || !r.sameOperation(start) {
-				return nil, invalid
-			}
-			delete(pending, r.ID)
-			done[r.ID] = true
-		default:
-			return nil, invalid
-		}
+	if err != nil {
+		report.State = "unavailable"
+		report.Blockers = []string{}
+		report.Unavailable = []string{stateProblem(err)}
 	}
-	if lines.Err() != nil {
-		return nil, invalid
+	if err := ctx.Err(); err != nil {
+		return report, err
 	}
-	for id := range reviewed {
-		if done[id] {
-			return nil, fmt.Errorf("plan %s already has a final receipt. Check the journal and omit it from --reconciled", id)
-		}
-		delete(pending, id)
-		done[id] = true
+	report.Blockers = append(report.Blockers, dependencies.Blockers...)
+	report.Unavailable = append(report.Unavailable, dependencies.Unavailable...)
+	if _, err := machineIdentity(); err != nil {
+		report.Unavailable = append(report.Unavailable, "machine identity unavailable. Check /etc/machine-id")
 	}
-	for id := range pending {
-		return nil, fmt.Errorf("operation outcome uncertain for plan %s on this host. Inspect the saved plan and %s/operations.jsonl before removal", id, state.Home)
-	}
-	return done, nil
-}
-
-func interruptedPlan(host, id string) (Receipt, error) {
-	var p plan.Plan
-	var marker Receipt
-	invalid := errors.New("cannot reconcile this ID. Check the local saved plan, consumed marker and operation journal")
-	if !plan.ValidID.MatchString(id) {
-		return marker, invalid
-	}
-	// An old plan may have expired. Check its integrity, never authorize it.
-	raw, err := state.Read(plans + "/" + id + ".json")
-	if err != nil || json.Unmarshal(raw, &p) != nil || !p.Matches(id) || p.Host != host {
-		return marker, invalid
-	}
-	raw, err = state.Read(plans + "/" + id + ".used")
-	if err != nil || json.Unmarshal(raw, &marker) != nil || marker.SchemaVersion != 1 || marker.Status != "started" ||
-		marker.ID != id || marker.Host != host || marker.Time.IsZero() || marker.Action != p.Request.Action ||
-		marker.Target != p.Request.Target || marker.Tag != p.Request.Tag || marker.Commit != p.Request.Commit {
-		return marker, invalid
-	}
-	return marker, nil
+	report.LocalChecksPassed = report.Clear()
+	return report, ctx.Err()
 }
 
 // Called under the same host lock at preview and again before consuming the
 // removal plan. Bind approval to the exact journal and reviewed markers.
-func checkRetirement(current, host string, ids []string) (removalHistory, error) {
-	history := removalHistory{Reviewed: make(map[string]Receipt)}
+func checkRetirement(ctx context.Context, current, host string, ids []string) (removalHistory, error) {
+	h := inspectHistory(ctx, host, "")
+	approval := removalHistory{JournalDigest: h.digest, Reviewed: make(map[string]Receipt)}
+	if err := ctx.Err(); err != nil {
+		return approval, err
+	}
+	if h.State != "present" {
+		return approval, errors.New(stateUnavailable)
+	}
 	for _, id := range ids {
-		if _, seen := history.Reviewed[id]; seen || id == current {
-			return history, errors.New("supply each interrupted plan ID exactly once")
+		if _, seen := approval.Reviewed[id]; seen || id == current {
+			return approval, errors.New("supply each interrupted plan ID exactly once")
 		}
-		marker, err := interruptedPlan(host, id)
-		if err != nil {
-			return history, err
+		marker, ok := h.interrupted[id]
+		if !ok || marker.Host != host {
+			return approval, errors.New("cannot reconcile this ID. Check the local saved plan, consumed marker and operation journal")
 		}
-		history.Reviewed[id] = marker
+		approval.Reviewed[id] = marker
 	}
-	var source io.Reader = strings.NewReader("")
-	journal, err := state.OpenPrivate(state.Home + "/operations.jsonl")
-	if err == nil {
-		defer journal.Close()
-		source = journal
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return history, errors.New("cannot read the operation journal. Stop and review it before removal")
-	}
-	hash := sha256.New()
-	accounted, err := accountedOperations(io.TeeReader(source, hash), history.Reviewed)
-	if err != nil {
-		return history, err
-	}
-	history.JournalDigest = hash.Sum(nil)
-	return history, checkOutstanding(current, accounted)
+	checks := h.blockers(current, approval.Reviewed)
+	checkRollout(&checks)
+	return approval, checks.Err()
 }
 
-func checkOutstanding(current string, accounted map[string]bool) error {
+func (h history) blockers(current string, reviewed map[string]Receipt) cliupdate.RemovalChecks {
+	checks := cliupdate.RemovalChecks{Blockers: []string{}, Unavailable: h.Unavailable}
+	for _, item := range h.Items {
+		switch item.Status {
+		case "unused":
+			if item.ID != current {
+				checks.Blockers = append(checks.Blockers, fmt.Sprintf("pending plan %s expires at %s. Finish approved work or wait for expiry", item.ID, item.Expires.Format(time.RFC3339)))
+			}
+		case "uncertain":
+			if _, ok := reviewed[item.ID]; ok {
+				continue
+			}
+			if _, ok := h.interrupted[item.ID]; ok {
+				checks.Blockers = append(checks.Blockers, "operation outcome uncertain for plan "+item.ID+" on this host. Inspect the saved plan and journal before removal")
+			} else {
+				checks.Unavailable = append(checks.Unavailable, "cannot establish the outcome for plan "+item.ID+" on this host. "+item.Explanation)
+			}
+		}
+	}
+	return checks
+}
+
+func checkRollout(checks *cliupdate.RemovalChecks) {
 	data, err := state.Read(state.Home + "/rollout.json")
-	if !errors.Is(err, os.ErrNotExist) {
-		var r rollout.Progress
-		if err != nil || json.Unmarshal(data, &r) != nil || r.SchemaVersion != 1 || r.Status != "complete" || r.Pending != "" || len(r.Batch) > 0 || r.Approval != "" {
-			return errors.New("active or unreadable rollout. Check rollout status and finish recovery before removal")
-		}
+	if errors.Is(err, os.ErrNotExist) {
+		return
 	}
-	if err = state.CheckPath(plans, false); err != nil {
-		return err
+	var r rollout.Progress
+	switch {
+	case err != nil || json.Unmarshal(data, &r) != nil || !r.ValidSaved():
+		checks.Unavailable = append(checks.Unavailable, "cannot read rollout progress. Check rollout status before removal")
+	case r.Status != "complete" || r.Pending != "" || len(r.Batch) > 0 || r.Approval != "":
+		checks.Blockers = append(checks.Blockers, "unfinished rollout. Check rollout status and finish recovery before removal")
 	}
-	files, err := os.ReadDir(plans)
-	if err != nil {
-		return err
-	}
-	for _, f := range files {
-		name := f.Name()
-		if id, ok := strings.CutSuffix(name, ".used"); ok {
-			if !plan.ValidID.MatchString(id) || state.CheckPath(plans+"/"+name, true) != nil {
-				return errors.New("invalid consumed marker. Inspect private plans before removal")
-			}
-			if !accounted[id] {
-				return fmt.Errorf("unconfirmed used plan %s on this host. Inspect its marker and operation journal before removal", id)
-			}
-		}
-	}
-	// ReadDir puts .json before .used. Check every consumed marker first
-	// so an interruption before the first append cannot look like an unused plan.
-	for _, f := range files {
-		name := f.Name()
-		id, ok := strings.CutSuffix(name, ".json")
-		if !ok {
-			if strings.HasPrefix(name, ".pending-") {
-				return errors.New("unfinished plan write. Preserve it and inspect the operation journal")
-			}
-			continue
-		}
-		if id == current || accounted[id] {
-			continue
-		}
-		var x plan.Plan
-		raw, err := state.Read(plans + "/" + name)
-		if err != nil || json.Unmarshal(raw, &x) != nil || !x.Matches(id) {
-			return errors.New("unreadable saved plan. Inspect private plans before removal")
-		}
-		if time.Now().Before(x.Expires) {
-			return fmt.Errorf("pending plan %s. Finish approved work or wait until %s", id, x.Expires.Format(time.RFC3339))
-		}
-	}
-	return nil
 }

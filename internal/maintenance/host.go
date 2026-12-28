@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,6 +13,7 @@ import (
 
 	"github.com/j2-ms/stacksmith/internal/discovery"
 	"github.com/j2-ms/stacksmith/internal/plan"
+	"github.com/j2-ms/stacksmith/internal/progress"
 	"github.com/j2-ms/stacksmith/internal/recovery"
 	"github.com/j2-ms/stacksmith/internal/state"
 )
@@ -63,7 +63,7 @@ func command(ctx context.Context, stdin []byte, exe string, args ...string) (str
 	b, err := cmd.Output()
 	// Never forward raw child diagnostics, Docker inspect output or environment.
 	if err != nil {
-		return "", errors.New(exe + " maintenance command failed; review local configuration and pending journals")
+		return "", progress.Failure(exe + " maintenance command failed. Review local configuration and pending journals")
 	}
 	return strings.TrimSpace(string(b)), nil
 }
@@ -187,7 +187,7 @@ func install(ctx context.Context, c Change) error {
 	}
 	for _, file := range files {
 		if err := state.WriteNew(file.path, file.data); err != nil {
-			return fmt.Errorf("installation interrupted; inspect retained files, no overwrite attempted: %w", err)
+			return progress.Failure("Installation interrupted. Inspect retained files. No overwrite attempted")
 		}
 	}
 	if _, err := command(ctx, nil, "systemd-analyze", "verify", unitPath+"service", unitPath+"timer"); err != nil {

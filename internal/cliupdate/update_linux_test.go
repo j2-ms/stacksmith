@@ -1,10 +1,21 @@
 package cliupdate
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 )
+
+func TestCanceledUpdateStopsBeforeRename(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	err := (Change{}).Apply(ctx)
+	if !errors.Is(err, ErrBeforeChange) || !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+}
 
 func TestBackupAfterInterruptedPublication(t *testing.T) {
 	dir := t.TempDir()
@@ -53,10 +64,29 @@ func TestUnitAbsenceOnSystemd(t *testing.T) {
 	if os.Getenv("STACKSMITH_TEST_SYSTEMD") != "1" {
 		t.Skip("needs the isolated Linux runner")
 	}
-	if !unitAbsent(t.Context(), "stacksmith-test-absent.service") {
+	if present, known := unitStatus(t.Context(), "stacksmith-test-absent.service"); present || !known {
 		t.Fatal("cannot establish absence of the fixture unit")
 	}
-	if unitAbsent(t.Context(), "systemd-journald.service") {
+	if present, known := unitStatus(t.Context(), "systemd-journald.service"); !present || !known {
 		t.Fatal("accepted an installed unit")
+	}
+}
+
+func TestUnitEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		output         string
+		present, known bool
+	}{
+		{"LoadState=not-found\nActiveState=inactive\nUnitFileState=\n", false, true},
+		{"LoadState=loaded\nActiveState=inactive\nUnitFileState=static\n", true, true},
+		{"LoadState=loaded\nActiveState=active\n", true, true},
+		{"LoadState=not-found\n", false, false},
+		{"ActiveState=inactive\n", false, false},
+		{"LoadState=not-found\nActiveState=inactive\nprivate-data\n", false, false},
+		{"", false, false},
+	} {
+		if present, known := parseUnit([]byte(tc.output)); present != tc.present || known != tc.known {
+			t.Errorf("unit evidence %q = %v/%v", tc.output, present, known)
+		}
 	}
 }

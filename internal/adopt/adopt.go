@@ -7,6 +7,7 @@ import (
 	"errors"
 	"github.com/j2-ms/stacksmith/internal/discovery"
 	"github.com/j2-ms/stacksmith/internal/plan"
+	"github.com/j2-ms/stacksmith/internal/progress"
 	"github.com/j2-ms/stacksmith/internal/state"
 	"os"
 	"reflect"
@@ -127,7 +128,7 @@ func Apply(c Change) error {
 		}
 		old, err := read(b.Component)
 		if err != nil || !reflect.DeepEqual(old, b) {
-			return errors.New("cannot verify adoption of " + b.Component)
+			return progress.Failure("Cannot verify adoption of " + b.Component)
 		}
 	}
 	return nil

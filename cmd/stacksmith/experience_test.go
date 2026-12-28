@@ -49,6 +49,40 @@ func TestFocusedHelp(t *testing.T) {
 	}
 }
 
+func TestLinuxHelpKeepsWorkstationExecutableOutOfPrivilegedCommands(t *testing.T) {
+	for name, topic := range topics {
+		var out bytes.Buffer
+		p := printer{out: &out, width: 44, executable: func() string { return "./workstation" }}
+		if err := p.help(strings.Fields(name)); err != nil {
+			t.Fatal(err)
+		}
+		s := out.String()
+		if strings.Contains(s, "sudo stacksmith ") || strings.Contains(s, "sudo ./workstation") {
+			t.Fatal(s)
+		}
+		// Some commands also work over SSH without local administrative access.
+		if name == "apply" || name == "plan" || name == "verify" || !strings.HasPrefix(topic.example, "sudo ") {
+			continue
+		}
+		if strings.Contains(s, "./workstation") || !strings.Contains(s, "sudo /usr/local/bin/stacksmith "+topic.usage+"\n") {
+			t.Fatal(s)
+		}
+	}
+}
+
+func TestBriefHelpExplainsInventoryPrivacy(t *testing.T) {
+	var out, diag bytes.Buffer
+	if execute(t.Context(), []string{"brief", "--help"}, &out, &diag) != 0 || diag.Len() != 0 {
+		t.Fatal(out.String(), diag.String())
+	}
+	help := strings.Join(strings.Fields(out.String()), " ")
+	for _, fact := range []string{"omits resource names", "--host or --fleet still identify inventory hosts", "Keep the whole result private"} {
+		if !strings.Contains(help, fact) {
+			t.Fatalf("missing %q in %s", fact, help)
+		}
+	}
+}
+
 func TestShellArgumentQuoting(t *testing.T) {
 	for _, tc := range []struct{ arg, posix, powershell string }{
 		{"operator@compute", "operator@compute", "operator@compute"},
@@ -60,6 +94,40 @@ func TestShellArgumentQuoting(t *testing.T) {
 		if quoteArg(tc.arg, false) != tc.posix || quoteArg(tc.arg, true) != tc.powershell {
 			t.Error(tc)
 		}
+	}
+}
+
+func TestExecutableQuotingAndPrivilegeBoundary(t *testing.T) {
+	for _, tc := range []struct {
+		path, want string
+		windows    bool
+	}{
+		{"./stacksmith", "./stacksmith", false},
+		{"./O'Neil & Co/stacksmith", `'./O'\''Neil & Co/stacksmith'`, false},
+		{`.\stacksmith.exe`, `& '.\stacksmith.exe'`, true},
+		{`C:\O'Neil & Co\stacksmith.exe`, `& 'C:\O''Neil & Co\stacksmith.exe'`, true},
+		{"", "", false},
+		{"unsafe\npath", "", true},
+		{"unsafe\u202epath", "", false},
+		{"unsafe\xff", "", false},
+	} {
+		if got := shellExecutable(tc.path, tc.windows); got != tc.want {
+			t.Errorf("%q: got %q, want %q", tc.path, got, tc.want)
+		}
+	}
+	var out bytes.Buffer
+	p := printer{out: &out, width: 44, executable: func() string { return "unsafe\npath" }}
+	p.command("stacksmith", "doctor", "operator@compute")
+	if !strings.Contains(out.String(), "Choose the trusted Stacksmith executable") || strings.Contains(out.String(), "unsafe") ||
+		strings.Contains(out.String(), "stacksmith doctor") || !strings.Contains(out.String(), "\ndoctor operator@compute\n") {
+		t.Fatal(out.String())
+	}
+	out.Reset()
+	p.executable = func() string { return "./private-copy" }
+	p.command("sudo", "/usr/local/bin/stacksmith", "apply", "--plan", "reviewed")
+	p.command("type", "-a", "stacksmith")
+	if out.String() != "sudo /usr/local/bin/stacksmith apply --plan reviewed\ntype -a stacksmith\n" {
+		t.Fatal(out.String())
 	}
 }
 
@@ -186,7 +254,7 @@ func TestBriefAndRolloutStayReadable(t *testing.T) {
 	o = options{args: []string{"rollout", "status"}, inventory: "operators.yml"}
 	out.Reset()
 	p.render(rollout.Progress{Status: "verification-required", Canary: "spark", Pending: "spark", Version: "1.2.3", Next: "rollout approve:forged"}, o, 0)
-	if !strings.Contains(out.String(), "stacksmith rollout resume --inventory operators.yml\n") || strings.Contains(out.String(), "forged") {
+	if !strings.Contains(out.String(), "Pending host and batch disagree") || strings.Contains(out.String(), "stacksmith rollout") || strings.Contains(out.String(), "forged") {
 		t.Fatal(out.String())
 	}
 }
@@ -216,7 +284,7 @@ func TestReviewAndFreshDecision(t *testing.T) {
 				if o.id != x.ID || !strings.Contains(out.String(), "\n"+x.ID+"\n") {
 					t.Fatal(o, out.String())
 				}
-				return nil, 1, errors.New("receipt lost")
+				return nil, 1, &control.ApplyError{Host: x.Host, Dispatched: true}
 			}
 			if !slices.Equal(o.args, []string{"plan", "adopt", "maintenance"}) {
 				t.Fatal(o.args)
@@ -227,7 +295,7 @@ func TestReviewAndFreshDecision(t *testing.T) {
 		if code := g.home(false); code != tc.code || stage != 1 || apply != 0 && !tc.applied || tc.applied && apply != 1 {
 			t.Fatal(tc, code, stage, apply, out.String(), diag.String())
 		}
-		for _, want := range []string{"test-host", "Changes", "Preserved", "Credentials", "Restarts", "Downtime", "Recovery", "Verified backup required", "Verification", "Expires", "\n" + x.ID + "\n", "\nsudo stacksmith apply --plan " + x.ID + "\n"} {
+		for _, want := range []string{"test-host", "Changes", "Preserved", "Credentials", "Restarts", "Downtime", "Recovery", "Verified backup required", "Verification", "Expires", "\n" + x.ID + "\n", "\nsudo /usr/local/bin/stacksmith apply --plan " + x.ID + "\n"} {
 			if !strings.Contains(out.String(), want) {
 				t.Errorf("%s missing %q", out.String(), want)
 			}
@@ -288,7 +356,7 @@ func TestCommandsHonorScope(t *testing.T) {
 	}
 	out.Reset()
 	p.receipt(control.Receipt{Action: "prepare", Target: "app", Catalogs: []string{"/catalogue one", "/srv/other"}}, options{})
-	if !strings.Contains(out.String(), "\nsudo stacksmith verify app --catalog '/catalogue one' --catalog /srv/other\n") {
+	if !strings.Contains(out.String(), "\nsudo /usr/local/bin/stacksmith verify app --catalog '/catalogue one' --catalog /srv/other\n") {
 		t.Fatal(out.String())
 	}
 	out.Reset()
@@ -326,7 +394,7 @@ func TestUrgentHealthCheckPrecedesRepetitiveFailures(t *testing.T) {
 	}
 	r.Findings = append(r.Findings, discovery.Finding{ID: "network.agent.funnel", Status: "failed", Severity: "critical"})
 	var out bytes.Buffer
-	(printer{out: &out, width: 44}).findings(r, false)
+	(printer{out: &out, width: 44}).findings(r, options{})
 	if !strings.Contains(out.String(), "6 failed") || strings.Index(out.String(), "network.agent.funnel") < 0 ||
 		strings.Index(out.String(), "network.agent.funnel") > strings.Index(out.String(), "container.health") || r.Findings[0].ID != "container.health" {
 		t.Fatal(out.String(), r.Findings)

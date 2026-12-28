@@ -10,8 +10,14 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
+
+	"github.com/j2-ms/stacksmith/internal/state"
 )
+
+// ServiceBase is the Linux CLI's fixed root for managed application files.
+const ServiceBase = state.Home + "/services"
 
 // A handoff is also valid as a Compose --env-file. Reject interpolation,
 // quoting and line-break characters in the paths that will be written to it.
@@ -94,7 +100,15 @@ func describe(root, id, base string, local bool) (Preparation, descriptor, error
 	if err != nil {
 		return Preparation{}, m, err
 	}
-	p := Preparation{Entry: e, Base: base, Inputs: m.Inputs, Secrets: []string{}, Directories: []string{}, Changes: []string{}}
+	p := Preparation{
+		Entry: e, Base: base, Inputs: m.Inputs, Secrets: []string{}, Directories: []string{},
+		DirectoryVariables: []DirectoryVariable{}, Changes: []string{},
+	}
+	p.setFileStatus(FilesNone)
+	if len(m.Secrets)+len(m.Directories) == 0 {
+		p.Digest = digest(p)
+		return p, m, nil
+	}
 	join := filepath.Join
 	if !local {
 		join = path.Join
@@ -104,33 +118,53 @@ func describe(root, id, base string, local bool) (Preparation, descriptor, error
 		p.Secrets = append(p.Secrets, s.Variable)
 	}
 	for _, d := range m.Directories {
-		p.Directories = append(p.Directories, join(dir, d.Name))
+		target := join(dir, d.Name)
+		p.Directories = append(p.Directories, target)
+		p.DirectoryVariables = append(p.DirectoryVariables, DirectoryVariable{d.Variable, target, d.UID, d.GID})
 	}
-	if len(p.Secrets)+len(p.Directories) > 0 {
-		p.Handoff = join(dir, "secrets.env")
-		if !local {
-			return p, m, nil
+	p.Handoff = join(dir, "secrets.env")
+	if !local {
+		p.setFileStatus(FilesProposed)
+		return p, m, nil
+	}
+	if err := validateBase(base); err != nil {
+		return p, m, err
+	}
+	if _, err := os.Lstat(dir); errors.Is(err, os.ErrNotExist) {
+		p.setFileStatus(FilesMissing)
+		p.Changes = append(p.Changes, "Create private service directory "+dir)
+		for _, d := range p.DirectoryVariables {
+			p.Changes = append(p.Changes, fmt.Sprintf("Create %s for %s with owner %d:%d (0700)", d.Path, d.Variable, d.UID, d.GID))
 		}
-		if err := validateBase(base); err != nil {
-			return p, m, err
+		for _, s := range m.Secrets {
+			p.Changes = append(p.Changes, "Generate "+s.Variable+" once")
 		}
-		if _, err := os.Lstat(dir); errors.Is(err, os.ErrNotExist) {
-			p.Changes = append(p.Changes, "Create private service directory "+dir)
-			for i, d := range m.Directories {
-				p.Changes = append(p.Changes, fmt.Sprintf("Create %s for %d:%d (0700)", p.Directories[i], d.UID, d.GID))
-			}
-			for _, s := range m.Secrets {
-				p.Changes = append(p.Changes, "Generate "+s.Variable+" once")
-			}
-			p.Changes = append(p.Changes, "Save private Portainer handoff "+p.Handoff+" (0600)")
-		} else if err != nil {
-			return p, m, err
-		} else if err := verifyFiles(p, m); err != nil {
-			return p, m, fmt.Errorf("refuse to overwrite existing service resources: %w", err)
-		}
+		p.Changes = append(p.Changes, "Save private Portainer handoff "+p.Handoff+" (0600)")
+	} else if err != nil {
+		return p, m, err
+	} else if err := verifyFiles(p, m); err != nil {
+		return p, m, fmt.Errorf("existing service resources need review: %w", err)
+	} else {
+		p.setFileStatus(FilesVerified)
 	}
 	p.Digest = digest(p)
 	return p, m, nil
+}
+
+func (p *Preparation) setFileStatus(status string) {
+	p.FileStatus = status
+	p.Unchecked = p.unchecked()
+}
+
+func (p Preparation) unchecked() []string {
+	gaps := []string{"deployment", "runtimeHealth"}
+	if len(p.Inputs) > 0 {
+		gaps = append(gaps, "operatorInputs")
+	}
+	if p.FileStatus == FilesProposed || p.FileStatus == FilesMissing {
+		gaps = append(gaps, "managedFiles")
+	}
+	return gaps
 }
 
 // Apply derives every path, mode and variable again from the selected source.
@@ -159,17 +193,30 @@ func Apply(p Preparation) error {
 	return Verify(fresh)
 }
 
+// Check returns the exact observation used to verify the managed files.
+// Inputs-only applications have nothing to check on the host.
+func Check(roots []string, id, base string) (Preparation, error) {
+	p, err := resolve(roots, id, base, runtime.GOOS == "linux")
+	if err != nil {
+		return Preparation{}, err
+	}
+	switch p.FileStatus {
+	case FilesProposed:
+		return Preparation{}, errors.New("verify managed files on the Linux host. Use --host NAME with that host's --catalog path")
+	case FilesMissing:
+		return Preparation{}, fmt.Errorf("managed files missing for %s. Check the host and existing deployment before preparing anything", p.Entry.ID)
+	}
+	return p, nil
+}
+
 // Verify covers local preparation only. Runtime checks are separate.
 func Verify(p Preparation) error {
-	fresh, err := Plan([]string{p.Entry.Root}, p.Entry.ID, p.Base)
+	fresh, err := Check([]string{p.Entry.Root}, p.Entry.ID, p.Base)
 	if err != nil {
 		return err
 	}
 	if fresh.Entry.Digest != p.Entry.Digest {
 		return errors.New("catalogue changed since plan")
-	}
-	if len(fresh.Changes) > 0 {
-		return errors.New("service has not been prepared")
 	}
 	return nil
 }

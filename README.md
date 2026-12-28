@@ -1,20 +1,45 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/brand/logo/stacksmith-lockup-on-dark.svg">
+  <img alt="Stacksmith" src="assets/brand/logo/stacksmith-lockup.svg" height="56">
+</picture>
+
 # Stacksmith Core
 
-Inspect Linux Docker hosts and review one change at a time. Stacksmith can record baselines, prepare private application files, maintain Portainer infrastructure and rehearse recovery. **Portainer keeps deploying your application stacks.** Existing credentials, projects, volumes and update schedules stay with their current owners until you explicitly approve a change.
+Inspect Linux Docker hosts, spot gaps in their setup and review one change at a time. Stacksmith can prepare a new host or help look after an existing one. **Portainer keeps deploying your applications.**
 
-[Install](docs/release.md#first-install) · [Update](docs/release.md#update-the-cli) · [Roll back](docs/release.md#interruption-and-rollback) · [Uninstall or reinstall](docs/release.md#uninstall-the-cli) · [Get help](docs/release.md#troubleshooting) · [Contribute](CONTRIBUTING.md)
+**First install on Linux AMD64 or ARM64** · An authorized administrator with sudo, Bash, GNU coreutils, system curl, `cmp`, CA certificates and [Cosign](docs/release.md#first-install) can install one executable at `/usr/local/bin/stacksmith`. Have the independently approved release tag and full commit ready.
+
+```bash
+sudo /bin/bash -pec 'PATH=/usr/bin:/bin; f=$(mktemp /root/ss.XXXXXXXX); trap "rm -f $f" EXIT; curl -qfsm60 --max-filesize 8192 -o "$f" https://raw.githubusercontent.com/j2-ms/stacksmith/v0.3.0/scripts/start 2>/dev/null || { echo "Check curl and GitHub access" >&2; exit 1; }; echo "9a942973a7721b088e6b3ce55ca009e0dc449bbbefff3d1e0c20789ca2b41dc7  $f" | sha256sum -c --quiet -; /bin/bash -p "$f"'
+```
+
+Use the command from a trusted copy of this README. Its SHA-256 pin checks the launcher before it runs. The launcher verifies the signed installer for the release you enter. The installer verifies both binaries and the exact checksum list, refuses an existing path and prints the installed version and first check. [Review the checks and save recovery instructions](docs/release.md#first-install).
 
 ## First five minutes
 
-| Where you are | What to use |
-| --- | --- |
-| Windows or macOS workstation | [Build a reviewed checkout](#build-and-test) as your usual user for inspection and catalogue browsing. There are no signed desktop binaries. |
-| Linux workstation | [Verify and install a signed AMD64 or ARM64 build](docs/release.md#first-install) with an authorized administrator, or [build locally](#build-and-test). Use your ordinary account to inspect. |
-| Linux host you manage | [Install the verified CLI](docs/release.md#first-install) at `/usr/local/bin/stacksmith`. No checkout is required. Local changes require authorized root access. |
+As your usual user, try a read-only check on the Linux host.
 
-Use the [release page](https://github.com/j2-ms/stacksmith/releases) for instructions matching your version. Obtain the tag and full commit from an independent approval record. Verify the installer before running it.
+```sh
+/usr/local/bin/stacksmith status
+```
+
+Look for the host name and what Stacksmith could read. **Exit 2** means some evidence is missing. You can start here without adopting anything. Run `stacksmith` in a terminal for the menu, `stacksmith inspect --help` for one task or use [`--json` for scripts](docs/operators.md#agent-contract).
+
+### Update or remove the CLI
+
+[Save the recovery tool](docs/release.md#save-the-recovery-tool) before changing the installation. On an installed Linux host, open the trusted copy in a terminal.
+
+```sh
+sudo /usr/local/bin/stacksmith
+```
+
+Choose **11** to [update the CLI](docs/release.md#update-the-cli) or **12** to [preview removal](docs/release.md#uninstall-the-cli). Review the target, impact and recovery. Enter defers the change. Only after approval type `apply` followed by a space and the full plan ID. Services, credentials and workloads stay in place. With v0.3.0, **13** shows [saved work and removal blockers](docs/work.md) without creating a plan.
+
+[Find the active copy](docs/release.md#find-the-active-copy) · [Check after a disconnect](docs/release.md#check-the-installed-file) · [Roll back](docs/release.md#interruption-and-rollback) · [Reinstall](docs/release.md#verify-removal-and-reinstall) · [Get help](docs/release.md#troubleshooting)
 
 ### Inspect from your workstation
+
+On Linux use a [signed release](https://github.com/j2-ms/stacksmith/releases). Windows and macOS support inspection and catalogue browsing with a [local workstation build](CONTRIBUTING.md#build-and-test).
 
 Use an existing Tailscale SSH login. Replace `operator@compute` with your destination. The Linux target needs Python 3 and access to Docker for a complete container inventory. This read-only probe installs nothing there.
 
@@ -31,7 +56,7 @@ Tailscale status unknown
 Credentials and journals unchecked
 Check journals directly on compute
 
-Review remote findings
+Review remote findings (shell command)
 stacksmith doctor operator@compute
 ```
 
@@ -39,24 +64,22 @@ stacksmith doctor operator@compute
 
 ### On the Linux host
 
-Start with `/usr/local/bin/stacksmith status`. No adoption is required. Run `stacksmith` in an interactive terminal for the platform's guided menu. Use `stacksmith inspect --help` for one task, or [explicit commands with `--json`](docs/operators.md#agent-contract) for automation.
-
 If you have authorized root access and want to [record an existing installation](docs/operators.md#baseline-a-host), inspect first and save a plan.
 
 ```sh
-sudo stacksmith discover
-sudo stacksmith plan adopt --component maintenance
+sudo /usr/local/bin/stacksmith discover
+sudo /usr/local/bin/stacksmith plan adopt --component maintenance
 ```
 
-Review the host, impact, recovery and expiry. Enter in the menu defers the plan. Only after approval use the displayed apply command with its full ID on that host within 15 minutes. Check `sudo stacksmith doctor` afterward. A lost receipt calls for a host and journal check before any further action. For a new deployment, follow [bootstrap](docs/bootstrap.md).
+Review the host, impact, recovery and expiry. Enter in the menu defers the plan. Only after approval use the displayed apply command with its full ID on that host within 15 minutes. Check `sudo /usr/local/bin/stacksmith doctor` afterward. A lost receipt calls for a host and journal check before any further action. For a new deployment, follow [bootstrap](docs/bootstrap.md).
 
 ## Where things live
 
 | Component | Responsibility |
 | --- | --- |
 | This repository | CLI, embedded base Compose, filtered Docker discovery, updater compatibility and recovery |
-| [Application catalogue](https://github.com/MichaelSchmidle/stacksmith) | Independent Portainer Git or Docker Compose deployments and service descriptors |
-| [Optional private inventory](https://github.com/MichaelSchmidle/stacksmith-infrastructure) | Hostnames, roles and approved project names. No credentials or deployment hooks. |
+| Your application catalogue | Independent Portainer Git or Docker Compose deployments and service descriptors |
+| Optional private inventory | Hostnames, roles and approved project names. No credentials or deployment hooks. |
 | Host or secret manager | Configuration, generated secrets, endpoint keys, recovery passwords and approval state |
 
 ### Prepare an application
@@ -66,10 +89,10 @@ Use a reviewed checkout of the catalogue at a revision with [service descriptors
 ```sh
 stacksmith catalog search paper --catalog /srv/catalogue
 stacksmith secrets list paperless --catalog /srv/catalogue
-sudo stacksmith prepare paperless --catalog /srv/catalogue --plan
+sudo /usr/local/bin/stacksmith prepare paperless --catalog /srv/catalogue --plan
 ```
 
-For a fresh application, review and apply the plan, then run `sudo stacksmith verify paperless --catalog /srv/catalogue`. Pass the private handoff and remaining settings to Portainer securely. Stacksmith leaves application deployment to Portainer. Preserve existing credentials when adopting applications.
+For an existing project, [record a baseline](docs/operators.md#baseline-a-host) and preserve credentials and volumes during migration. For a fresh application, review and apply the plan, then run `sudo /usr/local/bin/stacksmith verify paperless --catalog /srv/catalogue`. Pass the private handoff and remaining settings to Portainer securely. Stacksmith leaves application deployment to Portainer.
 
 ### Operator guide
 
@@ -84,29 +107,11 @@ For a fresh application, review and apply the plan, then run `sudo stacksmith ve
 | Prepare and check controlled egress | [Iron Proxy](docs/iron-proxy.md) |
 | Install, update or recover the Linux CLI | [Signed releases and rollback](docs/release.md) |
 
-## Build and test
+<a id="build-and-test"></a>
 
-From a reviewed checkout with a supported Go toolchain matching [CI](.github/workflows/ci.yml), as your usual user, verify dependencies and build for your workstation.
+## Contribute
 
-```sh
-go mod verify &&
-  go build -trimpath -o stacksmith ./cmd/stacksmith &&
-  ./stacksmith --version &&
-  ./stacksmith inspect --help
-```
-
-On Windows, use PowerShell instead.
-
-```powershell
-go mod verify
-if ($LASTEXITCODE -ne 0) { throw "Check the dependencies." }
-go build -trimpath -o stacksmith.exe ./cmd/stacksmith
-if ($LASTEXITCODE -ne 0) { throw "Build failed." }
-.\stacksmith.exe --version
-.\stacksmith.exe inspect --help
-```
-
-Expect `dev` for a local build. Use `./stacksmith` or `.\stacksmith.exe` in place of `stacksmith` until it is on your PATH. See the [contributor guide](CONTRIBUTING.md) for focused tests, disposable integration environments, private reporting and pull requests.
+[Contributor guide](CONTRIBUTING.md#build-and-test) · [Report a problem safely](docs/release.md#report-a-problem)
 
 ## License
 

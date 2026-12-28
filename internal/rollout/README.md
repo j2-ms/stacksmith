@@ -11,7 +11,7 @@ maintenance timers. It never disables an existing job.
 Use a separate Linux management machine or the server host. Run as a
 trusted operator with root access and an approved SSH identity with
 known host keys for each selected agent. Use a root SSH session on each agent.
-Fleet commands invoke /usr/local/bin/stacksmith directly without sudo. Keep the SSH configuration, executable and inventory
+Fleet commands invoke `/usr/local/bin/stacksmith` directly without sudo. Keep the SSH configuration, executable and inventory
 under the operator's control. No credentials go into the inventory.
 
 Each selected inventory name must be the exact hostname returned by
@@ -56,31 +56,60 @@ can read the correct environment. It does not validate application health.
 
 ## Run
 
-Use a trusted inventory such as `/etc/stacksmith/fleet.yml`. Every step
-uses that same inventory. The machine-readable interface adds `--json`.
+On the trusted Linux coordinator, use the same protected inventory for
+every step. Add `--json` for scripts. The first batch contains only the
+named canary. Choose an Agent running an older release. Stacksmith refuses
+an already-current canary and all downgrades.
 
 ```sh
-stacksmith rollout start:spark --inventory /etc/stacksmith/fleet.yml
-stacksmith rollout status --inventory /etc/stacksmith/fleet.yml
-stacksmith rollout approve:"${BATCH_ID:?Set the reviewed batch ID}" --inventory /etc/stacksmith/fleet.yml
-stacksmith rollout next --inventory /etc/stacksmith/fleet.yml
+sudo /usr/local/bin/stacksmith rollout start:spark --inventory /etc/stacksmith/fleet.yml
 ```
 
-Substitute the full displayed approval ID before running the approval
-command. The first batch contains the named canary alone. Choose an
-agent still running an older release to exercise real replacement.
-An already-current canary and all downgrades are refused. Review the
-reported previous and target versions, endpoints and restart impact.
-The agent connection may briefly drop. Verify the canary in Portainer
-before requesting the next batch. Each subsequent batch is staged in
-hostname order. Approve each batch separately. Hosts update serially.
-No server, Traefik or application changes are permitted.
+Check [saved progress](#read-saved-progress) before approving. Compare
+the inventory, previous and target versions, endpoints and restart impact.
+
+```sh
+sudo /usr/local/bin/stacksmith rollout status --inventory /etc/stacksmith/fleet.yml
+```
+
+Only after independent approval, enter the full batch ID in Bash.
+The Agent connection may briefly drop.
+
+```bash
+read -r -p 'Approved batch ID ' id &&
+  sudo /usr/local/bin/stacksmith rollout approve:"$id" --inventory /etc/stacksmith/fleet.yml
+```
+
+Verify the canary in Portainer before staging the next batch.
+
+```sh
+sudo /usr/local/bin/stacksmith rollout next --inventory /etc/stacksmith/fleet.yml
+```
+
+Approve each subsequent batch separately. Hosts update serially in
+hostname order. Server, Traefik and application changes stay outside
+this rollout.
 
 Approval binds the inventory, endpoint configuration and exact short-lived
 remote plan IDs. The server version is checked again by the updater under
 its transaction lock. Each host must pass an authenticated management check
 before advancing. Prior successes are checked again. An expired unstarted
-batch can be restaged with `rollout next`; that invalidates the old batch ID.
+batch can be restaged with `rollout next`. That invalidates the old batch ID.
+
+## Read saved progress
+
+`rollout status` compares the selected inventory and protected
+`/etc/stacksmith/rollout.json` with the original selection. It reads no
+API key, contacts no hosts and leaves approvals, progress and journals
+untouched. This is saved evidence. Check the actual hosts separately.
+
+With `--json`, read `scope` and `next` together. The saved `status` describes
+the last recorded step. Only a `matched` scope can offer an action. An
+expired unstarted batch has `expired: true` and `next: "rollout next"`.
+For `mismatch`, select the original inventory and check endpoint settings.
+For `unknown`, check access to both files and their format. In either case
+`next` is empty and `advice` explains the correction. Preserve any
+`pending` host and check its journal first.
 
 ## Recovery
 
@@ -99,6 +128,3 @@ requires abandoning a rollout, first verify all pending operations have
 stopped, preserve the progress file separately under operator control,
 then begin a fresh canary review. Existing remote plans remain subject to
 their own expiry and single-use checks.
-
-Run `go test ./internal/rollout` for synthetic remote and management tests.
-No SSH or Portainer installation is needed for those tests.

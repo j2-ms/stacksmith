@@ -144,6 +144,31 @@ func TestHaltOnUncertainApply(t *testing.T) {
 		t.Fatal(h.applied)
 	}
 }
+
+func TestEarlierPlanExpiresDuringStaging(t *testing.T) {
+	h := newHarness(t)
+	h.must(t, "start:bravo")
+	h.must(t, "approve:"+h.stored.Approval)
+	before := plan.Digest(h.stored)
+	remote := h.remote
+	h.remote = func(ctx context.Context, inv fleet.Inventory, name string, args []string) ([]fleet.Result, error) {
+		if name == "charlie" && args[0] == "plan" {
+			h.clock = h.clock.Add(plan.Lifetime)
+		}
+		return remote(ctx, inv, name, args)
+	}
+	p, err := h.run(t.Context(), h.stored, "next")
+	if err == nil || !strings.Contains(err.Error(), "expired") || len(p.Batch) != 2 ||
+		p.Approval != "" || p.Next != "" || before != plan.Digest(h.stored) || len(h.applied) != 1 {
+		t.Fatal("published a stale batch or lost verified progress", p, err)
+	}
+	h.remote = remote
+	h.must(t, "next")
+	if h.stored.Approval == "" || h.stored.batchExpired(h.clock) {
+		t.Fatal(h.stored)
+	}
+}
+
 func TestRolloutDrift(t *testing.T) {
 	for name, change := range map[string]func(*harness){
 		"server":    func(h *harness) { h.server = "2.99.3" },

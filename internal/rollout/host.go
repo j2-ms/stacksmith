@@ -19,7 +19,10 @@ import (
 	"github.com/j2-ms/stacksmith/internal/state"
 )
 
-const progressPath = state.Home + "/rollout.json"
+const (
+	progressPath = state.Home + "/rollout.json"
+	settingsPath = "/etc/stacksmith/rollout.json"
+)
 
 type management struct {
 	origin, key string
@@ -120,47 +123,56 @@ func save(p Progress) error {
 
 // Run is an explicit coordinator operation. It never calls SSH with an empty
 // host, propagates API credentials over SSH, or uses a server's SSH identity.
-func Run(ctx context.Context, inv fleet.Inventory, target string) (any, error) {
+func Run(ctx context.Context, inv fleet.Inventory, target string) (Progress, error) {
 	if os.Geteuid() != 0 {
-		return nil, errors.New("rollout requires the trusted Linux coordinator operator")
+		return Progress{}, errors.New("rollout requires the trusted Linux coordinator operator")
 	}
 	if target != "status" {
 		unlock, err := state.Lock()
 		if err != nil {
-			return nil, err
+			return Progress{}, err
 		}
 		defer unlock()
 	}
+	return run(ctx, inv, target, state.Read, time.Now)
+}
+
+func run(ctx context.Context, inv fleet.Inventory, target string, read func(string) ([]byte, error), now func() time.Time) (Progress, error) {
 	p := Progress{}
-	raw, err := state.Read(progressPath)
+	raw, err := read(progressPath)
 	if err == nil {
-		if json.Unmarshal(raw, &p) != nil || p.SchemaVersion != 1 || p.Status == "" {
-			return nil, errors.New("unreadable rollout state; preserve it and review manually")
+		if json.Unmarshal(raw, &p) != nil || !p.ValidSaved() {
+			return p, errors.New("unreadable rollout state; preserve it and review manually")
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
-		return nil, err
+		return p, err
+	}
+	c := coordinator{inv: inv, now: now}
+	if target == "status" && p.Status == "" {
+		return c.run(ctx, p, target)
+	}
+	data, err := read(settingsPath)
+	if err != nil {
+		err = errors.New("expected a private root-owned /etc/stacksmith/rollout.json")
+	} else {
+		c.config, err = readSettings(data)
 	}
 	if target == "status" {
-		if p.Status == "" {
-			return Progress{SchemaVersion: 1, Status: "idle", Next: "rollout start:<hostname>"}, nil
+		if err != nil {
+			c.config = settings{}
 		}
-		return p, nil
+		return c.run(ctx, p, target)
 	}
-	data, err := state.Read("/etc/stacksmith/rollout.json")
 	if err != nil {
-		return nil, errors.New("expected a private root-owned /etc/stacksmith/rollout.json")
+		return p, err
 	}
-	cfg, err := readSettings(data)
-	if err != nil {
-		return nil, err
-	}
-	key, err := state.Read("/etc/stacksmith/rollout-key")
+	key, err := read("/etc/stacksmith/rollout-key")
 	token := strings.TrimSpace(string(key))
 	if err != nil || token == "" || len(token) > 4096 || strings.ContainsAny(token, " \t\r\n") {
-		return nil, errors.New("expected a single private Portainer token in /etc/stacksmith/rollout-key")
+		return p, errors.New("expected a single private Portainer token in /etc/stacksmith/rollout-key")
 	}
 	transport := &http.Transport{DisableKeepAlives: true, MaxResponseHeaderBytes: 64 << 10}
-	m := management{origin: cfg.Server, key: token, client: &http.Client{Timeout: 15 * time.Second, Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
-	c := coordinator{inv: inv, config: cfg, now: time.Now, remote: fleet.Run, status: m.status, check: m.check, save: save}
+	m := management{origin: c.config.Server, key: token, client: &http.Client{Timeout: 15 * time.Second, Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+	c.remote, c.status, c.check, c.save = fleet.Run, m.status, m.check, save
 	return c.run(ctx, p, target)
 }

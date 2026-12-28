@@ -44,20 +44,20 @@ A maintainer may explicitly delegate tagging and publication for one named versi
 ```
 
 3. Stop if any check failed. A signed annotated tag is also supported when GitHub verifies the signature and the tag directly names the approved commit. Always supply the **commit SHA** as `reviewed_commit`. The workflow pins the exact Git object behind the tag and rechecks it and the current `main` tip before signing and again before publication.
-4. Dispatch **Release Core** from the exact tag. The following command authorizes signing, public transparency logging and publication.
+4. Dispatch **Release Core** from the exact tag. Before signing, the build fetches the launcher's public README URL and compares the bytes with `scripts/start` from the approved commit. Core CI checks that file against the pins in both guides. If the download fails or differs, stop and check the URL, tag and pins. The following command authorizes signing, public transparency logging and publication.
 
 ```bash
 gh workflow run release.yml --repo j2-ms/stacksmith --ref "$tag" \
   -f reviewed_commit="$commit" -f publish="publish $tag with public Sigstore metadata"
 ```
 
-5. Review all jobs and independently [download and verify the release](release.md#operator-verification). Investigate any failed run before retrying. Signing can leave permanent public evidence even if publication subsequently fails. Inspect incomplete GitHub drafts separately. If the approved revision changes, obtain fresh approval for a new release.
+5. Review all jobs and independently [download and verify the release](release.md#operator-verification) with `--download-all` and `--verify-all` using a trusted verifier. Check all six signed files and their bundles. Investigate any failed run before retrying. Signing can leave permanent public evidence even if publication subsequently fails. Inspect incomplete GitHub drafts separately. If the approved revision changes, obtain fresh approval for a new release.
 
 The workflow builds on a read-only runner, signs on a separate OIDC-enabled runner, and grants release write access only in the final job. Each job refuses an existing release for the tag. [Drafts are visible only with push access](https://docs.github.com/en/rest/releases/releases#list-releases), so a draft can still block publication after signing. Signing and publication download the preceding job's exact artifact ID with digest verification enabled. Neither job checks out the project or executes the new binaries.
 
 ## Reproduction and tests
 
-Use the clean tagged source on Linux with Go 1.27.5. The workflow rebuilds with a fresh compiler cache, compares binaries byte-for-byte and checks the amd64 CLI version and embedded license files. Compare the signed installer with `scripts/verify-release.sh` and the signed license files with `LICENSE` and `NOTICE` in the tagged source. Signatures include ephemeral credentials and timestamps.
+Use the clean tagged source on Linux with Go 1.27.5. The workflow rebuilds with a fresh compiler cache, compares binaries byte-for-byte and checks the amd64 CLI version and embedded license files. Check the release tag in the launcher URLs and compare the README and recovery guide pins with `sha256sum scripts/start`. Compare the signed installer with `scripts/verify-release.sh` and the signed license files with `LICENSE` and `NOTICE` in the tagged source. Signatures include ephemeral credentials and timestamps.
 
 ```bash
 (
@@ -81,6 +81,6 @@ When changing Go or dependencies, review the licenses and update `NOTICE` with t
 
 Core CI runs actionlint and ShellCheck. `python3 tests/docs.py` renders the operator introduction and checks links without publishing. `go test -count=1 ./tests` parses the release workflow and exercises its Bash checks with jq and simulated GitHub responses. `bash tests/verify-release.sh` exercises installer policy and tampering checks offline.
 
-On native AMD64 and ARM64 runners, [Core CI](../.github/workflows/ci.yml) rebuilds the [v0.1.0 source](https://github.com/j2-ms/stacksmith/tree/f376d63f09375eca20c02c2e68dd4573dfea64ce) with Go 1.27.5 and checks its installer and both binaries against the [published digests](../tests/v0.1.0.sha256). Keep that build on its original toolchain when updating Go. For the next upgrade test, check the previous release commit and asset digests independently before updating the fixture.
+On native AMD64 and ARM64 runners, [Core CI](../.github/workflows/ci.yml) rebuilds the [v0.1.0 source](https://github.com/j2-ms/stacksmith/tree/f376d63f09375eca20c02c2e68dd4573dfea64ce) and [v0.2.0 source](https://github.com/j2-ms/stacksmith/tree/99ece1bc6ac97f94bd927827b4d2157dea56422b) with Go 1.27.5. It checks the installers and both binaries against [v0.1.0](../tests/v0.1.0.sha256) and [v0.2.0](../tests/v0.2.0.sha256) published digests. Keep those builds on their original toolchain when updating Go. Verify the previous commit and asset digests independently before updating the fixtures.
 
-`tests/cli-release.py` runs the guide in a network-disabled container with mock downloads and signatures. It uses the ID printed by v0.1.0 to install the current checkout built as v0.2.0, restores the previous CLI and checks replay refusal. Separate fixtures exercise embedded licenses, interruption, removal, retained state and reinstallation. Only an authorized release run exercises GitHub's execution of the shared steps, tag ID transfer between jobs, Stacksmith OIDC issuance, public log inclusion, generated change list and publication.
+`tests/cli-release.py` exercises the literal README commands in a network-disabled container with mock downloads and signatures. It upgrades v0.1.0 and v0.2.0 to the current checkout built as v0.3.0, checks the installed files without starting them, restores the previous CLI and checks replay refusal. Separate fixtures cover interruption, removal, retained state and reinstallation. Only an authorized release run exercises GitHub's shared steps, tag ID transfer between jobs, OIDC issuance, public log inclusion, generated change list and publication.

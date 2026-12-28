@@ -1,12 +1,34 @@
 # Contributing to Stacksmith Core
 
-[Install and use the CLI](docs/release.md) · [Find the code](#code-map) · [Run safe tests](#safe-tests) · [Check a disposable system](#integration-tests) · [Prepare a release](docs/releasing.md)
+[Install and use the CLI](docs/release.md) · [Build and test](#build-and-test) · [Find the code](#code-map) · [Run safe tests](#safe-tests) · [Check a disposable system](#integration-tests) · [Prepare a release](docs/releasing.md)
 
 ## Report a problem
 
-Check [common fixes](docs/release.md#troubleshooting) first. For a reproducible bug, [open an issue](https://github.com/j2-ms/stacksmith/issues/new) with the build version, OS, architecture, account type, terminal width, sanitized steps, expected result and actual exit code. Substitute fictional hosts and app names. Never post inventories, journals, environment files, private URLs, keys, tokens, raw logs or real approval IDs.
+Check the [troubleshooting guide](docs/release.md#troubleshooting) and [report a problem safely](docs/release.md#report-a-problem). Use [private reporting](SECURITY.md) for sensitive details or a possible signature discrepancy.
 
-For a sensitive problem, use [private vulnerability reporting](https://github.com/j2-ms/stacksmith/security) if available. Otherwise request a private contact from the maintainers without describing the finding in public. Share reproduction details only over that private channel. Keep them out of public PRs, issues and CI logs.
+## Build and test
+
+From a reviewed checkout with a supported Go toolchain matching [CI](.github/workflows/ci.yml), as your usual user, verify dependencies and build for your workstation.
+
+```sh
+go mod verify &&
+  go build -trimpath -o stacksmith ./cmd/stacksmith &&
+  ./stacksmith --version &&
+  ./stacksmith inspect --help
+```
+
+On Windows, use PowerShell instead.
+
+```powershell
+go mod verify
+if ($LASTEXITCODE -ne 0) { throw "Check the dependencies." }
+go build -trimpath -o stacksmith.exe ./cmd/stacksmith
+if ($LASTEXITCODE -ne 0) { throw "Build failed." }
+.\stacksmith.exe --version
+.\stacksmith.exe inspect --help
+```
+
+Expect `dev` for a local build. Use `./stacksmith` or `.\stacksmith.exe` in place of `stacksmith` until it is on your PATH.
 
 ## Code map
 
@@ -23,7 +45,9 @@ For a sensitive problem, use [private vulnerability reporting](https://github.co
 
 ## Safe tests
 
-Start with an ordinary account, a reviewed checkout and a dedicated branch. Use [CI's toolchain](.github/workflows/ci.yml) for reproducibility and follow the [workstation build](README.md#build-and-test) for your OS. A local binary reports `dev`. Avoid installing a development build over a signed executable.
+Start with an ordinary account, a reviewed checkout and a dedicated branch. Use [CI's toolchain](.github/workflows/ci.yml) for reproducibility and the [workstation build](#build-and-test) for your OS. Avoid installing a development build over a signed executable.
+
+The [artwork](assets/brand/README.md) ships with Core. The terminal greeting uses the three slabs of the mark and [brand.go](brand.go) places the dark lockup in Portainer's 155 × 55 space. Check each in light and dark themes. When changing [the launcher](scripts/start), update the SHA-256 pins and versioned URLs in the [README](README.md) and [recovery guide](docs/release.md#save-the-recovery-tool) together.
 
 For a small help change, edit [the command topics](cmd/stacksmith/help.go), add a transcript expectation and run the focused CLI tests. Inspect the result with `./stacksmith inspect --help`. No Docker, SSH or credentials are needed.
 
@@ -44,14 +68,19 @@ python3 tests/docs.py
 python3 -m unittest discover -s internal/discovery -v
 python3 -m unittest discover -s internal/maintenance/assets -v
 bash tests/verify-release.sh
+shellcheck scripts/start scripts/verify-release.sh tests/verify-release.sh
 ```
 
 ## Integration tests
 
+A reviewed catalogue can be checked with `STACKSMITH_TEST_CATALOG=/absolute/checkout go test -count=1 ./internal/catalog`. This reads descriptors and templates and uses temporary test resources. It never runs Compose or reads deployment environment files.
+
+`go test ./internal/rollout` exercises a synthetic coordinator. `go test -count=1 -run TestRestic ./internal/recovery` uses a temporary repository to check encrypted backup, exact readback, invalid payloads and passwords. The discovery and maintenance fixtures run without a Docker socket, real services or privileged access.
+
 Use a **disposable Linux runner** for [Core CI](.github/workflows/ci.yml). Never run live scripts with access to a workstation, production Docker socket, real tailnet, production credentials or existing service state. Use only synthetic inventories, identities and data. Destroy the isolated environment after collecting sanitized results.
 
 - The Linux job checks privileged catalogue ownership, Docker adoption, refusal on drift and replay, encrypted recovery, Traefik routing, timer preservation and observer permissions. Some scripts create services, bind ports, manipulate accounts or start containers.
-- The native AMD64 and ARM64 jobs [rebuild v0.1.0](docs/releasing.md#reproduction-and-tests) and run the documented upgrade to the v0.2.0 candidate and rollback. Two additional builds from the current checkout cover interruption, refusal, removal and reinstall. `tests/cli-release.py` writes system paths inside a network-disabled disposable container with simulated downloads and signatures. Run it through the job, never directly on a host.
+- The native AMD64 and ARM64 jobs [rebuild v0.1.0 and v0.2.0](docs/releasing.md#reproduction-and-tests) and exercise the README installer, upgrade to the v0.3.0 candidate, offline recovery and rollback. Two additional builds from the current checkout cover interruption, refusal, removal and reinstall. `tests/cli-release.py` writes system paths inside a network-disabled disposable container with simulated downloads and signatures. Run it through the job, never directly on a host.
 - For changes to the operator path, check the [terminal walkthrough](tests/terminal.py) and [documentation tests](tests/docs.py). Feedback from operators and contributors after release informs subsequent versions. Public signing, real DNS, tailnet access, authenticated Portainer rollout and recovery cutover remain separate operator decisions.
 
 ## Submit a pull request

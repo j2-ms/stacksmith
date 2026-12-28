@@ -2,9 +2,20 @@ package discovery
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 )
+
+func TestInterruptedBeforeInspection(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err := Observe(ctx, "operator@compute")
+	if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "No connection requested") {
+		t.Fatal(err)
+	}
+}
 
 func TestSSHInspection(t *testing.T) {
 	for _, input := range []string{"-oProxyCommand=x", "ops@a;id", "root@node.local\n", "foo bar", "@foo", "host:23"} {

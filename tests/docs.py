@@ -1,5 +1,6 @@
 """Offline checks for the repository and release entry points."""
 
+import hashlib
 from pathlib import Path
 import re
 import shutil
@@ -17,7 +18,7 @@ BLOCK = re.compile(r"```(\w*)\n(.*?)\n```", re.DOTALL)
 def anchors(path):
     text = BLOCK.sub("", path.read_text(encoding="utf-8"))
     return {re.sub(r"[^\w -]", "", title.lower()).replace(" ", "-")
-            for title in re.findall(r"^#+ (.+)$", text, re.MULTILINE)}
+            for title in re.findall(r"^#+ (.+)$", text, re.MULTILINE)} | set(re.findall(r'<a id="([^"]+)"></a>', text))
 
 
 class Docs(unittest.TestCase):
@@ -41,16 +42,44 @@ class Docs(unittest.TestCase):
         for path, ids in {
             "README.md": ["stacksmith-core", "first-five-minutes", "where-things-live",
                           "prepare-an-application", "operator-guide", "build-and-test", "license"],
+            "CONTRIBUTING.md": ["build-and-test", "safe-tests", "integration-tests"],
             "docs/release.md": ["stacksmith-core-releases", "first-install", "update-the-cli",
                                 "interruption-and-rollback", "operator-verification",
+                                "save-the-recovery-tool", "check-the-installed-file", "report-a-problem",
                                 "maintainer-procedure", "reproduction-and-tests"],
             "docs/operators.md": ["first-look-before-installation", "agent-contract"],
         }.items():
             self.assertFalse(set(ids) - anchors(ROOT / path), path)
 
+    def test_first_install_and_recovery_use_the_checked_launcher(self):
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        guide = (ROOT / "docs/release.md").read_text(encoding="utf-8")
+        self.assertNotRegex(readme, r"\bgo (build|test|mod|vet)\b|## Build and test")
+        self.assertNotIn("## Maintainer procedure", guide)
+        command = BLOCK.findall(readme)[0][1]
+        self.assertEqual(len(command.splitlines()), 1)
+        self.assertEqual(BLOCK.findall(guide)[0][1], command)
+        self.assertEqual(BLOCK.findall(guide)[1][1], command[:-1] + " --save'")
+        self.assertIn(" https://raw.githubusercontent.com/j2-ms/stacksmith/v0.3.0/scripts/start ", command)
+        self.assertNotIn("/latest", command)
+        pin = hashlib.sha256((ROOT / "scripts/start").read_bytes()).hexdigest()
+        self.assertIn(pin, command)
+        self.assertLess(command.index("sha256sum -c"), command.index('/bin/bash -p "$f"'))
+        for name in ("stacksmith-lockup", "stacksmith-lockup-on-dark"):
+            path = f"assets/brand/logo/{name}.svg"
+            self.assertIn(path, readme)
+            self.assertTrue((ROOT / path).is_file())
+
+    def test_reporting_links(self):
+        guide = (ROOT / "docs/release.md").read_text(encoding="utf-8")
+        self.assertIn("https://github.com/j2-ms/stacksmith/issues/new?template=bug.yml", guide)
+        self.assertTrue((ROOT / ".github/ISSUE_TEMPLATE/bug.yml").is_file())
+        self.assertIn("https://github.com/j2-ms/stacksmith/security/advisories/new",
+                      (ROOT / "SECURITY.md").read_text(encoding="utf-8"))
+
     def test_upgrade_distinguishes_the_old_prompt_from_the_approved_command(self):
         guide = (ROOT / "docs/release.md").read_text(encoding="utf-8")
-        update = guide.split("## Update the CLI\n", 1)[1].split("## Interruption and rollback\n", 1)[0]
+        update = guide.split("## Update the CLI\n", 1)[1].split("## Check the installed file\n", 1)[0]
         self.assertIn("v0.1.0", update)
         self.assertIn("`stacksmith apply --plan <id>`", update)
         self.assertIn("full 64-character ID", update)
@@ -97,23 +126,23 @@ class Docs(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("bash"), "Bash required to render the release introduction")
     def test_release_introduction(self):
-        current = self.render_introduction("v0.2.0")
-        for expected in ("New in v0.2.0", "`sudo /usr/local/bin/stacksmith uninstall cli`", "Upgrading from v0.1.0",
-                         "`stacksmith apply --plan`", "`sudo /usr/local/bin/stacksmith apply --plan`",
-                         "full reviewed ID"):
+        current = self.render_introduction("v0.3.0")
+        for expected in ("New in v0.3.0", "`sudo /usr/local/bin/stacksmith work`", "Upgrading from v0.2.0",
+                         "full reviewed ID", "save-the-recovery-tool", "Scripts",
+                         "check-the-installed-file", "docs/work.md", "CONTRIBUTING.md#build-and-test"):
             self.assertIn(expected, current)
-        later = self.render_introduction("v0.2.1")
-        self.assertNotIn("New in v0.2.0", later)
-        self.assertNotIn("Upgrading from v0.1.0", later)
+        later = self.render_introduction("v0.3.1")
+        self.assertNotIn("New in v0.3.0", later)
+        self.assertNotIn("Upgrading from v0.2.0", later)
 
     @unittest.skipUnless(shutil.which("bash"), "Bash required for syntax checks")
     def test_shell_examples_parse(self):
-        for path in ("README.md", "CONTRIBUTING.md", "docs/release.md",
-                     "docs/operators.md", "docs/releasing.md"):
-            for lang, script in BLOCK.findall((ROOT / path).read_text(encoding="utf-8")):
+        for path in [ROOT / "README.md", ROOT / "CONTRIBUTING.md",
+                     *ROOT.glob("docs/*.md"), *ROOT.glob("internal/*/README.md")]:
+            text = path.read_text(encoding="utf-8")
+            self.assertNotIn("sudo stacksmith ", text, path)
+            for lang, script in BLOCK.findall(text):
                 if lang in ("sh", "bash"):
-                    # Older reference snippets use a literal placeholder for an ID.
-                    script = script.replace("<id>", "0" * 64)
                     result = subprocess.run(["bash", "-n"], input=script, text=True, capture_output=True)
                     self.assertEqual(result.returncode, 0, (path, result.stderr))
 

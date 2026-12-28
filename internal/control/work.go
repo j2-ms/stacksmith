@@ -1,0 +1,278 @@
+package control
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"runtime"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/j2-ms/stacksmith/internal/discovery"
+	"github.com/j2-ms/stacksmith/internal/plan"
+	"github.com/j2-ms/stacksmith/internal/progress"
+	"github.com/j2-ms/stacksmith/internal/state"
+)
+
+// WorkReport is private to an authorized local operator. Never include it
+// in discovery, health feeds or fleet responses.
+type WorkReport struct {
+	SchemaVersion int        `json:"schemaVersion"`
+	Host          string     `json:"host"`
+	State         string     `json:"state"`
+	Items         []WorkItem `json:"items"`
+	Omitted       int        `json:"omitted,omitempty"`
+	Unavailable   []string   `json:"unavailable"`
+}
+
+type WorkItem struct {
+	ID            string       `json:"id"`
+	Status        string       `json:"status"`
+	Host          string       `json:"host,omitempty"`
+	Action        string       `json:"action,omitempty"`
+	Target        string       `json:"target,omitempty"`
+	Created       time.Time    `json:"created,omitzero"`
+	Expires       time.Time    `json:"expires,omitzero"`
+	Marker        string       `json:"marker"`
+	Journal       string       `json:"journal"`
+	Started       time.Time    `json:"started,omitzero"`
+	Finished      time.Time    `json:"finished,omitzero"`
+	StoppedBefore string       `json:"stoppedBefore,omitempty"`
+	Explanation   string       `json:"explanation,omitempty"`
+	Config        string       `json:"config,omitempty"`
+	Catalogs      []string     `json:"catalogs,omitempty"`
+	Impact        *plan.Impact `json:"impact,omitempty"`
+}
+
+func (r WorkReport) Incomplete() bool {
+	return len(r.Unavailable) > 0 || slices.ContainsFunc(r.Items, func(item WorkItem) bool { return item.Status == "uncertain" })
+}
+
+func localOperator() (string, error) {
+	if runtime.GOOS != "linux" || os.Geteuid() != 0 {
+		return "", errors.New("private work checks require an authorized root operator on the Linux host")
+	}
+	return discovery.LocalHostname()
+}
+
+// Work reads a specific plan's impact only on request. By default list all
+// unfinished work and the most recent ten completed or expired items.
+func Work(ctx context.Context, id string, all bool) (WorkReport, error) {
+	var report WorkReport
+	if id != "" && !plan.ValidID.MatchString(id) {
+		return report, errors.New("use work, work removal or work with a full 64-character plan ID")
+	}
+	host, err := localOperator()
+	if err != nil {
+		return report, err
+	}
+	progress.Report(ctx, "Reading saved plans and operation receipts on "+host)
+	err = state.ReadLocked(func() {
+		report = inspectHistory(ctx, host, id).WorkReport
+	})
+	if err != nil {
+		return WorkReport{SchemaVersion: 1, Host: host, State: "unavailable", Items: []WorkItem{}, Unavailable: []string{stateProblem(err)}}, nil
+	}
+	if ctx.Err() != nil {
+		return report, ctx.Err()
+	}
+	if id != "" && len(report.Items) == 0 && len(report.Unavailable) == 0 {
+		return report, errors.New("no record for that ID on this host. Use work to list saved plans")
+	}
+	if !all {
+		report.recent()
+	}
+	return report, nil
+}
+
+func (r *WorkReport) recent() {
+	finished := 0
+	r.Items = slices.DeleteFunc(r.Items, func(item WorkItem) bool {
+		if item.Status == "unused" || item.Status == "uncertain" {
+			return false
+		}
+		finished++
+		if finished <= 10 {
+			return false
+		}
+		r.Omitted++
+		return true
+	})
+}
+
+type history struct {
+	WorkReport
+	digest      []byte
+	interrupted map[string]Receipt
+}
+
+const stateUnavailable = "private state is busy or unavailable. Check host activity and permissions"
+
+func stateProblem(err error) string {
+	if errors.Is(err, state.ErrUnsafeLock) {
+		return state.ErrUnsafeLock.Error()
+	}
+	return stateUnavailable
+}
+
+// Called under the host lock. Take the union of all three sources so
+// orphaned markers or journal entries never disappear from the report.
+func inspectHistory(ctx context.Context, host, requested string) history {
+	h := history{
+		WorkReport:  WorkReport{SchemaVersion: 1, Host: host, State: "present", Items: []WorkItem{}, Unavailable: []string{}},
+		interrupted: make(map[string]Receipt),
+	}
+	if _, err := os.Lstat(state.Home); errors.Is(err, os.ErrNotExist) {
+		h.State = "absent"
+		return h
+	}
+	journal, digest, err := loadJournal(ctx, requested)
+	h.digest = digest
+	journalKnown := err == nil
+	if err != nil {
+		h.Unavailable = append(h.Unavailable, err.Error())
+	}
+	ids := make(map[string]bool)
+	for id := range journal {
+		ids[id] = true
+	}
+	var files []os.DirEntry
+	if err = state.CheckPrivateDir(plans); err == nil {
+		files, err = os.ReadDir(plans)
+	}
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		h.Unavailable = append(h.Unavailable, "cannot read the private plans directory. Check its owner and permissions")
+		return h
+	}
+	for _, f := range files {
+		name := f.Name()
+		if strings.HasPrefix(name, ".pending-") {
+			h.Unavailable = append(h.Unavailable, "unfinished plan write. Preserve it and inspect the operation journal")
+			continue
+		}
+		id, ok := strings.CutSuffix(name, ".json")
+		if !ok {
+			id, ok = strings.CutSuffix(name, ".used")
+			if !ok {
+				h.Unavailable = append(h.Unavailable, "unexpected entry in the plans directory. Check for renamed records")
+				continue
+			}
+		}
+		if !plan.ValidID.MatchString(id) {
+			h.Unavailable = append(h.Unavailable, "unrecognized plan or marker name. Inspect private plans")
+			continue
+		}
+		ids[id] = true
+	}
+	now := time.Now()
+	for id := range ids {
+		if ctx.Err() != nil {
+			break
+		}
+		if requested != "" && id != requested {
+			continue
+		}
+		item, interrupted := inspectItem(id, journal[id], journalKnown, now, requested != "", state.Read)
+		h.Items = append(h.Items, item)
+		if interrupted != nil {
+			h.interrupted[id] = *interrupted
+		}
+	}
+	slices.SortFunc(h.Items, func(a, b WorkItem) int {
+		if order := b.Created.Compare(a.Created); order != 0 {
+			return order
+		}
+		return strings.Compare(a.ID, b.ID)
+	})
+	return h
+}
+
+// A valid marker without a final receipt is the only kind of uncertain
+// operation eligible for separate, independent removal reconciliation.
+func inspectItem(id string, entry journalRecord, journalKnown bool, now time.Time, detail bool, read func(string) ([]byte, error)) (WorkItem, *Receipt) {
+	item := WorkItem{ID: id, Status: "uncertain", Journal: "absent", Marker: "absent"}
+	var p plan.Plan
+	raw, err := read(plans + "/" + id + ".json")
+	planKnown := err == nil && json.Unmarshal(raw, &p) == nil && p.Matches(id) &&
+		p.Request.Action != "" && p.Host != "" && !p.Created.IsZero()
+	if planKnown {
+		item.Host, item.Action, item.Target = p.Host, p.Request.Action, p.Request.Target
+		item.Created, item.Expires = p.Created, p.Expires
+		if detail {
+			item.Config, item.Catalogs = p.Request.Config, p.Request.Catalogs
+			item.Impact = &p.Impact
+		}
+	}
+
+	var marker Receipt
+	raw, err = read(plans + "/" + id + ".used")
+	if !errors.Is(err, os.ErrNotExist) {
+		item.Marker = "invalid"
+		if err == nil && json.Unmarshal(raw, &marker) == nil && marker.SchemaVersion == 1 &&
+			marker.Status == "started" && marker.StoppedBefore == "" && marker.ID == id && !marker.Time.IsZero() {
+			item.Marker = "present"
+			item.Started = marker.Time
+		}
+	}
+
+	switch {
+	case !journalKnown:
+		item.Journal = "unavailable"
+	case entry.conflict:
+		item.Journal = "conflict"
+	case entry.final != nil:
+		item.Journal = entry.final.Status
+		item.Finished = entry.final.Time
+	case entry.start != nil:
+		item.Journal = "started"
+	}
+
+	switch {
+	case !planKnown:
+		item.Explanation = "Saved plan missing, unreadable or inconsistent with its ID."
+	case !journalKnown || entry.conflict:
+		item.Explanation = "Journal incomplete or conflicting."
+	case item.Marker == "absent" && entry.start == nil:
+		switch {
+		case now.Before(p.Created):
+			item.Explanation = "Plan creation is in the future. Check the host clock."
+		case now.Before(p.Expires):
+			item.Status = "unused"
+			item.Explanation = "Apply rechecks the host, executable and inputs. If any have changed, review a fresh plan."
+		default:
+			item.Status = "expired"
+		}
+	case item.Marker == "absent":
+		item.Explanation = "Journal entry without a consumed marker."
+	case item.Marker != "present" || !marker.matches(p):
+		item.Explanation = "Consumed marker unreadable or inconsistent with the saved plan."
+	case entry.start != nil && (!marker.sameOperation(*entry.start) || !marker.Time.Equal(entry.start.Time)):
+		item.Explanation = "Consumed marker and journal start disagree."
+	case entry.final == nil:
+		item.Explanation = "Consumed marker without a final receipt."
+		return item, &marker
+	default:
+		item.Status = entry.final.Status
+		if entry.final.StoppedBefore != "" {
+			item.StoppedBefore = entry.final.StoppedBefore
+			item.Explanation = stopExplanation(item.StoppedBefore) + " Plan consumed. Do not replay."
+		} else if item.Status == "failed" {
+			item.Explanation = "A failed operation may have changed the host. Check the result before further action."
+		}
+	}
+	return item, nil
+}
+
+func (r Receipt) matches(p plan.Plan) bool {
+	if r.Host != p.Host || r.Action != p.Request.Action || r.Target != p.Request.Target ||
+		r.Tag != p.Request.Tag || r.Commit != p.Request.Commit || r.Time.Before(p.Created) || !r.Time.Before(p.Expires) {
+		return false
+	}
+	if p.Request.Action == "update" && p.Request.Target == "cli" {
+		digest, ok := strings.CutPrefix(r.Previous, "/usr/local/bin/stacksmith.previous-")
+		return ok && plan.ValidID.MatchString(digest) && strings.HasSuffix(p.Impact.Recovery, " "+r.Previous)
+	}
+	return r.Previous == ""
+}

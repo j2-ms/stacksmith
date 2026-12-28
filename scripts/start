@@ -1,0 +1,69 @@
+#!/bin/bash
+# SPDX-License-Identifier: Apache-2.0
+# The README checks this small launcher against a pinned digest before use.
+# It is separate from install.sh so even the installer is verified first.
+set -euo pipefail
+umask 077
+export PATH=/usr/bin:/bin LC_ALL=C
+unset CDPATH
+stop() { printf '%s\n' "$*" >&2; exit 1; }
+phase() { if [[ -t 1 && -t 2 ]]; then printf 'Working - %s\n' "$*" >&2; fi; }
+[[ $# == 0 || ( $# == 1 && $1 == --save ) ]] || stop 'Use start or start --save.'
+[[ $EUID == 0 ]] || stop 'Ask an authorized Linux administrator to install the CLI.'
+for tool in stat mktemp rm timeout; do
+  type -P "$tool" >/dev/null || stop "Provision trusted $tool first."
+done
+for dir in / /root /usr /usr/local /usr/local/bin; do
+  [[ -d $dir && ! -L $dir && $(stat -c %u "$dir") == 0 ]] ||
+    stop "Have an administrator check $dir."
+  mode=$(stat -c %a "$dir")
+  (( (8#$mode & 0022) == 0 )) || stop "Unsafe write access on $dir."
+done
+export PATH=/usr/local/bin:/usr/bin:/bin
+for tool in curl cosign cmp sha256sum; do
+  type -P "$tool" >/dev/null || stop "Provision trusted $tool first."
+done
+verifier=$(type -P cosign)
+[[ -f $verifier && ! -L $verifier && $(stat -c %u "$verifier") == 0 ]] ||
+  stop 'Check the root-owned Cosign executable.'
+mode=$(stat -c %a "$verifier")
+(( (8#$mode & 06022) == 0 )) || stop 'Check Cosign permissions.'
+if [[ $# == 0 && ( -e /usr/local/bin/stacksmith || -L /usr/local/bin/stacksmith ) ]]; then
+  stop 'An installation already exists at /usr/local/bin/stacksmith. Check the active copy before using update cli.'
+fi
+read -r -p 'Approved release tag ' tag || stop 'Cancelled before download.'
+read -r -p 'Approved commit SHA ' commit || stop 'Cancelled before download.'
+[[ $tag =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] ||
+  stop 'Check the independently approved vX.Y.Z tag.'
+if [[ $# == 1 && $tag =~ ^v0\.[012]\. ]]; then
+  stop 'Recovery checks require an approved v0.3.0 or newer installer.'
+fi
+[[ $commit =~ ^[0-9a-f]{40}$ ]] || stop 'Use the full lowercase approved commit SHA.'
+work=$(mktemp -d /root/stacksmith.XXXXXXXX) || stop 'Check space and permissions under /root.'
+trap 'rm -rf -- "$work"' EXIT
+cd "$work"
+for item in install.sh install.sh.sigstore.json; do
+  phase "Downloading $item"
+  curl -q --proto '=https' --proto-redir '=https' --fail --silent --location \
+    --connect-timeout 15 --max-time 90 --max-filesize 4194304 --output "$item" \
+    "https://github.com/j2-ms/stacksmith/releases/download/$tag/$item" 2>/dev/null || {
+      [[ $? != 28 ]] || stop "Download timed out for $item. Check HTTPS access."
+      stop "Cannot download $item. Check the tag, network, CA certificates and disk space."
+    }
+  [[ -f $item && ! -L $item && -s $item ]] || stop "Missing or unsafe $item. Stop and check the release."
+done
+phase 'Verifying the installer against the approved release'
+timeout -k 5 90 "$verifier" verify-blob --bundle install.sh.sigstore.json \
+  --certificate-identity "https://github.com/j2-ms/stacksmith/.github/workflows/release.yml@refs/tags/$tag" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-github-workflow-sha "$commit" \
+  --certificate-github-workflow-trigger workflow_dispatch install.sh >/dev/null 2>&1 || {
+    [[ $? != 124 ]] || stop 'Installer signature check timed out. Stop and check Sigstore access.'
+    stop 'Installer verification failed. Could not confirm the signature. Stop and check approval and Sigstore access.'
+  }
+if [[ $# == 1 ]]; then
+  trap - EXIT
+  printf 'Verified %s installer and bundle saved under\n%s\nNo installation requested.\n' "$tag" "$work"
+else
+  /bin/bash -p ./install.sh --install "$tag" "$commit"
+fi

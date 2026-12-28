@@ -6,6 +6,13 @@ import "context"
 
 type key struct{}
 
+// Failure is a curated diagnosis that may be shown after dispatch. Use
+// fixed text or validated labels only. Never convert a raw error, child
+// process diagnostic or private record to Failure.
+type Failure string
+
+func (f Failure) Error() string { return string(f) }
+
 func With(ctx context.Context, report func(string)) context.Context {
 	return context.WithValue(ctx, key{}, report)
 }
