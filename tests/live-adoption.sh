@@ -42,18 +42,55 @@ cleanup() {
   sudo rm -f "$cfg" "$script" "$timer" "$service" "$timer.d/ci.conf"
   sudo rmdir "$timer.d"
   sudo systemctl daemon-reload
-  rm -f "$tmp"/{before,after,config,doctor,inventory,plan}
+  rm -f "$tmp"/{before,after,config,doctor,inventory,plan,logo.go,stacksmith.svg}
   rmdir "$tmp"
   exit "$rc"
 }
 trap cleanup EXIT
+
+# Serve the actual bootstrap asset from Portainer's own origin.
+cat >"$tmp/logo.go" <<'GO'
+package main
+import (
+    "os"
+    "github.com/j2-ms/stacksmith"
+)
+func main() {
+    if err := os.WriteFile(os.Args[1], stacksmith.PortainerLogo(), 0600); err != nil { panic(err) }
+}
+GO
+go run "$tmp/logo.go" "$tmp/stacksmith.svg"
+logo=https://management.example.invalid/stacksmith.svg
 
 # No Docker socket, host ports, remote host, credentials or administrator login.
 volume=$(docker volume create)
 server=$(docker run --detach --name stacksmith_portainer --network none \
   --mount "type=volume,source=$volume,target=/data" \
   --label com.docker.compose.project=legacy --label com.docker.compose.service=portainer \
-  portainer/portainer-ce:latest)
+  --mount "type=bind,source=$tmp/stacksmith.svg,target=/public/stacksmith.svg,readonly" \
+  portainer/portainer-ce:latest --http-enabled --logo "$logo")
+# Check the login page's public setting and the exact file served. Share
+# only the isolated loopback network, as a browser behind the proxy would.
+docker run --rm -i --network "container:$server" --security-opt no-new-privileges --read-only \
+  python:3.13-slim@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f \
+  python3 -ISB - "$logo" "$(sha256sum "$tmp/stacksmith.svg" | cut -d' ' -f1)" <<'PY'
+import hashlib, json, sys, time
+from urllib.request import urlopen
+origin = "http://127.0.0.1:9000"
+for attempt in range(30):
+    try:
+        with urlopen(origin + "/api/settings/public", timeout=2) as response:
+            assert json.load(response)["LogoURL"] == sys.argv[1]
+        break
+    except OSError:
+        if attempt == 29:
+            raise
+        time.sleep(0.5)
+with urlopen(origin + "/stacksmith.svg", timeout=3) as response:
+    assert response.headers.get_content_type() == "image/svg+xml"
+    assert hashlib.sha256(response.read()).hexdigest() == sys.argv[2]
+print("Portainer reports the local logo and serves the embedded Stacksmith SVG")
+PY
 cat >"$tmp/config" <<'JSON'
 {
   "status_url": "https://management.example.invalid/api/status",
