@@ -22,21 +22,30 @@ func ReadRemote(data []byte, id string, roots []string, verify bool) (Preparatio
 		!validCounts(len(p.Directories), len(p.Secrets), len(p.Entry.Requires), len(p.Inputs)) ||
 		p.Directories == nil || p.Secrets == nil || p.Changes == nil || len(p.Changes) != 0 ||
 		(verify || p.Digest != "") && !digestString(p.Digest) ||
-		!path.IsAbs(p.Base) || !dataPath.MatchString(p.Base) || path.Clean(p.Base) != p.Base {
+		p.Base != ServiceBase {
 		return p, false
 	}
-	for _, r := range p.Entry.Requires {
-		if !slug.MatchString(r) {
+	for i, r := range p.Entry.Requires {
+		if !slug.MatchString(r) || slices.Contains(p.Entry.Requires[:i], r) {
 			return p, false
 		}
 	}
+	// Inputs and generated assignments share a single Compose namespace.
+	seen := map[string]bool{}
+	take := func(name string) bool {
+		if !variable.MatchString(name) || seen[name] {
+			return false
+		}
+		seen[name] = true
+		return true
+	}
 	for _, name := range p.Inputs {
-		if !variable.MatchString(name) {
+		if !take(name) {
 			return p, false
 		}
 	}
 	for _, name := range p.Secrets {
-		if !variable.MatchString(name) || !validSecret.MatchString(name) {
+		if !take(name) || !validSecret.MatchString(name) {
 			return p, false
 		}
 	}
@@ -48,12 +57,13 @@ func ReadRemote(data []byte, id string, roots []string, verify bool) (Preparatio
 	}
 	dir := path.Join(p.Base, id)
 	for i, target := range p.Directories {
-		if path.Dir(target) != dir || target != path.Clean(target) || !slug.MatchString(path.Base(target)) {
+		if path.Dir(target) != dir || target != path.Clean(target) || !slug.MatchString(path.Base(target)) ||
+			slices.Contains(p.Directories[:i], target) {
 			return p, false
 		}
 		if !legacy {
 			v := p.DirectoryVariables[i]
-			if !variable.MatchString(v.Variable) || !strings.HasSuffix(v.Variable, "_DIR") || v.Path != target || !validOwner(v.UID, v.GID) {
+			if !take(v.Variable) || !strings.HasSuffix(v.Variable, "_DIR") || v.Path != target || !validOwner(v.UID, v.GID) {
 				return p, false
 			}
 		}

@@ -183,6 +183,9 @@ func (c coordinator) confirm(ctx context.Context, p Progress) error {
 
 func (c coordinator) stage(ctx context.Context, p *Progress) error {
 	if p.Pending != "" {
+		if !p.canResume() {
+			return errors.New("pending host and batch disagree. Check rollout status and host journals")
+		}
 		return errors.New("resolve uncertain apply with rollout resume before planning")
 	}
 	if err := c.confirm(ctx, *p); err != nil {
@@ -235,13 +238,17 @@ func (c coordinator) stage(ctx context.Context, p *Progress) error {
 		}
 		p.Batch = append(p.Batch, batchPlan{name, c.config.Endpoints[name], a.ID, a.Image, id, req.Expires})
 	}
+	// A slow host can consume the remaining lifetime of an earlier plan.
+	if p.batchExpired(c.now()) {
+		return errors.New("batch expired during staging. Check host clocks and connectivity, then stage again")
+	}
 	p.Approval = p.approvalID()
 	p.Next = "rollout approve:" + p.Approval
 	return c.save(*p)
 }
 
 func (c coordinator) verify(ctx context.Context, p *Progress) error {
-	if len(p.Batch) == 0 || p.Pending == "" || p.Batch[0].Host != p.Pending {
+	if !p.canResume() {
 		return errors.New("no pending agent verification")
 	}
 	if err := c.confirm(ctx, *p); err != nil {

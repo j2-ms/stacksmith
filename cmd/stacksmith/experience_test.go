@@ -233,7 +233,7 @@ func TestBriefAndRolloutStayReadable(t *testing.T) {
 	o = options{args: []string{"rollout", "status"}, inventory: "operators.yml"}
 	out.Reset()
 	p.render(rollout.Progress{Status: "verification-required", Canary: "spark", Pending: "spark", Version: "1.2.3", Next: "rollout approve:forged"}, o, 0)
-	if !strings.Contains(out.String(), "stacksmith rollout resume --inventory operators.yml\n") || strings.Contains(out.String(), "forged") {
+	if !strings.Contains(out.String(), "Pending host and batch disagree") || strings.Contains(out.String(), "stacksmith rollout") || strings.Contains(out.String(), "forged") {
 		t.Fatal(out.String())
 	}
 }

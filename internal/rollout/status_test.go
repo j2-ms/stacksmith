@@ -30,6 +30,8 @@ func TestSavedStatus(t *testing.T) {
 		{"missing-inventory", false, "unknown", ""},
 		{"expired", false, "matched", "rollout next"},
 		{"pending", true, "matched", "rollout resume"},
+		{"missing-batch", true, "matched", ""},
+		{"different-pending", true, "matched", ""},
 		{"inventory", true, "mismatch", ""},
 		{"missing-settings", true, "unknown", ""},
 	} {
@@ -60,6 +62,10 @@ func TestSavedStatus(t *testing.T) {
 				h.inv = fleet.Inventory{}
 			case "expired":
 				h.clock = h.clock.Add(plan.Lifetime)
+			case "missing-batch":
+				h.stored.Batch = nil
+			case "different-pending":
+				h.stored.Pending = "bravo"
 			}
 			saved, _ := json.Marshal(h.stored)
 			config, _ := json.Marshal(h.config)

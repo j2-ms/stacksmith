@@ -47,8 +47,12 @@ func (p Progress) batchExpired(now time.Time) bool {
 		slices.ContainsFunc(p.Batch, func(b batchPlan) bool { return !now.Before(b.Expires) })
 }
 
+func (p Progress) canResume() bool {
+	return p.Status == "verification-required" && p.Pending != "" && len(p.Batch) > 0 && p.Batch[0].Host == p.Pending
+}
+
 // Guidance derives a safe action and its explanation from the same evidence
-// for both output modes. Status uses the time at which the scope was checked.
+// for both output modes. Recheck expiry before displaying an approval.
 func (p Progress) Guidance(now time.Time) (action, advice string) {
 	switch p.Scope {
 	case "unknown":
@@ -57,14 +61,14 @@ func (p Progress) Guidance(now time.Time) (action, advice string) {
 		return "", "Saved scope differs. Select the original inventory and check the protected endpoint settings before continuing."
 	}
 	if p.Pending != "" {
-		if p.Status == "verification-required" {
+		if p.canResume() {
 			return "resume", "Verify without replay"
 		}
-		return "", "Check the pending host and journal before continuing."
+		return "", "Pending host and batch disagree. Check the saved rollout and host journals before continuing."
 	}
 	switch p.Status {
 	case "approval-required":
-		if p.Expired || p.Scope == "" && p.batchExpired(now) {
+		if p.Expired || p.batchExpired(now) {
 			return "next", "Expired. Stage for fresh review"
 		}
 		if len(p.Batch) == 0 || !plan.ValidID.MatchString(p.Approval) || p.Approval != p.approvalID() {

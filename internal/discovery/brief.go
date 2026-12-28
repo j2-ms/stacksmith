@@ -40,17 +40,40 @@ func ReadBrief(data []byte, role string, code int) (Brief, bool) {
 	if b.Checks[inventory]["inventory.docker"] != 1 {
 		return b, false
 	}
+	totals := map[string]int{}
 	for status, counters := range b.Checks {
 		if len(counters) == 0 || code == 0 && (status == "failed" || status == "unverified") {
 			return b, false
 		}
 		for id, n := range counters {
-			if n < 1 || n > maxContainers || !briefCheck(id, status) || id == "inventory.docker" && status != inventory {
+			if !briefCheck(id, status) || n < 1 || n > briefLimit(id, b.Containers)-totals[id] {
 				return b, false
 			}
+			totals[id] += n
 		}
 	}
 	return b, true
+}
+
+// Count each check across all outcomes. Diagnose emits host checks once,
+// even when multiple probes fail for the same reason.
+func briefLimit(id string, containers int) int {
+	switch id {
+	case "adoption.baseline":
+		return 5 // One per component in adopt.Drift.
+	case "maintenance.pending":
+		return 3 // One per component journal in checkJournals.
+	case "network.shared-bridge":
+		if containers < 2 {
+			return 0
+		}
+	case "container.privileged", "container.health", "container.writable-host-root", "container.docker-socket",
+		"container.capabilities", "network.host", "network.wildcard-bind", "network.agent.unrestricted-bind",
+		"network.agent.loopback", "network.agent.forward", "agent.secret", "agent.management-connectivity",
+		"traefik.insecure-api", "traefik.dashboard":
+		return containers
+	}
+	return 1
 }
 
 // A syntactically valid map key can still be a private resource name. Extend

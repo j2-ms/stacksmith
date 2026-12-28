@@ -310,10 +310,18 @@ func (p printer) receipt(x control.Receipt, o options) {
 }
 
 func (p printer) rollout(x rollout.Progress, o options) {
+	action, advice := x.Guidance(time.Now())
+	label := x.Status
+	if x.Status == "approval-required" && action == "next" {
+		label = "batch expired"
+	}
 	if x.Scope == "" {
-		p.title("Agent rollout" + p.sep() + x.Status)
+		p.title("Agent rollout" + p.sep() + label)
 	} else {
-		p.title("Saved Agent rollout" + p.sep() + x.Status)
+		if x.Scope != "matched" {
+			label = "scope " + x.Scope
+		}
+		p.title("Saved Agent rollout" + p.sep() + label)
 		if safeInventoryPath(o.inventory) {
 			p.text("Selected inventory")
 			p.raw(o.inventory)
@@ -330,7 +338,6 @@ func (p printer) rollout(x rollout.Progress, o options) {
 		p.warn("Unconfirmed apply on " + x.Pending + ". Check that host and its journal before verifying. Never replay.")
 		p.raw("/var/lib/stacksmith/operations.jsonl")
 	}
-	action, advice := x.Guidance(time.Now())
 	if action == "" {
 		p.warn(advice)
 	}
