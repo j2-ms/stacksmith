@@ -16,17 +16,22 @@ import (
 )
 
 func PlanRemoval(ctx context.Context) (Removal, error) {
-	unlock, err := maintenanceLock()
+	unlock, err := lockForRemoval(ctx)
 	if err != nil {
 		return Removal{}, err
 	}
 	defer unlock()
-	return inspectRemoval(ctx)
+	return inspectRemoval()
 }
 
 // The independent Python updater uses this flock. Never create a maintenance
 // directory or lock file on a machine without it.
-func maintenanceLock() (func(), error) {
+func lockForRemoval(ctx context.Context) (func(), error) {
+	// Do the potentially slow manager probes first. An updater may have
+	// created its first lock and started work during these checks.
+	if err := dependencies(ctx); err != nil {
+		return nil, err
+	}
 	const dir = "/var/lib/stacksmith-maintenance"
 	if err := state.CheckPath(dir, false); errors.Is(err, os.ErrNotExist) {
 		return func() {}, nil
@@ -50,11 +55,8 @@ func maintenanceLock() (func(), error) {
 	return func() { f.Close() }, nil
 }
 
-func inspectRemoval(ctx context.Context) (Removal, error) {
+func inspectRemoval() (Removal, error) {
 	if err := discovery.CheckJournals(); err != nil {
-		return Removal{}, err
-	}
-	if err := dependencies(ctx); err != nil {
 		return Removal{}, err
 	}
 	digest, err := installed()
@@ -101,6 +103,7 @@ func unitAbsent(ctx context.Context, unit string) bool {
 	cmd := exec.CommandContext(ctx, "/usr/bin/systemctl", "show", "--no-pager", "--property=LoadState,ActiveState,UnitFileState", unit)
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "LC_ALL=C", "SYSTEMD_COLORS=0"}
 	cmd.Dir = "/"
+	cmd.WaitDelay = time.Second
 	out, err := cmd.Output()
 	if err != nil {
 		return false
@@ -121,7 +124,7 @@ func unitAbsent(ctx context.Context, unit string) bool {
 }
 
 func (r Removal) Apply(ctx context.Context) error {
-	unlock, err := maintenanceLock()
+	unlock, err := lockForRemoval(ctx)
 	if err != nil {
 		return err
 	}
@@ -131,7 +134,7 @@ func (r Removal) Apply(ctx context.Context) error {
 		return err
 	}
 	defer dir.Close()
-	fresh, err := inspectRemoval(ctx)
+	fresh, err := inspectRemoval()
 	if err != nil {
 		return err
 	}

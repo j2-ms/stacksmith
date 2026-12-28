@@ -1,5 +1,6 @@
 """Run only in the disposable, network-disabled CI container, without a checkout."""
 
+import fcntl
 import hashlib
 import json
 import os
@@ -148,7 +149,8 @@ class Release(unittest.TestCase):
         return result["id"]
 
     def test_first_install_verifies_before_execution_and_never_overwrites(self):
-        self.install(ok=False, sha=commits[new])
+        failed = self.install(ok=False, sha=commits[new])
+        self.assertIn("Installer verification failed", failed.stderr)
         for item in ("install.sh", native, other, "SHA256SUMS"):
             path = releases / old / item
             path.write_text("#!/bin/sh\ntouch /executed\n")
@@ -162,8 +164,30 @@ class Release(unittest.TestCase):
         self.assertTrue(live.is_symlink())
         live.unlink()
         self.install()
-        self.install(ok=False)
+        existing = self.install(ok=False)
+        self.assertIn("installation already exists", existing.stderr)
         self.check_live(old)
+
+    def test_first_install_missing_tool_permissions_and_download(self):
+        cosign = live.with_name("cosign")
+        saved = cosign.with_suffix(".saved")
+        cosign.rename(saved)
+        try:
+            self.assertIn("Provision trusted cosign first", self.install(ok=False).stderr)
+        finally:
+            saved.rename(cosign)
+        cosign.chmod(0o775)
+        try:
+            self.assertIn("Check Cosign permissions", self.install(ok=False).stderr)
+        finally:
+            cosign.chmod(0o755)
+        bundle = releases / old / "install.sh.sigstore.json"
+        bundle.unlink()
+        try:
+            self.assertIn("Cannot download install.sh.sigstore.json", self.install(ok=False).stderr)
+        finally:
+            sign_fixture(old)
+        self.assertFalse(live.exists())
 
     def test_download_signature_and_plan_drift(self):
         self.install()
@@ -238,6 +262,8 @@ class Release(unittest.TestCase):
 
     def test_guide_lost_receipt_broken_cli_rollback_removal_and_return(self):
         self.install()
+        self.guide_step(self.upgrade, f"{new}\n{commits[new]}", ok=False)
+        self.assertFalse(list(state.glob("plans/*.json")))
         preview = self.guide_step(self.upgrade, f"{new}\n{commits[new]}\n")
         self.assertIn("Current CLI " + old, preview.stdout)
         for value in (digest(fixtures / old / native), digest(fixtures / new / native),
@@ -261,6 +287,15 @@ class Release(unittest.TestCase):
                     answers.replace(digest(self.prev), "0" * 64)):
             self.guide_step(self.rollback, bad, ok=False)
             self.assertEqual(digest(live), digest(fixtures / new / native))
+        # A real live hash and an applied ID with the same previous file
+        # are insufficient when the replacement belongs to another update.
+        replacement = live.read_bytes()
+        live.write_bytes(replacement + b"other update")
+        mismatch = answers.replace(digest(fixtures / new / native), digest(live))
+        result = self.guide_step(self.rollback, mismatch, ok=False)
+        self.assertIn("reviewed digests", result.stderr)
+        self.assertEqual(live.read_bytes(), replacement + b"other update")
+        live.write_bytes(replacement)
         self.guide_step(self.rollback, answers)
         self.check_live(old)
         status = subprocess.run([live, "status", "--json"], capture_output=True, text=True, timeout=10)
@@ -276,6 +311,7 @@ class Release(unittest.TestCase):
             path.chmod(0o600)
         retained = {p: (p.stat().st_ino, digest(p)) for p in [self.prev, *data]}
         audit = journal.read_bytes()
+        self.assertIn("Path still present", self.guide_step(self.verify_removed, ok=False).stderr)
         output = self.guide_step(self.preview).stdout
         self.assertIn("fleet callers", output)
         self.assertIn("No services stopped", output)
@@ -286,7 +322,7 @@ class Release(unittest.TestCase):
         result = self.cli("apply", "--plan", removal)
         self.assertEqual((result["action"], result["status"]), ("uninstall", "applied"))
         self.assertFalse(live.exists() or live.is_symlink())
-        self.assertIn("Installed path absent", self.guide_step(self.verify_removed, ok=False).stdout)
+        self.assertIn("Installed path absent", self.guide_step(self.verify_removed).stdout)
         self.install()
         self.cli("apply", "--plan", removal, ok=False)
         self.check_live(old)
@@ -325,6 +361,24 @@ class Release(unittest.TestCase):
         self.assertEqual(self.cli("apply", "--plan", plan)["status"], "applied")
         self.check_live(new)
         self.cli("apply", "--plan", plan, ok=False)
+        self.check_live(new)
+
+    def test_stale_menu_cannot_stage_work_for_a_replacement_cli(self):
+        self.install()
+        terminal = runpy.run_path(str(fixtures / "terminal.py"))["Terminal"]
+        env = {"TERM": "dumb", "PATH": "/usr/local/bin:/usr/bin:/bin"}
+        with terminal([live], env, 44) as term:
+            term.expect("> ")
+            plan = self.plan()
+            self.cli("apply", "--plan", plan)
+            term.send("3\n")
+            term.expect("> ")
+            term.send("maintenance\n")
+            term.expect("running CLI was moved", error=True)
+            term.expect("Choose [1]")
+            term.send("q\n")
+            term.finish()
+        self.assertEqual([p.stem for p in state.glob("plans/*.json")], [plan])
         self.check_live(new)
 
     def test_menu_exits_after_changing_its_own_executable(self):
@@ -382,6 +436,34 @@ class Release(unittest.TestCase):
             systemctl.unlink(missing_ok=True)
             manager.rmdir()
 
+    def test_removal_catches_work_started_during_final_service_probe(self):
+        self.install()
+        plan = self.cli("uninstall", "cli")["id"]
+        systemctl = Path("/usr/bin/systemctl")
+        self.assertFalse(systemctl.exists())
+        manager = Path("/run/systemd/system")
+        manager.mkdir(parents=True)
+        journal = Path("/var/lib/stacksmith-maintenance/agent.json")
+        journal.parent.mkdir(exist_ok=True)
+        try:
+            # Apply rebuilds the plan, then checks all four services once more.
+            executable(systemctl, """#!/bin/sh
+echo "$4" >>/run/probes
+if [ "$(wc -l </run/probes)" -eq 8 ]; then
+    umask 077
+    echo '{"pending":{}}' >/var/lib/stacksmith-maintenance/agent.json
+fi
+printf 'LoadState=not-found\\nActiveState=inactive\\n'
+""")
+            response = self.cli("apply", "--plan", plan, ok=False)
+            self.assertIn("maintenance journal", response["error"]["message"])
+            self.assertTrue(journal.is_file())
+            self.check_live(old)
+        finally:
+            systemctl.unlink(missing_ok=True)
+            manager.rmdir()
+            journal.unlink(missing_ok=True)
+
     def test_removal_refuses_unconfirmed_work_or_changed_install(self):
         self.install()
         live.chmod(0o775)
@@ -391,6 +473,14 @@ class Release(unittest.TestCase):
         used = state / "plans" / ("c" * 64 + ".used")
         maintenance = Path("/var/lib/stacksmith-maintenance")
         maintenance.mkdir(exist_ok=True)
+        lock = maintenance / "lock"
+        with lock.open("w") as f:
+            lock.chmod(0o600)
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            response = self.cli("apply", "--plan", plan, ok=False)
+            self.assertIn("maintenance lock busy", response["error"]["message"])
+            self.check_live(old)
+        lock.unlink()
         for path, content in (
             (state / "operations.jsonl", '{"schemaVersion":1,"action":"update","status":"started",'
              '"id":"' + "d" * 64 + '","host":"host"}\n'),

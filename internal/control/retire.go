@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	"time"
@@ -17,23 +18,37 @@ import (
 
 // Check both halves of the protocol. A crash can leave a .used marker
 // before the first audit write, or a started record with no final receipt.
-func completedOperations(data []byte) (map[string]bool, error) {
+func completedOperations(journal io.Reader) (map[string]bool, error) {
+	type identity struct{ host, action, target, tag, commit, previous string }
+	pending := map[string]identity{}
 	done := map[string]bool{}
 	invalid := errors.New("cannot confirm operation history. Preserve and inspect " + state.Home + "/operations.jsonl")
-	if len(data) > 0 && data[len(data)-1] != '\n' {
-		return nil, invalid
-	}
-	lines := bufio.NewScanner(bytes.NewReader(data))
+	lines := bufio.NewScanner(journal)
 	lines.Buffer(nil, 8<<20)
+	// A missing final newline may mean the last audit write was interrupted.
+	lines.Split(func(data []byte, atEOF bool) (int, []byte, error) {
+		if i := bytes.IndexByte(data, '\n'); i >= 0 {
+			return i + 1, data[:i], nil
+		}
+		if atEOF && len(data) != 0 {
+			return 0, nil, io.ErrUnexpectedEOF
+		}
+		return 0, nil, nil
+	})
 	for lines.Scan() {
-		var r Receipt
+		var r struct {
+			Receipt
+			Progress struct {
+				SchemaVersion int
+				Status        string
+			}
+		}
 		if json.Unmarshal(lines.Bytes(), &r) != nil {
 			return nil, invalid
 		}
 		if r.Action == "rollout" {
 			// The coordinator records separate progress entries in this journal.
-			var record struct{ Progress rollout.Progress }
-			if json.Unmarshal(lines.Bytes(), &record) != nil || record.Progress.SchemaVersion != 1 || record.Progress.Status == "" {
+			if r.Progress.SchemaVersion != 1 || r.Progress.Status == "" {
 				return nil, invalid
 			}
 			continue
@@ -41,17 +56,19 @@ func completedOperations(data []byte) (map[string]bool, error) {
 		if r.SchemaVersion != 1 || !plan.ValidID.MatchString(r.ID) || r.Action == "" || r.Host == "" {
 			return nil, invalid
 		}
-		complete, seen := done[r.ID]
+		key := identity{r.Host, r.Action, r.Target, r.Tag, r.Commit, r.Previous}
+		_, active := pending[r.ID]
 		switch r.Status {
 		case "started":
-			if seen {
+			if active || done[r.ID] {
 				return nil, invalid
 			}
-			done[r.ID] = false
+			pending[r.ID] = key
 		case "applied", "failed":
-			if !seen || complete {
+			if pending[r.ID] != key {
 				return nil, invalid
 			}
+			delete(pending, r.ID)
 			done[r.ID] = true
 		default:
 			return nil, invalid
@@ -60,10 +77,8 @@ func completedOperations(data []byte) (map[string]bool, error) {
 	if lines.Err() != nil {
 		return nil, invalid
 	}
-	for _, complete := range done {
-		if !complete {
-			return nil, errors.New("operation outcome uncertain. Check the host and " + state.Home + "/operations.jsonl before removal")
-		}
+	if len(pending) > 0 {
+		return nil, errors.New("operation outcome uncertain. Check the host and " + state.Home + "/operations.jsonl before removal")
 	}
 	return done, nil
 }
@@ -71,15 +86,18 @@ func completedOperations(data []byte) (map[string]bool, error) {
 // Called under the same host lock at preview and again before consuming the
 // removal plan. No saved plan, used marker or journal is deleted or edited.
 func checkRetirement(current string) error {
-	data, err := state.Read(state.Home + "/operations.jsonl")
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+	var done map[string]bool
+	journal, err := state.OpenPrivate(state.Home + "/operations.jsonl")
+	if err == nil {
+		done, err = completedOperations(journal)
+		journal.Close()
+		if err != nil {
+			return err
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
 		return errors.New("cannot read the operation journal. Stop and review it before removal")
 	}
-	done, err := completedOperations(data)
-	if err != nil {
-		return err
-	}
-	data, err = state.Read(state.Home + "/rollout.json")
+	data, err := state.Read(state.Home + "/rollout.json")
 	if !errors.Is(err, os.ErrNotExist) {
 		var r rollout.Progress
 		if err != nil || json.Unmarshal(data, &r) != nil || r.SchemaVersion != 1 || r.Status != "complete" || r.Pending != "" || len(r.Batch) > 0 || r.Approval != "" {

@@ -109,6 +109,10 @@ func build(ctx context.Context, now time.Time, r plan.Request, current string) (
 	var p plan.Plan
 	var op operation
 	var s discovery.Snapshot
+	digest, err := runningDigest()
+	if err != nil {
+		return p, op, err
+	}
 	if r.ChangesCLI() {
 		if r.Config != "" || len(r.Catalogs) != 0 {
 			return p, op, errors.New("unexpected CLI management inputs")
@@ -142,7 +146,6 @@ func build(ctx context.Context, now time.Time, r plan.Request, current string) (
 		if r.Tag != "" || r.Commit != "" {
 			return p, op, errors.New("release inputs require update cli")
 		}
-		var err error
 		s, err = discovery.Collect(ctx)
 		if err != nil {
 			return p, op, err
@@ -152,25 +155,40 @@ func build(ctx context.Context, now time.Time, r plan.Request, current string) (
 			return p, op, err
 		}
 	}
-	exe, e := os.Executable()
-	if e != nil {
-		return p, op, e
-	}
-	f, e := os.Open(exe)
-	if e != nil {
-		return p, op, e
-	}
-	defer f.Close()
-	digest := sha256.New()
-	if _, e = io.Copy(digest, f); e != nil {
-		return p, op, e
-	}
 	machine, e := os.ReadFile("/etc/machine-id")
 	if e != nil || len(strings.TrimSpace(string(machine))) < 16 {
 		return p, op, errors.New("machine identity unavailable")
 	}
-	return plan.New(now, r, s, []any{op.inputs, digest.Sum(nil), machine}, op.impact), op, nil
+	return plan.New(now, r, s, []any{op.inputs, digest, machine}, op.impact), op, nil
 }
+
+// A long-lived menu may outlast an update. On Linux os.Executable can
+// still name the live path after its original inode has been unlinked.
+func runningDigest() ([]byte, error) {
+	name, err := os.Executable()
+	if err != nil {
+		return nil, err
+	}
+	f, err := os.Open("/proc/self/exe")
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	running, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	current, err := os.Stat(name)
+	if err != nil || !os.SameFile(current, running) {
+		return nil, errors.New("the running CLI was moved or replaced. Check the active version and restart before continuing")
+	}
+	digest := sha256.New()
+	if _, err = io.Copy(digest, f); err != nil {
+		return nil, err
+	}
+	return digest.Sum(nil), nil
+}
+
 func authorized() error {
 	if runtime.GOOS != "linux" || os.Geteuid() != 0 {
 		return errors.New("local changes require an authorized Linux host operator; discovery remains available")

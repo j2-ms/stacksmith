@@ -82,10 +82,9 @@ Back in your ordinary Linux shell, compare the installed version with the one yo
 ```bash
 /usr/local/bin/stacksmith --version
 type -a stacksmith
-stacksmith --version
 ```
 
-Expect the approved tag at the absolute path. If Bash reports **command not found** or an older copy, run `hash -r` and check `type -a stacksmith` again. Check aliases, wrappers and PATH order. Use the absolute path until you have verified the intended copy. Check scheduled jobs and sudo separately. Never overwrite an unexplained installation.
+Expect the approved tag at the absolute path. Once you recognize the first result from `type -a` as the intended installation, check that `stacksmith --version` agrees. If Bash reports **command not found** or an older copy, run `hash -r` and check `type -a stacksmith` again. Check aliases, wrappers and PATH order. Use the absolute path until you have verified the intended copy. Check scheduled jobs and sudo separately. Never overwrite an unexplained installation.
 
 ## First check
 
@@ -118,10 +117,13 @@ Read the proposed version's compatibility notes. Finish approved work, check out
 On the installed Linux host obtain **new**, independently approved values. Use your authorized operator login. The first command below checks the current copy. The last writes a private plan and leaves the live executable in place.
 
 ```bash
-/usr/local/bin/stacksmith --version
-read -r -p 'Approved release tag ' tag
-read -r -p 'Approved commit SHA ' commit
-sudo /usr/local/bin/stacksmith update cli --tag "$tag" --commit "$commit"
+(
+  set -euo pipefail
+  /usr/local/bin/stacksmith --version
+  read -r -p 'Approved release tag ' tag
+  read -r -p 'Approved commit SHA ' commit
+  sudo /usr/local/bin/stacksmith update cli --tag "$tag" --commit "$commit"
+)
 ```
 
 Compare host, current and proposed versions, architecture, approved commit, hashes and recovery path. Both planning and apply use the **installed** verifier to fetch and verify the signed binaries and complete checksum list. Identical bytes are refused. An older release requires its own approval and compatibility check.
@@ -144,7 +146,7 @@ Plans bind the executable. Discard outstanding approvals made with another binar
 3. Stop and [seek help](../CONTRIBUTING.md#report-a-problem) for an unknown digest, missing or conflicting evidence, an unfinished operation, an unsafe path or uncertain data compatibility. Preserve journals and files. Review abandoned `.release-*` directories under `/var/lib/stacksmith` and `.stacksmith-install.*`, `.stacksmith-update-*` or `.stacksmith-restore.*` entries under `/usr/local/bin`. Remove only confirmed leftovers after separate review.
 4. Reverting the executable leaves services, databases, configuration, backups, journals and completed changes in place. An older CLI might not understand newer state. Confirm compatibility independently. Never use binary rollback to undo a database migration.
 
-After explicit rollback approval for this host and a confirmed applied update, run the following in **root Bash** with `flock` and GNU coreutils. Use the old and new digests and full ID from the reviewed update. This checks the live file, saved copy and receipt again under the host lock. It leaves the recovery link intact.
+After explicit rollback approval for this host and a confirmed applied update, run the following in **root Bash** with `flock`, GNU coreutils and a trusted system Python 3. Use the old and new digests and full ID from the reviewed update. This checks the live file, saved copy, private plan and both journal entries again under the host lock. It leaves the recovery link intact.
 
 ```bash
 (
@@ -176,10 +178,35 @@ After explicit rollback approval for this host and a confirmed applied update, r
   [[ -f $saved && -x $saved && -f stacksmith ]]
   protected "$saved"
   protected stacksmith
-  grep -F "\"id\":\"$id\"" "$state/operations.jsonl" |
-    grep -F '"action":"update","target":"cli"' |
-    grep -F '"status":"applied"' |
-    grep -F "\"previous\":\"/usr/local/bin/$saved\"" >/dev/null
+  [[ -d $state/plans ]] && protected "$state/plans" || exit 1
+  [[ -f $state/plans/$id.json ]] && protected "$state/plans/$id.json" || exit 1
+  PATH=/usr/bin:/bin:/usr/local/bin python3 -ISB - "$state" "$id" "$old" "$new" <<'PY'
+import json, os, sys
+state, plan_id, old, new = sys.argv[1:]
+with open(state + "/plans/" + plan_id + ".json") as f:
+    plan = json.load(f)
+changes = plan["impact"]["changes"]
+if (plan["id"] != plan_id or plan["schemaVersion"] != 1 or plan["host"] != os.uname().nodename
+        or plan["request"]["action"] != "update" or plan["request"]["target"] != "cli"
+        or (changes[-4:] != ["Current SHA-256", old, "Proposed SHA-256", new]
+            and changes[-1] != "SHA256 " + old + " -> " + new)):
+    sys.exit("Stop. Check the host, saved plan and reviewed digests.")
+expected = dict(schemaVersion=1, host=plan["host"], previous="/usr/local/bin/stacksmith.previous-" + old)
+for key in ("action", "target", "tag", "commit"):
+    expected[key] = plan["request"][key]
+statuses = []
+with open(state + "/operations.jsonl") as journal:
+    for line in journal:
+        record = json.loads(line)
+        if not line.endswith("\n"):
+            sys.exit("Stop. Incomplete operation journal.")
+        if record.get("id") == plan_id:
+            if any(record.get(k) != v for k, v in expected.items()):
+                sys.exit("Stop. Journal and plan disagree.")
+            statuses.append(record["status"])
+if statuses != ["started", "applied"]:
+    sys.exit("Stop. Cannot confirm the applied update.")
+PY
   printf '%s  %s\n' "$old" "$saved" "$new" stacksmith | sha256sum -c -
   work=$(mktemp -d /usr/local/bin/.stacksmith-restore.XXXXXXXX)
   trap 'rm -rf -- "$work"' EXIT
@@ -214,16 +241,23 @@ Compare the host, digest, removal path and retained resources. Only after indepe
 
 ## Verify removal and reinstall
 
-After success or interruption, use a trusted shell on the same Linux host. Inspect the operation journal privately for the plan ID even if the command is gone.
+After success or interruption, use Bash on the same Linux host. Clear cached commands and check both the installed path and the shell lookup. Inspect the operation journal privately for the plan ID even if the command is gone.
 
 ```bash
-if [[ ! -e /usr/local/bin/stacksmith && ! -L /usr/local/bin/stacksmith ]]; then
-  printf 'Installed path absent\n'
-else
-  printf 'Path still present. Check its identity before acting.\n'
-fi
 hash -r
-type -a stacksmith
+(
+  set -euo pipefail
+  if [[ ! -d /usr/local/bin || ! -x /usr/local/bin ]]; then
+    printf 'Cannot check /usr/local/bin. Ask the host operator.\n' >&2
+    exit 1
+  fi
+  if [[ -e /usr/local/bin/stacksmith || -L /usr/local/bin/stacksmith ]]; then
+    printf 'Path still present. Check its identity before acting.\n' >&2
+    exit 1
+  fi
+  printf 'Installed path absent\n'
+  type -a stacksmith 2>/dev/null || printf 'No stacksmith on this shell path.\n'
+)
 ```
 
 An absent path and matching applied receipt confirm removal. `type -a` can report no command or reveal another copy. Leave unrelated files alone. If the path remains, confirm the original digest, review dependencies and resolve the outcome before a fresh plan. If the evidence disagrees or the last entry is only `started`, stop and ask for help. Never replay the ID.
