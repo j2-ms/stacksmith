@@ -20,6 +20,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - name: Check out the published v0.1.0 source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: j2-ms/stacksmith
+          ref: f376d63f09375eca20c02c2e68dd4573dfea64ce
+          path: .v0.1.0
+          persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
         with:
           go-version: '1.27.5'
@@ -32,16 +39,23 @@ jobs:
         run: |
           set -euo pipefail
           python3 tests/verify-licenses.py
-          fixture=$(mktemp -d)
+          fixture=$(mktemp -d "$RUNNER_TEMP/stacksmith.XXXXXXXX")
           sha256sum LICENSE NOTICE > "$fixture/licenses.sha256"
-          for tag in v1.2.3 v1.2.4; do
+          # Use the real previous release and this checkout for the upgrade.
+          # Retain the synthetic pair for destructive and failure-path tests.
+          git -C .v0.1.0 rev-parse HEAD > "$fixture/v0.1.0.commit"
+          git rev-parse HEAD > "$fixture/v0.2.0.commit"
+          for tag in v0.1.0 v0.2.0 v1.2.3 v1.2.4; do
+            src=.
+            if [[ "$tag" == v0.1.0 ]]; then src=.v0.1.0; fi
             mkdir "$fixture/$tag"
-            cp scripts/verify-release.sh "$fixture/$tag/install.sh"
+            cp "$src/scripts/verify-release.sh" "$fixture/$tag/install.sh"
             for arch in amd64 arm64; do
-              GOARCH="$arch" go build -trimpath -buildvcs=false -ldflags "-buildid= -X main.version=$tag" \
+              GOARCH="$arch" go -C "$src" build -trimpath -buildvcs=false -ldflags "-buildid= -X main.version=$tag" \
                 -o "$fixture/$tag/stacksmith-linux-$arch" ./cmd/stacksmith
             done
           done
+          (cd "$fixture/v0.1.0" && sha256sum --strict -c "$GITHUB_WORKSPACE/tests/v0.1.0.sha256")
           cp docs/release.md tests/cli-release.py tests/terminal.py "$fixture/"
           docker run --rm --network none --security-opt no-new-privileges \
             --mount "type=bind,src=$fixture,dst=/fixture,readonly" \

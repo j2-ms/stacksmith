@@ -213,12 +213,19 @@ jobs:
           sha256sum stacksmith-linux-amd64 stacksmith-linux-arm64 | cmp - SHA256SUMS
           source="https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA"
           guide="$source/docs/release.md"
+          if [[ "$GITHUB_REF_NAME" == v0.2.0 ]]; then
+            highlights="**New in v0.2.0** — In a terminal, run \`stacksmith\` for guided menus or \`stacksmith inspect --help\` for one task. Reports explain gaps in the inventory. On Linux, \`sudo /usr/local/bin/stacksmith uninstall cli\` previews removal and checks for outstanding work and dependent services before you approve.
+
+          **Upgrading from v0.1.0** — The old CLI displays \`stacksmith apply --plan\` followed by an ID. Only after approval, run \`sudo /usr/local/bin/stacksmith apply --plan\` followed by the full reviewed ID on the same host."
+          else
+            highlights="Run \`stacksmith\` in a terminal for guided choices or \`stacksmith inspect --help\` for one task. On an installed Linux host you can preview a signed CLI update or check what would block removal."
+          fi
           cat > "$RUNNER_TEMP/notes.md" <<EOF
           Inspect Docker hosts and review infrastructure changes. Portainer keeps deploying application stacks.
 
           From your workstation, try an existing Tailscale SSH login such as \`stacksmith inspect operator@compute\`. A result like **12 containers seen** can still exit 2 because credentials and journals are unchecked.
 
-          Run \`stacksmith\` in a terminal for guided choices or \`stacksmith inspect --help\` for one task. On an installed Linux host you can preview a signed CLI update or check what would block removal.
+          $highlights
 
           **Compatibility** — Signed builds for Linux AMD64 and ARM64. Build from source for Windows and macOS inspection. Host changes require authorized Linux root access. Finish outstanding work first and review fresh plans after replacing the executable. The CLI update leaves services and stored data in place.
 

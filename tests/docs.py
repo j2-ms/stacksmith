@@ -48,6 +48,17 @@ class Docs(unittest.TestCase):
         }.items():
             self.assertFalse(set(ids) - anchors(ROOT / path), path)
 
+    def test_upgrade_distinguishes_the_old_prompt_from_the_approved_command(self):
+        guide = (ROOT / "docs/release.md").read_text(encoding="utf-8")
+        update = guide.split("## Update the CLI\n", 1)[1].split("## Interruption and rollback\n", 1)[0]
+        self.assertIn("v0.1.0", update)
+        self.assertIn("`stacksmith apply --plan <id>`", update)
+        self.assertIn("full 64-character ID", update)
+        plan, apply = [script for lang, script in BLOCK.findall(update) if lang == "bash"]
+        self.assertIn('sudo /usr/local/bin/stacksmith update cli --tag "$tag" --commit "$commit"', plan)
+        self.assertNotIn("apply --plan", plan)
+        self.assertIn('sudo /usr/local/bin/stacksmith apply --plan "$id"', apply)
+
     def test_release_links_use_the_approved_commit(self):
         workflow = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
         self.assertIn('source="https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA"', workflow)
@@ -65,8 +76,7 @@ class Docs(unittest.TestCase):
                        "uninstall-the-cli", "troubleshooting"):
             self.assertIn("$guide#" + anchor, links)
 
-    @unittest.skipUnless(shutil.which("bash"), "Bash required to render the release introduction")
-    def test_release_introduction(self):
+    def render_introduction(self, tag):
         workflow = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
         # Render only the introduction. Never invoke the publication command.
         start = workflow.index('          source="https://github.com/')
@@ -75,7 +85,7 @@ class Docs(unittest.TestCase):
         with tempfile.TemporaryDirectory() as work:
             result = subprocess.run(["bash", "-peu", "-c", script], cwd=work, capture_output=True,
                                     env={"GITHUB_REPOSITORY": "j2-ms/stacksmith", "GITHUB_SHA": commit,
-                                         "RUNNER_TEMP": "."})
+                                         "GITHUB_REF_NAME": tag, "RUNNER_TEMP": "."})
             self.assertEqual((result.returncode, result.stderr), (0, b""))
             notes = (Path(work) / "notes.md").read_text(encoding="utf-8")
         for example in ("`stacksmith inspect operator@compute`", "`status --fleet`", "`discover --fleet`",
@@ -83,6 +93,18 @@ class Docs(unittest.TestCase):
             self.assertIn(example, notes)
         for link in LINK.findall(notes):
             self.assertTrue(link.startswith(f"https://github.com/j2-ms/stacksmith/blob/{commit}/"), link)
+        return notes
+
+    @unittest.skipUnless(shutil.which("bash"), "Bash required to render the release introduction")
+    def test_release_introduction(self):
+        current = self.render_introduction("v0.2.0")
+        for expected in ("New in v0.2.0", "`sudo /usr/local/bin/stacksmith uninstall cli`", "Upgrading from v0.1.0",
+                         "`stacksmith apply --plan`", "`sudo /usr/local/bin/stacksmith apply --plan`",
+                         "full reviewed ID"):
+            self.assertIn(expected, current)
+        later = self.render_introduction("v0.2.1")
+        self.assertNotIn("New in v0.2.0", later)
+        self.assertNotIn("Upgrading from v0.1.0", later)
 
     @unittest.skipUnless(shutil.which("bash"), "Bash required for syntax checks")
     def test_shell_examples_parse(self):
