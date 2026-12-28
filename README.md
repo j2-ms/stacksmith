@@ -67,11 +67,11 @@ stacksmith doctor operator@compute
 If you have authorized root access and want to [record an existing installation](docs/operators.md#baseline-a-host), inspect first and save a plan.
 
 ```sh
-sudo stacksmith discover
-sudo stacksmith plan adopt --component maintenance
+sudo /usr/local/bin/stacksmith discover
+sudo /usr/local/bin/stacksmith plan adopt --component maintenance
 ```
 
-Review the host, impact, recovery and expiry. Enter in the menu defers the plan. Only after approval use the displayed apply command with its full ID on that host within 15 minutes. Check `sudo stacksmith doctor` afterward. A lost receipt calls for a host and journal check before any further action. For a new deployment, follow [bootstrap](docs/bootstrap.md).
+Review the host, impact, recovery and expiry. Enter in the menu defers the plan. Only after approval use the displayed apply command with its full ID on that host within 15 minutes. Check `sudo /usr/local/bin/stacksmith doctor` afterward. A lost receipt calls for a host and journal check before any further action. For a new deployment, follow [bootstrap](docs/bootstrap.md).
 
 ## Where things live
 
@@ -89,10 +89,10 @@ Use a reviewed checkout of the catalogue at a revision with [service descriptors
 ```sh
 stacksmith catalog search paper --catalog /srv/catalogue
 stacksmith secrets list paperless --catalog /srv/catalogue
-sudo stacksmith prepare paperless --catalog /srv/catalogue --plan
+sudo /usr/local/bin/stacksmith prepare paperless --catalog /srv/catalogue --plan
 ```
 
-For an existing project, [record a baseline](docs/operators.md#baseline-a-host) and preserve credentials and volumes during migration. For a fresh application, review and apply the plan, then run `sudo stacksmith verify paperless --catalog /srv/catalogue`. Pass the private handoff and remaining settings to Portainer securely. Stacksmith leaves application deployment to Portainer.
+For an existing project, [record a baseline](docs/operators.md#baseline-a-host) and preserve credentials and volumes during migration. For a fresh application, review and apply the plan, then run `sudo /usr/local/bin/stacksmith verify paperless --catalog /srv/catalogue`. Pass the private handoff and remaining settings to Portainer securely. Stacksmith leaves application deployment to Portainer.
 
 ### Operator guide
 

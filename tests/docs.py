@@ -137,12 +137,12 @@ class Docs(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("bash"), "Bash required for syntax checks")
     def test_shell_examples_parse(self):
-        for path in ("README.md", "CONTRIBUTING.md", "docs/release.md",
-                     "docs/operators.md", "docs/releasing.md"):
-            for lang, script in BLOCK.findall((ROOT / path).read_text(encoding="utf-8")):
+        for path in [ROOT / "README.md", ROOT / "CONTRIBUTING.md",
+                     *ROOT.glob("docs/*.md"), *ROOT.glob("internal/*/README.md")]:
+            text = path.read_text(encoding="utf-8")
+            self.assertNotIn("sudo stacksmith ", text, path)
+            for lang, script in BLOCK.findall(text):
                 if lang in ("sh", "bash"):
-                    # Older reference snippets use a literal placeholder for an ID.
-                    script = script.replace("<id>", "0" * 64)
                     result = subprocess.run(["bash", "-n"], input=script, text=True, capture_output=True)
                     self.assertEqual(result.returncode, 0, (path, result.stderr))
 

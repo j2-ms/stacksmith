@@ -49,6 +49,27 @@ func TestFocusedHelp(t *testing.T) {
 	}
 }
 
+func TestLinuxHelpKeepsWorkstationExecutableOutOfPrivilegedCommands(t *testing.T) {
+	for name, topic := range topics {
+		var out bytes.Buffer
+		p := printer{out: &out, width: 44, executable: func() string { return "./workstation" }}
+		if err := p.help(strings.Fields(name)); err != nil {
+			t.Fatal(err)
+		}
+		s := out.String()
+		if strings.Contains(s, "sudo stacksmith ") || strings.Contains(s, "sudo ./workstation") {
+			t.Fatal(s)
+		}
+		// Some commands also work over SSH without local administrative access.
+		if name == "apply" || name == "plan" || name == "verify" || !strings.HasPrefix(topic.example, "sudo ") {
+			continue
+		}
+		if strings.Contains(s, "./workstation") || !strings.Contains(s, "sudo /usr/local/bin/stacksmith "+topic.usage+"\n") {
+			t.Fatal(s)
+		}
+	}
+}
+
 func TestBriefHelpExplainsInventoryPrivacy(t *testing.T) {
 	var out, diag bytes.Buffer
 	if execute(t.Context(), []string{"brief", "--help"}, &out, &diag) != 0 || diag.Len() != 0 {
@@ -274,7 +295,7 @@ func TestReviewAndFreshDecision(t *testing.T) {
 		if code := g.home(false); code != tc.code || stage != 1 || apply != 0 && !tc.applied || tc.applied && apply != 1 {
 			t.Fatal(tc, code, stage, apply, out.String(), diag.String())
 		}
-		for _, want := range []string{"test-host", "Changes", "Preserved", "Credentials", "Restarts", "Downtime", "Recovery", "Verified backup required", "Verification", "Expires", "\n" + x.ID + "\n", "\nsudo stacksmith apply --plan " + x.ID + "\n"} {
+		for _, want := range []string{"test-host", "Changes", "Preserved", "Credentials", "Restarts", "Downtime", "Recovery", "Verified backup required", "Verification", "Expires", "\n" + x.ID + "\n", "\nsudo /usr/local/bin/stacksmith apply --plan " + x.ID + "\n"} {
 			if !strings.Contains(out.String(), want) {
 				t.Errorf("%s missing %q", out.String(), want)
 			}
@@ -335,7 +356,7 @@ func TestCommandsHonorScope(t *testing.T) {
 	}
 	out.Reset()
 	p.receipt(control.Receipt{Action: "prepare", Target: "app", Catalogs: []string{"/catalogue one", "/srv/other"}}, options{})
-	if !strings.Contains(out.String(), "\nsudo stacksmith verify app --catalog '/catalogue one' --catalog /srv/other\n") {
+	if !strings.Contains(out.String(), "\nsudo /usr/local/bin/stacksmith verify app --catalog '/catalogue one' --catalog /srv/other\n") {
 		t.Fatal(out.String())
 	}
 	out.Reset()

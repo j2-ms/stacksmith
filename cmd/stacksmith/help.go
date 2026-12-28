@@ -16,11 +16,11 @@ var topics = map[string]topic{
 		"stacksmith inspect operator@compute"},
 	"status": {
 		"status [--fleet | --host NAME]",
-		"Read Docker inventory, maintenance and Tailscale on this Linux host. For installed hosts use SSH with --inventory FILE. Missing evidence exits 2.",
+		"Read Docker inventory, maintenance and Tailscale on a Linux host. For installed hosts use SSH with --inventory FILE. Missing evidence exits 2.",
 		"stacksmith status --fleet --inventory fleet.local.yml"},
 	"discover": {
 		"discover [--fleet | --host NAME]",
-		"Read this Linux host or installed hosts over SSH. Review ownership and coverage before adoption. Use --json for the complete inventory.",
+		"Read a Linux host locally or installed hosts over SSH. Review ownership and coverage before adoption. Use --json for the complete inventory.",
 		"stacksmith discover --verbose"},
 	"doctor": {
 		"doctor [user@host]",
@@ -36,8 +36,8 @@ var topics = map[string]topic{
 		"stacksmith export --fleet --inventory fleet.local.yml --json"},
 	"verify": {
 		"verify [APP] [--catalog PATH]",
-		"Check Linux host health. With APP, use the original catalogue to check only declared directories and the private handoff. Operator inputs, deployment and runtime health stay unchecked.",
-		"sudo stacksmith verify paperless --catalog /srv/catalogue"},
+		"Check Linux host health. With APP, use the original catalogue to check only declared directories and the private handoff. For SSH, add --host NAME and use the catalogue path on that host. Operator inputs, deployment and runtime health stay unchecked.",
+		sudoCLI + "verify paperless --catalog /srv/catalogue"},
 	"catalog": {
 		"catalog list | search TERM",
 		"Browse local descriptors without running hooks. Repeat --catalog with absolute paths to compare sources. The default is the current directory.",
@@ -53,115 +53,115 @@ var topics = map[string]topic{
 	"plan": {
 		"plan CHANGE [--host NAME]",
 		"Review one action on Linux. Planning writes private metadata. Use --inventory FILE for an installed SSH host. Review preserved resources, recovery and expiry before separate approval.",
-		"sudo stacksmith plan adopt --component maintenance"},
+		sudoCLI + "plan adopt --component maintenance"},
 	"adopt": {
 		"adopt [--component NAME]",
 		"Record a write-once comparison baseline on apply. Choose portainer, agent, traefik, maintenance or applications. The default covers all recognized components. Existing workloads and owners stay in place.",
-		"sudo stacksmith adopt --component maintenance --plan"},
+		sudoCLI + "adopt --component maintenance --plan"},
 	"init": {
 		"init server | combined | filter",
 		"Apply creates new infrastructure or only the socket filter. Use private bootstrap settings with --config PATH for server or combined. Inspect existing hosts before setup.",
-		"sudo stacksmith init combined --plan"},
+		sudoCLI + "init combined --plan"},
 	"init server": {
 		"init server [--config PATH]",
 		"Use private bootstrap settings on a new host. Apply starts Traefik and Portainer Server with Docker socket access. Check DNS and backups first.",
-		"sudo stacksmith init server --plan"},
+		sudoCLI + "init server --plan"},
 	"init combined": {
 		"init combined [--config PATH]",
 		"Use private bootstrap settings on a new host. Apply starts Traefik, Portainer Server and a matching local Agent with Docker access.",
-		"sudo stacksmith init combined --plan"},
+		sudoCLI + "init combined --plan"},
 	"init filter": {
 		"init filter",
 		"Apply installs the systemd socket filter for Traefik. Existing containers keep their mounts until a separate handoff.",
-		"sudo stacksmith init filter --plan"},
+		sudoCLI + "init filter --plan"},
 	"join": {
 		"join SERVER [--config PATH]",
 		"Apply creates a Portainer Agent and grants the configured server Docker administration. Match the server in private bootstrap settings. Keep the shared secret out of arguments.",
-		"sudo stacksmith join admin.example.net --plan"},
+		sudoCLI + "join admin.example.net --plan"},
 	"prepare": {
 		"prepare APP [--catalog PATH]",
 		"For a new deployment, select a reviewed absolute catalogue path. Apply creates only declared directories and a private handoff when needed. Portainer deploys the app. For migration, preserve existing credentials and volumes. Adoption records a baseline only.",
-		"sudo stacksmith prepare paperless --catalog /srv/catalogue --plan"},
+		sudoCLI + "prepare paperless --catalog /srv/catalogue --plan"},
 	"maintenance": {
 		"maintenance install | enable",
 		"Install plans an updater and disabled timer. Enable separately to start scheduling. A missed run may start immediately. Check existing jobs first.",
-		"sudo stacksmith maintenance install --plan"},
+		sudoCLI + "maintenance install --plan"},
 	"maintenance enable": {
 		"maintenance enable",
 		"Apply enables the installed Core timer. A missed run can start service maintenance immediately. Confirm there is no competing scheduler.",
-		"sudo stacksmith maintenance enable --plan"},
+		sudoCLI + "maintenance enable --plan"},
 	"update": {
 		"update [server | cli]",
 		"Plain update plans routine Traefik or Agent maintenance. Use update server for a backed-up Portainer upgrade. Use update cli --help for the signed executable.",
-		"sudo stacksmith update --plan"},
+		sudoCLI + "update --plan"},
 	"update server": {
 		"update server",
 		"Apply can replace Portainer Server and migrate its database. First verify a matching backup and rehearse recovery. This leaves the CLI alone.",
-		"sudo stacksmith update server --plan"},
+		sudoCLI + "update server --plan"},
 	"update cli": {
 		"update cli --tag TAG --commit SHA",
 		"On the installed Linux host, supply a separately approved stable tag and full 40-character commit. Plan and apply download and verify both signed builds. Apply replaces only the CLI and retains a recovery copy. Finish pending work first.",
-		"sudo /usr/local/bin/stacksmith update cli --tag \"$tag\" --commit \"$commit\""},
+		sudoCLI + "update cli --tag \"$tag\" --commit \"$commit\""},
 	"uninstall": {
 		"uninstall cli [--reconciled ID ...]",
 		"On the installed Linux host, preview removal of only /usr/local/bin/stacksmith. Use work removal to check blockers without saving a plan. Hand off filter, observer, fleet and job dependencies first. Apply stops no services and preserves data, backups and journals. For interrupted work, check the host, saved plan and journal first. Only after independent reconciliation, repeat --reconciled once per unresolved full plan ID. This records your review for this removal only.",
-		"sudo /usr/local/bin/stacksmith uninstall cli"},
+		sudoCLI + "uninstall cli"},
 	"backup": {
 		"backup APP",
 		"Apply writes an encrypted restic snapshot from Portainer or a prepared export. Confirm private recovery settings and a separate password copy first.",
-		"sudo stacksmith backup portainer --plan"},
+		sudoCLI + "backup portainer --plan"},
 	"restore": {
 		"restore APP",
 		"Apply stages the latest verified local snapshot as private plaintext for an isolated rehearsal. Live data stays in place.",
-		"sudo stacksmith restore portainer --plan"},
+		sudoCLI + "restore portainer --plan"},
 	"recover": {
 		"recover APP@SNAPSHOT",
 		"Apply stages a private archive on a replacement host. Supply the complete approved snapshot ID and verify it against the independent receipt. No live data is replaced.",
-		"sudo stacksmith recover \"portainer@$snapshot\" --plan"},
+		sudoCLI + "recover \"portainer@$snapshot\" --plan"},
 	"egress": {
 		"egress init | verify",
 		"Plan private Iron Proxy resources or policy checks. Apply can create a CA and policy or run connection probes. Deployment and client trust are separate.",
-		"sudo stacksmith egress init --plan"},
+		sudoCLI + "egress init --plan"},
 	"egress verify": {
 		"egress verify",
 		"Apply tests the deployed Iron Proxy with connection probes. Review destinations and policy first. System trust stays unchanged.",
-		"sudo stacksmith egress verify --plan"},
+		sudoCLI + "egress verify --plan"},
 	"apply": {
 		"apply --plan ID [--host NAME]",
 		"On the approved Linux host, apply one reviewed change using its full ID within 15 minutes. A lost receipt leaves the outcome uncertain. Check the host and operation journal before acting. Never retry automatically.",
-		"sudo stacksmith apply --plan \"$id\""},
+		sudoCLI + "apply --plan \"$id\""},
 	"rollout": {
 		"rollout ACTION --inventory FILE",
 		"On the trusted Linux coordinator, status reads progress. start:HOST and next stage Agent batches. approve:ID replaces Agents. resume verifies an uncertain outcome without replaying it. Review each batch separately.",
-		"sudo stacksmith rollout status --inventory fleet.local.yml"},
+		sudoCLI + "rollout status --inventory fleet.local.yml"},
 	"rollout start": {
 		"rollout start:HOST --inventory FILE",
 		"On the trusted Linux coordinator, check Portainer and stage a canary Agent plan over SSH. Records progress. Replacement needs separate approval.",
-		"sudo stacksmith rollout start:spark --inventory fleet.local.yml"},
+		sudoCLI + "rollout start:spark --inventory fleet.local.yml"},
 	"rollout status": {
 		"rollout status --inventory FILE",
 		"On the Linux coordinator, compare saved progress with the selected inventory and protected settings. Reads no API key and contacts no hosts. Check any pending host and its journal before acting.",
-		"sudo stacksmith rollout status --inventory fleet.local.yml"},
+		sudoCLI + "rollout status --inventory fleet.local.yml"},
 	"rollout next": {
 		"rollout next --inventory FILE",
 		"On the trusted Linux coordinator, recheck the canary and verified Agents. Saves a fresh batch for review and invalidates earlier batch approval.",
-		"sudo stacksmith rollout next --inventory fleet.local.yml"},
+		sudoCLI + "rollout next --inventory fleet.local.yml"},
 	"rollout approve": {
 		"rollout approve:ID --inventory FILE",
 		"On the trusted Linux coordinator, use the full reviewed approval ID. Replaces Agents one at a time and checks access through Portainer. Management may be interrupted. Check status after any disconnect.",
-		"sudo stacksmith rollout approve:\"$id\" --inventory fleet.local.yml"},
+		sudoCLI + "rollout approve:\"$id\" --inventory fleet.local.yml"},
 	"rollout resume": {
 		"rollout resume --inventory FILE",
 		"On the trusted Linux coordinator, verify the pending host and save confirmed progress without repeating an apply. Review the host journal first.",
-		"sudo stacksmith rollout resume --inventory fleet.local.yml"},
+		sudoCLI + "rollout resume --inventory fleet.local.yml"},
 	"work": {
 		"work [ID | removal]",
-		"On this Linux host, use authorized root access to read unfinished work and recent receipts. Use a full ID for the original impact or --verbose for all records. Use work removal to check blockers. No plan or approval is created.",
-		"sudo /usr/local/bin/stacksmith work"},
+		"On the original Linux host, use authorized root access to read unfinished work and recent receipts. Use a full ID for the original impact or --verbose for all records. Use work removal to check blockers. No plan or approval is created.",
+		sudoCLI + "work"},
 	"work removal": {
 		"work removal",
 		"Read local CLI removal blockers as an authorized Linux root operator. Exit 2 means a dependency or missing evidence. Review external callers separately. This check saves no plan and removes nothing.",
-		"sudo /usr/local/bin/stacksmith work removal"},
+		sudoCLI + "work removal"},
 	"licenses": {
 		"licenses", "Read embedded license and third-party notices offline. No root access or host changes.", "stacksmith licenses"},
 	"version": {
@@ -220,7 +220,15 @@ func (p printer) help(args []string) error {
 		return errors.New("unknown command")
 	}
 	p.title("Stacksmith" + p.sep() + name)
-	p.shell("stacksmith " + t.usage)
+	command, _, _ := strings.Cut(name, " ")
+	switch {
+	case command == "work" || command == "rollout" || isChange(command) && command != "plan":
+		p.raw(sudoCLI + t.usage)
+	case command == "socket-filter":
+		p.raw(installedCLI + " " + t.usage)
+	default:
+		p.shell("stacksmith " + t.usage)
+	}
 	p.raw("")
 	p.text(t.effect)
 	if isChange(args[0]) {

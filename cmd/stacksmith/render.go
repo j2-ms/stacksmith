@@ -102,7 +102,7 @@ func (p printer) failure(o options, err error) {
 	if helpTopic(o.args) == "uninstall" {
 		p.detail(err.Error())
 		if _, blocked := errors.AsType[progress.Failure](err); blocked {
-			p.next("Check removal without saving a plan", "sudo", "/usr/local/bin/stacksmith", "work", "removal")
+			p.next("Check removal without saving a plan", "sudo", installedCLI, "work", "removal")
 			return
 		}
 	} else {
@@ -263,7 +263,7 @@ func (p printer) review(x plan.Plan, o options) {
 	p.impact(x.Request, x.Impact)
 	if x.Request.Action == "prepare" {
 		if o.host == "" {
-			p.next("After apply, check any managed files", withRoots([]string{"sudo", "stacksmith", "verify", x.Request.Target}, x.Request.Catalogs)...)
+			p.next("After apply, check any managed files", withRoots([]string{"sudo", installedCLI, "verify", x.Request.Target}, x.Request.Catalogs)...)
 		} else if len(o.args) == 3 && len(o.roots) > 0 {
 			p.next("After apply, check any managed files", withRoots(o.command("verify", o.args[2]), o.roots)...)
 		}
@@ -273,14 +273,7 @@ func (p printer) review(x plan.Plan, o options) {
 	p.raw(x.ID)
 	p.text("Expires " + x.Expires.Format(time.RFC3339))
 	if plan.ValidID.MatchString(x.ID) && time.Now().Before(x.Expires) {
-		args := o.command("apply", "--plan", x.ID)
-		if o.host == "" {
-			if x.Request.ChangesCLI() {
-				args[0] = "/usr/local/bin/stacksmith"
-			}
-			args = append([]string{"sudo"}, args...)
-		}
-		p.next("Only after separate approval on "+x.Host, args...)
+		p.next("Only after separate approval on "+x.Host, o.command("apply", "--plan", x.ID)...)
 	} else {
 		p.warn("Plan invalid or expired. Review a fresh plan.")
 	}
@@ -297,12 +290,12 @@ func (p printer) receipt(x control.Receipt, o options) {
 		p.text("Previous executable")
 		p.raw(x.Previous)
 		p.text("Review fresh plans for outstanding work.")
-		p.next("Confirm "+x.Tag, "/usr/local/bin/stacksmith", "--version")
+		p.next("Confirm "+x.Tag, installedCLI, "--version")
 	case x.Action == "prepare":
 		if len(x.Catalogs) == 0 {
 			p.text("Use the reviewed catalogue to check any managed files on that host.")
 		} else {
-			p.next("Check any managed files", withRoots([]string{"sudo", "stacksmith", "verify", x.Target}, x.Catalogs)...)
+			p.next("Check any managed files", withRoots([]string{"sudo", installedCLI, "verify", x.Target}, x.Catalogs)...)
 		}
 	default:
 		p.next("Check health and access", o.command("doctor")...)

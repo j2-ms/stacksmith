@@ -15,6 +15,11 @@ import (
 	"unicode/utf8"
 )
 
+// Privileged Linux examples always use the installed CLI. Only ordinary
+// workstation follow-ups may inherit the executable that started the menu.
+const installedCLI = "/usr/local/bin/stacksmith"
+const sudoCLI = "sudo " + installedCLI + " "
+
 // Human output has a single trust boundary. Never let a remote message
 // introduce terminal controls, extra lines or invisible direction changes.
 func clean(s string) string {
@@ -201,7 +206,11 @@ func (p printer) next(label string, args ...string) {
 }
 
 func (o options) command(args ...string) []string {
-	cmd := append([]string{"stacksmith"}, args...)
+	cmd := []string{"stacksmith"}
+	if args[0] == "rollout" || args[0] == "apply" && o.host == "" {
+		cmd = []string{"sudo", installedCLI}
+	}
+	cmd = append(cmd, args...)
 	if o.host != "" {
 		cmd = append(cmd, "--host", o.host)
 	} else if o.all {

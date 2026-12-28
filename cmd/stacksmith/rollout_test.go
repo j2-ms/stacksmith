@@ -36,7 +36,7 @@ func TestSavedRolloutGuidance(t *testing.T) {
 			t.Fatal(s)
 		}
 		if tc.action == "" && strings.Contains(s, "stacksmith rollout") ||
-			tc.action != "" && !strings.Contains(buf.String(), "\nstacksmith rollout "+tc.action+" --inventory fleet.yml\n") {
+			tc.action != "" && !strings.Contains(buf.String(), "\nsudo /usr/local/bin/stacksmith rollout "+tc.action+" --inventory fleet.yml\n") {
 			t.Fatal(buf.String())
 		}
 	}
