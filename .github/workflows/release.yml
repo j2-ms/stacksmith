@@ -213,10 +213,14 @@ jobs:
           sha256sum stacksmith-linux-amd64 stacksmith-linux-arm64 | cmp - SHA256SUMS
           source="https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA"
           guide="$source/docs/release.md"
-          if [[ "$GITHUB_REF_NAME" == v0.2.0 ]]; then
-            highlights="**New in v0.2.0** — In a terminal, run \`stacksmith\` for guided menus or \`stacksmith inspect --help\` for one task. Reports explain gaps in the inventory. On Linux, \`sudo /usr/local/bin/stacksmith uninstall cli\` previews removal and checks for outstanding work and dependent services before you approve.
+          if [[ "$GITHUB_REF_NAME" == v0.3.0 ]]; then
+            highlights="**New in v0.3.0** — [Install on Linux]($source/README.md#stacksmith-core) in one command. The launcher is pinned by SHA-256 and verifies the installer before execution. [Save the recovery tool]($guide#save-the-recovery-tool) to identify the installed bytes even when the CLI will not start.
 
-          **Upgrading from v0.1.0** — The old CLI displays \`stacksmith apply --plan\` followed by an ID. Only after approval, run \`sudo /usr/local/bin/stacksmith apply --plan\` followed by the full reviewed ID on the same host."
+          **Upgrading from v0.2.0** — Run \`sudo /usr/local/bin/stacksmith\` and choose 11 to preview the signed update. Review the host and both hashes. Enter defers. After approval type \`apply\` and the full reviewed ID. Option 12 previews CLI removal. On v0.3.0 use \`sudo /usr/local/bin/stacksmith work\` to [recover a deferred plan or check removal blockers]($source/docs/work.md).
+
+          **Operator changes** — Review findings for the same SSH destination in the menu. Application checks distinguish declared settings from verified files. Rollout status checks the selected scope and expiry before suggesting approval. New Portainer setups serve the Stacksmith logo locally.
+
+          **Scripts** — Incompatible \`brief\` and app \`verify\` responses now fail their fleet row and exit 1, even alongside partial hosts. A partial fleet without failures exits 2. Review the [v1 contract]($source/docs/operators.md#agent-contract) for new evidence fields and [report problems safely]($guide#report-a-problem)."
           else
             highlights="Run \`stacksmith\` in a terminal for guided choices or \`stacksmith inspect --help\` for one task. On an installed Linux host you can preview a signed CLI update or check what would block removal."
           fi
@@ -231,7 +235,7 @@ jobs:
 
           **Fleet compatibility** — Human output can change. Use the [v1 JSON contract]($source/docs/operators.md#agent-contract) for scripts. For \`status --fleet\` and \`discover --fleet\`, a hostname or observed role that differs from the inventory fails that row and the command with exit 1. Other hosts' results remain available. A matching host with Docker unavailable and an unknown role stays partial (exit 2).
 
-          [First install]($guide#first-install) · [First check]($guide#first-check) · [Workstation builds]($source/README.md#build-and-test) · [Upgrade]($guide#update-the-cli) · [Rollback]($guide#interruption-and-rollback) · [Uninstall and reinstall]($guide#uninstall-the-cli) · [Get help]($guide#troubleshooting) · [Contribute]($source/CONTRIBUTING.md)
+          [First install]($guide#first-install) · [First check]($guide#first-check) · [Workstation builds]($source/CONTRIBUTING.md#build-and-test) · [Upgrade]($guide#update-the-cli) · [Check the installed file]($guide#check-the-installed-file) · [Rollback]($guide#interruption-and-rollback) · [Uninstall and reinstall]($guide#uninstall-the-cli) · [Get help]($guide#troubleshooting) · [Contribute]($source/CONTRIBUTING.md)
 
           Reviewed commit $GITHUB_SHA. Confirm the tag and full commit independently. Verify install.sh before execution.
           EOF

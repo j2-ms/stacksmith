@@ -1,0 +1,47 @@
+name: Report a problem
+description: Describe what happened with fictional names. No installed CLI required.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **This issue is public.** For a security concern or suspected signature or checksum discrepancy, [contact the maintainers privately](https://github.com/j2-ms/stacksmith/blob/main/SECURITY.md) before describing it here.
+
+        Use fictional names. Raw commands, screenshots, JSON, fleet results (even `brief`), logs, private URLs, journals and real approval IDs can reveal hosts, people, credentials or pending work. Leave them out of the title and report. No uploads, administrator checks or working CLI needed. Never repeat a change to recover a missing receipt.
+
+        **Fictional example** · v0.3.0, Linux ARM64, ordinary user. I inspected two hosts. One answered. I expected both results. The second was unavailable and the command exited 1.
+  - type: input
+    id: build
+    attributes:
+      label: Build or intended release
+      placeholder: "v0.3.0, dev or unknown"
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: OS, architecture and account type
+      placeholder: "Linux AMD64, authorized administrator"
+    validations:
+      required: true
+  - type: textarea
+    id: task
+    attributes:
+      label: Task and last confirmed step
+      placeholder: "During first install I entered the approved tag and commit. The download began."
+    validations:
+      required: true
+  - type: input
+    id: expected
+    attributes:
+      label: Expected result
+      placeholder: "I expected to see the installed version and path."
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Sanitized outcome and exit code, if known
+      placeholder: "The download timed out. No version appeared. Exit code unknown."
+    validations:
+      required: true

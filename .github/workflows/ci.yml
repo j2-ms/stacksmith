@@ -27,6 +27,13 @@ jobs:
           ref: f376d63f09375eca20c02c2e68dd4573dfea64ce
           path: .v0.1.0
           persist-credentials: false
+      - name: Check out the published v0.2.0 source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: j2-ms/stacksmith
+          ref: 99ece1bc6ac97f94bd927827b4d2157dea56422b
+          path: .v0.2.0
+          persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
         with:
           go-version: '1.27.5'
@@ -41,22 +48,23 @@ jobs:
           python3 tests/verify-licenses.py
           fixture=$(mktemp -d "$RUNNER_TEMP/stacksmith.XXXXXXXX")
           sha256sum LICENSE NOTICE > "$fixture/licenses.sha256"
-          # Use the real previous release and this checkout for the upgrade.
+          # Use both released CLIs and this checkout for the upgrades.
           # Retain the synthetic pair for destructive and failure-path tests.
-          git -C .v0.1.0 rev-parse HEAD > "$fixture/v0.1.0.commit"
-          git rev-parse HEAD > "$fixture/v0.2.0.commit"
-          for tag in v0.1.0 v0.2.0 v1.2.3 v1.2.4; do
+          for tag in v0.1.0 v0.2.0 v0.3.0 v1.2.3 v1.2.4; do
             src=.
-            if [[ "$tag" == v0.1.0 ]]; then src=.v0.1.0; fi
+            if [[ "$tag" == v0.1.0 || "$tag" == v0.2.0 ]]; then src=".$tag"; fi
+            git -C "$src" rev-parse HEAD > "$fixture/$tag.commit"
             mkdir "$fixture/$tag"
             cp "$src/scripts/verify-release.sh" "$fixture/$tag/install.sh"
+            cp "$src/LICENSE" "$src/NOTICE" "$fixture/$tag/"
             for arch in amd64 arm64; do
               GOARCH="$arch" go -C "$src" build -trimpath -buildvcs=false -ldflags "-buildid= -X main.version=$tag" \
                 -o "$fixture/$tag/stacksmith-linux-$arch" ./cmd/stacksmith
             done
           done
           (cd "$fixture/v0.1.0" && sha256sum --strict -c "$GITHUB_WORKSPACE/tests/v0.1.0.sha256")
-          cp docs/release.md tests/cli-release.py tests/terminal.py "$fixture/"
+          (cd "$fixture/v0.2.0" && sha256sum --strict -c "$GITHUB_WORKSPACE/tests/v0.2.0.sha256")
+          cp README.md docs/release.md scripts/start tests/cli-release.py tests/terminal.py tests/work.py "$fixture/"
           docker run --rm --network none --security-opt no-new-privileges \
             --mount "type=bind,src=$fixture,dst=/fixture,readonly" \
             python:3.13-slim@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f \
@@ -77,7 +85,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          shellcheck scripts/verify-release.sh tests/verify-release.sh
+          shellcheck scripts/start scripts/verify-release.sh tests/verify-release.sh
           tools=$(mktemp -d "$RUNNER_TEMP/actionlint.XXXXXXXX")
           curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 \
             https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz \
@@ -92,7 +100,7 @@ jobs:
       - name: Validate and test
         run: |
           go mod verify
-          test -z "$(gofmt -l licenses.go cmd internal scripts tests)" || { gofmt -l licenses.go cmd internal scripts tests; exit 1; }
+          test -z "$(gofmt -l ./*.go cmd internal scripts tests)" || { gofmt -l ./*.go cmd internal scripts tests; exit 1; }
           command -v jq
           go vet ./...
           bash tests/verify-release.sh
