@@ -13,6 +13,9 @@ import (
 )
 
 const Home = "/var/lib/stacksmith"
+const lockPath = Home + "/lock"
+
+var ErrUnsafeLock = errors.New("cannot confirm the private lock. Check that " + lockPath + " is a regular file owned by root with mode 0600")
 
 func CheckPath(path string, file bool) error {
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path {

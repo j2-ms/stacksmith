@@ -4,7 +4,6 @@ package state
 
 import (
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -19,17 +18,57 @@ func syncDir(dir string) error {
 	defer f.Close()
 	return f.Sync()
 }
+
+// Both readers and writers require the same root-owned regular file.
+// Check before opening (especially FIFOs), then confirm the locked inode.
+func safeLock(fi os.FileInfo) bool { return fi.Mode() == 0600 && owned(fi) }
+
+func currentLock(f *os.File) bool {
+	fi, err := os.Lstat(lockPath)
+	if f == nil {
+		return errors.Is(err, os.ErrNotExist)
+	}
+	locked, statErr := f.Stat()
+	return err == nil && statErr == nil && safeLock(fi) && os.SameFile(fi, locked)
+}
+
+// Call only after checking the private state directory. A first-time
+// reader gets no descriptor and must check again after its snapshot.
+func openLock(exclusive bool) (*os.File, error) {
+	flags, mode := os.O_RDONLY, syscall.LOCK_SH
+	if exclusive {
+		flags, mode = os.O_RDWR, syscall.LOCK_EX
+	}
+	fi, err := os.Lstat(lockPath)
+	if errors.Is(err, os.ErrNotExist) {
+		if !exclusive {
+			return nil, nil
+		}
+		flags |= os.O_CREATE | os.O_EXCL
+	} else if err != nil || !safeLock(fi) {
+		return nil, ErrUnsafeLock
+	}
+	f, err := os.OpenFile(lockPath, flags|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0600)
+	if err != nil {
+		return nil, ErrUnsafeLock
+	}
+	if err = syscall.Flock(int(f.Fd()), mode|syscall.LOCK_NB); err != nil || !currentLock(f) {
+		f.Close()
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return nil, errors.New("another Stacksmith operation is in progress")
+		}
+		return nil, ErrUnsafeLock
+	}
+	return f, nil
+}
+
 func Lock() (func(), error) {
 	if err := PrivateDir(Home); err != nil {
 		return nil, err
 	}
-	f, err := os.OpenFile(Home+"/lock", os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0600)
+	f, err := openLock(true)
 	if err != nil {
 		return nil, err
-	}
-	if err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		f.Close()
-		return nil, fmt.Errorf("another Stacksmith operation is in progress: %w", err)
 	}
 	return func() { f.Close() }, nil
 }
@@ -38,7 +77,6 @@ func Lock() (func(), error) {
 // host where nobody has staged work yet. Discard a first read if a writer
 // created the lock in the meantime.
 func ReadLocked(read func()) error {
-	const path = Home + "/lock"
 	if err := CheckPath(filepath.Dir(Home), false); err != nil {
 		return err
 	}
@@ -49,38 +87,19 @@ func ReadLocked(read func()) error {
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	changed := errors.New("private state changed during inspection")
-	checkHome := func() error {
-		after, err := os.Lstat(Home)
-		if home == nil && errors.Is(err, os.ErrNotExist) || home != nil && err == nil && os.SameFile(home, after) {
-			return nil
-		}
-		return changed
-	}
-	if err := CheckPath(path, true); errors.Is(err, os.ErrNotExist) {
-		read()
-		if _, err = os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
-			return changed
-		}
-		return checkHome()
-	} else if err != nil {
-		return err
-	}
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	f, err := openLock(false)
 	if err != nil {
 		return err
 	}
-	defer f.Close()
-	if err = syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB); err != nil {
-		return err
+	if f != nil {
+		defer f.Close()
 	}
 	read()
-	locked, err := f.Stat()
-	if err != nil {
-		return err
+	after, err := os.Lstat(Home)
+	sameHome := home == nil && errors.Is(err, os.ErrNotExist) ||
+		home != nil && err == nil && os.SameFile(home, after) && CheckPrivateDir(Home) == nil
+	if !sameHome || !currentLock(f) {
+		return errors.New("private state changed during inspection")
 	}
-	if after, err := os.Lstat(path); err != nil || !os.SameFile(locked, after) {
-		return changed
-	}
-	return checkHome()
+	return nil
 }

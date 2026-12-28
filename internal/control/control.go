@@ -29,7 +29,7 @@ import (
 )
 
 const plans = state.Home + "/plans"
-const ServiceBase = state.Home + "/services"
+const ServiceBase = catalog.ServiceBase
 
 type operation struct {
 	impact plan.Impact
@@ -298,16 +298,13 @@ func Apply(ctx context.Context, id string) (Receipt, error) {
 	if e != nil || json.Unmarshal(b, &p) != nil {
 		return rec, errors.New("cannot read the approved plan. Check saved work and private state on this host")
 	}
-	if e = p.Verify(time.Now(), id, p); e != nil {
-		return rec, e
-	}
 	if _, e = os.Lstat(plans + "/" + id + ".used"); !errors.Is(e, os.ErrNotExist) {
-		return rec, errors.New("plan already consumed or cannot confirm its availability. Check the host and operation journal")
+		return rec, errors.New("plan already consumed or cannot confirm its availability. Check the host and operation journal. Do not replay")
 	}
-	progress.Report(ctx, "Rechecking the approved plan on "+p.Host)
-	// A missing marker does not make a journaled operation reusable. CLI
-	// removal performs this check as part of its full history review.
-	if p.Request.Action != "uninstall" {
+	// Evidence of a previous attempt takes priority over advice to replan.
+	// Only a valid removal goes on to check the entire history in build.
+	verification := p.Verify(time.Now(), id, p)
+	if verification != nil || p.Request.Action != "uninstall" {
 		journal, _, err := loadJournal(ctx, id)
 		if err != nil {
 			return rec, err
@@ -316,6 +313,10 @@ func Apply(ctx context.Context, id string) (Receipt, error) {
 			return rec, errors.New("plan already recorded in the journal without its marker. Check the host and operation history. Do not replay")
 		}
 	}
+	if verification != nil {
+		return rec, verification
+	}
+	progress.Report(ctx, "Rechecking the approved plan on "+p.Host)
 	fresh, op, e := build(ctx, p.Created, p.Request, id)
 	if e != nil {
 		return rec, e

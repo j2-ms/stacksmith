@@ -41,6 +41,13 @@ func RemovalReadiness(ctx context.Context) (RemovalReport, error) {
 	report = RemovalReport{SchemaVersion: 1, Host: host, ExternalReview: []string{
 		"Hand off SSH and fleet callers, external jobs and custom services that use this CLI.",
 	}}
+	// A writer may stage work during slow service probes. Take the private
+	// snapshot last, without holding the operation lock during those probes.
+	progress.Report(ctx, "Checking the installed CLI, service dependencies and maintenance")
+	_, dependencies := cliupdate.CheckRemoval(ctx)
+	if err := ctx.Err(); err != nil {
+		return report, err
+	}
 	progress.Report(ctx, "Checking saved work and rollout progress")
 	err = state.ReadLocked(func() {
 		h := inspectHistory(ctx, host, "")
@@ -51,13 +58,11 @@ func RemovalReadiness(ctx context.Context) (RemovalReport, error) {
 	if err != nil {
 		report.State = "unavailable"
 		report.Blockers = []string{}
-		report.Unavailable = []string{stateUnavailable}
+		report.Unavailable = []string{stateProblem(err)}
 	}
 	if err := ctx.Err(); err != nil {
 		return report, err
 	}
-	progress.Report(ctx, "Checking the installed CLI, service dependencies and maintenance")
-	_, dependencies := cliupdate.CheckRemoval(ctx)
 	report.Blockers = append(report.Blockers, dependencies.Blockers...)
 	report.Unavailable = append(report.Unavailable, dependencies.Unavailable...)
 	if _, err := machineIdentity(); err != nil {

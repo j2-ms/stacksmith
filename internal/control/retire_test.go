@@ -94,6 +94,10 @@ func TestWorkEvidence(t *testing.T) {
 				if tc.status == "failed" && !strings.Contains(item.Explanation, "may have changed") {
 					t.Fatal("failure implied no change", item)
 				}
+				if tc.status == "unused" && (!strings.Contains(item.Explanation, "Apply rechecks the host, executable and inputs") ||
+					!strings.Contains(item.Explanation, "If any have changed, review a fresh plan")) {
+					t.Fatal("unused plan did not explain the recheck", item)
+				}
 				if tc.status == "uncertain" && item.Explanation == "" {
 					t.Fatal("no reason for uncertainty")
 				}

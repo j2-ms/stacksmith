@@ -12,7 +12,12 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+
+	"github.com/j2-ms/stacksmith/internal/state"
 )
+
+// ServiceBase is the Linux CLI's fixed root for managed application files.
+const ServiceBase = state.Home + "/services"
 
 // A handoff is also valid as a Compose --env-file. Reject interpolation,
 // quoting and line-break characters in the paths that will be written to it.

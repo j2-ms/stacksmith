@@ -72,7 +72,7 @@ func Work(ctx context.Context, id string, all bool) (WorkReport, error) {
 		report = inspectHistory(ctx, host, id).WorkReport
 	})
 	if err != nil {
-		return WorkReport{SchemaVersion: 1, Host: host, State: "unavailable", Items: []WorkItem{}, Unavailable: []string{stateUnavailable}}, nil
+		return WorkReport{SchemaVersion: 1, Host: host, State: "unavailable", Items: []WorkItem{}, Unavailable: []string{stateProblem(err)}}, nil
 	}
 	if ctx.Err() != nil {
 		return report, ctx.Err()
@@ -108,6 +108,13 @@ type history struct {
 }
 
 const stateUnavailable = "private state is busy or unavailable. Check host activity and permissions"
+
+func stateProblem(err error) string {
+	if errors.Is(err, state.ErrUnsafeLock) {
+		return state.ErrUnsafeLock.Error()
+	}
+	return stateUnavailable
+}
 
 // Called under the host lock. Take the union of all three sources so
 // orphaned markers or journal entries never disappear from the report.
@@ -232,7 +239,7 @@ func inspectItem(id string, entry journalRecord, journalKnown bool, now time.Tim
 			item.Explanation = "Plan creation is in the future. Check the host clock."
 		case now.Before(p.Expires):
 			item.Status = "unused"
-			item.Explanation = "The current host, executable and inputs have not been rechecked. Changes require a fresh plan."
+			item.Explanation = "Apply rechecks the host, executable and inputs. If any have changed, review a fresh plan."
 		default:
 			item.Status = "expired"
 		}

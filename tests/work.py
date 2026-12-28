@@ -21,13 +21,14 @@ def run(case):
     journal = state / "operations.jsonl"
 
     def snapshot():
-        files = {}
+        installed = live.lstat()
+        files = {live: (installed.st_ino, installed.st_mode, installed.st_ctime_ns, installed.st_size)}
         for root in (state, maintenance):
             if not root.exists():
                 continue
             for path in (root, *root.rglob("*")):
                 info = path.lstat()
-                files[path] = (info.st_ino, info.st_mode, info.st_mtime_ns,
+                files[path] = (info.st_ino, info.st_mode, info.st_uid, info.st_gid, info.st_mtime_ns,
                                path.read_bytes() if path.is_file() and not path.is_symlink() else None)
         return files
 
@@ -60,6 +61,61 @@ def run(case):
     case.assertTrue(read("removal")[0]["localChecksPassed"])
     case.assertFalse(state.exists(), "a first read must not create private state")
 
+    # Start with a genuine, otherwise applicable removal plan. Readers and
+    # writers must reject an unsafe lock before touching the saved work.
+    removal = case.cli("uninstall", "cli")["id"]
+    lock_path = state / "lock"
+    for kind in ("visible", "read-only", "owner", "fifo", "link"):
+        with case.subTest(lock=kind):
+            if kind == "visible":
+                lock_path.chmod(0o644)
+            elif kind == "read-only":
+                lock_path.chmod(0o400)
+            elif kind == "owner":
+                os.chown(lock_path, 65534, 65534)
+            else:
+                lock_path.unlink()
+                if kind == "fifo":
+                    os.mkfifo(lock_path, 0o600)
+                else:
+                    lock_path.symlink_to(plans / (removal + ".json"))
+            try:
+                before = snapshot()
+                case.assertEqual(read(code=2)[0]["state"], "unavailable")
+                checks, _ = read("removal", code=2)
+                case.assertFalse(checks["localChecksPassed"])
+                case.assertIn("mode 0600", " ".join(checks["unavailable"]))
+                for args in (("uninstall", "cli"), ("apply", "--plan", removal)):
+                    failure = case.cli(*args, ok=False)
+                    case.assertIn("private lock", failure["error"]["message"])
+                    case.assertEqual(before, snapshot())
+            finally:
+                lock_path.unlink()
+                private(lock_path, "")
+    (plans / (removal + ".json")).unlink()
+
+    # Simulate a coordinator persisting progress during a slow service
+    # probe. The final snapshot must include the new blocker.
+    systemctl = Path("/usr/bin/systemctl")
+    manager = Path("/run/systemd/system")
+    rollout = state / "rollout.json"
+    case.assertFalse(systemctl.exists() or rollout.exists())
+    manager.mkdir(parents=True)
+    try:
+        systemctl.write_text("""#!/bin/sh
+umask 077
+echo '{"schemaVersion":1,"status":"approval-required"}' >/var/lib/stacksmith/rollout.json
+printf 'LoadState=not-found\\nActiveState=inactive\\n'
+""")
+        systemctl.chmod(0o755)
+        p = subprocess.run([live, "--json", "work", "removal"], capture_output=True, text=True, timeout=15)
+        case.assertEqual((p.returncode, p.stderr), (2, ""), p)
+        case.assertIn("unfinished rollout", " ".join(json.loads(p.stdout)["blockers"]))
+    finally:
+        systemctl.unlink(missing_ok=True)
+        manager.rmdir()
+        rollout.unlink(missing_ok=True)
+
     # Start over with only the host name. No ID or previous transcript.
     original = case.plan()
     summary, text = read()
@@ -71,6 +127,7 @@ def run(case):
     detail, text = read(item["id"])
     case.assertEqual(detail["items"][0]["impact"], saved["impact"])
     case.assertEqual(detail["items"][0]["expires"], saved["expires"])
+    case.assertIn("Apply rechecks the host, executable and inputs", " ".join(text.split()))
     case.assertNotIn("apply --plan", text)
     case.assertNotIn("Decision", text)
     missing = "b" * 64
@@ -129,6 +186,23 @@ def run(case):
     detail, text = read(expired["id"])
     case.assertEqual(detail["items"][0]["status"], "expired")
     case.assertNotIn("apply --plan", text)
+    # A lost session may be older than the approval window. Preserve the
+    # warning about earlier attempts even when only one record survived.
+    prior = dict(schemaVersion=1, id=expired["id"], host=expired["host"],
+                 action="update", target="cli", status="started", time="2020-01-01T00:01:00Z",
+                 tag=expired["request"]["tag"], commit=expired["request"]["commit"],
+                 previous=expired["impact"]["recovery"].split()[-1])
+    for artifact, warning in ((plans / (expired["id"] + ".used"), "already consumed"),
+                              (journal, "already recorded")):
+        private(artifact, json.dumps(prior) + "\n")
+        before = snapshot()
+        message = case.cli("apply", "--plan", expired["id"], ok=False)["error"]["message"]
+        case.assertIn(warning, message)
+        case.assertIn("Do not replay", message)
+        case.assertNotIn("fresh plan", message)
+        case.assertEqual(before, snapshot())
+        artifact.unlink()
+    case.assertIn("15 minute window", case.cli("apply", "--plan", expired["id"], ok=False)["error"]["message"])
 
     # A pending plan must not hide a service dependency or missing evidence.
     unit = Path("/etc/systemd/system/stacksmith-observer.timer")
