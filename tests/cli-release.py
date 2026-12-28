@@ -329,7 +329,7 @@ exec /usr/bin/sync "$@"
         plan = command.split()[-1]
         self.guide_step(self.approve, plan, ok=False)  # EOF before Enter
         short = self.guide_step(self.approve, plan[:-1] + "\n", ok=False)
-        self.assertIn("expected the full 64-character plan ID", short.stderr)
+        self.assertIn("apply requires a plan ID", short.stderr)
         marker = state / "plans" / (plan + ".used")
         self.assertFalse(marker.exists())
         self.check_live(previous)
