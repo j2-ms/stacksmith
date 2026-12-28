@@ -14,6 +14,10 @@ import (
 const binary = "/usr/local/bin/stacksmith"
 
 var (
+	// ErrVerification marks failures of the installed release verifier. Its
+	// diagnostic already names the failed check and the safe next action.
+	ErrVerification = errors.New("cannot verify")
+
 	stable   = regexp.MustCompile(`^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
 	reviewed = regexp.MustCompile(`^[0-9a-f]{40}$`)
 )
