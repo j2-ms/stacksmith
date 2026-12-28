@@ -1,6 +1,9 @@
 package main
 
-import "errors"
+import (
+	"errors"
+	"strings"
+)
 
 type topic struct {
 	usage, effect, example string
@@ -59,6 +62,18 @@ var topics = map[string]topic{
 		"init server | combined | filter",
 		"Apply creates new infrastructure or only the socket filter. Use private bootstrap settings with --config PATH for server or combined. Inspect existing hosts before setup.",
 		"sudo stacksmith init combined --plan"},
+	"init server": {
+		"init server [--config PATH]",
+		"Use private bootstrap settings on a new host. Apply starts Traefik and Portainer Server with Docker socket access. Check DNS and backups first.",
+		"sudo stacksmith init server --plan"},
+	"init combined": {
+		"init combined [--config PATH]",
+		"Use private bootstrap settings on a new host. Apply starts Traefik, Portainer Server and a matching local Agent with Docker access.",
+		"sudo stacksmith init combined --plan"},
+	"init filter": {
+		"init filter",
+		"Apply installs the systemd socket filter for Traefik. Existing containers keep their mounts until a separate handoff.",
+		"sudo stacksmith init filter --plan"},
 	"join": {
 		"join SERVER [--config PATH]",
 		"Apply creates a Portainer Agent and grants the configured server Docker administration. Match the server in private bootstrap settings. Keep the shared secret out of arguments.",
@@ -119,6 +134,26 @@ var topics = map[string]topic{
 		"rollout ACTION --inventory FILE",
 		"On the trusted Linux coordinator, status reads progress. start:HOST and next stage Agent batches. approve:ID replaces Agents. resume verifies an uncertain outcome without replaying it. Review each batch separately.",
 		"sudo stacksmith rollout status --inventory fleet.local.yml"},
+	"rollout start": {
+		"rollout start:HOST --inventory FILE",
+		"On the trusted Linux coordinator, check Portainer and stage a canary Agent plan over SSH. Records progress. Replacement needs separate approval.",
+		"sudo stacksmith rollout start:spark --inventory fleet.local.yml"},
+	"rollout status": {
+		"rollout status --inventory FILE",
+		"On the trusted Linux coordinator, read saved progress without contacting the hosts. Check any pending host before acting.",
+		"sudo stacksmith rollout status --inventory fleet.local.yml"},
+	"rollout next": {
+		"rollout next --inventory FILE",
+		"On the trusted Linux coordinator, recheck the canary and verified Agents. Saves a fresh batch for review and invalidates earlier batch approval.",
+		"sudo stacksmith rollout next --inventory fleet.local.yml"},
+	"rollout approve": {
+		"rollout approve:ID --inventory FILE",
+		"On the trusted Linux coordinator, use the full reviewed approval ID. Replaces Agents one at a time and checks access through Portainer. Management may be interrupted. Check status after any disconnect.",
+		"sudo stacksmith rollout approve:\"$id\" --inventory fleet.local.yml"},
+	"rollout resume": {
+		"rollout resume --inventory FILE",
+		"On the trusted Linux coordinator, verify the pending host and save confirmed progress without repeating an apply. Review the host journal first.",
+		"sudo stacksmith rollout resume --inventory fleet.local.yml"},
 	"licenses": {
 		"licenses", "Read embedded license and third-party notices offline. No root access or host changes.", "stacksmith licenses"},
 	"version": {
@@ -135,7 +170,11 @@ func helpTopic(args []string) string {
 		return ""
 	}
 	if len(args) > 1 {
-		if name := args[0] + " " + args[1]; topics[name].usage != "" {
+		action := args[1]
+		if args[0] == "rollout" {
+			action, _, _ = strings.Cut(action, ":")
+		}
+		if name := args[0] + " " + action; topics[name].usage != "" {
 			return name
 		}
 	}
@@ -183,6 +222,8 @@ func (p printer) help(args []string) error {
 	p.title("Example")
 	p.raw(t.example)
 	p.raw("")
-	p.text("Use --json for scripts. Use --verbose for detail.")
+	if name != "socket-filter" {
+		p.text("Use --json for scripts. Use --verbose for detail.")
+	}
 	return nil
 }

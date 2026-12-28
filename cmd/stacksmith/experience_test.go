@@ -62,8 +62,12 @@ func TestJSONAnywhereAndRedirects(t *testing.T) {
 	} {
 		var out, diag bytes.Buffer
 		code := execute(t.Context(), strings.Fields(tc.args), &out, &diag)
+		var failure struct {
+			SchemaVersion int
+			Error         struct{ Code string }
+		}
 		if code != tc.code || !json.Valid(out.Bytes()) || bytes.Count(out.Bytes(), []byte{'\n'}) != 1 || diag.Len() != 0 ||
-			(code == 1 && !strings.Contains(out.String(), `"schemaVersion":1,"`) && !strings.Contains(out.String(), `"schemaVersion":1}`)) {
+			(code == 1 && (json.Unmarshal(out.Bytes(), &failure) != nil || failure.SchemaVersion != 1 || failure.Error.Code != "operation.failed")) {
 			t.Errorf("%q: %d %q %q", tc.args, code, out.String(), diag.String())
 		}
 	}
@@ -277,5 +281,19 @@ func TestWorkstationPTY(t *testing.T) {
 	ctx = progress.With(ctx, func(s string) { diag.text("Working" + diag.sep() + s) })
 	if code := guided(ctx, os.Stdin, p, diag, true, o); code != 0 {
 		t.Fatalf("guide exited %d", code)
+	}
+}
+
+func TestUrgentHealthCheckPrecedesRepetitiveFailures(t *testing.T) {
+	r := report{SchemaVersion: 1, Host: "compute"}
+	for range 5 {
+		r.Findings = append(r.Findings, discovery.Finding{ID: "container.health", Status: "failed", Severity: "high"})
+	}
+	r.Findings = append(r.Findings, discovery.Finding{ID: "network.agent.funnel", Status: "failed", Severity: "critical"})
+	var out bytes.Buffer
+	(printer{out: &out, width: 44}).findings(r, false)
+	if !strings.Contains(out.String(), "6 failed") || strings.Index(out.String(), "network.agent.funnel") < 0 ||
+		strings.Index(out.String(), "network.agent.funnel") > strings.Index(out.String(), "container.health") || r.Findings[0].ID != "container.health" {
+		t.Fatal(out.String(), r.Findings)
 	}
 }

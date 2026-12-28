@@ -140,26 +140,30 @@ func (p printer) preparation(x catalog.Preparation) {
 // Impact descriptions can contain absolute paths or long digests. Keep
 // these on their own logical lines even in a narrow terminal.
 func (p printer) detail(s string) {
-	for _, word := range strings.Fields(s) {
-		if strings.HasPrefix(word, "/") || plan.ValidID.MatchString(word) {
-			before, after, _ := strings.Cut(s, word)
-			if strings.TrimSpace(before) != "" {
-				p.text(before)
-			}
-			p.raw(word)
-			if strings.TrimSpace(after) != "" {
-				p.detail(after)
-			}
-			return
+	words := strings.Fields(s)
+	start := 0
+	for i, word := range words {
+		if !strings.HasPrefix(word, "/") && !plan.ValidID.MatchString(word) {
+			continue
 		}
+		if i > start {
+			p.text(strings.Join(words[start:i], " "))
+		}
+		p.raw(word)
+		start = i + 1
 	}
-	p.text(s)
+	if start < len(words) {
+		p.text(strings.Join(words[start:], " "))
+	}
 }
 
 func (p printer) review(x plan.Plan, o options) {
 	p.title(x.Host + p.sep() + "Review " + x.Request.Action + " " + x.Request.Target)
-	if (x.Request.Action == "update" || x.Request.Action == "uninstall") && x.Request.Target == "cli" && o.host == "" {
+	if x.Request.ChangesCLI() && o.host == "" {
 		p.text("Current CLI " + version)
+		if x.Request.Action == "update" {
+			p.text("Resolve pending operations before approval. Other plans bound to this executable need fresh review after replacement.")
+		}
 	}
 	p.text("Saved a private plan. No change applied.")
 	for _, root := range x.Request.Catalogs {
@@ -183,11 +187,20 @@ func (p printer) review(x plan.Plan, o options) {
 	p.text("Downtime" + p.sep() + i.Downtime)
 	if i.BackupRequired {
 		p.warn("Verified backup required")
+	} else if x.Request.ChangesCLI() && x.Request.Action == "update" {
+		p.text("The current executable is saved before replacement.")
 	} else {
 		p.text("No backup required by this plan")
 	}
 	section("Recovery", []string{i.Recovery})
 	section("Verification", i.Verification)
+	if x.Request.Action == "prepare" {
+		if o.host == "" {
+			p.command(withRoots([]string{"sudo", "stacksmith", "verify", x.Request.Target}, x.Request.Catalogs)...)
+		} else if len(o.args) == 3 && len(o.roots) > 0 {
+			p.command(withRoots(o.command("verify", o.args[2]), o.roots)...)
+		}
+	}
 	p.raw("")
 	p.title("Single-use plan ID")
 	p.raw(x.ID)
@@ -195,7 +208,7 @@ func (p printer) review(x plan.Plan, o options) {
 	if plan.ValidID.MatchString(x.ID) && time.Now().Before(x.Expires) {
 		args := o.command("apply", "--plan", x.ID)
 		if o.host == "" {
-			if (x.Request.Action == "update" || x.Request.Action == "uninstall") && x.Request.Target == "cli" {
+			if x.Request.ChangesCLI() {
 				args[0] = "/usr/local/bin/stacksmith"
 			}
 			args = append([]string{"sudo"}, args...)

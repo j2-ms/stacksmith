@@ -301,7 +301,12 @@ func (g *guide) review(x plan.Plan) error {
 			g.diag.warn("Expired. No apply requested. Review a fresh plan.")
 			return back
 		}
-		return g.task([]string{"apply", "--plan", x.ID})
+		err = g.task([]string{"apply", "--plan", x.ID})
+		if err == nil && x.Request.ChangesCLI() {
+			// The running menu still belongs to the old or unlinked inode.
+			return quit
+		}
+		return err
 	}
 }
 
@@ -332,7 +337,12 @@ func (g *guide) task(args []string) error {
 
 func (g *guide) home(workstation bool) int {
 	title := "Linux host"
-	names := []string{"Inspect this host (read only)", "Check health and access", "Plan adoption", "Browse applications", "Plan app preparation", "Plan a new host", "Plan joining a server", "Plan service maintenance", "Command reference", "Inspect a host over Tailscale", "Plan a signed CLI update", "Preview CLI removal"}
+	names := []string{
+		"Inspect this host (read only)", "Check health and access", "Plan adoption",
+		"Browse applications", "Plan app preparation", "Plan a new host",
+		"Plan joining a server", "Plan service maintenance", "Command reference",
+		"Inspect a host over Tailscale", "Plan a signed CLI update", "Preview CLI removal",
+	}
 	if workstation {
 		title = "Operator workstation"
 		names = []string{"Inspect a host over Tailscale", "Review remote findings", "Inspect a fleet", "Browse applications", "Show deployment inputs", "Command reference"}

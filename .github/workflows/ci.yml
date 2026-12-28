@@ -84,7 +84,7 @@ jobs:
           bash tests/verify-release.sh
           python3 tests/docs.py
           python3 tests/terminal.py
-          go test -race -count=1 -v ./...
+          STACKSMITH_TEST_SYSTEMD=1 go test -race -count=1 -v ./...
           python3 -m unittest discover -s internal/maintenance/assets -v
           python3 -m unittest discover -s internal/discovery -v
       - name: Verify catalogue directory ownership and permissions

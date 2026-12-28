@@ -32,8 +32,10 @@ func (p printer) inventory(complete bool, count int) {
 
 func (p printer) snapshot(s discovery.Snapshot, o options, code int) {
 	label := "Inventory read"
-	if code == 2 || !s.Docker || len(s.Issues) > 0 {
+	if code == 2 {
 		label = "Partial inspection (exit 2)"
+	} else if !s.Docker || len(s.Issues) > 0 {
+		label = "Incomplete inventory"
 	}
 	p.title(s.Host + p.sep() + label)
 	if s.OS != "" && s.OS != "linux" {
@@ -122,17 +124,22 @@ func (p printer) findings(r report, verbose bool) {
 		counts[f.Status]++
 	}
 	p.counts(counts)
+	// The discovery contract sorts by check ID. Give humans urgent failures
+	// first without reordering the JSON findings or dropping any counters.
+	findings := slices.Clone(r.Findings)
+	priority := map[string]int{"critical": 4, "high": 3, "medium": 2, "low": 1}
+	slices.SortStableFunc(findings, func(a, b discovery.Finding) int { return priority[b.Severity] - priority[a.Severity] })
 	shown := 0
 	for _, status := range checkOrder {
-		for _, f := range r.Findings {
+		for _, f := range findings {
 			if f.Status != status {
 				continue
 			}
-			if !verbose && (status == "passed" || shown >= 3) {
+			if !verbose && (status == "passed" || shown >= 3 || f.ID == "remote.journals-unverified" || f.ID == "remote.credentials-unverified") {
 				continue
 			}
 			p.raw("")
-			p.title(status + p.sep() + f.Resource)
+			p.title(status + " " + f.Severity + p.sep() + f.Resource)
 			p.text(f.ID)
 			p.text(f.Message)
 			shown++
@@ -180,7 +187,8 @@ func (p printer) followUp(o options) {
 		p.next("Review health and access", o.command("doctor")...)
 	case "doctor", "verify":
 		if !o.verbose {
-			p.next("Review all checks", o.command(append(o.args, "--verbose")...)...)
+			args := o.command(append(o.args, "--verbose")...)
+			p.next("Review all checks", withRoots(args, o.roots)...)
 		}
 	case "brief":
 		if !o.verbose {
@@ -218,7 +226,7 @@ func (p printer) fleet(rows []fleet.Result, o options) {
 				var s discovery.Snapshot
 				if json.Unmarshal(r.Output, &s) == nil {
 					p.text("Expected role " + r.Role + ". Unconfirmed response follows.")
-					p.snapshot(s, o, 2)
+					p.snapshot(s, o, r.Code)
 				}
 			}
 			continue
@@ -236,9 +244,9 @@ func (p printer) fleet(rows []fleet.Result, o options) {
 	o.host, o.all = rows[0].Name, false
 	if totals[0] > 0 {
 		if o.args[0] == "inspect" {
-			p.text("Check the inventory, Tailscale SSH and Python before inspecting again.")
+			p.next("After checking the inventory, Tailscale SSH and Python", o.command("inspect", "--verbose")...)
 		} else {
-			p.text("Check the inventory, SSH host key and installed CLI on " + o.host + ".")
+			p.next("After checking the inventory, SSH host key and installed CLI", o.command("status")...)
 		}
 		return
 	}

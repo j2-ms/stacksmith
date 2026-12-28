@@ -88,10 +88,8 @@ func dependencies(ctx context.Context) error {
 				return blocked
 			}
 		}
-		if running {
-			if !unitAbsent(ctx, unit) {
-				return blocked
-			}
+		if running && !unitAbsent(ctx, unit) {
+			return blocked
 		}
 	}
 	return ctx.Err()
@@ -145,7 +143,7 @@ func (r Removal) Apply(ctx context.Context) error {
 	}
 	// One unlink, under both operation locks. Never follow a symlink, glob
 	// for related names or remove any retained user or service state.
-	if err = os.Remove(binary); err != nil {
+	if err = syscall.Unlink(binary); err != nil {
 		return err
 	}
 	if err = dir.Sync(); err != nil {

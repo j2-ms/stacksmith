@@ -109,7 +109,7 @@ func build(ctx context.Context, now time.Time, r plan.Request, current string) (
 	var p plan.Plan
 	var op operation
 	var s discovery.Snapshot
-	if (r.Action == "update" || r.Action == "uninstall") && r.Target == "cli" {
+	if r.ChangesCLI() {
 		if r.Config != "" || len(r.Catalogs) != 0 {
 			return p, op, errors.New("unexpected CLI management inputs")
 		}

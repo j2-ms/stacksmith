@@ -20,6 +20,11 @@ type Request struct {
 	Tag      string   `json:"tag,omitempty"`
 	Commit   string   `json:"commit,omitempty"`
 }
+
+func (r Request) ChangesCLI() bool {
+	return r.Target == "cli" && (r.Action == "update" || r.Action == "uninstall")
+}
+
 type Impact struct {
 	Changes        []string `json:"changes"`
 	Preserves      []string `json:"preserves"`

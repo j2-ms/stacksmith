@@ -327,6 +327,30 @@ class Release(unittest.TestCase):
         self.cli("apply", "--plan", plan, ok=False)
         self.check_live(new)
 
+    def test_menu_exits_after_changing_its_own_executable(self):
+        self.install()
+        terminal = runpy.run_path(str(fixtures / "terminal.py"))["Terminal"]
+        env = {"TERM": "dumb", "PATH": "/usr/local/bin:/usr/bin:/bin"}
+        for choice in ("11", "12"):
+            with terminal([live], env, 44) as term:
+                term.expect("> ")
+                term.send(choice + "\n")
+                if choice == "11":
+                    term.expect("> ")
+                    term.send(new + "\n")
+                    term.expect("> ")
+                    term.send(commits[new] + "\n")
+                review = term.expect("Decision")
+                plan = review.split("Single-use plan ID\n")[1].splitlines()[0]
+                term.send("apply " + plan + "\n")
+                term.expect("applied")
+                term.finish()
+            if choice == "11":
+                self.check_live(new)
+            else:
+                self.assertFalse(live.exists())
+                self.assertTrue(self.prev.is_file())
+
     def test_removal_checks_dependencies_at_preview_and_apply(self):
         self.install()
         units = Path("/etc/systemd/system")

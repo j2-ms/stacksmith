@@ -260,7 +260,20 @@ bash ./install.sh "$tag" "$commit" "$assets"
 
 These modes check the [Cosign bundles](https://docs.sigstore.dev/cosign/verifying/verify/) and signed checksums without running either binary. A successful check authorizes no installation.
 
-Installation and updates do not download the separate license files. To check those copies, download `LICENSE`, `NOTICE` and their bundles into a fresh directory. Repeat the `cosign verify-blob` command from [First install](#first-install) for each file, replacing both occurrences of `install.sh` with the file name. Keep the same approved tag and commit.
+Installation and updates do not download the separate license files. To check those copies, download `LICENSE`, `NOTICE` and their bundles into a fresh directory. In that directory use the trusted Cosign executable with the same independently approved `tag` and `commit`. Both files must pass.
+
+```bash
+(
+  set -euo pipefail
+  for file in LICENSE NOTICE; do
+    cosign verify-blob --bundle "$file.sigstore.json" \
+      --certificate-identity "https://github.com/j2-ms/stacksmith/.github/workflows/release.yml@refs/tags/$tag" \
+      --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+      --certificate-github-workflow-sha "$commit" \
+      --certificate-github-workflow-trigger workflow_dispatch "$file"
+  done
+)
+```
 
 ## Maintainer procedure
 
