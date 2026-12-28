@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       reviewed_commit:
-        description: Full reviewed main commit SHA at the signed release tag
+        description: Full approved main commit SHA for the selected release tag
         type: string
         required: true
       publish:
@@ -27,32 +27,63 @@ jobs:
       contents: read
     outputs:
       artifact: ${{ steps.upload.outputs.artifact-id }}
-      tag_object: ${{ steps.authorize.outputs.tag_object }}
+      tag_sha: ${{ steps.target.outputs.tag_sha }}
     steps:
-      - name: Require a signed preapproved tag at the reviewed, green main commit
+      - name: Require explicit publication consent and passing main CI for the approved commit
         id: authorize
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           COMMIT: ${{ inputs.reviewed_commit }}
           CONSENT: ${{ inputs.publish }}
-          TAG_OBJECT: ${{ vars.STACKSMITH_RELEASE_TAG_OBJECT }}
         run: |
           set -euo pipefail
-          [[ "$GITHUB_REF_NAME" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
-          [[ "$CONSENT" == "publish $GITHUB_REF_NAME with public Sigstore metadata" ]]
-          [[ "$COMMIT" =~ ^[0-9a-f]{40}$ && "$COMMIT" == "$GITHUB_SHA" ]]
-          [[ "$TAG_OBJECT" =~ ^[0-9a-f]{40}$ ]]
+          fail() { echo "::error::$1"; exit 1; }
+          [[ "$GITHUB_REF" == "refs/tags/$GITHUB_REF_NAME" &&
+             "$GITHUB_REF_NAME" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] ||
+            fail "Select a stable vX.Y.Z release tag"
+          [[ "$CONSENT" == "publish $GITHUB_REF_NAME with public Sigstore metadata" ]] ||
+            fail "Publication acknowledgement does not match this tag"
+          [[ "$COMMIT" =~ ^[0-9a-f]{40}$ && "$COMMIT" == "$GITHUB_SHA" ]] ||
+            fail "The approved commit must match the full dispatch SHA"
+          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=$COMMIT&per_page=1" |
+            jq -e '.workflow_runs[0] | .head_sha == env.GITHUB_SHA and .head_branch == "main" and
+              .event == "push" and .status == "completed" and .conclusion == "success"' ||
+            fail "The approved commit needs a successful Core push run on main"
+      # Repeat this step before signing and publishing, without checking out code in either job.
+      - &check_target
+        name: Verify the release tag still points to the approved main commit
+        id: target
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$1"; exit 1; }
           api="repos/$GITHUB_REPOSITORY"
-          gh api "$api/git/ref/tags/$GITHUB_REF_NAME" |
-            jq -e '.object.type == "tag" and .object.sha == env.TAG_OBJECT'
-          gh api "$api/git/tags/$TAG_OBJECT" |
-            jq -e '.tag == env.GITHUB_REF_NAME and .verification.verified == true and
-              .object.type == "commit" and .object.sha == env.GITHUB_SHA'
-          gh api "$api/branches/main" | jq -e '.commit.sha == env.GITHUB_SHA'
-          gh api "$api/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=$COMMIT&per_page=1" |
-            jq -e '.workflow_runs[0] | .head_sha == env.GITHUB_SHA and .conclusion == "success"'
-          echo "tag_object=$TAG_OBJECT" >> "$GITHUB_OUTPUT"
+          gh api "$api/branches/main" | jq -e '.commit.sha == env.GITHUB_SHA' ||
+            fail "Cannot confirm the approved commit is still the tip of main"
+          gh api "$api/git/matching-refs/heads/$GITHUB_REF_NAME" |
+            jq -e 'type == "array" and all(.[]; .ref != ("refs/heads/" + env.GITHUB_REF_NAME))' ||
+            fail "Cannot rule out a branch with the release tag name"
+          ref=$(gh api "$api/git/ref/tags/$GITHUB_REF_NAME")
+          tag_sha=$(jq -er 'select(.ref == env.GITHUB_REF) | .object.sha' <<< "$ref")
+          [[ "$tag_sha" =~ ^[0-9a-f]{40}$ ]] || fail "Invalid release tag object ID"
+          case "$(jq -r '.object.type' <<< "$ref")" in
+            commit) [[ "$tag_sha" == "$GITHUB_SHA" ]] || fail "Tag points to a different commit" ;;
+            tag)
+              gh api "$api/git/tags/$tag_sha" |
+                jq -e --arg sha "$tag_sha" '.sha == $sha and .tag == env.GITHUB_REF_NAME and
+                  .verification.verified == true and .object.type == "commit" and .object.sha == env.GITHUB_SHA' ||
+                fail "Annotated tags require a verified signature and the approved commit"
+              ;;
+            *) fail "Unexpected release tag type" ;;
+          esac
+          if [[ "$GITHUB_JOB" == build ]]; then
+            echo "tag_sha=$tag_sha" >> "$GITHUB_OUTPUT"
+          else
+            [[ "$tag_sha" == "$PINNED_TAG_SHA" ]] || fail "Release tag changed after build authorization"
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
@@ -102,6 +133,8 @@ jobs:
 
   sign:
     needs: build
+    env:
+      PINNED_TAG_SHA: ${{ needs.build.outputs.tag_sha }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -125,14 +158,7 @@ jobs:
             https://github.com/sigstore/cosign/releases/download/v3.1.7/cosign-linux-amd64 -o cosign
           echo '51c91de4d1a42872db0067b48518175e8cb08f6c1d53c21bdc8cb1c552f53afe  cosign' | sha256sum -c -
           chmod 700 cosign
-      - name: Check signed tag again before public transparency logging
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG_OBJECT: ${{ needs.build.outputs.tag_object }}
-        run: |
-          set -euo pipefail
-          gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$GITHUB_REF_NAME" |
-            jq -e '.object.sha == env.TAG_OBJECT'
+      - *check_target
       - name: Sign and independently verify the installer, binaries, checksums and license files
         shell: bash
         working-directory: dist
@@ -158,6 +184,8 @@ jobs:
 
   publish:
     needs: [build, sign]
+    env:
+      PINNED_TAG_SHA: ${{ needs.build.outputs.tag_sha }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -169,16 +197,14 @@ jobs:
           path: dist
           merge-multiple: true
           digest-mismatch: error
+      - *check_target
       - name: Publish exact assets once, without creating or moving a tag
         shell: bash
         working-directory: dist
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG_OBJECT: ${{ needs.build.outputs.tag_object }}
         run: |
           set -euo pipefail
-          gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$GITHUB_REF_NAME" |
-            jq -e '.object.sha == env.TAG_OBJECT'
           sha256sum stacksmith-linux-amd64 stacksmith-linux-arm64 | cmp - SHA256SUMS
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
             --title "Stacksmith Core $GITHUB_REF_NAME" \

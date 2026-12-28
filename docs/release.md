@@ -8,7 +8,7 @@ The [Sigstore signing service](https://docs.sigstore.dev/cosign/signing/signing_
 
 ## First install
 
-Obtain the stable tag (`vX.Y.Z`) and full lowercase 40-character **commit SHA** from an independent approval record. The approver checks the maintainer's signed annotated tag and its target. Never take the approval from the downloaded files, release notes, a moving branch or a tag lookup alone. The tag object ID used by maintainers is different.
+Obtain the stable tag (`vX.Y.Z`) and full lowercase 40-character **commit SHA** from an independent approval record. A lightweight Git tag carries no signature. The installer and updater check Sigstore signatures against the approved tag, commit and release workflow. Never take the approval from the downloaded files, release notes, a moving branch or a tag lookup alone.
 
 On Linux x86_64 or aarch64, provision trusted Bash, GNU coreutils, `cmp`, curl, CA certificates and [Cosign](https://docs.sigstore.dev/cosign/system_config/installation/) (tested with v3.1.7). Keep the tools root-owned under protected system paths, with Cosign a regular executable in `/usr/local/bin` or `/usr/bin`. Allow HTTPS access to GitHub release assets and Sigstore trust metadata. No GitHub login, Git, Go or source checkout is needed.
 
@@ -103,17 +103,39 @@ Installation and updates do not download the separate license files. To check th
 
 ## Maintainer procedure
 
-1. Review the release workflow and verifier themselves, including pinned tool and action identities. Restrict write access to trusted maintainers. Enable immutable releases and tag protection if available. Repository writers able to change this workflow can change its guards.
-2. Select the current `main` commit after its **Core** push workflow succeeds. Confirm the commit against your approval record. Create and push a **signed annotated** tag of the form `vX.Y.Z`. Check `git verify-tag "$tag"` against the approved maintainer and confirm `git rev-parse "$tag^{commit}"` matches the reviewed commit. GitHub must report a verified tag signature. Avoid a same-named branch.
-3. Have a repository administrator verify the signer and set the repository Actions variable `STACKSMITH_RELEASE_TAG_OBJECT` to the full 40-character **tag object ID** from `git rev-parse "$tag^{tag}"`. This is a per-release allowlist. Do not use the commit ID in that variable.
-4. Dispatch **Release Core** from the exact tag. Supply the reviewed commit ID and the acknowledgement `publish vX.Y.Z with public Sigstore metadata`, substituting the real tag. The following example is a publication command.
+A maintainer may explicitly delegate tagging and publication for one named version and reviewed commit. Confirm both values and consent to public Sigstore logging before proceeding. A merge or a green CI run alone does not authorize publication. Keep the approval record independent of the release.
+
+**Trust boundary.** Repository writers can dispatch the release workflow. The workflow checks the supplied values against GitHub but cannot establish who granted approval. There is no separate administrator approval variable or personal signing key requirement. Restrict write access, review the workflow and verifier, and protect release tags and enable immutable releases where available.
+
+1. Set `tag` and `commit` from the approval record. Confirm the full commit is still the tip of `main` and its **Core** push run passed. Check for an existing release or draft before tagging. Never move or reuse a release tag.
+2. Create a lightweight tag on that exact commit. This Bash example uses GitHub CLI and jq. It stops on a conflicting branch or an existing tag. Creating the tag does not start publication.
+
+```bash
+(
+  set -euo pipefail
+  api=repos/j2-ms/stacksmith
+  [[ "$tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+  [[ "$commit" =~ ^[0-9a-f]{40}$ ]]
+  gh api "$api/branches/main" | jq -e --arg sha "$commit" '.commit.sha == $sha'
+  gh api "$api/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=$commit&per_page=1" |
+    jq -e --arg sha "$commit" '.workflow_runs[0] | .head_sha == $sha and .conclusion == "success"'
+  gh api "$api/git/matching-refs/heads/$tag" |
+    jq -e --arg ref "refs/heads/$tag" 'type == "array" and all(.[]; .ref != $ref)'
+  gh api --method POST "$api/git/refs" -f ref="refs/tags/$tag" -f sha="$commit" |
+    jq -e --arg ref "refs/tags/$tag" --arg sha "$commit" \
+      '.ref == $ref and .object.type == "commit" and .object.sha == $sha'
+)
+```
+
+3. Stop if any check failed. A signed annotated tag is also supported when GitHub verifies the signature and the tag directly names the approved commit. Always supply the **commit SHA** as `reviewed_commit`. The workflow pins the exact Git object behind the tag and rechecks it and the current `main` tip before signing and again before publication.
+4. Dispatch **Release Core** from the exact tag. The following command authorizes signing, public transparency logging and publication.
 
 ```bash
 gh workflow run release.yml --repo j2-ms/stacksmith --ref "$tag" \
   -f reviewed_commit="$commit" -f publish="publish $tag with public Sigstore metadata"
 ```
 
-5. Review all jobs, clear the approval variable and independently download and verify the release. Investigate any failed run before retrying. Signing can leave permanent public evidence even if publication subsequently fails. Inspect incomplete GitHub drafts separately. Never move an existing release tag to repair a build.
+5. Review all jobs and independently download and verify the release. Investigate any failed run before retrying. Signing can leave permanent public evidence even if publication subsequently fails. Inspect incomplete GitHub drafts separately. If the approved revision changes, obtain fresh approval for a new release.
 
 The workflow builds on a read-only runner, signs on a separate OIDC-enabled runner, and grants release write access only in the final job. Signing and publication download the preceding job's exact artifact ID with digest verification enabled. Neither job checks out the project or executes the new binaries.
 
@@ -135,4 +157,4 @@ done
 
 When changing Go or dependencies, review the licenses and update `NOTICE` with the applicable texts and attributions. `tests/verify-licenses.py` checks the Apache text, Go and YAML notices and the external module list for both architectures.
 
-`bash tests/verify-release.sh` exercises the policy and tampering checks offline. Core CI runs `tests/cli-release.py` in disposable, network-disabled containers on native AMD64 and ARM64 runners with real binaries and mock downloads and signatures. It checks the embedded license files after first install, update and rollback. Only a deliberately authorized release run tests Stacksmith OIDC issuance, public log inclusion and publication.
+`go test -count=1 ./tests` uses Bash, jq and simulated GitHub responses to exercise the workflow checks before build, signing and publication. `bash tests/verify-release.sh` exercises the installer policy and tampering checks offline. Core CI runs `tests/cli-release.py` in disposable, network-disabled containers on native AMD64 and ARM64 runners with real binaries and mock downloads and signatures. It checks the embedded license files after first install, update and rollback. Only a deliberately authorized release run tests Stacksmith OIDC issuance, public log inclusion and publication.
