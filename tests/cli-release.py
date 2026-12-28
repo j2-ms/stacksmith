@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import runpy
 import shutil
 import signal
 import subprocess
@@ -80,6 +81,10 @@ class Release(unittest.TestCase):
         self.bootstrap = guide.split("```bash\n", 1)[1].split("```", 1)[0]
         recovery = guide.split("## Interruption and rollback\n", 1)[1]
         self.rollback = recovery.split("```bash\n", 1)[1].split("```", 1)[0]
+        self.upgrade = guide.split("## Update the CLI\n", 1)[1].split("```bash\n", 1)[1].split("```", 1)[0]
+        self.preview = guide.split("## Uninstall the CLI\n", 1)[1].split("```sh\n", 1)[1].split("```", 1)[0]
+        self.verify_removed = guide.split("## Verify removal and reinstall\n", 1)[1].split("```bash\n", 1)[1].split("```", 1)[0]
+        self.assertFalse(state.exists())
         self.prev = live.with_name("stacksmith.previous-" + digest(fixtures / old / native))
         self.bundle = releases / new / (other + ".sigstore.json")
         self.args = ["update", "cli", "--tag", new, "--commit", commits[new]]
@@ -91,13 +96,21 @@ class Release(unittest.TestCase):
         self.assertFalse(list(live.parent.glob(".stacksmith-update-*")))
         live.unlink(missing_ok=True)
         self.prev.unlink(missing_ok=True)
+        if state.exists():
+            # Keep evidence from each simulated host until the container exits.
+            state.rename(Path("/root") / self._testMethodName)
 
     def install(self, ok=True, sha=commits[old]):
         proc = subprocess.run(["/bin/bash", "-p", "-c", self.bootstrap], text=True,
                               input=f"{old}\n{sha}\n", capture_output=True, timeout=30)
         self.assertEqual(proc.returncode == 0, ok, proc)
+        self.assertNotIn("example.invalid", proc.stdout + proc.stderr)
+        self.assertNotIn("Working -", proc.stderr)
         if ok:
+            self.assertIn(str(live) + " --version", proc.stdout)
+            self.assertIn(str(live) + " status", proc.stdout)
             self.check_live(old)
+        return proc
 
     def cli(self, *args, ok=True):
         proc = subprocess.run([live, "--json", *args], capture_output=True, text=True, timeout=30)
@@ -203,13 +216,186 @@ class Release(unittest.TestCase):
         self.check_live(new)
         self.check_licenses()
         proc = subprocess.run(["/bin/bash", "-p", "-c", self.rollback], text=True,
-                              input=digest(fixtures / old / native) + "\n", capture_output=True, timeout=30)
+                              input=self.rollback_inputs(plan), capture_output=True, timeout=30)
         self.assertEqual(proc.returncode, 0, proc)
         self.check_live(old)
         self.check_licenses()
         # Restoring the original binary must not make a consumed approval usable again.
         self.cli("apply", "--plan", plan, ok=False)
         self.check_live(old)
+
+    def rollback_inputs(self, plan):
+        return f"{digest(fixtures / old / native)}\n{digest(fixtures / new / native)}\n{plan}\n"
+
+    def guide_step(self, script, answers="", ok=True):
+        # The fixture is already root. Stand in for sudo only on the live CLI.
+        script = 'sudo() { [[ $1 == /usr/local/bin/stacksmith ]] && "$@"; }\n' + script
+        result = subprocess.run(["/bin/bash", "-p", "-c", script], input=answers, text=True,
+                                capture_output=True, timeout=30)
+        self.assertEqual(result.returncode == 0, ok, result)
+        self.assertNotIn("\033", result.stdout + result.stderr)
+        return result
+
+    def test_guide_lost_receipt_broken_cli_rollback_removal_and_return(self):
+        self.install()
+        preview = self.guide_step(self.upgrade, f"{new}\n{commits[new]}\n")
+        self.assertIn("Current CLI " + old, preview.stdout)
+        for value in (digest(fixtures / old / native), digest(fixtures / new / native),
+                      commits[new], str(self.prev)):
+            self.assertIn("\n" + value + "\n", preview.stdout)
+        plan = preview.stdout.split("Single-use plan ID\n")[1].splitlines()[0]
+        self.assertIn(f"sudo {live} apply --plan {plan}", preview.stdout)
+        # Lose the response after commit. Establish the outcome without replay.
+        subprocess.run([live, "--json", "apply", "--plan", plan], check=True,
+                       stdout=subprocess.DEVNULL, timeout=30)
+        self.assertEqual(digest(live), digest(fixtures / new / native))
+        journal = state / "operations.jsonl"
+        records = [json.loads(line) for line in journal.read_text().splitlines()]
+        self.assertEqual([r["status"] for r in records if r["id"] == plan], ["started", "applied"])
+        live.chmod(0o644)  # The new CLI cannot start, even for --version.
+        with self.assertRaises(PermissionError):
+            subprocess.run([live, "--version"], timeout=10)
+        answers = self.rollback_inputs(plan)
+        for bad in (answers.replace(plan, "0" * 64),
+                    answers.replace(digest(live), "0" * 64),
+                    answers.replace(digest(self.prev), "0" * 64)):
+            self.guide_step(self.rollback, bad, ok=False)
+            self.assertEqual(digest(live), digest(fixtures / new / native))
+        self.guide_step(self.rollback, answers)
+        self.check_live(old)
+        status = subprocess.run([live, "status", "--json"], capture_output=True, text=True, timeout=10)
+        self.assertEqual(status.returncode, 2, status)
+        self.assertFalse(json.loads(status.stdout)["docker"])
+        self.assertEqual(status.stderr, "")
+
+        data = [state / "services/app/secrets.env", Path("/etc/stacksmith/config"),
+                live.with_name("stacksmith-extra"), Path("/srv/test-volume/data")]
+        for path in data:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("unrelated-private-data")
+            path.chmod(0o600)
+        retained = {p: (p.stat().st_ino, digest(p)) for p in [self.prev, *data]}
+        audit = journal.read_bytes()
+        output = self.guide_step(self.preview).stdout
+        self.assertIn("fleet callers", output)
+        self.assertIn("No services stopped", output)
+        self.assertIn("\n" + str(live) + "\n", output)
+        self.assertNotIn("unrelated-private-data", output)
+        removal = output.split("Single-use plan ID\n")[1].splitlines()[0]
+        self.check_live(old)
+        result = self.cli("apply", "--plan", removal)
+        self.assertEqual((result["action"], result["status"]), ("uninstall", "applied"))
+        self.assertFalse(live.exists() or live.is_symlink())
+        self.assertIn("Installed path absent", self.guide_step(self.verify_removed, ok=False).stdout)
+        self.install()
+        self.cli("apply", "--plan", removal, ok=False)
+        self.check_live(old)
+        self.assertTrue(journal.read_bytes().startswith(audit))
+        for path, expected in retained.items():
+            self.assertEqual((path.stat().st_ino, digest(path)), expected)
+
+    def test_terminal_defer_then_reconnect_and_approve(self):
+        self.install()
+        terminal = runpy.run_path(str(fixtures / "terminal.py"))["Terminal"]
+        with terminal([live], {"TERM": "dumb", "PATH": "/usr/local/bin:/usr/bin:/bin"}, 44) as term:
+            term.expect("> ")
+            term.send("11\n")
+            term.expect("> ")
+            term.send("latest\n")
+            term.expect("Try again", error=True)
+            term.expect("> ")
+            term.send(new + "\n")
+            term.expect("> ")
+            term.send("short\n")
+            term.expect("Try again", error=True)
+            term.expect("> ")
+            term.send(commits[new] + "\n")
+            term.expect("Downloading and verifying", error=True)
+            review = term.expect("Decision")
+            plan = review.split("Single-use plan ID\n")[1].splitlines()[0]
+            self.assertIn(f"\nsudo {live} apply --plan {plan}\n", review)
+            self.assertIn("\n" + str(self.prev) + "\n", review)
+            term.send("\n")
+            term.expect("Plan saved")
+            term.expect("Choose")
+            term.send("q\n")
+            term.finish()
+        self.check_live(old)
+        self.assertFalse((state / "plans" / (plan + ".used")).exists())
+        self.assertEqual(self.cli("apply", "--plan", plan)["status"], "applied")
+        self.check_live(new)
+        self.cli("apply", "--plan", plan, ok=False)
+        self.check_live(new)
+
+    def test_removal_checks_dependencies_at_preview_and_apply(self):
+        self.install()
+        units = Path("/etc/systemd/system")
+        units.mkdir(parents=True, exist_ok=True)
+        for unit in ("stacksmith-observer.timer", "stacksmith-observer.service",
+                     "stacksmith-filter.socket", "stacksmith-filter.service"):
+            path = units / unit
+            path.write_text("preserve")
+            self.assertIn(unit, self.cli("uninstall", "cli", ok=False)["error"]["message"])
+            self.assertEqual(path.read_text(), "preserve")
+            path.unlink()
+        # A live manager can still have a loaded unit after removal on disk.
+        plan = self.cli("uninstall", "cli")
+        self.assertEqual(plan["request"], {"action": "uninstall", "target": "cli"})
+        systemctl = Path("/usr/bin/systemctl")
+        self.assertFalse(systemctl.exists())
+        manager = Path("/run/systemd/system")
+        manager.mkdir(parents=True)
+        try:
+            for reply in ("exit 1", "echo LoadState=not-found",
+                          "printf 'LoadState=loaded\\nActiveState=active\\n'"):
+                executable(systemctl, "#!/bin/sh\n" + reply + "\n")
+                self.cli("apply", "--plan", plan["id"], ok=False)
+                self.check_live(old)
+            executable(systemctl, "#!/bin/sh\nprintf 'LoadState=not-found\\nActiveState=inactive\\n'\n")
+            self.cli("apply", "--plan", plan["id"])
+            self.assertFalse(live.exists())
+        finally:
+            systemctl.unlink(missing_ok=True)
+            manager.rmdir()
+
+    def test_removal_refuses_unconfirmed_work_or_changed_install(self):
+        self.install()
+        live.chmod(0o775)
+        self.cli("uninstall", "cli", ok=False)
+        live.chmod(0o755)
+        plan = self.cli("uninstall", "cli")["id"]
+        used = state / "plans" / ("c" * 64 + ".used")
+        maintenance = Path("/var/lib/stacksmith-maintenance")
+        maintenance.mkdir(exist_ok=True)
+        for path, content in (
+            (state / "operations.jsonl", '{"schemaVersion":1,"action":"update","status":"started",'
+             '"id":"' + "d" * 64 + '","host":"host"}\n'),
+            (state / "operations.jsonl", "invalid\n"), (used, "{}"),
+            (state / "rollout.json", '{"schemaVersion":1,"status":"approval-required"}'),
+            (maintenance / "agent.json", '{"pending":{}}'),
+            (maintenance / "portainer.json", "invalid"),
+        ):
+            path.write_text(content)
+            path.chmod(0o600)
+            self.cli("apply", "--plan", plan, ok=False)
+            self.assertEqual(path.read_text(), content)
+            path.unlink()
+            self.check_live(old)
+        # A new plan appeared after review. It cannot be stranded by removal.
+        other_plan = self.plan()
+        self.assertIn("pending plan", self.cli("apply", "--plan", plan, ok=False)["error"]["message"])
+        self.assertTrue((state / "plans" / (other_plan + ".json")).exists())
+        self.check_live(old)
+
+    def test_removal_approval_does_not_follow_a_reinstall(self):
+        self.install()
+        plan = self.cli("uninstall", "cli")["id"]
+        saved = live.with_name("old-installation")
+        live.rename(saved)
+        self.install()
+        self.cli("apply", "--plan", plan, ok=False)
+        self.check_live(old)
+        self.assertEqual(digest(saved), digest(live))
 
     def test_revisit_release_with_existing_backup(self):
         self.install()

@@ -211,8 +211,21 @@ jobs:
         run: |
           set -euo pipefail
           sha256sum stacksmith-linux-amd64 stacksmith-linux-arm64 | cmp - SHA256SUMS
+          source="https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA"
+          guide="$source/docs/release.md"
+          cat > "$RUNNER_TEMP/notes.md" <<EOF
+          Inspect Docker hosts and review infrastructure changes. Portainer keeps deploying application stacks.
+
+          **What changed since v0.1.0** — Focused help and guided menus, clearer partial and fleet results, signed update guidance and a guarded CLI uninstaller. A remote inspection can report containers and still exit 2 because credentials and journals are unchecked.
+
+          **Compatibility** — Signed builds for Linux AMD64 and ARM64. Build from source for Windows and macOS inspection. Host changes require authorized Linux root access. Human output has changed. Scripts should use the [v1 JSON contract]($source/docs/operators.md#agent-contract). Finish outstanding work first and review fresh plans after replacing the executable. The CLI update leaves services and stored data in place.
+
+          [First install]($guide#first-install) · [First check]($guide#first-check) · [Workstation builds]($source/README.md#build-and-test) · [Upgrade]($guide#update-the-cli) · [Rollback]($guide#interruption-and-rollback) · [Uninstall and reinstall]($guide#uninstall-the-cli) · [Get help]($guide#troubleshooting) · [Contribute]($source/CONTRIBUTING.md)
+
+          Reviewed commit $GITHUB_SHA. Confirm the tag and full commit independently. Verify install.sh before execution.
+          EOF
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
             --title "Stacksmith Core $GITHUB_REF_NAME" \
-            --notes "Reviewed commit $GITHUB_SHA. Confirm the tag and commit independently. Verify install.sh before running it. See https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/docs/release.md" \
+            --notes-file "$RUNNER_TEMP/notes.md" \
             install.sh{,.sigstore.json} stacksmith-linux-amd64{,.sigstore.json} stacksmith-linux-arm64{,.sigstore.json} \
             SHA256SUMS{,.sigstore.json} LICENSE{,.sigstore.json} NOTICE{,.sigstore.json}

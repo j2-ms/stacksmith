@@ -1,90 +1,251 @@
 # Stacksmith Core releases
 
-The [repository](https://github.com/j2-ms/stacksmith) and published release assets are **public**. Each release includes `install.sh`, `stacksmith-linux-amd64`, `stacksmith-linux-arm64`, `SHA256SUMS`, [LICENSE](../LICENSE) and [NOTICE](../NOTICE), each with its own `.sigstore.json` verification bundle. The checksum list covers exactly the two binaries in that order. Publication is manual and never deploys to hosts.
+| Task | Instructions |
+| --- | --- |
+| Inspect from a workstation | [Windows, macOS or Linux](../README.md#first-five-minutes) · [What remote checks miss](operators.md#first-look-before-installation) |
+| Install a Linux build | [First install](#first-install) · [Find the active copy](#find-the-active-copy) · [First check](#first-check) |
+| Replace an installed CLI | [Before upgrading](#before-upgrading) · [Update the CLI](#update-the-cli) |
+| Connection lost or new CLI broken | [Interruption and rollback](#interruption-and-rollback) |
+| Retire or return | [Uninstall the CLI](#uninstall-the-cli) · [Verify removal and reinstall](#verify-removal-and-reinstall) |
+| Review assets or ask for help | [Operator verification](#operator-verification) · [Troubleshooting](#troubleshooting) · [Report a problem](../CONTRIBUTING.md#report-a-problem) |
 
-The signed `LICENSE` and `NOTICE` files let you review the Apache-2.0 license and third-party notices before installation. Both files are also embedded in each CLI. Run `stacksmith licenses` offline without root access to read them. With `--json`, the `license` and `notice` fields contain the full texts.
-
-The [Sigstore signing service](https://docs.sigstore.dev/cosign/signing/signing_with_blobs/) records public evidence including workflow identity, source revision, ref, artifact digests and timestamps. Only dispatch after approving that disclosure. Signing uses GitHub Actions OIDC without a stored signing key. Evidence may persist even if publication fails.
+Use the instructions linked from the [release page](https://github.com/j2-ms/stacksmith/releases) for your version. Keep this guide and the approval record somewhere available **without the installed CLI**. Release notes and a tag lookup alone cannot authorize a download.
 
 ## First install
+
+On the **Linux machine that will run the CLI**, use an authorized administrator account. Installation adds one root-owned executable, `/usr/local/bin/stacksmith` (0755). It starts no services and leaves Docker, workloads, timers, credentials and configuration alone. The installer refuses any existing path, including a broken symlink. For an existing installation, [check which copy runs](#find-the-active-copy) before considering an update.
 
 Obtain the stable tag (`vX.Y.Z`) and full lowercase 40-character **commit SHA** from an independent approval record. A lightweight Git tag carries no signature. The installer and updater check Sigstore signatures against the approved tag, commit and release workflow. Never take the approval from the downloaded files, release notes, a moving branch or a tag lookup alone.
 
 On Linux x86_64 or aarch64, provision trusted Bash, GNU coreutils, `cmp`, curl, CA certificates and [Cosign](https://docs.sigstore.dev/cosign/system_config/installation/) (tested with v3.1.7). Keep the tools root-owned under protected system paths, with Cosign a regular executable in `/usr/local/bin` or `/usr/bin`. Allow HTTPS access to GitHub release assets and Sigstore trust metadata. No GitHub login, Git, Go or source checkout is needed.
 
-In a clean, authorized root Bash session, run this block and enter the approved values when prompted. It verifies the installer in a private directory **before** running it. Never pipe a download to a shell.
+Use a local filesystem with free space for both downloads, hard links and directory sync. The block below runs in a clean **root Bash** session on that Linux machine. It downloads the installer into a new private directory. It checks the installer signature, issuer, workflow, tag and revision **before execution**. Never pipe a download to a shell.
 
 ```bash
 (
   set -euo pipefail
   umask 077
-  export PATH=/usr/local/bin:/usr/bin:/bin LC_ALL=C
+  export PATH=/usr/bin:/bin LC_ALL=C
+  stop() { printf '%s\n' "$*" >&2; exit 1; }
+  phase() { if [[ -t 1 && -t 2 ]]; then printf 'Working - %s\n' "$*" >&2; fi; }
+  [[ $EUID == 0 ]] || stop 'Ask an authorized Linux administrator to install the CLI.'
+  for tool in stat mktemp rm; do
+    type -P "$tool" >/dev/null || stop "Provision trusted $tool first."
+  done
+  for dir in / /root /usr /usr/local /usr/local/bin; do
+    [[ -d $dir && ! -L $dir && $(stat -c %u "$dir") == 0 ]] ||
+      stop "Have an administrator check $dir."
+    mode=$(stat -c %a "$dir")
+    (( (8#$mode & 0022) == 0 )) || stop "Unsafe write access on $dir."
+  done
+  export PATH=/usr/local/bin:/usr/bin:/bin
+  for tool in curl cosign cmp sha256sum; do
+    type -P "$tool" >/dev/null || stop "Provision trusted $tool first."
+  done
+  verifier=$(type -P cosign)
+  [[ -f $verifier && ! -L $verifier && $(stat -c %u "$verifier") == 0 ]] ||
+    stop 'Check the root-owned Cosign executable.'
+  mode=$(stat -c %a "$verifier")
+  (( (8#$mode & 06022) == 0 )) || stop 'Check Cosign permissions.'
   read -r -p 'Approved release tag ' tag
   read -r -p 'Approved commit SHA ' commit
-  [[ $tag =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
-  [[ $commit =~ ^[0-9a-f]{40}$ ]]
-  work=$(mktemp -d /root/stacksmith.XXXXXXXX)
+  [[ $tag =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] ||
+    stop 'Check the independently approved vX.Y.Z tag.'
+  [[ $commit =~ ^[0-9a-f]{40}$ ]] || stop 'Use the full lowercase approved commit SHA.'
+  work=$(mktemp -d /root/stacksmith.XXXXXXXX) || stop 'Check space and permissions under /root.'
   trap 'rm -rf -- "$work"' EXIT
   cd "$work"
   for item in install.sh install.sh.sigstore.json; do
-    curl -q --proto '=https' --proto-redir '=https' --fail --silent --show-error --location \
+    phase "Downloading $item"
+    curl -q --proto '=https' --proto-redir '=https' --fail --silent --location \
       --connect-timeout 15 --max-time 90 --max-filesize 4194304 --output "$item" \
-      "https://github.com/j2-ms/stacksmith/releases/download/$tag/$item"
+      "https://github.com/j2-ms/stacksmith/releases/download/$tag/$item" 2>/dev/null ||
+      stop "Cannot download $item. Check the tag, network, CA certificates and disk space."
   done
-  cosign verify-blob --bundle install.sh.sigstore.json \
+  phase 'Verifying the installer against the approved release'
+  "$verifier" verify-blob --bundle install.sh.sigstore.json \
     --certificate-identity "https://github.com/j2-ms/stacksmith/.github/workflows/release.yml@refs/tags/$tag" \
     --certificate-oidc-issuer https://token.actions.githubusercontent.com \
     --certificate-github-workflow-sha "$commit" \
-    --certificate-github-workflow-trigger workflow_dispatch install.sh
+    --certificate-github-workflow-trigger workflow_dispatch install.sh >/dev/null 2>&1 ||
+    stop 'Installer verification failed. Stop and check approval and Sigstore access.'
   /bin/bash -p ./install.sh --install "$tag" "$commit"
 )
 ```
 
-The installer verifies the bundles for both binaries and `SHA256SUMS` against the same policy, recomputes both hashes and compares the entire checksum list. It starts only the verified native binary with `--json --version`, checks the tag and installs it as root with mode 0755. It refuses an existing `/usr/local/bin/stacksmith`, including a symlink. Confirm the version at that path. Installation leaves Docker, services, timers and host configuration alone.
+The installer verifies both Linux binaries and `SHA256SUMS` under the same policy, recomputes both hashes, compares the entire list and checks the verified native binary's version. Expect the approved version and installed path. On failure [check the cause](#troubleshooting) before continuing.
+
+## Find the active copy
+
+Back in your ordinary Linux shell, compare the installed version with the one your shell finds.
+
+```bash
+/usr/local/bin/stacksmith --version
+type -a stacksmith
+stacksmith --version
+```
+
+Expect the approved tag at the absolute path. If Bash reports **command not found** or an older copy, run `hash -r` and check `type -a stacksmith` again. Check aliases, wrappers and PATH order. Use the absolute path until you have verified the intended copy. Check scheduled jobs and sudo separately. Never overwrite an unexplained installation.
+
+## First check
+
+As your usual user on Linux, read local evidence. No adoption is needed.
+
+```sh
+/usr/local/bin/stacksmith status
+```
+
+Look for the hostname and inventory coverage. **Exit 2** can mean your account could not read Docker or private journals. Ask the host operator to check locally. Avoid granting Docker access just to complete the report.
+
+From a workstation that already has Tailscale SSH access, try the following with your own destination.
+
+```sh
+stacksmith inspect operator@compute
+stacksmith doctor operator@compute
+```
+
+Both commands use the target's existing Python 3, install nothing there and leave credentials and journals unchecked. A useful result still exits 2. [Interpret the evidence](operators.md#first-look-before-installation) before choosing any changes.
+
+## Before upgrading
+
+Read the proposed version's compatibility notes. Finish approved work, check outstanding plans, the private operation journal, maintenance transactions and any [rollout](../internal/rollout/README.md#recovery). Pause competing operators and reconcile missing receipts first. Keep an independent record of the **host**, active version, approved release, full plan ID, both hashes and recovery path. Confirm space and hard-link support on the installation filesystem. Keep the last known-good executable through your rollback window and until the replacement has passed a meaningful check.
+
+- `update` plans routine Traefik or Agent maintenance. `update server` plans a separately backed-up Portainer upgrade. See [service maintenance](../internal/maintenance/README.md#actions).
+- `update cli` changes only the installed CLI. Services keep running, including processes already using the old executable. Future invocations use the new copy. No automatic version selection or background update occurs.
 
 ## Update the CLI
 
-Use the installed executable on the target machine. Obtain **new** approved values for `tag` and `commit`. This example produces a reviewable 15-minute plan.
+On the installed Linux host obtain **new**, independently approved values. Use your authorized operator login. The first command below checks the current copy. The last writes a private plan and leaves the live executable in place.
 
 ```bash
+/usr/local/bin/stacksmith --version
+read -r -p 'Approved release tag ' tag
+read -r -p 'Approved commit SHA ' commit
 sudo /usr/local/bin/stacksmith update cli --tag "$tag" --commit "$commit"
 ```
 
-Check the host, architecture, tag, revision, before and after hashes and recovery path. Only after approval, run the displayed `sudo /usr/local/bin/stacksmith apply --plan <full-id>`. Both steps support `--json`. The receipt includes `tag`, `commit` and `previous`. Confirm with `/usr/local/bin/stacksmith --json --version` and regenerate other pending plans, which bind to the executable.
+Compare host, current and proposed versions, architecture, approved commit, hashes and recovery path. Both planning and apply use the **installed** verifier to fetch and verify the signed binaries and complete checksum list. Identical bytes are refused. An older release requires its own approval and compatibility check.
 
-Plan and apply each fetch and verify the two binaries and checksum list with the **installed** verifier. The plan binds the release, both digests, current CLI and machine identity. A changed release needs a fresh review. There is no automatic version selection or background check. An explicitly approved older release is possible. An identical binary is refused. Plain `update` and `update server` retain their separate service maintenance behavior.
+Only with fresh authorization, run the displayed `sudo /usr/local/bin/stacksmith apply --plan` command with its **full ID**. It is single-use and expires after 15 minutes. A changed input requires new review. A successful receipt names the tag and previous executable. Both commands support `--json`. Confirm the active copy and repeat the first check.
+
+```sh
+/usr/local/bin/stacksmith --version
+/usr/local/bin/stacksmith status
+```
+
+Plans bind the executable. Discard outstanding approvals made with another binary, including remote plans for a replaced host. Review fresh plans and batch approvals as needed. A rollback never reauthorizes a consumed ID.
 
 ## Interruption and rollback
 
-Apply stages and syncs the verified candidate next to the live binary, probes its version, then saves the previous executable as a hard link named `/usr/local/bin/stacksmith.previous-<old-sha256>`. It syncs the directory before and after a single atomic rename. Use a local filesystem supporting these operations. A failed probe leaves the original in place. A lost receipt or a failure after rename can mean the new CLI is already active.
+**Stop competing work and identify the host.** You can do the following without a working CLI. Apply probes the candidate, saves the old executable as a hard link at `/usr/local/bin/stacksmith.previous-<old-sha256>`, syncs the directory and atomically renames the candidate. A lost receipt or a sync failure can leave the new CLI active.
 
-Stop other operations. Compare the live file's SHA-256 with the plan, inspect the saved copy and check `/var/lib/stacksmith/operations.jsonl`. A `started` entry alone is inconclusive. Do not replay a consumed plan. If still on the old version, resolve the problem before making a fresh plan. After a hard kill, inspect any abandoned `.release-*` directory under `/var/lib/stacksmith` and `.stacksmith-install.*` or `.stacksmith-update-*` entries under `/usr/local/bin`. Remove only confirmed leftovers.
+1. In a trusted root Bash session on the target, compare `sha256sum /usr/local/bin/stacksmith` with the two hashes retained at review. Check `/var/lib/stacksmith/operations.jsonl` privately for your full plan ID. Compare the saved file's SHA-256 with the **old** digest. A `started` entry alone leaves the outcome uncertain. Never replay.
+2. If the old digest is live, inspect the failure and resolve any pending work before reviewing a new plan. If the new digest is live and healthy, verify the version and repeat the read-only check. If it will not start, the shell procedure below can restore the old copy without running the new one.
+3. Stop and [seek help](../CONTRIBUTING.md#report-a-problem) for an unknown digest, missing or conflicting evidence, an unfinished operation, an unsafe path or uncertain data compatibility. Preserve journals and files. Review abandoned `.release-*` directories under `/var/lib/stacksmith` and `.stacksmith-install.*`, `.stacksmith-update-*` or `.stacksmith-restore.*` entries under `/usr/local/bin`. Remove only confirmed leftovers after separate review.
+4. Reverting the executable leaves services, databases, configuration, backups, journals and completed changes in place. An older CLI might not understand newer state. Confirm compatibility independently. Never use binary rollback to undo a database migration.
 
-Backups accumulate by digest. A repeat upgrade can reuse a protected matching backup. Investigate any conflicting file before proceeding. Retain the last known-good binary through the rollback window. Once the replacement is validated and older recovery points are retired, check each old backup against its recorded digest and remove only that named link. Never edit a backup in place.
-
-If rollback is approved, use the **old** SHA-256 from the reviewed plan. In a trusted root Bash session with `flock` available, restore the saved inode without editing either executable in place.
+After explicit rollback approval for this host and a confirmed applied update, run the following in **root Bash** with `flock` and GNU coreutils. Use the old and new digests and full ID from the reviewed update. This checks the live file, saved copy and receipt again under the host lock. It leaves the recovery link intact.
 
 ```bash
 (
   set -euo pipefail
+  umask 077
+  export PATH=/usr/bin:/bin LC_ALL=C
+  [[ $EUID == 0 ]]
   read -r -p 'Approved previous SHA-256 ' old
-  [[ $old =~ ^[0-9a-f]{64}$ ]]
-  exec 9<>/var/lib/stacksmith/lock
+  read -r -p 'Reviewed replacement SHA-256 ' new
+  read -r -p 'Applied plan ID ' id
+  [[ $old =~ ^[0-9a-f]{64}$ && $new =~ ^[0-9a-f]{64}$ && $id =~ ^[0-9a-f]{64}$ && $old != "$new" ]]
+  protected() {
+    local mode
+    [[ ! -L $1 && $(stat -c %u "$1") == 0 ]] || return 1
+    mode=$(stat -c %a "$1") || return 1
+    (( (8#$mode & 06022) == 0 ))
+  }
+  state=/var/lib/stacksmith
+  for dir in / /var /var/lib "$state" /usr /usr/local /usr/local/bin; do
+    [[ -d $dir ]] && protected "$dir" || exit 1
+  done
+  for file in "$state/lock" "$state/operations.jsonl"; do
+    [[ -f $file ]] && protected "$file" || exit 1
+  done
+  exec 9<>"$state/lock"
   flock -n 9
   cd /usr/local/bin
   saved="stacksmith.previous-$old"
-  [[ -f $saved && ! -L $saved && -f stacksmith && ! -L stacksmith ]]
-  printf '%s  %s\n' "$old" "$saved" | sha256sum -c -
+  [[ -f $saved && -x $saved && -f stacksmith ]]
+  protected "$saved"
+  protected stacksmith
+  grep -F "\"id\":\"$id\"" "$state/operations.jsonl" |
+    grep -F '"action":"update","target":"cli"' |
+    grep -F '"status":"applied"' |
+    grep -F "\"previous\":\"/usr/local/bin/$saved\"" >/dev/null
+  printf '%s  %s\n' "$old" "$saved" "$new" stacksmith | sha256sum -c -
   work=$(mktemp -d /usr/local/bin/.stacksmith-restore.XXXXXXXX)
   trap 'rm -rf -- "$work"' EXIT
   ln -T -- "$saved" "$work/restore"
   mv -fT -- "$work/restore" stacksmith
   sync /usr/local/bin
+  printf '%s  stacksmith\n' "$old" | sha256sum -c -
   ./stacksmith --json --version
 )
 ```
 
+Expect the old version. Back as your ordinary user, repeat [the read-only check](#first-check) and confirm the original host and expected coverage. If the block stops, recheck the live hash and journal before acting. Record the manual restoration separately. Keep the last good copy through the rollback window. Once older recovery points are retired, check each against its recorded digest and remove only that approved link. Never edit a hard link in place.
+
+## Uninstall the CLI
+
+On a Linux host with this command, use the active, trusted installation. For an older version without `uninstall cli`, first review a [compatible update](#update-the-cli). If the executable is broken, use [rollback](#interruption-and-rollback) or ask for help. Workstation builds are separate files. Check their callers before retiring only the copy you built.
+
+```sh
+sudo /usr/local/bin/stacksmith uninstall cli
+```
+
+This previews removal of **only** `/usr/local/bin/stacksmith` and saves a private plan. Nothing stops automatically. All calls to that path will fail after removal. Docker workloads, Portainer deployments, independent maintenance timers, configuration, credentials, volumes, previous binaries, recovery data, private plans and journals stay in place. Service teardown and erasing data are separate decisions.
+
+Before approval, resolve any blocker and review callers that this machine cannot discover.
+
+- **Filter service or socket** — keep the CLI while Traefik uses the filtered endpoint. Arrange another least-privilege discovery path, verify routing and access controls and hand off the socket and service under separate authorization. Avoid exposing the raw Docker socket.
+- **Observer timer or service** — move consumers to a verified replacement health feed. Separately retire the schedule and service after any running job finishes. Both installed and active units can block removal, even when a timer is currently idle. Have the service owner retire the old unit files and reload the manager after handoff.
+- **Fleet and external jobs** — review coordinator inventories, SSH commands, cron, custom units, scripts and monitoring with their owners. Move or retire every caller and verify the replacement. Local checks cannot establish this. Approval confirms you completed this review.
+- **Pending work** — inspect active locks, saved plans, rollout status, updater journals and operation receipts. Finish approved work or let unused plans expire. Resolve uncertain outcomes with the operator before continuing. Keep the evidence. A blocked preview or changed dependency requires another check, never a force flag.
+
+Compare the host, digest, removal path and retained resources. Only after independent approval use the displayed apply command and its full ID within 15 minutes. Apply rechecks the installation and dependencies. Save the receipt off-host.
+
+## Verify removal and reinstall
+
+After success or interruption, use a trusted shell on the same Linux host. Inspect the operation journal privately for the plan ID even if the command is gone.
+
+```bash
+if [[ ! -e /usr/local/bin/stacksmith && ! -L /usr/local/bin/stacksmith ]]; then
+  printf 'Installed path absent\n'
+else
+  printf 'Path still present. Check its identity before acting.\n'
+fi
+hash -r
+type -a stacksmith
+```
+
+An absent path and matching applied receipt confirm removal. `type -a` can report no command or reveal another copy. Leave unrelated files alone. If the path remains, confirm the original digest, review dependencies and resolve the outcome before a fresh plan. If the evidence disagrees or the last entry is only `started`, stop and ask for help. Never replay the ID.
+
+To return, check compatibility with retained `/etc/stacksmith`, `/var/lib/stacksmith` and maintenance state. Repeat [first install](#first-install) for the approved build, confirm the path and version, then use `status` and `doctor` before resuming any caller. Existing data stays in place. Avoid reinitializing an existing host.
+
+## Troubleshooting
+
+| Symptom | Safe next step |
+| --- | --- |
+| Missing command or unsupported platform | Have an administrator provision the trusted prerequisites, or use a [workstation build](../README.md#build-and-test). |
+| Permission denied or unsafe directory | Check the authorized account, owner, parent directories, mount options and space. Keep protections in place. |
+| Download failed | Check the exact approved tag, HTTPS and CA trust. Use a fresh private directory. |
+| Signature, workflow or checksum check failed | Stop. Confirm the independent record, trusted verifier and Sigstore connectivity. Preserve a sanitized description and report discrepancies privately. |
+| Already installed or old command found | [Identify the copy](#find-the-active-copy) and use a reviewed update for trusted installations. |
+| Apply failed or disconnected | [Check the live evidence](#interruption-and-rollback) before acting. A missing receipt never authorizes a retry. |
+
 ## Operator verification
+
+The [repository](https://github.com/j2-ms/stacksmith) and published release assets are **public**. Each release includes `install.sh`, `stacksmith-linux-amd64`, `stacksmith-linux-arm64`, `SHA256SUMS`, [LICENSE](../LICENSE) and [NOTICE](../NOTICE), each with its own `.sigstore.json` verification bundle. The checksum list covers exactly the two binaries in that order. Publication is manual and never deploys to hosts.
+
+The signed `LICENSE` and `NOTICE` files let you review the Apache-2.0 license and third-party notices before installation. Both files are also embedded in each CLI. Run `stacksmith licenses` offline without root access to read them. With `--json`, the `license` and `notice` fields contain the full texts.
 
 For a separate unprivileged check, use a verified copy of `install.sh` or the equivalent `scripts/verify-release.sh` from an approved checkout. With the approved `tag` and `commit` set, download to a fresh directory under a private parent.
 
@@ -103,65 +264,8 @@ Installation and updates do not download the separate license files. To check th
 
 ## Maintainer procedure
 
-A maintainer may explicitly delegate tagging and publication for one named version and reviewed commit. Confirm both values and consent to public Sigstore logging before proceeding. A merge or a green CI run alone does not authorize publication. Keep the approval record independent of the release.
-
-**Who can publish.** A repository writer who can create tags and dispatch workflows can publish the current green `main` commit. There is no second administrator approval or personal signing key requirement. The workflow checks the supplied values against GitHub but cannot establish who granted approval. A GitHub-verified signature on an annotated tag does not establish that its signer was authorized to release.
-
-**Repository protections.** Restrict write access and review the workflow and verifier. Before the first release, check the effective [tag rules](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets) and [release immutability](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases) in repository settings. Allow delegates to create `v*` tags while restricting updates, force pushes and deletion. Enable immutable releases where available. The workflow cannot prevent changes between checks or detect every deletion and recreation. It does not configure these protections.
-
-1. Set `tag` and `commit` from the approval record. Confirm the full commit is still the tip of `main` and its **Core** push run passed. Check for an existing release or draft before tagging. Never move or reuse a release tag.
-2. Create a lightweight tag on that exact commit. This Bash example uses GitHub CLI and jq. It stops on a conflicting branch or an existing tag. Creating the tag does not start publication.
-
-```bash
-(
-  set -euo pipefail
-  api=repos/j2-ms/stacksmith
-  [[ "$tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
-  [[ "$commit" =~ ^[0-9a-f]{40}$ ]]
-  gh api --paginate "$api/releases?per_page=100" |
-    jq -se --arg tag "$tag" 'length > 0 and all(.[]; type == "array" and
-      all(.[]; .tag_name | type == "string" and . != $tag))'
-  gh api "$api/branches/main" | jq -e --arg sha "$commit" '.commit.sha == $sha'
-  gh api "$api/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=$commit&per_page=1" |
-    jq -e --arg sha "$commit" '.workflow_runs[0] | .head_sha == $sha and .conclusion == "success"'
-  gh api "$api/git/matching-refs/heads/$tag" |
-    jq -e --arg ref "refs/heads/$tag" 'type == "array" and all(.[]; .ref != $ref)'
-  gh api --method POST "$api/git/refs" -f ref="refs/tags/$tag" -f sha="$commit" |
-    jq -e --arg ref "refs/tags/$tag" --arg sha "$commit" \
-      '.ref == $ref and .object.type == "commit" and .object.sha == $sha'
-)
-```
-
-3. Stop if any check failed. A signed annotated tag is also supported when GitHub verifies the signature and the tag directly names the approved commit. Always supply the **commit SHA** as `reviewed_commit`. The workflow pins the exact Git object behind the tag and rechecks it and the current `main` tip before signing and again before publication.
-4. Dispatch **Release Core** from the exact tag. The following command authorizes signing, public transparency logging and publication.
-
-```bash
-gh workflow run release.yml --repo j2-ms/stacksmith --ref "$tag" \
-  -f reviewed_commit="$commit" -f publish="publish $tag with public Sigstore metadata"
-```
-
-5. Review all jobs and independently download and verify the release. Investigate any failed run before retrying. Signing can leave permanent public evidence even if publication subsequently fails. Inspect incomplete GitHub drafts separately. If the approved revision changes, obtain fresh approval for a new release.
-
-The workflow builds on a read-only runner, signs on a separate OIDC-enabled runner, and grants release write access only in the final job. Each job refuses an existing release for the tag. [Drafts are visible only with push access](https://docs.github.com/en/rest/releases/releases#list-releases), so a draft can still block publication after signing. Signing and publication download the preceding job's exact artifact ID with digest verification enabled. Neither job checks out the project or executes the new binaries.
+[Release approval, signing and publication](releasing.md#maintainer-procedure)
 
 ## Reproduction and tests
 
-Use the clean tagged source on Linux with Go 1.27.5. The workflow rebuilds with a fresh compiler cache, compares binaries byte-for-byte and checks the amd64 CLI version and embedded license files. Compare the signed installer with `scripts/verify-release.sh` and the signed license files with `LICENSE` and `NOTICE` in the tagged source. Signatures include ephemeral credentials and timestamps.
-
-```bash
-export GOTOOLCHAIN=local GOFLAGS=-mod=readonly CGO_ENABLED=0 GOOS=linux
-go mod download
-go mod verify
-python3 tests/verify-licenses.py
-for arch in amd64 arm64; do
-  GOARCH="$arch" go build -trimpath -buildvcs=false \
-    -ldflags "-buildid= -X main.version=$tag" -o "$assets/rebuild-$arch" ./cmd/stacksmith
-  cmp "$assets/rebuild-$arch" "$assets/stacksmith-linux-$arch"
-done
-```
-
-When changing Go or dependencies, review the licenses and update `NOTICE` with the applicable texts and attributions. `tests/verify-licenses.py` checks the Apache text, Go and YAML notices and the external module list for both architectures.
-
-Core CI runs actionlint and ShellCheck. `go test -count=1 ./tests` parses the release workflow and exercises its Bash checks with jq and simulated GitHub responses. `bash tests/verify-release.sh` exercises installer policy and tampering checks offline.
-
-Core CI runs `tests/cli-release.py` in disposable, network-disabled containers on native AMD64 and ARM64 runners with real binaries and mock downloads and signatures. It checks the embedded license files after first install, update and rollback. Only an authorized release run exercises GitHub's execution of the shared steps, tag ID transfer between jobs, Stacksmith OIDC issuance, public log inclusion and publication.
+[Reproduce a build and verify the release process](releasing.md#reproduction-and-tests)

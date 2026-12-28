@@ -1,0 +1,234 @@
+"""Linux terminal tests. Never contact a real host or change the local one."""
+
+import errno
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import select
+import signal
+import struct
+import subprocess
+import tempfile
+import termios
+import time
+import unittest
+
+
+class Terminal:
+    """Separate PTYs let the test distinguish prompts/results from progress."""
+
+    def __init__(self, argv, env, width):
+        self.stdout, out = os.openpty()
+        self.stderr, err = os.openpty()
+        for fd in (out, err):
+            fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 24, width, 0, 0))
+        try:
+            self.process = subprocess.Popen(argv, stdin=out, stdout=out, stderr=err, env=env)
+        finally:
+            os.close(out)
+            os.close(err)
+        self.buffers = {self.stdout: b"", self.stderr: b""}
+        self.transcript = self.buffers.copy()
+
+    def expect(self, text, *, error=False, timeout=15):
+        target = self.stderr if error else self.stdout
+        deadline = time.monotonic() + timeout
+        while text.encode() not in self.buffers[target]:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise AssertionError((text, self.transcript))
+            ready, _, _ = select.select(list(self.buffers), [], [], remaining)
+            for fd in ready:
+                try:
+                    part = os.read(fd, 8192)
+                except OSError as exc:
+                    if exc.errno != errno.EIO:
+                        raise
+                    part = b""
+                if not part:
+                    raise AssertionError((text, self.process.poll(), self.transcript))
+                self.buffers[fd] += part
+                self.transcript[fd] += part
+        before, _, self.buffers[target] = self.buffers[target].partition(text.encode())
+        return before.decode().replace("\r", "")
+
+    def send(self, text):
+        os.write(self.stdout, text.encode())
+
+    def finish(self, code=0):
+        actual = self.process.wait(timeout=10)
+        if actual != code:
+            raise AssertionError((actual, code, self.transcript))
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        if self.process.poll() is None:
+            self.process.kill()
+        self.process.wait(timeout=5)
+        os.close(self.stdout)
+        os.close(self.stderr)
+
+
+class Walkthrough(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.tmp.cleanup)
+        root = Path(cls.tmp.name)
+        cls.cli = root / "stacksmith"
+        cls.helper = root / "workstation.test"
+        subprocess.run(["go", "build", "-o", cls.cli, "./cmd/stacksmith"], check=True)
+        subprocess.run(["go", "test", "-c", "-o", cls.helper, "./cmd/stacksmith"], check=True)
+        cls.log = root / "calls"
+        cls.inv = root / "my fleet.yml"
+        cls.inv.write_text("""schemaVersion: 1
+hosts:
+  compute: {address: operator@compute, role: agent}
+  lost: {address: operator@lost, role: agent}
+""")
+        cls.env = {"PATH": f"{root}:/usr/bin:/bin", "TERM": "xterm-256color",
+                   "LANG": "C.UTF-8", "HOME": str(root), "CALLS": str(cls.log)}
+        for name in ("ssh", "tailscale"):
+            tool = root / name
+            tool.write_text(r'''#!/usr/bin/python3 -I
+import json, os, sys, time
+from pathlib import Path
+args = sys.argv[1:]
+with open(os.environ["CALLS"], "a") as log:
+    print(args, file=log)
+if Path(sys.argv[0]).name == "tailscale":
+    assert args[0] == "ssh" and args[2:] == ["/usr/bin/python3 -I -B -"]
+    assert "docker" in sys.stdin.read()
+    time.sleep(0.2)
+    if args[1] == "operator@lost":
+        print("private SSH error", file=sys.stderr)
+        sys.exit(1)
+    print(json.dumps(dict(host="compute", arch="amd64", os="linux", containers=[],
+                          script="absent", absent=True, timer="LoadState=not-found",
+                          service="LoadState=not-found")))
+    sys.exit(0)
+assert "-oStrictHostKeyChecking=yes" in args and "-oBatchMode=yes" in args
+assert args[-1].startswith("/usr/local/bin/stacksmith ") and args[-1].endswith(" --json")
+if args[-2] == "operator@lost" or " apply " in args[-1]:
+    print("untrusted remote stderr", file=sys.stderr)
+    sys.exit(255)
+print(json.dumps(dict(schemaVersion=1, host="compute", findings=[
+    dict(status="passed", id="known", resource="compute", message="Passed check"),
+    dict(status="failed", id="urgent", resource="compute", message="Check\x1b[32m access now")])))
+sys.exit(2)
+''')
+            tool.chmod(0o700)
+
+    def setUp(self):
+        self.log.write_text("")
+
+    def test_workstation_and_linux(self):
+        for workstation in (True, False):
+            for width, settings, color, ascii_only in (
+                (44, {"COLORFGBG": "0;15"}, True, False),
+                (80, {"COLORFGBG": "15;0"}, True, False),
+                (44, {"TERM": "dumb"}, False, True),
+                (80, {"NO_COLOR": "1"}, False, False),
+                (44, {"STACKSMITH_TEST_ASCII": "1"}, False, True),
+            ):
+                with self.subTest(workstation=workstation, width=width, settings=settings):
+                    env = {**self.env, **settings}
+                    if workstation:
+                        argv = [self.helper, "-test.run=^TestWorkstationPTY$"]
+                        env["STACKSMITH_TEST_WORKSTATION"] = "1"
+                    else:
+                        argv = [self.cli] + (["--ascii"] if "STACKSMITH_TEST_ASCII" in env else [])
+                    self.log.write_text("")
+                    with Terminal(argv, env, width) as term:
+                        home = term.expect("> ")
+                        self.assertIn("Operator workstation" if workstation else "Linux host", home)
+                        self.assertEqual("\033[" in home, color)
+                        if ascii_only:
+                            self.assertTrue(home.isascii())
+                        for line in re.sub(r"\033\[[0-9;]+m", "", home).splitlines():
+                            self.assertLessEqual(len(line), width)
+                        self.assertEqual(self.log.read_text(), "")
+                        term.send("bad\n")
+                        term.expect("Choose a listed", error=True)
+                        term.expect("> ")
+                        term.send("\n" if workstation else "10\n")
+                        term.expect("> ")
+                        term.send("-wrong\n")
+                        term.expect("Try again", error=True)
+                        term.expect("> ")
+                        self.assertEqual(self.log.read_text(), "")
+                        term.send("operator@compute\n")
+                        term.expect("Inspecting", error=True)
+                        self.assertIsNone(term.process.poll())
+                        result = term.expect("Choose [1]")
+                        self.assertIn("Partial inspection (exit 2)", result)
+                        self.assertIn("0 containers seen", result)
+                        self.assertIn("Tailscale status unknown", result)
+                        self.assertIn("\nstacksmith doctor operator@compute\n", result)
+                        self.assertNotIn("Working", result)
+                        term.send("q\n")
+                        term.finish()
+                    self.assertEqual(len(self.log.read_text().splitlines()), 1)
+
+    def test_signals_and_eof_never_choose_defaults(self):
+        for signal_input in (False, True):
+            with Terminal([self.cli], self.env, 44) as term:
+                term.expect("> ")
+                term.send("8\n")
+                term.expect("> ")
+                if signal_input:
+                    term.process.send_signal(signal.SIGINT)
+                else:
+                    term.send("\x04")
+                term.finish(1)
+        self.assertEqual(self.log.read_text(), "")
+
+    def test_interactive_fleet_waits_and_unknown_apply(self):
+        args = ["doctor", "--fleet", "--inventory", self.inv]
+        with Terminal([self.cli, *args], self.env, 44) as term:
+            term.expect("Running doctor", error=True)
+            term.expect("lost")
+            term.expect("Check[32m access now")
+            term.finish(1)
+        self.log.write_text("")
+        args = ["apply", "--plan", "a" * 64, "--host", "compute", "--inventory", self.inv]
+        result = subprocess.run([self.cli, *args], env=self.env, text=True, capture_output=True, timeout=15)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("outcome uncertain", result.stdout)
+        self.assertIn("/var/lib/stacksmith/operations.jsonl", result.stdout)
+        self.assertNotIn("untrusted remote stderr", result.stdout + result.stderr)
+        self.assertEqual(len(self.log.read_text().splitlines()), 1)
+
+    def test_json_and_pipes(self):
+        for args, code in [(["--version"], 0), (["inspect", "operator@compute"], 2),
+                           (["inspect", "operator@lost"], 1),
+                           (["doctor", "--fleet", "--inventory", self.inv], 1),
+                           (["inspect", "--help"], 0), (["--unknown"], 1)]:
+            result = subprocess.run([self.cli, *args, "--json"], env=self.env,
+                                    capture_output=True, text=True, timeout=15)
+            self.assertEqual(result.returncode, code, result)
+            self.assertEqual(result.stderr, "")
+            data = json.loads(result.stdout)
+            self.assertNotIn("\033", result.stdout)
+            self.assertNotIn("private SSH error", result.stdout)
+            if args[0] == "doctor":
+                self.assertEqual([r["exitCode"] for r in data], [2, 1])
+            elif code == 1:
+                self.assertEqual(data["error"]["code"], "operation.failed")
+            elif code == 2:
+                self.assertIn("remote.journals-unverified", data["issues"])
+        result = subprocess.run([self.cli, "inspect", "operator@compute"], env=self.env,
+                                capture_output=True, text=True, timeout=15)
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(result.stderr, "")
+        self.assertNotIn("\033", result.stdout)
+        self.assertNotIn("Working", result.stdout)
+        self.assertIn("stacksmith doctor operator@compute", result.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
