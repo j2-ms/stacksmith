@@ -14,6 +14,10 @@ import (
 const binary = "/usr/local/bin/stacksmith"
 
 var (
+	// ErrBeforeChange means Apply stopped before attempting rename or unlink.
+	// Staging and a recovery copy may already exist.
+	ErrBeforeChange = errors.New("stopped before changing the installed CLI path")
+
 	// ErrVerification marks failures of the installed release verifier. Its
 	// diagnostic already names the failed check and the safe next action.
 	ErrVerification = errors.New("cannot verify")
@@ -21,6 +25,10 @@ var (
 	stable   = regexp.MustCompile(`^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
 	reviewed = regexp.MustCompile(`^[0-9a-f]{40}$`)
 )
+
+func beforeChange(err error) error {
+	return fmt.Errorf("%w: %w", ErrBeforeChange, err)
+}
 
 func ValidateTag(tag string) error {
 	if !stable.MatchString(tag) {

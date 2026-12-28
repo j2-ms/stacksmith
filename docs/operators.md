@@ -74,6 +74,8 @@ A host plan includes `id`, `host`, `request`, `created`, `expires`, `fingerprint
 
 On the Linux host, use the trusted installed copy. Only after approval run `sudo /usr/local/bin/stacksmith apply --plan "$id" --json` with the full ID. Apply rechecks the current host, machine identity, binary, observed inventory and operation inputs. IDs expire after 15 minutes. After a lost connection, inspect the host and `/var/lib/stacksmith/operations.jsonl` before taking further action. A started record without a terminal receipt means the outcome is uncertain. Never auto-retry or silently replan. The private local audit is writable by root. Retain independent approval and audit records. [Reconcile interrupted work before removal](release.md#reconcile-interrupted-work-before-removal) only after independent verification on the host. Never automate that decision.
 
+When local apply records a confirmed stop, `error.stoppedBefore` names the step it never attempted. See [saved work](work.md#scripts) for the values. The plan is still consumed.
+
 Installed fleet commands use existing SSH identities, strict known host keys and `/usr/local/bin/stacksmith`. They never insert sudo. Use `status --fleet`, `doctor --fleet` or `export --fleet --json` with `--inventory <path>`. Export preserves approved addresses and checks observed identities. Review project names before saving. For a single named host, `plan adopt --component maintenance --host spark` and `adopt --component maintenance --plan --host spark` both request a preview. After review and approval use `apply --plan <id> --host spark` with the same inventory. Whole-fleet apply is refused. The explicit rollout coordinator has its own single-batch approval protocol.
 
 ### Read fleet results

@@ -160,19 +160,19 @@ func parseUnit(out []byte) (present, known bool) {
 func (r Removal) Apply(ctx context.Context) error {
 	dir, err := os.Open(filepath.Dir(binary))
 	if err != nil {
-		return err
+		return beforeChange(err)
 	}
 	defer dir.Close()
 	fresh, checks, unlock := inspectRemoval(ctx)
 	defer unlock()
 	if !checks.Clear() {
-		return checks.Err()
+		return beforeChange(checks.Err())
 	}
 	if fresh != r {
-		return progress.Failure("Installed CLI changed. Review the active installation")
+		return beforeChange(progress.Failure("Installed CLI changed. Review the active installation"))
 	}
 	if err = ctx.Err(); err != nil {
-		return err
+		return beforeChange(err)
 	}
 	// One unlink, under both operation locks. Never follow a symlink, glob
 	// for related names or remove any retained user or service state.

@@ -75,6 +75,8 @@ func scanJournal(ctx context.Context, journal io.Reader, requested string) (map[
 		switch {
 		case r.SchemaVersion != 1 || r.Action == "" || r.Host == "" || r.Time.IsZero():
 			entry.conflict = true
+		case r.StoppedBefore != "" && (r.Status != "failed" || r.StoppedBefore != "dispatch" && r.StoppedBefore != r.cliStep()):
+			entry.conflict = true
 		case r.Status == "started" && entry.start == nil:
 			entry.start = &r.Receipt
 		case (r.Status == "applied" || r.Status == "failed") && entry.start != nil && entry.final == nil &&

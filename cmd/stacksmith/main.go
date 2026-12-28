@@ -229,7 +229,11 @@ func execute(ctx context.Context, args []string, out, errOut io.Writer) int {
 		}
 	}
 	if o.asJSON {
-		_ = json.NewEncoder(out).Encode(map[string]any{"schemaVersion": 1, "error": map[string]any{"code": "operation.failed", "message": err.Error()}})
+		detail := map[string]string{"code": "operation.failed", "message": err.Error()}
+		if failure, ok := errors.AsType[*control.ApplyError](err); ok && failure.StoppedBefore != "" {
+			detail["stoppedBefore"] = failure.StoppedBefore
+		}
+		_ = json.NewEncoder(out).Encode(map[string]any{"schemaVersion": 1, "error": detail})
 	} else {
 		diag.failure(o, err)
 	}
@@ -270,8 +274,15 @@ func dispatch(ctx context.Context, o options) (any, int, error) {
 			inv = fleet.Inventory{}
 		}
 		x, err := rollout.Run(ctx, inv, o.args[1])
-		if e != nil && (err != nil || x.Status == "idle") {
-			return nil, 1, e
+		if e != nil {
+			if err != nil {
+				// Wrapping the inventory error would make the terminal show
+				// only that error and hide the coordinator's diagnosis.
+				return nil, 1, fmt.Errorf("Cannot check saved rollout progress (%w). %v", err, e)
+			}
+			if x.Status == "idle" {
+				return nil, 1, e
+			}
 		}
 		if err != nil && x.Pending != "" {
 			return nil, 1, fmt.Errorf("%w. %w", err, errRolloutPending)

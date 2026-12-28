@@ -234,17 +234,65 @@ type Receipt struct {
 	Tag           string    `json:"tag,omitempty"`
 	Commit        string    `json:"commit,omitempty"`
 	Previous      string    `json:"previous,omitempty"`
+	// Only a failed final receipt can attest to a step we never attempted.
+	// Older readers still see a terminal failure and a consumed plan.
+	StoppedBefore string `json:"stoppedBefore,omitempty"`
 	// Local follow-up instructions only. Keep paths out of receipts and audit.
 	Catalogs []string `json:"-"`
+}
+
+func (r Receipt) cliStep() string {
+	if r.Target == "cli" {
+		switch r.Action {
+		case "update":
+			return "rename"
+		case "uninstall":
+			return "unlink"
+		}
+	}
+	return ""
+}
+
+func (r *Receipt) dispatch(ctx context.Context, run func() error) error {
+	err := ctx.Err()
+	if err != nil {
+		r.StoppedBefore = "dispatch"
+	} else {
+		err = run()
+		if errors.Is(err, cliupdate.ErrBeforeChange) {
+			r.StoppedBefore = r.cliStep()
+		}
+	}
+	r.Time = time.Now().UTC()
+	r.Status = "applied"
+	if err != nil {
+		r.Status = "failed"
+	}
+	return err
+}
+
+// Describe only what this operation ruled out. Another operator could
+// have changed the installation and a backup link can predate the rename.
+func stopExplanation(step string) string {
+	switch step {
+	case "dispatch":
+		return "No host action started."
+	case "rename":
+		return "Stacksmith did not attempt to replace the CLI. A recovery copy may exist."
+	case "unlink":
+		return "Stacksmith did not attempt to remove the CLI."
+	}
+	return ""
 }
 
 // ApplyError distinguishes a consumed approval from an attempted change.
 // Even a failed marker write can leave a durable marker behind.
 type ApplyError struct {
-	Host       string
-	Dispatched bool
-	step       string
-	cause      error
+	Host          string
+	Dispatched    bool
+	StoppedBefore string
+	step          string
+	cause         error
 }
 
 func (e *ApplyError) Unwrap() error { return e.cause }
@@ -254,6 +302,9 @@ func (e *ApplyError) Error() string {
 	if step == "" {
 		step = "Apply stopped"
 	}
+	if reason := stopExplanation(e.StoppedBefore); reason != "" {
+		return fmt.Sprintf("%s. %s Plan consumed on %s. Do not replay.", step, reason, e.Host)
+	}
 	outcome := "No host action started. The approval may have been consumed."
 	if e.Dispatched {
 		outcome = "Apply may have changed the host."
@@ -261,10 +312,10 @@ func (e *ApplyError) Error() string {
 	return fmt.Sprintf("%s. %s Check %s and %s before further action. Do not replay.", step, outcome, e.Host, journalPath)
 }
 
-func applyFailure(r Receipt, dispatched bool, err error) *ApplyError {
+func applyFailure(r Receipt, err error) *ApplyError {
 	step := "Apply failed during " + r.Action
 	switch {
-	case !dispatched:
+	case r.StoppedBefore == "dispatch":
 		step = "Interrupted before dispatch"
 	case errors.Is(err, context.Canceled):
 		step = "Interrupted during " + r.Action
@@ -277,7 +328,7 @@ func applyFailure(r Receipt, dispatched bool, err error) *ApplyError {
 			step += ". Preserve existing credentials, volumes and any private files"
 		}
 	}
-	return &ApplyError{Host: r.Host, Dispatched: dispatched, step: step, cause: err}
+	return &ApplyError{Host: r.Host, Dispatched: r.StoppedBefore != "dispatch", StoppedBefore: r.StoppedBefore, step: step, cause: err}
 }
 
 func Apply(ctx context.Context, id string) (Receipt, error) {
@@ -339,25 +390,17 @@ func Apply(ctx context.Context, id string) (Receipt, error) {
 		return rec, &ApplyError{Host: rec.Host, step: "Could not confirm the journal start", cause: e}
 	}
 	progress.Report(ctx, "Applying "+rec.Action+" on "+rec.Host)
-	err := ctx.Err()
-	dispatched := err == nil
-	if dispatched {
-		err = op.run()
-	}
-	rec.Time = time.Now().UTC()
-	rec.Status = "applied"
-	if err != nil {
-		rec.Status = "failed"
-	}
+	err := rec.dispatch(ctx, op.run)
 	if e = state.Audit(rec); e != nil {
 		step := "Could not confirm the final " + rec.Status + " receipt"
 		if err != nil {
-			step = applyFailure(rec, dispatched, err).step + ". " + step
+			step = applyFailure(rec, err).step + ". " + step
 		}
-		return rec, &ApplyError{Host: rec.Host, Dispatched: dispatched, step: step, cause: errors.Join(err, e)}
+		// Without a confirmed final receipt the history still needs review.
+		return rec, &ApplyError{Host: rec.Host, Dispatched: rec.StoppedBefore != "dispatch", step: step, cause: errors.Join(err, e)}
 	}
 	if err != nil {
-		return rec, applyFailure(rec, dispatched, err)
+		return rec, applyFailure(rec, err)
 	}
 	return rec, nil
 }

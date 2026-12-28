@@ -3,11 +3,48 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 
 	"github.com/j2-ms/stacksmith/internal/rollout"
 )
+
+func TestRolloutStatusReportsBothUnavailableInputs(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("requires an ordinary account without coordinator access")
+	}
+	t.Chdir(t.TempDir())
+	for _, asJSON := range []bool{false, true} {
+		args := []string{"rollout", "status", "--inventory", "missing.yml"}
+		if asJSON {
+			args = append(args, "--json")
+		}
+		var out, diag bytes.Buffer
+		if code := execute(t.Context(), args, &out, &diag); code != 1 {
+			t.Fatalf("exit %d: %s %s", code, out.String(), diag.String())
+		}
+		message := strings.Join(strings.Fields(diag.String()), " ")
+		if asJSON {
+			var failure struct {
+				SchemaVersion int
+				Error         struct{ Code, Message string }
+			}
+			if diag.Len() != 0 || json.Unmarshal(out.Bytes(), &failure) != nil ||
+				failure.SchemaVersion != 1 || failure.Error.Code != "operation.failed" {
+				t.Fatal(out.String(), diag.String())
+			}
+			message = failure.Error.Message
+		} else if out.Len() != 0 {
+			t.Fatal(out.String())
+		}
+		for _, want := range []string{"Inventory file not found", "missing.yml", "trusted Linux coordinator operator"} {
+			if !strings.Contains(message, want) {
+				t.Fatalf("missing %q in %q", want, message)
+			}
+		}
+	}
+}
 
 func TestSavedRolloutGuidance(t *testing.T) {
 	o := options{args: []string{"rollout", "status"}, inventory: "fleet.yml"}

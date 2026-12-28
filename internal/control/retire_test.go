@@ -176,6 +176,86 @@ func TestApplyErrorIncludesDispatchBoundary(t *testing.T) {
 	}
 }
 
+func TestFailureBeforeDispatchOrCLIChange(t *testing.T) {
+	preflight := errors.Join(cliupdate.ErrBeforeChange, progress.Failure("Check the installation"))
+	for _, tc := range []struct {
+		name, action, target string
+		cancel               bool
+		cause                error
+		point, want          string
+	}{
+		{"cancelled before run", "adopt", "maintenance", true, nil, "dispatch", "No host action started"},
+		{"failed probe", "update", "cli", false, preflight, "rename", "recovery copy may exist"},
+		{"late dependency", "uninstall", "cli", false, preflight, "unlink", "did not attempt to remove"},
+		{"cancelled in service", "update", "server", false, context.Canceled, "", "may have changed"},
+		{"directory sync", "update", "cli", false, progress.Failure("CLI replaced but directory sync failed"), "", "may have changed"},
+		{"unlink attempted", "uninstall", "cli", false, os.ErrPermission, "", "may have changed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if tc.cancel {
+				cancel()
+			}
+			r := Receipt{Host: "compute", Action: tc.action, Target: tc.target, Status: "started"}
+			ran := false
+			err := r.dispatch(ctx, func() error { ran = true; return tc.cause })
+			if err == nil || ran == tc.cancel || r.Status != "failed" || r.StoppedBefore != tc.point {
+				t.Fatalf("ran=%v receipt=%+v err=%v", ran, r, err)
+			}
+			failure := applyFailure(r, err)
+			if failure.Dispatched != ran || failure.StoppedBefore != tc.point ||
+				!strings.Contains(failure.Error(), tc.want) || !strings.Contains(failure.Error(), "Do not replay") ||
+				strings.Contains(failure.Error(), "may have changed") != (tc.point == "") {
+				t.Fatal(failure)
+			}
+		})
+	}
+}
+
+func TestWorkOnlyTrustsConsistentStops(t *testing.T) {
+	p, r := savedWork()
+	start := line(t, r)
+	r.Status = "failed"
+	r.Time = r.Time.Add(time.Minute)
+	for _, tc := range []struct {
+		location, point, status string
+	}{
+		{"final", "unlink", "failed"},
+		{"final", "dispatch", "failed"},
+		{"final", "rename", "uncertain"},
+		{"final", "other", "uncertain"},
+		{"marker", "unlink", "uncertain"},
+		{"start", "unlink", "uncertain"},
+		{"applied", "unlink", "uncertain"},
+	} {
+		final := r
+		final.StoppedBefore = tc.point
+		marker, journal := start, start+line(t, final)
+		switch tc.location {
+		case "marker":
+			marker, journal = strings.Replace(start, "{", `{"stoppedBefore":"unlink",`, 1), ""
+		case "start":
+			journal = strings.Replace(start, "{", `{"stoppedBefore":"unlink",`, 1)
+		case "applied":
+			final.Status = "applied"
+			journal = start + line(t, final)
+		}
+		records, err := scanJournal(t.Context(), strings.NewReader(journal), p.ID)
+		item, interrupted := inspectItem(p.ID, records[p.ID], err == nil, p.Expires, true, func(path string) ([]byte, error) {
+			if strings.HasSuffix(path, ".used") {
+				return []byte(marker), nil
+			}
+			return json.Marshal(p)
+		})
+		if item.Status != tc.status || interrupted != nil ||
+			tc.status == "uncertain" && item.StoppedBefore != "" ||
+			tc.status == "failed" && (item.StoppedBefore != tc.point || !strings.Contains(item.Explanation, "Do not replay")) {
+			t.Fatalf("%+v: %+v, interrupted %v", tc, item, interrupted)
+		}
+	}
+}
+
 func TestApplyFailureShowsOnlyCuratedDiagnostics(t *testing.T) {
 	r := Receipt{Action: "update", Host: "compute"}
 	for _, tc := range []struct {
@@ -187,7 +267,7 @@ func TestApplyFailureShowsOnlyCuratedDiagnostics(t *testing.T) {
 		{progress.Failure("CLI replaced but directory sync failed"), "directory sync failed"},
 		{context.Canceled, "Interrupted during update"},
 	} {
-		err := applyFailure(r, true, tc.cause)
+		err := applyFailure(r, tc.cause)
 		if !errors.Is(err, tc.cause) || !strings.Contains(err.Error(), tc.want) ||
 			strings.Contains(err.Error(), "private") || !strings.Contains(err.Error(), "Do not replay") {
 			t.Fatal(err)

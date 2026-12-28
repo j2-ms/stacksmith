@@ -25,7 +25,7 @@ Stacksmith compares the saved plan, its `.used` marker and the operation journal
 | `unused` | No marker or journal entry was found for the intact, unexpired plan. Check the original host, executable, inputs and impact before [separate approval](operators.md#agent-contract). A CLI replacement or other change requires a fresh plan. |
 | `expired` | The unused plan's 15-minute window ended. Review a fresh plan if the change is still wanted. |
 | `applied` | The marker and both receipts agree. Verify the actual result on the host. |
-| `failed` | The operation reported failure. **The host may have changed.** Inspect the affected files or services before further action. |
+| `failed` | The plan is consumed. If the report says no action started or no replacement or removal was attempted, resolve the cause before reviewing a fresh plan. Otherwise **the host may have changed**. Inspect the affected files or services. |
 | `uncertain` | A record is missing, damaged or inconsistent, or a consumed plan has no final receipt. Stop, preserve the evidence and check the host and journal. Never replay the ID. |
 
 An absent state directory can mean a fresh installation or moved or lost records. If you expected work here, locate that state before continuing. If an operation holds the lock, check who is working on this host. For an interrupted CLI replacement or removal, [check the installed file without running it](release.md#check-the-installed-file).
@@ -43,5 +43,7 @@ Hand off fleet calls, external jobs and custom services even when local checks p
 ## Scripts
 
 Add `--json` for one private v1 document. Exit 1 means the request failed or was refused. Exit 2 means incomplete evidence or a removal blocker. Exit 0 reports a completed check. Inspect `items[].status` even on exit 0, since a confirmed `failed` receipt is a known outcome. The `state` field distinguishes `present`, `absent` and `unavailable` at the expected location.
+
+On a failed receipt, `items[].stoppedBefore` can identify a step Stacksmith never attempted. `dispatch` means no host action started. `rename` means the CLI replacement stopped before swapping files. A recovery copy may exist. `unlink` means removal stopped before deleting the CLI. If the field is absent, including on older failures, check the outcome on the host. Never replay a consumed ID.
 
 For removal, read `blockers`, `unavailable` and `externalReview`. The flag `localChecksPassed` covers local checks only. No result authorizes a change.

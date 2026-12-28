@@ -158,30 +158,30 @@ func preserve(path, backup, expected string) error {
 
 func (c Change) Apply(ctx context.Context) error {
 	if ctx.Err() != nil {
-		return ctx.Err()
+		return beforeChange(ctx.Err())
 	}
 	dir, err := os.Open(filepath.Dir(binary))
 	if err != nil {
-		return err
+		return beforeChange(err)
 	}
 	defer dir.Close()
 	stage, err := os.CreateTemp(dir.Name(), ".stacksmith-update-*")
 	if err != nil {
-		return err
+		return beforeChange(err)
 	}
 	defer os.Remove(stage.Name())
 	defer stage.Close()
 	if _, err = stage.Write(c.payload); err != nil {
-		return err
+		return beforeChange(err)
 	}
 	if err = stage.Chmod(0755); err != nil {
-		return err
+		return beforeChange(err)
 	}
 	if err = stage.Sync(); err != nil {
-		return err
+		return beforeChange(err)
 	}
 	if err = stage.Close(); err != nil {
-		return err
+		return beforeChange(err)
 	}
 	// Probe only the verified candidate, before touching the live name.
 	progress.Report(ctx, "Checking the staged CLI version")
@@ -192,29 +192,29 @@ func (c Change) Apply(ctx context.Context) error {
 	cmd.Env = []string{"PATH=/usr/bin:/bin"}
 	out, err := cmd.Output()
 	if err != nil || string(out) != fmt.Sprintf("{\"schemaVersion\":1,\"version\":%q}\n", c.Tag) {
-		return progress.Failure("Verified CLI failed the version check before replacement")
+		return beforeChange(progress.Failure("Verified CLI failed the version check before replacement"))
 	}
 	fi, err := os.Lstat(stage.Name())
 	if err != nil || !trustedExecutable(fi) || fi.Size() != int64(len(c.payload)) {
-		return progress.Failure("Unsafe staged CLI")
+		return beforeChange(progress.Failure("Unsafe staged CLI"))
 	}
 	if digest, err := fileDigest(stage.Name()); err != nil || digest != c.After {
-		return progress.Failure("Staged CLI differs from the verified release")
+		return beforeChange(progress.Failure("Staged CLI differs from the verified release"))
 	}
 	before, err := installed()
 	if err != nil || before != c.Before {
-		return progress.Failure("Installed CLI changed since verification")
+		return beforeChange(progress.Failure("Installed CLI changed since verification"))
 	}
 	progress.Report(ctx, "Saving the recovery copy before replacement")
 	if err = preserve(binary, c.Previous(), c.Before); err != nil {
-		return progress.Failure("Cannot preserve the previous CLI. Check the recovery copy before replacement")
+		return beforeChange(progress.Failure("Cannot preserve the previous CLI. Check the recovery copy before replacement"))
 	}
 	if err = dir.Sync(); err != nil {
-		return progress.Failure("Cannot confirm the recovery copy is durable. Replacement stopped")
+		return beforeChange(progress.Failure("Cannot confirm the recovery copy is durable. Replacement stopped"))
 	}
 	// The rename is the commit point. The live path never goes missing.
 	if err = ctx.Err(); err != nil {
-		return err
+		return beforeChange(err)
 	}
 	if err = os.Rename(stage.Name(), binary); err != nil {
 		return err

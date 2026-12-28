@@ -1,10 +1,21 @@
 package cliupdate
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 )
+
+func TestCanceledUpdateStopsBeforeRename(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	err := (Change{}).Apply(ctx)
+	if !errors.Is(err, ErrBeforeChange) || !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+}
 
 func TestBackupAfterInterruptedPublication(t *testing.T) {
 	dir := t.TempDir()

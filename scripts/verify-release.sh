@@ -151,6 +151,7 @@ def evidence(plan_id, old, new):
         check(version_one(marker) and marker == dict(expected, time=marker["time"], status="started"))
         check(created <= instant(marker["time"]) < expires, "Start outside the approval window.")
     records = []
+    stopped = None
     journal = state / "operations.jsonl"
     if protected(journal, optional=True):
         with journal.open("rb") as f:
@@ -161,6 +162,10 @@ def evidence(plan_id, old, new):
                     continue
                 check(re.fullmatch("[a-f0-9]{64}", rec["id"]))
                 if rec["id"] == plan_id:
+                    if "stoppedBefore" in rec:
+                        stopped = rec.pop("stoppedBefore")
+                        check(len(records) == 1 and rec["status"] == "failed" and
+                              stopped in ("dispatch", "rename" if action == "update" else "unlink"))
                     check(len(records) < 2 and version_one(rec) and
                           rec == dict(expected, time=rec["time"], status=rec["status"]))
                     records.append(rec)
@@ -192,6 +197,11 @@ def evidence(plan_id, old, new):
         return
     check(marker is not None or not changed, "Path changed without a consumed marker.")
     print("Outcome:", result)
+    if stopped:
+        check(not changed, "Live file disagrees with the recorded stop. Check for later changes.")
+        print("Stopped before", stopped + ". The original file is live. Plan consumed. Do not replay.")
+        print("Durability unconfirmed. No change to the live path was attempted by this operation.")
+        raise SystemExit(2)
     if result == "failed":
         print("A failed operation can still change the path.")
     print("Durability unconfirmed. Check the filesystem and reconcile privately before further work.")

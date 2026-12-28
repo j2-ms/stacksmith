@@ -184,6 +184,38 @@ class Release(unittest.TestCase):
         self.check_live(old)
         return result["id"]
 
+    def test_rollout_status_with_bad_inventory_and_damaged_progress(self):
+        self.install()
+        state.mkdir(mode=0o700)
+        inventory = state / "fleet.yml"
+        progress = state / "rollout.json"
+        args = ["rollout", "status", "--inventory", str(inventory)]
+        idle = self.cli(*args, ok=False)["error"]["message"]
+        self.assertIn("Inventory file not found", idle)
+        self.assertNotIn("unreadable rollout state", idle)
+
+        corrupt = '{"schemaVersion":0,"pending":"do-not-echo","next":"rollout approve:stale"}'
+        progress.write_text(corrupt)
+        progress.chmod(0o600)
+        for problem in ("Inventory file not found", "Invalid v1 fleet inventory"):
+            if problem.startswith("Invalid"):
+                inventory.write_text("private: do-not-echo\n")
+            human = subprocess.run([live, *args], capture_output=True, text=True, timeout=10)
+            self.assertEqual((human.returncode, human.stdout), (1, ""), human)
+            for message in (" ".join(human.stderr.split()), self.cli(*args, ok=False)["error"]["message"]):
+                self.assertIn(problem, message)
+                self.assertIn(str(inventory), message)
+                self.assertIn("unreadable rollout state", message)
+                self.assertIn("preserve it and review manually", message)
+                self.assertNotIn("do-not-echo", message)
+                self.assertNotIn("approve:", message)
+            self.assertEqual(progress.read_text(), corrupt)
+
+        progress.write_text('{"schemaVersion":1,"status":"verification-required","pending":"worker"}')
+        pending = self.cli(*args)
+        self.assertEqual((pending["pending"], pending["scope"], pending["next"]), ("worker", "unknown", ""))
+        self.assertFalse((state / "lock").exists())
+
     def test_work_history_and_removal_readiness(self):
         runpy.run_path(str(fixtures / "work.py"))["run"](self)
 
@@ -311,17 +343,38 @@ exec /usr/bin/sync "$@"
         self.check_live(old)
         self.assertFalse(self.prev.exists())
 
+    def check_stopped(self, plan, step, proposed):
+        failure = self.cli("apply", "--plan", plan, ok=False)["error"]
+        self.assertEqual(failure["stoppedBefore"], step)
+        self.assertNotIn("may have changed", failure["message"])
+        start, final = map(json.loads, (state / "operations.jsonl").read_bytes().splitlines())
+        self.assertNotIn("stoppedBefore", start)
+        self.assertEqual((final["id"], final["status"], final["stoppedBefore"]), (plan, "failed", step))
+        item = self.cli("work", plan)["items"][0]
+        self.assertEqual((item["status"], item["journal"], item["stoppedBefore"]), ("failed", "failed", step))
+        report = self.guide_step(f"{live} work {plan}")
+        text = " ".join((report.stdout + report.stderr).split())
+        self.assertIn("did not attempt", text)
+        self.assertIn("Do not replay", text)
+        self.assertNotIn("may have changed", text)
+        output = self.check_evidence(self.save_tool(), plan, digest(live), proposed, 2)
+        self.assertIn(f"Stopped before {step}", output)
+        self.assertNotIn("reconcile", output)
+        self.cli("apply", "--plan", plan, ok=False)
+        return failure["message"]
+
     def test_failed_version_probe_and_conflicting_backup(self):
         self.install()
         candidate = releases / new / native
         shutil.copyfile(fixtures / old / other, candidate)
         sign_fixture(new)
-        self.cli("apply", "--plan", self.plan(), ok=False)
+        self.assertIn("version check", self.check_stopped(self.plan(), "rename", digest(candidate)))
         self.check_live(old)
         shutil.copyfile(fixtures / new / native, candidate)
         sign_fixture(new)
         self.prev.write_bytes(b"keep")
-        self.cli("apply", "--plan", self.plan(), ok=False)
+        failure = self.cli("apply", "--plan", self.plan(), ok=False)["error"]
+        self.assertEqual(failure["stoppedBefore"], "rename")
         self.assertEqual(self.prev.read_bytes(), b"keep")
         self.check_live(old)
 
@@ -566,12 +619,16 @@ exec /usr/bin/sync "$@"
             return json.dumps(dict(json.loads(data), **fields)).encode() + b"\n"
 
         for altered in (change(start, schemaVersion=True), change(start, time="yesterday"),
+                        change(start, stoppedBefore="dispatch"),
                         change(start, time=expires)):
             marker.write_bytes(altered)
             journal.write_bytes(altered + end)
             self.check_evidence(directory, plan, before, after, 1)
         marker.write_bytes(original)
         for altered in (change(end, schemaVersion=1.0), change(end, time=True),
+                        change(end, stoppedBefore="rename"),
+                        change(end, status="failed", stoppedBefore="rename"),  # New bytes are live.
+                        change(end, status="failed", stoppedBefore="unlink"),
                         change(end, time="2000-01-01T00:00:00Z")):
             journal.write_bytes(start + altered)
             self.check_evidence(directory, plan, before, after, 1)
@@ -854,14 +911,15 @@ if [ "$(wc -l </run/probes)" -eq 8 ]; then
 fi
 printf 'LoadState=not-found\\nActiveState=inactive\\n'
 """)
-            response = self.cli("apply", "--plan", plan, ok=False)
-            self.assertIn("maintenance journal", response["error"]["message"])
+            self.assertIn("maintenance journal", self.check_stopped(plan, "unlink", "-"))
             self.assertTrue(journal.is_file())
             self.check_live(old)
         finally:
             systemctl.unlink(missing_ok=True)
             manager.rmdir()
             journal.unlink(missing_ok=True)
+        self.assertTrue(self.cli("work", "removal")["localChecksPassed"])
+        self.cli("uninstall", "cli", "--reconciled", plan, ok=False)
 
     def test_removal_refuses_unconfirmed_work_or_changed_install(self):
         self.install()
