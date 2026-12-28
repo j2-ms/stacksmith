@@ -38,7 +38,9 @@ type verified struct {
 	PlanID      string    `json:"planId"`
 	Checked     time.Time `json:"checked"`
 }
-type progress struct {
+
+// Progress is the saved, non-secret state of one rollout.
+type Progress struct {
 	SchemaVersion int         `json:"schemaVersion"`
 	Binding       string      `json:"binding"`
 	Version       string      `json:"version"`
@@ -59,7 +61,7 @@ type coordinator struct {
 	remote func(context.Context, fleet.Inventory, string, []string) ([]fleet.Result, error)
 	status func(context.Context) (string, error)
 	check  func(context.Context, int, discovery.Container) error
-	save   func(progress) error
+	save   func(Progress) error
 }
 
 var version = regexp.MustCompile(`^[0-9]{1,8}[.][0-9]{1,8}[.][0-9]{1,8}$`)
@@ -140,7 +142,7 @@ func (c coordinator) observe(ctx context.Context, name, target string) (discover
 	return a, nil
 }
 
-func (c coordinator) confirm(ctx context.Context, p progress) error {
+func (c coordinator) confirm(ctx context.Context, p Progress) error {
 	current, err := c.status(ctx)
 	if err != nil || !version.MatchString(current) || current != p.Version {
 		return errors.New("Portainer server unavailable or version changed; stop rollout")
@@ -157,7 +159,7 @@ func (c coordinator) confirm(ctx context.Context, p progress) error {
 	return nil
 }
 
-func (c coordinator) stage(ctx context.Context, p *progress) error {
+func (c coordinator) stage(ctx context.Context, p *Progress) error {
 	if p.Pending != "" {
 		return errors.New("resolve uncertain apply with rollout resume before planning")
 	}
@@ -203,11 +205,10 @@ func (c coordinator) stage(ctx context.Context, p *progress) error {
 			return err
 		}
 		id := req.ID
-		req.ID = ""
 		now := c.now()
-		if id != plan.Digest(req) || req.Host != name || req.SchemaVersion != 1 || req.Request.Action != "maintenance" || req.Request.Target != target ||
-			req.Request.Config != "" || len(req.Request.Catalogs) != 0 || !slices.Equal(req.Impact.Restarts, []string{"portainer_agent"}) ||
-			now.Before(req.Created) || !now.Before(req.Expires) || req.Expires.Sub(req.Created) != 15*time.Minute {
+		if !req.Matches(id) || req.Host != name || req.Request.Action != "maintenance" || req.Request.Target != target ||
+			req.Request.Config != "" || len(req.Request.Catalogs) != 0 || len(req.Request.Reconciled) != 0 || !slices.Equal(req.Impact.Restarts, []string{"portainer_agent"}) ||
+			now.Before(req.Created) || !now.Before(req.Expires) {
 			return fmt.Errorf("unexpected, expired or non-agent plan from %s", name)
 		}
 		p.Batch = append(p.Batch, batchPlan{name, c.config.Endpoints[name], a.ID, a.Image, id, req.Expires})
@@ -217,7 +218,7 @@ func (c coordinator) stage(ctx context.Context, p *progress) error {
 	return c.save(*p)
 }
 
-func (c coordinator) verify(ctx context.Context, p *progress) error {
+func (c coordinator) verify(ctx context.Context, p *Progress) error {
 	if len(p.Batch) == 0 || p.Pending == "" || p.Batch[0].Host != p.Pending {
 		return errors.New("no pending agent verification")
 	}
@@ -241,7 +242,7 @@ func (c coordinator) verify(ctx context.Context, p *progress) error {
 	return c.save(*p)
 }
 
-func (c coordinator) approve(ctx context.Context, p *progress, id string) error {
+func (c coordinator) approve(ctx context.Context, p *Progress, id string) error {
 	if p.Status != "approval-required" || p.Pending != "" || len(p.Batch) == 0 || !plan.ValidID.MatchString(id) || id != p.Approval {
 		return errors.New("expected the full current batch approval ID")
 	}
@@ -286,7 +287,7 @@ func (c coordinator) approve(ctx context.Context, p *progress, id string) error 
 	return nil
 }
 
-func (c coordinator) run(ctx context.Context, p progress, target string) (progress, error) {
+func (c coordinator) run(ctx context.Context, p Progress, target string) (Progress, error) {
 	if target == "status" {
 		return p, nil
 	}
@@ -306,7 +307,7 @@ func (c coordinator) run(ctx context.Context, p progress, target string) (progre
 		if err != nil || !version.MatchString(v) {
 			return p, errors.New("cannot establish Portainer server version")
 		}
-		p = progress{SchemaVersion: 1, Binding: binding, Version: v, Canary: arg, Verified: []verified{}, Impact: "Agent replacement may briefly interrupt management. Applications and timers remain untouched. Verify each agent from Portainer before advancing."}
+		p = Progress{SchemaVersion: 1, Binding: binding, Version: v, Canary: arg, Verified: []verified{}, Impact: "Agent replacement may briefly interrupt management. Applications and timers remain untouched. Verify each agent from Portainer before advancing."}
 		err = c.stage(ctx, &p)
 		return p, err
 	}

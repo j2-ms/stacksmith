@@ -46,3 +46,17 @@ func TestBackupAfterInterruptedPublication(t *testing.T) {
 		t.Fatal("followed backup symlink")
 	}
 }
+
+// Run only on the disposable systemd runner. A missing service and a failed
+// systemctl call must lead to different removal decisions.
+func TestUnitAbsenceOnSystemd(t *testing.T) {
+	if os.Getenv("STACKSMITH_TEST_SYSTEMD") != "1" {
+		t.Skip("needs the isolated Linux runner")
+	}
+	if !unitAbsent(t.Context(), "stacksmith-test-absent.service") {
+		t.Fatal("cannot establish absence of the fixture unit")
+	}
+	if unitAbsent(t.Context(), "systemd-journald.service") {
+		t.Fatal("accepted an installed unit")
+	}
+}

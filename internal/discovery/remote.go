@@ -10,27 +10,37 @@ import (
 	"regexp"
 	"sort"
 	"time"
+
+	"github.com/j2-ms/stacksmith/internal/progress"
 )
 
 //go:embed observe.py
 var remoteProbe []byte
 var sshName = regexp.MustCompile(`^([a-z_][a-z0-9_-]*@)?[a-zA-Z0-9][a-zA-Z0-9.-]{0,252}$`)
 
+func ValidDestination(host string) bool { return sshName.MatchString(host) }
+
 // Observe performs an explicitly requested pre-installation inspection only.
 // Its output is never accepted as an input to a plan or local mutation.
 func Observe(ctx context.Context, host string) (Snapshot, error) {
-	if !sshName.MatchString(host) {
+	if !ValidDestination(host) {
 		return Snapshot{}, errors.New("expected user@tailnet-host")
 	}
+	progress.Report(ctx, "Inspecting "+host+" over Tailscale SSH")
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "tailscale", "ssh", host, "/usr/bin/python3 -I -B -")
+	cmd.WaitDelay = time.Second
 	cmd.Stdin = bytes.NewReader(remoteProbe)
 	var out cappedBuffer
 	cmd.Stdout = &out
 	if cmd.Run() != nil {
+		if ctx.Err() != nil {
+			return Snapshot{}, ctx.Err()
+		}
 		return Snapshot{}, errors.New("Tailscale SSH inspection failed; check access and Python availability")
 	}
+	progress.Report(ctx, "Checking the remote observation")
 	return decodeObservation(ctx, out.buf.Bytes())
 }
 func decodeObservation(ctx context.Context, data []byte) (Snapshot, error) {

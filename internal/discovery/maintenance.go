@@ -43,21 +43,7 @@ func observeMaintenance(ctx context.Context, s *Snapshot, p probes) {
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		s.issue("maintenance.script-unreadable")
 	}
-	for _, comp := range []string{"agent", "portainer", "traefik"} {
-		data, err := p.read(stateDir + comp + ".json")
-		if errors.Is(err, fs.ErrNotExist) {
-			continue
-		}
-		var state map[string]json.RawMessage
-		if err != nil || json.Unmarshal(data, &state) != nil || state == nil {
-			s.issue("maintenance.journal-unreadable")
-			continue
-		}
-		m.Installed = true
-		if _, ok := state["pending"]; ok {
-			m.Pending = append(m.Pending, comp)
-		}
-	}
+	observeJournals(s, p.read)
 	timer, err := p.run(ctx, "systemctl", "show", "--no-pager", "--property=LoadState,UnitFileState,ActiveState,TimersCalendar,RandomizedDelayUSec", "stacksmith-maintenance.timer")
 	if err != nil || !parseTimer(timer, m) {
 		s.issue("maintenance.timer-unknown")
@@ -185,4 +171,34 @@ func parseTimer(data []byte, m *Maintenance) bool {
 		m.RandomDelay = delay
 	}
 	return m.Schedule != ""
+}
+
+// CheckJournals checks only maintenance transactions, without running
+// discovery tools, contacting Docker or reading application configuration.
+func CheckJournals() error {
+	var s Snapshot
+	observeJournals(&s, readFile)
+	if len(s.Issues) > 0 || len(s.Maintenance.Pending) > 0 {
+		return errors.New("pending or unreadable maintenance journal. Resolve recovery before removal")
+	}
+	return nil
+}
+
+func observeJournals(s *Snapshot, read func(string) ([]byte, error)) {
+	m := &s.Maintenance
+	for _, comp := range []string{"agent", "portainer", "traefik"} {
+		data, err := read(stateDir + comp + ".json")
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		var state map[string]json.RawMessage
+		if err != nil || json.Unmarshal(data, &state) != nil || state == nil {
+			s.issue("maintenance.journal-unreadable")
+			continue
+		}
+		m.Installed = true
+		if _, ok := state["pending"]; ok {
+			m.Pending = append(m.Pending, comp)
+		}
+	}
 }

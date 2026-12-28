@@ -23,6 +23,7 @@ import (
 	"github.com/j2-ms/stacksmith/internal/egress"
 	"github.com/j2-ms/stacksmith/internal/maintenance"
 	"github.com/j2-ms/stacksmith/internal/plan"
+	"github.com/j2-ms/stacksmith/internal/progress"
 	"github.com/j2-ms/stacksmith/internal/recovery"
 	"github.com/j2-ms/stacksmith/internal/state"
 )
@@ -104,29 +105,59 @@ func prepare(ctx context.Context, s discovery.Snapshot, r plan.Request) (operati
 	return operation{}, errors.New("unsupported planning operation")
 }
 
-func build(ctx context.Context, now time.Time, r plan.Request) (plan.Plan, operation, error) {
+func build(ctx context.Context, now time.Time, r plan.Request, current string) (plan.Plan, operation, error) {
 	var p plan.Plan
 	var op operation
 	var s discovery.Snapshot
-	if r.Action == "update" && r.Target == "cli" {
+	digest, err := runningDigest()
+	if err != nil {
+		return p, op, err
+	}
+	if len(r.Reconciled) > 0 && (r.Action != "uninstall" || r.Target != "cli") {
+		return p, op, errors.New("reconciliation is only available for CLI removal")
+	}
+	if r.ChangesCLI() {
 		if r.Config != "" || len(r.Catalogs) != 0 {
-			return p, op, errors.New("unexpected CLI update inputs")
+			return p, op, errors.New("unexpected CLI management inputs")
 		}
 		host, err := os.Hostname()
 		if err != nil {
 			return p, op, err
 		}
 		s = discovery.Snapshot{SchemaVersion: 1, Host: host, OS: runtime.GOOS, Arch: runtime.GOARCH}
-		c, err := cliupdate.Plan(ctx, r.Tag, r.Commit)
-		if err != nil {
-			return p, op, err
+		if r.Action == "uninstall" {
+			if r.Tag != "" || r.Commit != "" {
+				return p, op, errors.New("unexpected release inputs for removal")
+			}
+			progress.Report(ctx, "Checking outstanding work and CLI dependencies")
+			history, err := checkRetirement(current, host, r.Reconciled)
+			if err != nil {
+				return p, op, err
+			}
+			c, err := cliupdate.PlanRemoval(ctx)
+			if err != nil {
+				return p, op, err
+			}
+			impact := c.Impact()
+			if len(r.Reconciled) > 0 {
+				impact.Verification = append(impact.Verification, "Approval confirms independent reconciliation for this removal only. Earlier outcomes remain unconfirmed in the journal.")
+				for _, id := range r.Reconciled {
+					marker := history.Reviewed[id]
+					impact.Verification = append(impact.Verification, fmt.Sprintf("Interrupted %s %s on %s at %s", marker.Action, marker.Target, marker.Host, marker.Time.Format(time.RFC3339)), id)
+				}
+			}
+			op = operation{impact, []any{c, history}, func() error { return c.Apply(ctx) }}
+		} else {
+			c, err := cliupdate.Plan(ctx, r.Tag, r.Commit)
+			if err != nil {
+				return p, op, err
+			}
+			op = operation{c.Impact(), c, func() error { return c.Apply(ctx) }}
 		}
-		op = operation{c.Impact(), c, func() error { return c.Apply(ctx) }}
 	} else {
 		if r.Tag != "" || r.Commit != "" {
 			return p, op, errors.New("release inputs require update cli")
 		}
-		var err error
 		s, err = discovery.Collect(ctx)
 		if err != nil {
 			return p, op, err
@@ -136,25 +167,40 @@ func build(ctx context.Context, now time.Time, r plan.Request) (plan.Plan, opera
 			return p, op, err
 		}
 	}
-	exe, e := os.Executable()
-	if e != nil {
-		return p, op, e
-	}
-	f, e := os.Open(exe)
-	if e != nil {
-		return p, op, e
-	}
-	defer f.Close()
-	digest := sha256.New()
-	if _, e = io.Copy(digest, f); e != nil {
-		return p, op, e
-	}
 	machine, e := os.ReadFile("/etc/machine-id")
 	if e != nil || len(strings.TrimSpace(string(machine))) < 16 {
 		return p, op, errors.New("machine identity unavailable")
 	}
-	return plan.New(now, r, s, []any{op.inputs, digest.Sum(nil), machine}, op.impact), op, nil
+	return plan.New(now, r, s, []any{op.inputs, digest, machine}, op.impact), op, nil
 }
+
+// A long-lived menu may outlast an update. On Linux os.Executable can
+// still name the live path after its original inode has been unlinked.
+func runningDigest() ([]byte, error) {
+	name, err := os.Executable()
+	if err != nil {
+		return nil, err
+	}
+	f, err := os.Open("/proc/self/exe")
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	running, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	current, err := os.Stat(name)
+	if err != nil || !os.SameFile(current, running) {
+		return nil, errors.New("the running CLI was moved or replaced. Check the active version and restart before continuing")
+	}
+	digest := sha256.New()
+	if _, err = io.Copy(digest, f); err != nil {
+		return nil, err
+	}
+	return digest.Sum(nil), nil
+}
+
 func authorized() error {
 	if runtime.GOOS != "linux" || os.Geteuid() != 0 {
 		return errors.New("local changes require an authorized Linux host operator; discovery remains available")
@@ -176,9 +222,12 @@ func Stage(ctx context.Context, r plan.Request) (plan.Plan, error) {
 	if e = state.PrivateDir(plans); e != nil {
 		return p, e
 	}
-	p, _, e = build(ctx, time.Now(), r)
+	p, _, e = build(ctx, time.Now(), r, "")
 	if e != nil {
 		return p, e
+	}
+	if ctx.Err() != nil {
+		return p, ctx.Err()
 	}
 	return p, state.WriteJSON(plans+"/"+p.ID+".json", p)
 }
@@ -194,6 +243,8 @@ type Receipt struct {
 	Tag           string    `json:"tag,omitempty"`
 	Commit        string    `json:"commit,omitempty"`
 	Previous      string    `json:"previous,omitempty"`
+	// Local follow-up instructions only. Keep paths out of receipts and audit.
+	Catalogs []string `json:"-"`
 }
 
 func Apply(ctx context.Context, id string) (Receipt, error) {
@@ -220,14 +271,21 @@ func Apply(ctx context.Context, id string) (Receipt, error) {
 	if e = p.Verify(time.Now(), id, p); e != nil {
 		return rec, e
 	}
-	fresh, op, e := build(ctx, p.Created, p.Request)
+	if _, e = os.Lstat(plans + "/" + id + ".used"); !errors.Is(e, os.ErrNotExist) {
+		return rec, errors.New("plan already consumed or cannot confirm its availability. Check the host and operation journal")
+	}
+	progress.Report(ctx, "Rechecking the approved plan on "+p.Host)
+	fresh, op, e := build(ctx, p.Created, p.Request, id)
 	if e != nil {
 		return rec, e
 	}
 	if e = p.Verify(time.Now(), id, fresh); e != nil {
 		return rec, e
 	}
-	rec = Receipt{SchemaVersion: 1, ID: id, Action: p.Request.Action, Target: p.Request.Target, Host: p.Host, Status: "started", Time: time.Now().UTC()}
+	if ctx.Err() != nil {
+		return rec, ctx.Err()
+	}
+	rec = Receipt{SchemaVersion: 1, ID: id, Action: p.Request.Action, Target: p.Request.Target, Host: p.Host, Status: "started", Time: time.Now().UTC(), Catalogs: p.Request.Catalogs}
 	if c, ok := op.inputs.(cliupdate.Change); ok {
 		rec.Tag, rec.Commit, rec.Previous = c.Tag, c.Commit, c.Previous()
 	}
@@ -237,7 +295,11 @@ func Apply(ctx context.Context, id string) (Receipt, error) {
 	if e = state.Audit(rec); e != nil {
 		return rec, e
 	}
-	err := op.run()
+	progress.Report(ctx, "Applying "+rec.Action+" on "+rec.Host)
+	err := ctx.Err()
+	if err == nil {
+		err = op.run()
+	}
 	rec.Time = time.Now().UTC()
 	rec.Status = "applied"
 	if err != nil {

@@ -7,7 +7,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"go.yaml.in/yaml/v3"
 	"io"
 	"os"
 	"os/exec"
@@ -16,6 +15,12 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"go.yaml.in/yaml/v3"
+
+	"github.com/j2-ms/stacksmith/internal/discovery"
+	"github.com/j2-ms/stacksmith/internal/plan"
+	"github.com/j2-ms/stacksmith/internal/progress"
 )
 
 type Host struct {
@@ -29,7 +34,6 @@ type Inventory struct {
 }
 
 var word = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,252}$`)
-var address = regexp.MustCompile(`^([a-z_][a-z0-9_-]*@)?[a-zA-Z0-9][a-zA-Z0-9.-]{0,252}$`)
 var argument = regexp.MustCompile(`^[a-zA-Z0-9@/._=-]{1,1000}$`)
 
 func Read(path string) (Inventory, error) {
@@ -50,7 +54,7 @@ func Read(path string) (Inventory, error) {
 	}
 	seen := map[string]bool{}
 	for n, h := range inv.Hosts {
-		if !word.MatchString(n) || !address.MatchString(h.Address) || seen[h.Address] || !slices.Contains([]string{"agent", "server", "combined"}, h.Role) {
+		if !word.MatchString(n) || !discovery.ValidDestination(h.Address) || seen[h.Address] || !slices.Contains([]string{"agent", "server", "combined"}, h.Role) {
 			return inv, errors.New("invalid or duplicate fleet host")
 		}
 		seen[h.Address] = true
@@ -86,6 +90,9 @@ func Run(ctx context.Context, inv Inventory, name string, args []string) ([]Resu
 			return nil, errors.New("unsupported remote argument")
 		}
 	}
+	if args[0] == "apply" && (len(args) != 3 || args[1] != "--plan" || !plan.ValidID.MatchString(args[2])) {
+		return nil, errors.New("apply requires one reviewed full plan ID")
+	}
 	names := []string{}
 	for n := range inv.Hosts {
 		if name == "" || n == name {
@@ -98,10 +105,15 @@ func Run(ctx context.Context, inv Inventory, name string, args []string) ([]Resu
 	sort.Strings(names)
 	out := []Result{}
 	for _, n := range names {
+		if ctx.Err() != nil {
+			return out, ctx.Err()
+		}
 		h := inv.Hosts[n]
+		progress.Report(ctx, "Running "+args[0]+" over SSH on "+n)
 		r := Result{Name: n, Role: h.Role, Code: 1}
 		t, cancel := context.WithTimeout(ctx, 30*time.Minute)
 		cmd := exec.CommandContext(t, "ssh", "-T", "-oBatchMode=yes", "-oConnectTimeout=10", "-oClearAllForwardings=yes", "-oForwardAgent=no", "-oStrictHostKeyChecking=yes", "--", h.Address, "/usr/local/bin/stacksmith "+strings.Join(args, " ")+" --json")
+		cmd.WaitDelay = time.Second
 		var buf capped
 		cmd.Stdout = &buf
 		e := cmd.Run()
@@ -109,8 +121,15 @@ func Run(ctx context.Context, inv Inventory, name string, args []string) ([]Resu
 		if cmd.ProcessState != nil {
 			r.Code = cmd.ProcessState.ExitCode()
 		}
-		if e != nil && r.Code != 2 || !json.Valid(buf.Bytes()) {
+		if e != nil && r.Code != 2 || !json.Valid(buf.Bytes()) ||
+			args[0] == "apply" && (r.Code != 0 || !confirmedReceipt(buf.Bytes(), n, args[2])) {
 			r.Error = "remote command failed or returned invalid data"
+			if args[0] == "apply" {
+				r.Error = "apply outcome uncertain. Check the host and /var/lib/stacksmith/operations.jsonl before acting. Do not replay"
+			}
+			r.Code = 1
+		} else if !matchesObservation(buf.Bytes(), r, args) {
+			r.Error = "unexpected response. Check the inventory, host identity and installed version"
 			r.Code = 1
 		} else {
 			r.Output = buf.Bytes()
@@ -118,6 +137,44 @@ func Run(ctx context.Context, inv Inventory, name string, args []string) ([]Resu
 		out = append(out, r)
 	}
 	return out, nil
+}
+
+// Validate observations before counting successes or handing the rows to
+// automation. An unreachable Docker daemon leaves the role unknown.
+func matchesObservation(data []byte, r Result, args []string) bool {
+	switch args[0] {
+	case "discover", "status":
+		var s discovery.Snapshot
+		if json.Unmarshal(data, &s) != nil || s.SchemaVersion != 1 || s.Host != r.Name || s.Containers == nil {
+			return false
+		}
+		if !s.Docker {
+			return r.Code == 2 && (s.Role == "unknown" || s.Role == r.Role)
+		}
+		return s.Role == r.Role
+	case "verify":
+		if len(args) > 1 { // Application verification returns a preparation, not a host report.
+			return true
+		}
+		fallthrough
+	case "doctor":
+		var report struct {
+			SchemaVersion int
+			Host          string
+			Findings      []discovery.Finding
+		}
+		return json.Unmarshal(data, &report) == nil && report.SchemaVersion == 1 && report.Host == r.Name && report.Findings != nil
+	}
+	return true
+}
+
+func confirmedReceipt(data []byte, host, id string) bool {
+	var receipt struct {
+		SchemaVersion            int
+		Host, ID, Status, Action string
+	}
+	return json.Unmarshal(data, &receipt) == nil && receipt.SchemaVersion == 1 && receipt.Host == host &&
+		receipt.ID == id && receipt.Status == "applied" && receipt.Action != ""
 }
 
 type capped struct{ bytes.Buffer }

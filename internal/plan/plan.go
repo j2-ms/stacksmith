@@ -13,13 +13,19 @@ import (
 )
 
 type Request struct {
-	Action   string   `json:"action"`
-	Target   string   `json:"target,omitempty"`
-	Catalogs []string `json:"catalogs,omitempty"`
-	Config   string   `json:"config,omitempty"`
-	Tag      string   `json:"tag,omitempty"`
-	Commit   string   `json:"commit,omitempty"`
+	Action     string   `json:"action"`
+	Target     string   `json:"target,omitempty"`
+	Catalogs   []string `json:"catalogs,omitempty"`
+	Config     string   `json:"config,omitempty"`
+	Tag        string   `json:"tag,omitempty"`
+	Commit     string   `json:"commit,omitempty"`
+	Reconciled []string `json:"reconciled,omitempty"`
 }
+
+func (r Request) ChangesCLI() bool {
+	return r.Target == "cli" && (r.Action == "update" || r.Action == "uninstall")
+}
+
 type Impact struct {
 	Changes        []string `json:"changes"`
 	Preserves      []string `json:"preserves"`
@@ -42,6 +48,8 @@ type Plan struct {
 
 var ValidID = regexp.MustCompile("^[0-9a-f]{64}$")
 
+const Lifetime = 15 * time.Minute
+
 func Digest(value any) string {
 	b, err := json.Marshal(value)
 	if err != nil {
@@ -51,12 +59,23 @@ func Digest(value any) string {
 }
 func New(now time.Time, req Request, s discovery.Snapshot, inputs any, impact Impact) Plan {
 	now = now.UTC()
-	p := Plan{SchemaVersion: 1, Request: req, Host: s.Host, Created: now, Expires: now.Add(15 * time.Minute), Fingerprint: Digest([]any{s, inputs}), Impact: impact}
+	p := Plan{SchemaVersion: 1, Request: req, Host: s.Host, Created: now, Expires: now.Add(Lifetime), Fingerprint: Digest([]any{s, inputs}), Impact: impact}
 	p.ID = Digest(p)
 	return p
 }
+
+// Matches checks the complete saved document, independently of expiry.
+// Approval still requires a fresh observation and Verify under the host lock.
+func (p Plan) Matches(id string) bool {
+	if p.SchemaVersion != 1 || !ValidID.MatchString(id) || p.ID != id || p.Expires.Sub(p.Created) != Lifetime {
+		return false
+	}
+	p.ID = ""
+	return Digest(p) == id
+}
+
 func (p Plan) Verify(now time.Time, id string, rebuilt Plan) error {
-	if !ValidID.MatchString(id) || p.ID != id || rebuilt.ID != id || Digest(p) != Digest(rebuilt) {
+	if !p.Matches(id) || !rebuilt.Matches(id) {
 		return errors.New("approval does not match current observation, executable or inputs; generate a fresh plan")
 	}
 	if now.Before(p.Created) || !now.Before(p.Expires) {

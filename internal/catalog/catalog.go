@@ -94,7 +94,7 @@ func Search(roots []string, query string) ([]Entry, error) {
 	result := []Entry{}
 	query = strings.ToLower(strings.TrimSpace(query))
 	for _, root := range roots {
-		if err := checkCheckout(root); err != nil {
+		if err := CheckCheckout(root); err != nil {
 			return nil, err
 		}
 		items, err := os.ReadDir(root)
@@ -129,7 +129,8 @@ func Search(roots []string, query string) ([]Entry, error) {
 	return result, nil
 }
 
-func checkCheckout(root string) error {
+// CheckCheckout validates a catalogue root without loading unrelated apps.
+func CheckCheckout(root string) error {
 	if !filepath.IsAbs(root) || root != filepath.Clean(root) || strings.ContainsAny(root, "\r\n\x1b") {
 		return errors.New("use a clean absolute catalogue path")
 	}
@@ -147,7 +148,7 @@ func load(root, id string) (e Entry, m descriptor, err error) {
 	if !slug.MatchString(id) {
 		return e, m, errors.New("invalid service ID")
 	}
-	if err = checkCheckout(root); err != nil {
+	if err = CheckCheckout(root); err != nil {
 		return
 	}
 	tree, err := os.OpenRoot(root)

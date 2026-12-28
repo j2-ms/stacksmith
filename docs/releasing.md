@@ -1,0 +1,82 @@
+# Publishing Stacksmith Core
+
+For maintainers. For installation, upgrades, rollback and removal, use the [operator guide](release.md).
+
+The [repository](https://github.com/j2-ms/stacksmith) and published release assets are **public**. Each release includes `install.sh`, `stacksmith-linux-amd64`, `stacksmith-linux-arm64`, `SHA256SUMS`, [LICENSE](../LICENSE) and [NOTICE](../NOTICE), each with its own `.sigstore.json` verification bundle. The checksum list covers exactly the two binaries in that order. Publication is manual and never deploys to hosts.
+
+The [Sigstore signing service](https://docs.sigstore.dev/cosign/signing/signing_with_blobs/) records public evidence including workflow identity, source revision, ref, artifact digests and timestamps. Only dispatch after approving that disclosure. Signing uses GitHub Actions OIDC without a stored signing key. Evidence may persist even if publication fails.
+
+Before requesting approval, review the operator introduction and compatibility guidance in the [release workflow](../.github/workflows/release.yml). Cover supported builds, important fixes, script and exit code changes, migrations and limits on plans or rollback. Check the example and verify that every operator link points to the reviewed commit. Include edits in the normal PR and run the [contributor checks](../CONTRIBUTING.md#safe-tests). Preserve public links to older instructions.
+
+GitHub appends a change list for the selected release tag to this introduction using `--generate-notes`. Review the comparison with the previous release and the included pull request titles for accuracy and public disclosure before dispatch. Check the generated notes on the published release. The change list is informational. It cannot authorize an installation.
+
+## Maintainer procedure
+
+A maintainer may explicitly delegate tagging and publication for one named version and reviewed commit. Confirm both values and consent to public Sigstore logging before proceeding. A merge or a green CI run alone does not authorize publication. Keep the approval record independent of the release.
+
+**Who can publish.** A repository writer who can create tags and dispatch workflows can publish the current green `main` commit. There is no second administrator approval or personal signing key requirement. The workflow checks the supplied values against GitHub but cannot establish who granted approval. A GitHub-verified signature on an annotated tag does not establish that its signer was authorized to release.
+
+**Repository protections.** Restrict write access and review the workflow and verifier. Before the first release, check the effective [tag rules](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets) and [release immutability](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases) in repository settings. Allow delegates to create `v*` tags while restricting updates, force pushes and deletion. Enable immutable releases where available. The workflow cannot prevent changes between checks or detect every deletion and recreation. It does not configure these protections.
+
+1. Set `tag` and `commit` from the approval record. Confirm the full commit is still the tip of `main` and its **Core** push run passed. Check for an existing release or draft before tagging. Never move or reuse a release tag.
+2. Create a lightweight tag on that exact commit. This Bash example uses GitHub CLI and jq. It stops on a conflicting branch or an existing tag. Creating the tag does not start publication.
+
+```bash
+(
+  set -euo pipefail
+  api=repos/j2-ms/stacksmith
+  [[ "$tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+  [[ "$commit" =~ ^[0-9a-f]{40}$ ]]
+  gh api --paginate "$api/releases?per_page=100" |
+    jq -se --arg tag "$tag" 'length > 0 and all(.[]; type == "array" and
+      all(.[]; .tag_name | type == "string" and . != $tag))'
+  gh api "$api/branches/main" | jq -e --arg sha "$commit" '.commit.sha == $sha'
+  gh api "$api/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=$commit&per_page=1" |
+    jq -e --arg sha "$commit" '.workflow_runs[0] | .head_sha == $sha and .conclusion == "success"'
+  gh api "$api/git/matching-refs/heads/$tag" |
+    jq -e --arg ref "refs/heads/$tag" 'type == "array" and all(.[]; .ref != $ref)'
+  gh api --method POST "$api/git/refs" -f ref="refs/tags/$tag" -f sha="$commit" |
+    jq -e --arg ref "refs/tags/$tag" --arg sha "$commit" \
+      '.ref == $ref and .object.type == "commit" and .object.sha == $sha'
+)
+```
+
+3. Stop if any check failed. A signed annotated tag is also supported when GitHub verifies the signature and the tag directly names the approved commit. Always supply the **commit SHA** as `reviewed_commit`. The workflow pins the exact Git object behind the tag and rechecks it and the current `main` tip before signing and again before publication.
+4. Dispatch **Release Core** from the exact tag. The following command authorizes signing, public transparency logging and publication.
+
+```bash
+gh workflow run release.yml --repo j2-ms/stacksmith --ref "$tag" \
+  -f reviewed_commit="$commit" -f publish="publish $tag with public Sigstore metadata"
+```
+
+5. Review all jobs and independently [download and verify the release](release.md#operator-verification). Investigate any failed run before retrying. Signing can leave permanent public evidence even if publication subsequently fails. Inspect incomplete GitHub drafts separately. If the approved revision changes, obtain fresh approval for a new release.
+
+The workflow builds on a read-only runner, signs on a separate OIDC-enabled runner, and grants release write access only in the final job. Each job refuses an existing release for the tag. [Drafts are visible only with push access](https://docs.github.com/en/rest/releases/releases#list-releases), so a draft can still block publication after signing. Signing and publication download the preceding job's exact artifact ID with digest verification enabled. Neither job checks out the project or executes the new binaries.
+
+## Reproduction and tests
+
+Use the clean tagged source on Linux with Go 1.27.5. The workflow rebuilds with a fresh compiler cache, compares binaries byte-for-byte and checks the amd64 CLI version and embedded license files. Compare the signed installer with `scripts/verify-release.sh` and the signed license files with `LICENSE` and `NOTICE` in the tagged source. Signatures include ephemeral credentials and timestamps.
+
+```bash
+(
+  set -euo pipefail
+  : "${tag:?Set the approved release tag}" "${assets:?Set the verified downloads directory}"
+  rebuild=$(mktemp -d)
+  trap 'rm -rf -- "$rebuild"' EXIT
+  export GOTOOLCHAIN=local GOFLAGS=-mod=readonly CGO_ENABLED=0 GOOS=linux
+  go mod download
+  go mod verify
+  python3 tests/verify-licenses.py
+  for arch in amd64 arm64; do
+    GOARCH="$arch" go build -trimpath -buildvcs=false \
+      -ldflags "-buildid= -X main.version=$tag" -o "$rebuild/stacksmith-linux-$arch" ./cmd/stacksmith
+    cmp "$rebuild/stacksmith-linux-$arch" "$assets/stacksmith-linux-$arch"
+  done
+)
+```
+
+When changing Go or dependencies, review the licenses and update `NOTICE` with the applicable texts and attributions. `tests/verify-licenses.py` checks the Apache text, Go and YAML notices and the external module list for both architectures.
+
+Core CI runs actionlint and ShellCheck. `python3 tests/docs.py` renders the operator introduction and checks links without publishing. `go test -count=1 ./tests` parses the release workflow and exercises its Bash checks with jq and simulated GitHub responses. `bash tests/verify-release.sh` exercises installer policy and tampering checks offline.
+
+Core CI runs `tests/cli-release.py` in disposable, network-disabled containers on native AMD64 and ARM64 runners with real binaries and mock downloads and signatures. It checks the embedded license files after first install, update and rollback. It also exercises refusal and removal, retained state and reinstallation. Only an authorized release run exercises GitHub's execution of the shared steps, tag ID transfer between jobs, Stacksmith OIDC issuance, public log inclusion, generated change list and publication.

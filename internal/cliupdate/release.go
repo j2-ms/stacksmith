@@ -18,8 +18,18 @@ var (
 	reviewed = regexp.MustCompile(`^[0-9a-f]{40}$`)
 )
 
+func ValidateTag(tag string) error {
+	if !stable.MatchString(tag) {
+		return errors.New("use a stable vX.Y.Z tag")
+	}
+	return nil
+}
+
 func Validate(tag, commit string) error {
-	if !stable.MatchString(tag) || !reviewed.MatchString(commit) {
+	if err := ValidateTag(tag); err != nil {
+		return err
+	}
+	if !reviewed.MatchString(commit) {
 		return errors.New("use update cli --tag vX.Y.Z --commit <independently reviewed 40-character commit SHA>")
 	}
 	return nil
@@ -38,13 +48,14 @@ func (c Change) Previous() string { return binary + ".previous-" + c.Before }
 func (c Change) Impact() plan.Impact {
 	return plan.Impact{
 		Changes: []string{
-			fmt.Sprintf("Replace %s with %s for Linux %s at commit %s", binary, c.Tag, runtime.GOARCH, c.Commit),
-			"SHA256 " + c.Before + " -> " + c.After,
+			fmt.Sprintf("Replace the CLI with %s for Linux %s", c.Tag, runtime.GOARCH),
+			binary, "Approved commit", c.Commit,
+			"Current SHA-256", c.Before, "Proposed SHA-256", c.After,
 		},
 		Preserves:    []string{"All services, containers, configuration, data and timers"},
 		Restarts:     []string{},
 		Downtime:     "None. Running processes keep their original executable.",
 		Recovery:     "Restore the previous executable from " + c.Previous(),
-		Verification: []string{"Re-verify both binaries and the exact signed checksum list", "Confirm " + c.Tag + " with " + binary + " --version and regenerate pending plans"},
+		Verification: []string{"Re-verify both binaries and the exact signed checksum list", "Confirm " + c.Tag + " at the installed path and review fresh plans for pending work"},
 	}
 }

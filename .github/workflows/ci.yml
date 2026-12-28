@@ -24,7 +24,7 @@ jobs:
         with:
           go-version: '1.27.5'
           cache: false
-      - name: Exercise native first install, update, interruption and rollback without a checkout
+      - name: Exercise the signed CLI lifecycle without a checkout
         env:
           CGO_ENABLED: '0'
           GOTOOLCHAIN: local
@@ -42,7 +42,7 @@ jobs:
                 -o "$fixture/$tag/stacksmith-linux-$arch" ./cmd/stacksmith
             done
           done
-          cp docs/release.md tests/cli-release.py "$fixture/"
+          cp docs/release.md tests/cli-release.py tests/terminal.py "$fixture/"
           docker run --rm --network none --security-opt no-new-privileges \
             --mount "type=bind,src=$fixture,dst=/fixture,readonly" \
             python:3.13-slim@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f \
@@ -82,7 +82,9 @@ jobs:
           command -v jq
           go vet ./...
           bash tests/verify-release.sh
-          go test -race -count=1 -v ./...
+          python3 tests/docs.py
+          python3 tests/terminal.py
+          STACKSMITH_TEST_SYSTEMD=1 go test -race -count=1 -v ./...
           python3 -m unittest discover -s internal/maintenance/assets -v
           python3 -m unittest discover -s internal/discovery -v
       - name: Verify catalogue directory ownership and permissions

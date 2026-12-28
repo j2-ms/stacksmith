@@ -58,11 +58,18 @@ func PrivateDir(path string) error {
 	}
 	return nil
 }
-func Read(path string) ([]byte, error) {
+
+// OpenPrivate also supports append-only journals, whose total size is
+// unbounded. Callers streaming records must bound each record instead.
+func OpenPrivate(path string) (*os.File, error) {
 	if err := CheckPath(path, true); err != nil {
 		return nil, err
 	}
-	f, err := os.Open(path)
+	return os.Open(path)
+}
+
+func Read(path string) ([]byte, error) {
+	f, err := OpenPrivate(path)
 	if err != nil {
 		return nil, err
 	}

@@ -1,29 +1,54 @@
 # Stacksmith Core
 
-Manage Portainer hosts one reviewed change at a time. Start by inspecting what is already there. Keep the existing controller, credentials, projects, volumes and updater while you decide what to bring under management.
+Inspect Linux Docker hosts and review one change at a time. Stacksmith can record baselines, prepare private application files, maintain Portainer infrastructure and rehearse recovery. **Portainer keeps deploying your application stacks.** Existing credentials, projects, volumes and update schedules stay with their current owners until you explicitly approve a change.
 
-**[Adopt a running installation](docs/operators.md)** · **[Start a new host](docs/bootstrap.md)** · **[Run as an agent](docs/operators.md#agent-contract)** · **[Rehearse recovery](internal/recovery/README.md)**
+[Install](docs/release.md#first-install) · [Update](docs/release.md#update-the-cli) · [Roll back](docs/release.md#interruption-and-rollback) · [Uninstall or reinstall](docs/release.md#uninstall-the-cli) · [Get help](docs/release.md#troubleshooting) · [Contribute](CONTRIBUTING.md)
 
 ## First five minutes
 
-On Linux AMD64 or ARM64, [verify and install a signed release](docs/release.md#first-install) with an independently approved tag and commit. No source checkout is needed. To replace an installed CLI, [plan a CLI update](docs/release.md#update-the-cli) with `stacksmith update cli --tag vX.Y.Z --commit <full-sha>`, review it and apply the returned ID. The previous executable remains available for rollback.
+| Where you are | What to use |
+| --- | --- |
+| Windows or macOS workstation | [Build a reviewed checkout](#build-and-test) as your usual user for inspection and catalogue browsing. There are no signed desktop binaries. |
+| Linux workstation | [Verify and install a signed AMD64 or ARM64 build](docs/release.md#first-install) with an authorized administrator, or [build locally](#build-and-test). Use your ordinary account to inspect. |
+| Linux host you manage | [Install the verified CLI](docs/release.md#first-install) at `/usr/local/bin/stacksmith`. No checkout is required. Local changes require authorized root access. |
 
-Use a trusted build on the operator's machine. These inspection commands require existing Tailscale SSH access and Python on the target. They install nothing there. A partial result exits with code 2 and explains what is unverified.
+Use the [release page](https://github.com/j2-ms/stacksmith/releases) for instructions matching your version. Obtain the tag and full commit from an independent approval record. Verify the installer before running it.
+
+### Inspect from your workstation
+
+Use an existing Tailscale SSH login. Replace `operator@compute` with your destination. The Linux target needs Python 3 and access to Docker for a complete container inventory. This read-only probe installs nothing there.
 
 ```sh
 stacksmith inspect operator@compute
-stacksmith doctor operator@compute
-stacksmith inspect --fleet --inventory fleet.local.yml
 ```
 
-Run `stacksmith` in a terminal for the guided menu. Windows and macOS offer inspection and catalogue browsing. Linux adds local host management. Scripts should pass an explicit command and `--json`. Both interfaces share the same checks. Use `stacksmith --help` for the short reference.
+For example, a partial observation might show
+
+```text
+compute · Partial inspection (exit 2)
+12 containers seen
+Tailscale status unknown
+Credentials and journals unchecked
+Check journals directly on compute
+
+Review remote findings
+stacksmith doctor operator@compute
+```
+
+**Exit 2 means there is more to check.** Remote doctor uses the same limited evidence. Unavailable Docker inventory is different from a confirmed empty list. Check private state on the host. [Inspect a fleet](docs/operators.md#first-look-before-installation) with the same read-only probe or use `--verbose` for detail.
+
+### On the Linux host
+
+Start with `/usr/local/bin/stacksmith status`. No adoption is required. Run `stacksmith` in an interactive terminal for the platform's guided menu. Use `stacksmith inspect --help` for one task, or [explicit commands with `--json`](docs/operators.md#agent-contract) for automation.
+
+If you have authorized root access and want to [record an existing installation](docs/operators.md#baseline-a-host), inspect first and save a plan.
 
 ```sh
 sudo stacksmith discover
 sudo stacksmith plan adopt --component maintenance
 ```
 
-Review the proposed changes and what stays untouched. With approval, use the displayed `sudo stacksmith apply --plan <id>` command. Apply only on the specified host, within 15 minutes. Verify with `sudo stacksmith doctor`. Repeating adoption preserves the original baseline. A single-use plan never grants privileges by itself.
+Review the host, impact, recovery and expiry. Enter in the menu defers the plan. Only after approval use the displayed apply command with its full ID on that host within 15 minutes. Check `sudo stacksmith doctor` afterward. A lost receipt calls for a host and journal check before any further action. For a new deployment, follow [bootstrap](docs/bootstrap.md).
 
 ## Where things live
 
@@ -61,19 +86,27 @@ For a fresh application, review and apply the plan, then run `sudo stacksmith ve
 
 ## Build and test
 
-Use a trusted checkout and a supported Go toolchain matching [CI](.github/workflows/ci.yml). For a local development binary run
+From a reviewed checkout with a supported Go toolchain matching [CI](.github/workflows/ci.yml), as your usual user, verify dependencies and build for your workstation.
 
 ```sh
-go mod verify
-go vet ./...
-go test ./...
-go build -trimpath -o stacksmith ./cmd/stacksmith
-./stacksmith --version
+go mod verify &&
+  go build -trimpath -o stacksmith ./cmd/stacksmith &&
+  ./stacksmith --version &&
+  ./stacksmith inspect --help
 ```
 
-Windows workstations can use `go build -o stacksmith.exe ./cmd/stacksmith` for inventory inspection and catalogue browsing. Host changes require Linux and authorized root access. Build from reviewed sources separately from the privilege needed to install. The release workflow is manual.
+On Windows, use PowerShell instead.
 
-CI runs race tests, the updater's Python suite, Linux AMD64 and ARM64 builds, real Docker adoption and replay checks, encrypted recovery, Traefik routing through the filter, Portainer and timer preservation, and observer permissions on disposable runners. Do not run integration scripts against a workstation or live server. Authenticated fleet rollouts, public signing, production DNS, certificate issuance, tailnet authorization and recovery cutover require separate operator verification.
+```powershell
+go mod verify
+if ($LASTEXITCODE -ne 0) { throw "Check the dependencies." }
+go build -trimpath -o stacksmith.exe ./cmd/stacksmith
+if ($LASTEXITCODE -ne 0) { throw "Build failed." }
+.\stacksmith.exe --version
+.\stacksmith.exe inspect --help
+```
+
+Expect `dev` for a local build. Use `./stacksmith` or `.\stacksmith.exe` in place of `stacksmith` until it is on your PATH. See the [contributor guide](CONTRIBUTING.md) for focused tests, disposable integration environments, private reporting and pull requests.
 
 ## License
 

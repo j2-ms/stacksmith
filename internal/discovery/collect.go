@@ -11,6 +11,8 @@ import (
 	"runtime"
 	"sort"
 	"time"
+
+	"github.com/j2-ms/stacksmith/internal/progress"
 )
 
 const MaxProbeBytes = 2 << 20
@@ -50,6 +52,7 @@ func collect(ctx context.Context, s Snapshot, p probes) (Snapshot, error) {
 	if s.OS != "linux" {
 		s.issue("host.unsupported")
 	} else {
+		progress.Report(ctx, "Checking Docker, maintenance and Tailscale on "+s.Host)
 		observeDocker(ctx, &s, p)
 		observeMaintenance(ctx, &s, p)
 		observeTailscale(ctx, &s, p)
