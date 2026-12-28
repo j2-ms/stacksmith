@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/j2-ms/stacksmith/internal/discovery"
+	"github.com/j2-ms/stacksmith/internal/progress"
 	"github.com/j2-ms/stacksmith/internal/state"
 )
 
@@ -124,7 +125,7 @@ func installFilter(ctx context.Context, c Change) error {
 			return e
 		}
 		if ok, err := filterExists(ctx); err != nil || !ok {
-			return errors.New("new filter units not loaded as expected")
+			return progress.Failure("New filter units did not load as expected")
 		}
 		if _, e = run(ctx, "systemctl", "enable", "--now", "stacksmith-filter.socket"); e != nil {
 			return e
@@ -138,7 +139,7 @@ func installFilter(ctx context.Context, c Change) error {
 	}
 	fi, e := os.Lstat(filterSocket)
 	if e != nil || !trustedSocket(fi) {
-		return errors.New("expected a root-only discovery socket")
+		return progress.Failure("Expected a root-only discovery socket")
 	}
 	tr := &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "unix", filterSocket)
@@ -150,12 +151,12 @@ func installFilter(ctx context.Context, c Change) error {
 	}
 	resp, e := client.Do(req)
 	if e != nil {
-		return errors.New("filtered Docker endpoint unavailable")
+		return progress.Failure("Filtered Docker endpoint unavailable")
 	}
 	defer resp.Body.Close()
 	body, e := io.ReadAll(io.LimitReader(resp.Body, 32))
 	if resp.StatusCode != 200 || e != nil || string(body) != "OK" || resp.Header.Get("API-Version") == "" {
-		return errors.New("discovery socket failed Docker negotiation")
+		return progress.Failure("Discovery socket failed Docker negotiation")
 	}
 	return nil
 }

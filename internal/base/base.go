@@ -10,7 +10,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -22,8 +21,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/j2-ms/stacksmith"
 	"github.com/j2-ms/stacksmith/internal/discovery"
 	"github.com/j2-ms/stacksmith/internal/plan"
+	"github.com/j2-ms/stacksmith/internal/progress"
 	"github.com/j2-ms/stacksmith/internal/state"
 	"go.yaml.in/yaml/v3"
 )
@@ -95,7 +96,7 @@ func command(ctx context.Context, exe string, args ...string) *exec.Cmd {
 func run(ctx context.Context, exe string, args ...string) (string, error) {
 	data, e := command(ctx, exe, args...).Output()
 	if e != nil {
-		return "", fmt.Errorf("%s %s failed; inspect local service state before retrying", exe, args[0])
+		return "", progress.Failure(exe + " " + args[0] + " failed. Inspect local service state")
 	}
 	return strings.TrimSpace(string(data)), nil
 }
@@ -299,7 +300,7 @@ func Plan(ctx context.Context, s discovery.Snapshot, target, path string) (Chang
 			c.Impact.Changes = append(c.Impact.Changes, "Forward Tailscale TCP 9001. Confirm tailnet policy restricts this to the management host before approval.")
 		}
 	} else {
-		c.Impact.Changes = append(c.Impact.Changes, "Create private management bridge, deploy Portainer Server and generate initial credentials", "Allow administration only from "+strings.Join(cfg.AdminIPs, ", "))
+		c.Impact.Changes = append(c.Impact.Changes, "Create private management bridge, deploy Portainer Server with a locally served Stacksmith logo and generate initial credentials", "Allow administration only from "+strings.Join(cfg.AdminIPs, ", "))
 		if target == "combined" {
 			c.Impact.Changes = append(c.Impact.Changes, "Grant local Docker administration to the version-matched standalone Agent via stacksmith_management and loopback only. Register portainer_agent:9001 in Portainer.")
 		} else {
@@ -358,6 +359,9 @@ func provision(ctx context.Context, c Change, token, agent string) error {
 		if e = state.WriteNew(core+"/docker-compose.yml", app); e != nil {
 			return e
 		}
+		if e = state.WriteNew(core+"/stacksmith.svg", stacksmith.PortainerLogo()); e != nil {
+			return e
+		}
 		pre = append(pre, "-f", core+"/docker-compose.yml")
 		if e = state.WriteNew(core+"/admin-password", []byte(fresh())); e != nil {
 			return e
@@ -380,12 +384,12 @@ func provision(ctx context.Context, c Change, token, agent string) error {
 			return e
 		}
 	}
-	if e = waitFor(ctx, 30, func() bool { return healthyRouter(ctx, c.Address) }, "Traefik listener check failed; inspect service logs and port conflicts"); e != nil {
+	if e = waitFor(ctx, 30, func() bool { return healthyRouter(ctx, c.Address) }, "Traefik listener check failed. Inspect service logs and port conflicts"); e != nil {
 		return e
 	}
 	s, e := discovery.Collect(ctx)
 	if e != nil || !checkCoreState(s, c.Target) {
-		return errors.New("unexpected Docker metadata after provisioning; inspect core services")
+		return progress.Failure("Unexpected Docker metadata after provisioning. Inspect core services")
 	}
 	return nil
 }
@@ -434,7 +438,7 @@ func Apply(ctx context.Context, c Change) error {
 			var e error
 			v, e = serverVersion(ctx, cfg.Server, c.ServerAddress)
 			return e == nil
-		}, "core created; HTTPS not verified. Inspect DNS, ACME and maintenance allowlists before adoption")
+		}, "Core created. HTTPS not verified. Inspect DNS, ACME and maintenance allowlists before adoption")
 		if err != nil {
 			return err
 		}

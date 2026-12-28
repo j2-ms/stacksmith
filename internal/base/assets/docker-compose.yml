@@ -1,7 +1,7 @@
 services:
   portainer:
     image: portainer/portainer-ce:latest
-    command: --http-enabled --admin-password-file /run/secrets/bootstrap
+    command: --http-enabled --admin-password-file /run/secrets/bootstrap --logo https://${PORTAINER_HOSTNAME:?Set a private management hostname}/stacksmith.svg
     container_name: stacksmith_portainer
     restart: unless-stopped
     environment:
@@ -9,6 +9,12 @@ services:
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - portainer-data:/data
+      - type: bind
+        source: ./stacksmith.svg
+        target: /public/stacksmith.svg
+        read_only: true
+        bind:
+          create_host_path: false
       - type: bind
         source: ./admin-password
         target: /run/secrets/bootstrap

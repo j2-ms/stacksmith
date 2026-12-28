@@ -37,6 +37,8 @@ sudo stacksmith apply --plan <id>
 
 The command starts the systemd socket filter, Traefik and Portainer. It verifies Docker discovery, Traefik's private ping and HTTPS listener, container metadata and the Server version through trusted HTTPS.
 
+New Server and combined installations display the [Stacksmith logo](../assets/brand/README.md) on Portainer's login screen and sidebar. Portainer serves it from the same private HTTPS address using [its custom logo setting](https://docs.portainer.io/advanced/cli#using-your-own-logo). Keep the read-only source file `/etc/stacksmith/core/stacksmith.svg` with the Compose configuration. Adoption and CLI updates leave existing branding alone.
+
 Keep [Portainer's initial password file](https://docs.portainer.io/advanced/cli) at `/etc/stacksmith/core/admin-password` private. Log in from an authorized device, rotate the password and require MFA through your identity provider. Keep the bootstrap file in place for container restarts. Protect the generated `core/.env` and backups as credentials. Transfer just its `AGENT_SECRET` value to each approved Agent through a secret manager. Docker administrators can inspect container environment variables.
 
 Combined hosts also start a loopback-only Agent and check its version. To complete setup, add a Docker Standalone Agent environment at `portainer_agent:9001` in Portainer. Confirm the environment is connected and lists the intended host before deploying apps.

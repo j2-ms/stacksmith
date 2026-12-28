@@ -2,10 +2,12 @@ package base
 
 import (
 	"context"
+	"encoding/xml"
 	"errors"
 	"strings"
 	"testing"
 
+	"github.com/j2-ms/stacksmith"
 	"github.com/j2-ms/stacksmith/internal/discovery"
 	"go.yaml.in/yaml/v3"
 )
@@ -86,6 +88,56 @@ func TestRolesAndProvider(t *testing.T) {
 	}
 	if (Change{Target: "join"}).routing() || !(Change{Target: "join", ServerConfig: Config{Routing: true}}).routing() {
 		t.Fatal("agent routing must be opt-in")
+	}
+}
+
+func TestPortainerUsesLocalLogo(t *testing.T) {
+	var logo struct {
+		XMLName xml.Name `xml:"svg"`
+		Width   int      `xml:"width,attr"`
+		Height  int      `xml:"height,attr"`
+		Title   string   `xml:"g>svg>title"`
+	}
+	if err := xml.Unmarshal(stacksmith.PortainerLogo(), &logo); err != nil || logo.Width != 155 ||
+		logo.Height != 55 || logo.Title != "Stacksmith" {
+		t.Fatalf("unexpected Portainer logo: %+v, %v", logo, err)
+	}
+	for _, combined := range []bool{false, true} {
+		data, err := serverCompose(combined)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Compose also accepts short volume syntax. Check the long syntax
+		// specifically to keep the logo a single read-only file.
+		var spec struct {
+			Services map[string]struct {
+				Command string
+				Volumes []any
+			}
+		}
+		if err := yaml.Unmarshal(data, &spec); err != nil {
+			t.Fatal(err)
+		}
+		server := spec.Services["portainer"]
+		if !strings.HasSuffix(server.Command, "--logo https://${PORTAINER_HOSTNAME:?Set a private management hostname}/stacksmith.svg") {
+			t.Fatal("expected the management origin for Portainer's logo")
+		}
+		count := 0
+		for _, volume := range server.Volumes {
+			v, _ := volume.(map[string]any)
+			if v["target"] != "/public/stacksmith.svg" {
+				continue
+			}
+			bind, _ := v["bind"].(map[string]any)
+			if v["type"] != "bind" || v["source"] != "./stacksmith.svg" || v["read_only"] != true ||
+				bind["create_host_path"] != false {
+				t.Fatal("expected a read-only logo file")
+			}
+			count++
+		}
+		if count != 1 {
+			t.Fatal("missing or duplicate logo mount")
+		}
 	}
 }
 

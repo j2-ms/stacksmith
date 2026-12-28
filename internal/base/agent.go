@@ -11,9 +11,10 @@ import (
 	"time"
 
 	"github.com/j2-ms/stacksmith/internal/discovery"
+	"github.com/j2-ms/stacksmith/internal/progress"
 )
 
-func waitFor(ctx context.Context, attempts int, ok func() bool, message string) error {
+func waitFor(ctx context.Context, attempts int, ok func() bool, message progress.Failure) error {
 	for i := 0; i < attempts; i++ {
 		if e := ctx.Err(); e != nil {
 			return e
@@ -30,7 +31,7 @@ func waitFor(ctx context.Context, attempts int, ok func() bool, message string) 
 		case <-time.After(3 * time.Second):
 		}
 	}
-	return errors.New(message)
+	return message
 }
 
 func healthyRouter(ctx context.Context, address string) bool {
@@ -93,14 +94,14 @@ func startAgent(ctx context.Context, expected, secret string, c Change) error {
 	cmd := command(ctx, "docker", agentArgs(expected, combined)...)
 	cmd.Stdin = strings.NewReader("AGENT_SECRET=" + secret + "\n")
 	if cmd.Run() != nil {
-		return errors.New("agent creation failed; inspect the standalone container")
+		return progress.Failure("Agent creation failed. Inspect the standalone container")
 	}
 	if e := waitFor(ctx, 15, func() bool { return healthyAgent(ctx, expected) }, "Agent failed local version and health verification"); e != nil {
 		return e
 	}
 	s, e := discovery.Collect(ctx)
 	if e != nil || !s.Docker || !checkAgentState(s, combined) || !vacantAgentTCP(s.Tailscale) {
-		return errors.New("Agent metadata or listener changed; check Docker and Serve before registration")
+		return progress.Failure("Agent metadata or listener changed. Check Docker and Serve before registration")
 	}
 	if c.ServerConfig.Forward {
 		if combined {
@@ -111,7 +112,7 @@ func startAgent(ctx context.Context, expected, secret string, c Change) error {
 		}
 		s, e = discovery.Collect(ctx)
 		if e != nil || !s.Tailscale.ServeKnown || !s.Tailscale.AgentForward || s.Tailscale.AgentFunnel {
-			return errors.New("could not verify private Tailscale forwarding; inspect access immediately")
+			return progress.Failure("Could not verify private Tailscale forwarding. Inspect access immediately")
 		}
 	}
 	return nil

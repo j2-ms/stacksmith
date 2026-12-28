@@ -1,4 +1,4 @@
-// Package stacksmith embeds the license and notices distributed with the CLI.
+// Package stacksmith embeds the brand, license and notices distributed with the CLI.
 package stacksmith
 
 import _ "embed"
