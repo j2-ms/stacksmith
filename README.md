@@ -89,17 +89,19 @@ For a fresh application, review and apply the plan, then run `sudo stacksmith ve
 From a reviewed checkout with a supported Go toolchain matching [CI](.github/workflows/ci.yml), as your usual user, verify dependencies and build for your workstation.
 
 ```sh
-go mod verify
-go build -trimpath -o stacksmith ./cmd/stacksmith
-./stacksmith --version
-./stacksmith inspect --help
+go mod verify &&
+  go build -trimpath -o stacksmith ./cmd/stacksmith &&
+  ./stacksmith --version &&
+  ./stacksmith inspect --help
 ```
 
 On Windows, use PowerShell instead.
 
 ```powershell
 go mod verify
+if ($LASTEXITCODE -ne 0) { throw "Check the dependencies." }
 go build -trimpath -o stacksmith.exe ./cmd/stacksmith
+if ($LASTEXITCODE -ne 0) { throw "Build failed." }
 .\stacksmith.exe --version
 .\stacksmith.exe inspect --help
 ```

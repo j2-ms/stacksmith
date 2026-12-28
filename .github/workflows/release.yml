@@ -216,7 +216,9 @@ jobs:
           cat > "$RUNNER_TEMP/notes.md" <<EOF
           Inspect Docker hosts and review infrastructure changes. Portainer keeps deploying application stacks.
 
-          **What changed since v0.1.0** — Focused help and guided menus, clearer partial and fleet results, signed update guidance and a guarded CLI uninstaller. A remote inspection can report containers and still exit 2 because credentials and journals are unchecked.
+          From your workstation, try an existing Tailscale SSH login such as \`stacksmith inspect operator@compute\`. A result like **12 containers seen** can still exit 2 because credentials and journals are unchecked.
+
+          **What changed since v0.1.0** — Focused help and guided menus, clearer partial and fleet results, signed update guidance and a guarded CLI uninstaller.
 
           **Compatibility** — Signed builds for Linux AMD64 and ARM64. Build from source for Windows and macOS inspection. Host changes require authorized Linux root access. Human output has changed. Scripts should use the [v1 JSON contract]($source/docs/operators.md#agent-contract). Finish outstanding work first and review fresh plans after replacing the executable. The CLI update leaves services and stored data in place.
 

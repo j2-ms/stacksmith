@@ -56,15 +56,21 @@ The workflow builds on a read-only runner, signs on a separate OIDC-enabled runn
 Use the clean tagged source on Linux with Go 1.27.5. The workflow rebuilds with a fresh compiler cache, compares binaries byte-for-byte and checks the amd64 CLI version and embedded license files. Compare the signed installer with `scripts/verify-release.sh` and the signed license files with `LICENSE` and `NOTICE` in the tagged source. Signatures include ephemeral credentials and timestamps.
 
 ```bash
-export GOTOOLCHAIN=local GOFLAGS=-mod=readonly CGO_ENABLED=0 GOOS=linux
-go mod download
-go mod verify
-python3 tests/verify-licenses.py
-for arch in amd64 arm64; do
-  GOARCH="$arch" go build -trimpath -buildvcs=false \
-    -ldflags "-buildid= -X main.version=$tag" -o "$assets/rebuild-$arch" ./cmd/stacksmith
-  cmp "$assets/rebuild-$arch" "$assets/stacksmith-linux-$arch"
-done
+(
+  set -euo pipefail
+  : "${tag:?Set the approved release tag}" "${assets:?Set the verified downloads directory}"
+  rebuild=$(mktemp -d)
+  trap 'rm -rf -- "$rebuild"' EXIT
+  export GOTOOLCHAIN=local GOFLAGS=-mod=readonly CGO_ENABLED=0 GOOS=linux
+  go mod download
+  go mod verify
+  python3 tests/verify-licenses.py
+  for arch in amd64 arm64; do
+    GOARCH="$arch" go build -trimpath -buildvcs=false \
+      -ldflags "-buildid= -X main.version=$tag" -o "$rebuild/stacksmith-linux-$arch" ./cmd/stacksmith
+    cmp "$rebuild/stacksmith-linux-$arch" "$assets/stacksmith-linux-$arch"
+  done
+)
 ```
 
 When changing Go or dependencies, review the licenses and update `NOTICE` with the applicable texts and attributions. `tests/verify-licenses.py` checks the Apache text, Go and YAML notices and the external module list for both architectures.
