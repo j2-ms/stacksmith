@@ -21,11 +21,27 @@ secrets:
 
 This abbreviated example illustrates the [schema](stacksmith.schema.json). Every variable must be unique and appear in both Compose and the template. The loader rejects unknown fields, multiple documents, aliases, custom tags, unexpected file types, unsafe paths and oversized inputs. Access, backup strategy and capabilities are review metadata. They do not install software, grant permissions, schedule backups or execute hooks. Review actual application definitions before deployment.
 
+## Read the declarations
+
+```sh
+stacksmith secrets list paperless --catalog /srv/catalogue
+```
+
+This reads the catalogue without checking the host. Supply operator inputs
+privately. Generated secret **names** identify what a new deployment needs.
+Each directory variable shows its intended Linux path and numeric UID and
+GID. A proposed handoff can appear even when no files exist.
+
+With `--json`, `directoryVariables` pairs each name with its path, `uid`
+and `gid`. The `directories` list still contains just the paths. Read
+`fileStatus` to distinguish `proposed` from `verified`. An app with only
+operator inputs or no variables returns `none` for both commands. There
+is no private handoff to generate or verify for that app. The `unchecked`
+list includes deployment and runtime health even on a successful check.
+
 ## Private handoff on Linux
 
-1. **For new deployments only**, review the planned paths, variables, capabilities and ownership. For an existing deployment, preserve the existing credentials, paths and volume names through adoption. Never substitute fresh values in an existing database or encryption setup.
-2. Apply on the target Docker host. The CLI creates a private service directory with mode 0700. The generated `secrets.env` file (0600) contains fresh independent random hex values, any declared key prefix and the generated bind path assignments. The CLI does not print these values. Preserve this file with encrypted recovery credentials.
+1. **For new deployments only**, review the planned paths, variables, capabilities and ownership. For a migration, preserve existing credentials, paths and volumes. [Adoption records a baseline](../../docs/operators.md#baseline-a-host). It does not migrate data. Never substitute fresh values in an existing database or encryption setup.
+2. Apply on the target Docker host. For declared secrets or directories, the CLI creates a private service directory with mode 0700. The generated `secrets.env` file (0600) contains any requested random hex values, key prefixes and bind path assignments. The CLI never prints secret values. Preserve this file with encrypted recovery credentials.
 3. Supply the handoff privately through Portainer's environment file loader or Compose's `--env-file`, together with the remaining inputs listed by the plan and non-secret defaults from the template. Avoid exposing secrets through logs or history. Where applicable, match the runtime UID/GID to the declared bind directory owner (1000:1000 for Paperless, 10001:10001 for Tallyport and Tapkeeper). Bind individual data directories only. The service parent and secrets file must stay private. Validate permissions separately for user namespace remapping or rootless Docker.
-4. Replanning verifies local resources and leaves existing secrets intact. Missing or conflicting file sets, unsafe permissions, hardlinked secrets and changed descriptors with incompatible handoffs require operator review. If interrupted, inspect incomplete state and securely preserve any data before recovery. A local preparation check does not establish runtime health, actual secret use or application reachability.
-
-To validate a catalogue, run `STACKSMITH_TEST_CATALOG=/absolute/checkout go test -count=1 ./internal/catalog` from Core. This reads descriptors and templates and uses temporary test resources. It never runs Compose or reads deployment environment files.
+4. Run `sudo stacksmith verify paperless --catalog /srv/catalogue` on the target or use `verify paperless --host compute` with the catalogue path on that host. This checks declared directory owners and modes, the private handoff and its format. Missing files, unsafe permissions, hardlinked secrets and conflicting handoffs need review. Preserve any data before recovery. Verify actual deployment, secret use and runtime health separately in Portainer.

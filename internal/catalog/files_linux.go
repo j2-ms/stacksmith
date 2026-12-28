@@ -65,6 +65,9 @@ func verifyFiles(p Preparation, m descriptor) error {
 		}
 	}
 	f, err := os.OpenFile(p.Handoff, os.O_RDONLY|readFlags, 0)
+	if errors.Is(err, os.ErrNotExist) {
+		return errors.New("private handoff missing. Preserve existing credentials and volumes")
+	}
 	if err != nil {
 		return err
 	}

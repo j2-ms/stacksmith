@@ -52,6 +52,12 @@ type Progress struct {
 	Pending       string      `json:"pending,omitempty"`
 	Next          string      `json:"next"`
 	Impact        string      `json:"impact"`
+
+	// Only the read-only status view includes these fields. Keep them out of
+	// saved progress and the v1 batch approval digest.
+	Scope   string `json:"scope,omitempty"`
+	Expired bool   `json:"expired,omitempty"`
+	Advice  string `json:"advice,omitempty"`
 }
 
 type coordinator struct {
@@ -76,20 +82,36 @@ func numbers(tag string) []int {
 	return out
 }
 
-func (c coordinator) validate() error {
-	cfg := c.config
-	if c.inv.SchemaVersion != 1 || cfg.BatchSize < 1 || cfg.BatchSize > 5 || len(cfg.Endpoints) == 0 {
+func (cfg settings) validate() error {
+	if cfg.BatchSize < 1 || cfg.BatchSize > 5 || len(cfg.Endpoints) == 0 {
 		return errors.New("expected a v1 inventory, a named canary and batchSize from 1 to 5")
 	}
 	seen := map[int]bool{}
-	for name, id := range cfg.Endpoints {
-		if id <= 0 || seen[id] || c.inv.Hosts[name].Role != "agent" {
+	for _, id := range cfg.Endpoints {
+		if id <= 0 || seen[id] {
 			return errors.New("each configured endpoint must map to one distinct agent-only inventory host")
 		}
 		seen[id] = true
 	}
 	return nil
 }
+
+func (c coordinator) validate() error {
+	if err := c.config.validate(); err != nil {
+		return err
+	}
+	if c.inv.SchemaVersion != 1 {
+		return errors.New("expected a v1 inventory")
+	}
+	for name := range c.config.Endpoints {
+		if c.inv.Hosts[name].Role != "agent" {
+			return errors.New("each configured endpoint must map to one distinct agent-only inventory host")
+		}
+	}
+	return nil
+}
+
+func (c coordinator) binding() string { return plan.Digest([]any{c.inv, c.config}) }
 
 func (c coordinator) call(ctx context.Context, name string, args []string, out any) error {
 	if name == "" || c.inv.Hosts[name].Role != "agent" || c.config.Endpoints[name] <= 0 {
@@ -213,7 +235,7 @@ func (c coordinator) stage(ctx context.Context, p *Progress) error {
 		}
 		p.Batch = append(p.Batch, batchPlan{name, c.config.Endpoints[name], a.ID, a.Image, id, req.Expires})
 	}
-	p.Approval = plan.Digest(*p)
+	p.Approval = p.approvalID()
 	p.Next = "rollout approve:" + p.Approval
 	return c.save(*p)
 }
@@ -248,7 +270,7 @@ func (c coordinator) approve(ctx context.Context, p *Progress, id string) error 
 	}
 	p.Approval = ""
 	p.Next = ""
-	if id != plan.Digest(*p) {
+	if id != p.approvalID() {
 		return errors.New("batch identity mismatch")
 	}
 	for len(p.Batch) > 0 {
@@ -289,12 +311,12 @@ func (c coordinator) approve(ctx context.Context, p *Progress, id string) error 
 
 func (c coordinator) run(ctx context.Context, p Progress, target string) (Progress, error) {
 	if target == "status" {
-		return p, nil
+		return c.savedStatus(p), nil
 	}
 	if err := c.validate(); err != nil {
 		return p, err
 	}
-	binding := plan.Digest([]any{c.inv, c.config})
+	binding := c.binding()
 	op, arg, hasArg := strings.Cut(target, ":")
 	if op == "start" {
 		if !hasArg || c.config.Endpoints[arg] <= 0 {

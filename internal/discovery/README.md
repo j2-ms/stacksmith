@@ -34,5 +34,3 @@ or cancelled context is an error.
 
 `Diagnose` distinguishes passed, failed, recommendation and unverified. It
 does not claim to test reachability from another host or restore a backup.
-Use `go test ./internal/discovery` for deterministic fixture tests. They
-require neither a Docker socket nor host privileges.

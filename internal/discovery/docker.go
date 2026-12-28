@@ -54,6 +54,8 @@ var (
 	safeCap      = regexp.MustCompile("^[A-Za-z0-9_]{1,80}$")
 )
 
+const maxContainers = 4096
+
 func observeDocker(ctx context.Context, s *Snapshot, p probes) {
 	var version struct{ APIVersion string }
 	if p.docker(ctx, "/version", &version) != nil || !apiPattern.MatchString(version.APIVersion) {
@@ -63,7 +65,7 @@ func observeDocker(ctx context.Context, s *Snapshot, p probes) {
 	base := "/v" + version.APIVersion + "/containers/"
 	list := func() ([]string, bool) {
 		var entries []struct{ ID string }
-		if p.docker(ctx, base+"json?all=1", &entries) != nil || entries == nil || len(entries) > 4096 {
+		if p.docker(ctx, base+"json?all=1", &entries) != nil || entries == nil || len(entries) > maxContainers {
 			return nil, false
 		}
 		ids := make([]string, len(entries))

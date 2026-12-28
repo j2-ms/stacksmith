@@ -80,7 +80,22 @@ Approval binds the inventory, endpoint configuration and exact short-lived
 remote plan IDs. The server version is checked again by the updater under
 its transaction lock. Each host must pass an authenticated management check
 before advancing. Prior successes are checked again. An expired unstarted
-batch can be restaged with `rollout next`; that invalidates the old batch ID.
+batch can be restaged with `rollout next`. That invalidates the old batch ID.
+
+## Read saved progress
+
+`rollout status` compares the selected inventory and protected
+`/etc/stacksmith/rollout.json` with the original selection. It reads no
+API key, contacts no hosts and leaves approvals, progress and journals
+untouched. This is saved evidence. Check the actual hosts separately.
+
+With `--json`, read `scope` and `next` together. The saved `status` describes
+the last recorded step. Only a `matched` scope can offer an action. An
+expired unstarted batch has `expired: true` and `next: "rollout next"`.
+For `mismatch`, select the original inventory and check endpoint settings.
+For `unknown`, check access to both files and their format. In either case
+`next` is empty and `advice` explains the correction. Preserve any
+`pending` host and check its journal first.
 
 ## Recovery
 
@@ -99,6 +114,3 @@ requires abandoning a rollout, first verify all pending operations have
 stopped, preserve the progress file separately under operator control,
 then begin a fresh canary review. Existing remote plans remain subject to
 their own expiry and single-use checks.
-
-Run `go test ./internal/rollout` for synthetic remote and management tests.
-No SSH or Portainer installation is needed for those tests.

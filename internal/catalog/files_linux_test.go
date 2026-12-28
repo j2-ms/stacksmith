@@ -66,6 +66,46 @@ func TestOnce(t *testing.T) {
 	}
 }
 
+func TestCheckOnlyReportsVerifiedFiles(t *testing.T) {
+	root, base := fixture(t, strings.Split(sample, "directories:")[0])
+	roots := []string{root}
+	check := func() (Preparation, error) { return Check(roots, "demo", base) }
+	p, err := Plan(roots, "demo", base)
+	if err != nil || p.FileStatus != FilesMissing {
+		t.Fatal(p, err)
+	}
+	if _, err := check(); err == nil || !strings.Contains(err.Error(), "managed files missing") {
+		t.Fatal(err)
+	}
+	if err := Apply(p); err != nil {
+		t.Fatal(err)
+	}
+	got, err := check()
+	if err != nil || got.FileStatus != FilesVerified || got.Handoff != p.Handoff || len(got.Changes) != 0 {
+		t.Fatal(got, err)
+	}
+	// Describing a catalogue never infers that the handoff exists.
+	proposed, err := Describe(roots, "demo", base)
+	if err != nil || proposed.FileStatus != FilesProposed {
+		t.Fatal(proposed, err)
+	}
+	if err := os.WriteFile(p.Handoff, []byte("DEMO_SECRET=PRIVATE_VALUE\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := check(); err == nil || !strings.Contains(err.Error(), "does not match") || strings.Contains(err.Error(), "PRIVATE_") {
+		t.Fatal(err)
+	}
+	if err := os.Remove(p.Handoff); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := check(); err == nil || !strings.Contains(err.Error(), "handoff missing") {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(p.Handoff); !os.IsNotExist(err) {
+		t.Fatal("check recreated a missing handoff")
+	}
+}
+
 func TestLinkRefusal(t *testing.T) {
 	root, base := fixture(t, sample)
 	plan := func() error { _, err := Plan([]string{root}, "demo", base); return err }
@@ -104,6 +144,11 @@ func TestDirectories(t *testing.T) {
 	}
 	if err := checkDirectory(p.Directories[0], 1000, 1000); err != nil {
 		t.Fatal(err)
+	}
+	got, err := Check([]string{root}, "demo", base)
+	if err != nil || got.FileStatus != FilesVerified || len(got.DirectoryVariables) != 1 ||
+		got.DirectoryVariables[0].Path != p.Directories[0] || got.DirectoryVariables[0].UID != 1000 || got.DirectoryVariables[0].GID != 1000 {
+		t.Fatal(got, err)
 	}
 	if err := os.Chmod(p.Directories[0], 0770); err != nil {
 		t.Fatal(err)

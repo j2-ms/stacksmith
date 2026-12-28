@@ -144,6 +144,23 @@ func TestGeneratedFormat(t *testing.T) {
 	}
 }
 
+func TestDirectoryOnlyHandoff(t *testing.T) {
+	manifest := strings.Split(sample, "inputs:")[0] + "directories:" + strings.Split(sample, "directories:")[1]
+	root, base := fixture(t, manifest)
+	p, m, err := inspect(root, "demo", base)
+	if err != nil || len(p.Inputs)+len(p.Secrets) != 0 || len(p.DirectoryVariables) != 1 || p.FileStatus != FilesMissing {
+		t.Fatal(p, err)
+	}
+	d := p.DirectoryVariables[0]
+	raw := handoff(p, m)
+	if string(raw) != "DEMO_DIR="+d.Path+"\n" || !validHandoff(raw, p, m) || validHandoff([]byte("DEMO_DIR=/other\n"), p, m) {
+		t.Fatal("handoff did not match the reviewed directory")
+	}
+	if !strings.Contains(strings.Join(p.Changes, " "), "DEMO_DIR with owner 1000:1000") {
+		t.Fatal(p.Changes)
+	}
+}
+
 // Optional integration check against an independently checked-out catalogue.
 func TestLocalCatalogue(t *testing.T) {
 	root := os.Getenv("STACKSMITH_TEST_CATALOG")

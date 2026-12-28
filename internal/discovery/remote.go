@@ -20,13 +20,22 @@ var sshName = regexp.MustCompile(`^([a-z_][a-z0-9_-]*@)?[a-zA-Z0-9][a-zA-Z0-9.-]
 
 func ValidDestination(host string) bool { return sshName.MatchString(host) }
 
+// InspectionError contains a bounded explanation produced here. Never pass
+// SSH diagnostics, the remote response or process environment to callers.
+type InspectionError struct {
+	message string
+	cause   error
+}
+
+func (e *InspectionError) Error() string { return e.message }
+func (e *InspectionError) Unwrap() error { return e.cause }
+
 // Observe performs an explicitly requested pre-installation inspection only.
 // Its output is never accepted as an input to a plan or local mutation.
 func Observe(ctx context.Context, host string) (Snapshot, error) {
 	if !ValidDestination(host) {
-		return Snapshot{}, errors.New("expected user@tailnet-host")
+		return Snapshot{}, errors.New("expected a destination like operator@compute")
 	}
-	progress.Report(ctx, "Inspecting "+host+" over Tailscale SSH")
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "tailscale", "ssh", host, "/usr/bin/python3 -I -B -")
@@ -34,14 +43,29 @@ func Observe(ctx context.Context, host string) (Snapshot, error) {
 	cmd.Stdin = bytes.NewReader(remoteProbe)
 	var out cappedBuffer
 	cmd.Stdout = &out
-	if cmd.Run() != nil {
-		if ctx.Err() != nil {
-			return Snapshot{}, ctx.Err()
+	if cmd.Start() != nil {
+		if err := ctx.Err(); err != nil {
+			return Snapshot{}, &InspectionError{"Interrupted before Tailscale SSH started. No connection requested.", err}
 		}
-		return Snapshot{}, errors.New("Tailscale SSH inspection failed; check access and Python availability")
+		return Snapshot{}, &InspectionError{"Could not start local tailscale. Check the Tailscale installation and PATH on this machine.", nil}
+	}
+	progress.Report(ctx, "Inspecting "+host+" over Tailscale SSH")
+	if cmd.Wait() != nil {
+		switch ctx.Err() {
+		case context.Canceled:
+			return Snapshot{}, &InspectionError{"Interrupted during Tailscale SSH inspection. No change requested.", ctx.Err()}
+		case context.DeadlineExceeded:
+			return Snapshot{}, &InspectionError{"Tailscale SSH inspection timed out. Check connectivity to the destination.", ctx.Err()}
+		default:
+			return Snapshot{}, &InspectionError{"Tailscale SSH inspection failed. Check access and /usr/bin/python3 on the destination.", nil}
+		}
 	}
 	progress.Report(ctx, "Checking the remote observation")
-	return decodeObservation(ctx, out.buf.Bytes())
+	s, err := decodeObservation(ctx, out.buf.Bytes())
+	if err != nil {
+		return Snapshot{}, &InspectionError{"Could not read the remote observation. Check the destination and its Python support.", nil}
+	}
+	return s, nil
 }
 func decodeObservation(ctx context.Context, data []byte) (Snapshot, error) {
 	var v struct {
