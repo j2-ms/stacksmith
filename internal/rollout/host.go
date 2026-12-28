@@ -88,7 +88,7 @@ func (m management) check(ctx context.Context, id int, a discovery.Container) er
 	return errors.New("Portainer endpoint does not report the observed running agent")
 }
 
-func save(p progress) error {
+func save(p Progress) error {
 	dir, err := os.Open(state.Home)
 	if err != nil {
 		return err
@@ -131,7 +131,7 @@ func Run(ctx context.Context, inv fleet.Inventory, target string) (any, error) {
 		}
 		defer unlock()
 	}
-	p := progress{}
+	p := Progress{}
 	raw, err := state.Read(progressPath)
 	if err == nil {
 		if json.Unmarshal(raw, &p) != nil || p.SchemaVersion != 1 || p.Status == "" {
@@ -142,7 +142,7 @@ func Run(ctx context.Context, inv fleet.Inventory, target string) (any, error) {
 	}
 	if target == "status" {
 		if p.Status == "" {
-			return progress{SchemaVersion: 1, Status: "idle", Next: "rollout start:<hostname>"}, nil
+			return Progress{SchemaVersion: 1, Status: "idle", Next: "rollout start:<hostname>"}, nil
 		}
 		return p, nil
 	}

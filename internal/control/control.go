@@ -23,6 +23,7 @@ import (
 	"github.com/j2-ms/stacksmith/internal/egress"
 	"github.com/j2-ms/stacksmith/internal/maintenance"
 	"github.com/j2-ms/stacksmith/internal/plan"
+	"github.com/j2-ms/stacksmith/internal/progress"
 	"github.com/j2-ms/stacksmith/internal/recovery"
 	"github.com/j2-ms/stacksmith/internal/state"
 )
@@ -104,24 +105,39 @@ func prepare(ctx context.Context, s discovery.Snapshot, r plan.Request) (operati
 	return operation{}, errors.New("unsupported planning operation")
 }
 
-func build(ctx context.Context, now time.Time, r plan.Request) (plan.Plan, operation, error) {
+func build(ctx context.Context, now time.Time, r plan.Request, current string) (plan.Plan, operation, error) {
 	var p plan.Plan
 	var op operation
 	var s discovery.Snapshot
-	if r.Action == "update" && r.Target == "cli" {
+	if (r.Action == "update" || r.Action == "uninstall") && r.Target == "cli" {
 		if r.Config != "" || len(r.Catalogs) != 0 {
-			return p, op, errors.New("unexpected CLI update inputs")
+			return p, op, errors.New("unexpected CLI management inputs")
 		}
 		host, err := os.Hostname()
 		if err != nil {
 			return p, op, err
 		}
 		s = discovery.Snapshot{SchemaVersion: 1, Host: host, OS: runtime.GOOS, Arch: runtime.GOARCH}
-		c, err := cliupdate.Plan(ctx, r.Tag, r.Commit)
-		if err != nil {
-			return p, op, err
+		if r.Action == "uninstall" {
+			if r.Tag != "" || r.Commit != "" {
+				return p, op, errors.New("unexpected release inputs for removal")
+			}
+			progress.Report(ctx, "Checking outstanding work and CLI dependencies")
+			if err = checkRetirement(current); err != nil {
+				return p, op, err
+			}
+			c, err := cliupdate.PlanRemoval(ctx)
+			if err != nil {
+				return p, op, err
+			}
+			op = operation{c.Impact(), c, func() error { return c.Apply(ctx) }}
+		} else {
+			c, err := cliupdate.Plan(ctx, r.Tag, r.Commit)
+			if err != nil {
+				return p, op, err
+			}
+			op = operation{c.Impact(), c, func() error { return c.Apply(ctx) }}
 		}
-		op = operation{c.Impact(), c, func() error { return c.Apply(ctx) }}
 	} else {
 		if r.Tag != "" || r.Commit != "" {
 			return p, op, errors.New("release inputs require update cli")
@@ -176,9 +192,12 @@ func Stage(ctx context.Context, r plan.Request) (plan.Plan, error) {
 	if e = state.PrivateDir(plans); e != nil {
 		return p, e
 	}
-	p, _, e = build(ctx, time.Now(), r)
+	p, _, e = build(ctx, time.Now(), r, "")
 	if e != nil {
 		return p, e
+	}
+	if ctx.Err() != nil {
+		return p, ctx.Err()
 	}
 	return p, state.WriteJSON(plans+"/"+p.ID+".json", p)
 }
@@ -194,6 +213,8 @@ type Receipt struct {
 	Tag           string    `json:"tag,omitempty"`
 	Commit        string    `json:"commit,omitempty"`
 	Previous      string    `json:"previous,omitempty"`
+	// Local follow-up instructions only. Keep paths out of receipts and audit.
+	Catalogs []string `json:"-"`
 }
 
 func Apply(ctx context.Context, id string) (Receipt, error) {
@@ -220,14 +241,21 @@ func Apply(ctx context.Context, id string) (Receipt, error) {
 	if e = p.Verify(time.Now(), id, p); e != nil {
 		return rec, e
 	}
-	fresh, op, e := build(ctx, p.Created, p.Request)
+	if _, e = os.Lstat(plans + "/" + id + ".used"); !errors.Is(e, os.ErrNotExist) {
+		return rec, errors.New("plan already consumed or cannot confirm its availability. Check the host and operation journal")
+	}
+	progress.Report(ctx, "Rechecking the approved plan on "+p.Host)
+	fresh, op, e := build(ctx, p.Created, p.Request, id)
 	if e != nil {
 		return rec, e
 	}
 	if e = p.Verify(time.Now(), id, fresh); e != nil {
 		return rec, e
 	}
-	rec = Receipt{SchemaVersion: 1, ID: id, Action: p.Request.Action, Target: p.Request.Target, Host: p.Host, Status: "started", Time: time.Now().UTC()}
+	if ctx.Err() != nil {
+		return rec, ctx.Err()
+	}
+	rec = Receipt{SchemaVersion: 1, ID: id, Action: p.Request.Action, Target: p.Request.Target, Host: p.Host, Status: "started", Time: time.Now().UTC(), Catalogs: p.Request.Catalogs}
 	if c, ok := op.inputs.(cliupdate.Change); ok {
 		rec.Tag, rec.Commit, rec.Previous = c.Tag, c.Commit, c.Previous()
 	}
@@ -237,7 +265,11 @@ func Apply(ctx context.Context, id string) (Receipt, error) {
 	if e = state.Audit(rec); e != nil {
 		return rec, e
 	}
-	err := op.run()
+	progress.Report(ctx, "Applying "+rec.Action+" on "+rec.Host)
+	err := ctx.Err()
+	if err == nil {
+		err = op.run()
+	}
 	rec.Time = time.Now().UTC()
 	rec.Status = "applied"
 	if err != nil {

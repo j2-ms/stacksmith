@@ -25,7 +25,7 @@ func TestFreshness(t *testing.T) {
 	}
 	bad := p
 	bad.Host = "other"
-	if bad.Verify(now, p.ID, p) == nil {
+	if bad.Verify(now, p.ID, p) == nil || bad.Verify(now, p.ID, bad) == nil {
 		t.Fatal("tampered plan")
 	}
 }

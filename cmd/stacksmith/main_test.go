@@ -104,10 +104,10 @@ func TestGuidedMenus(t *testing.T) {
 		choice      string
 		want        int
 	}{
-		{true, "6", 0}, {true, "1\n--fleet", 1}, {true, "2\n", 1}, {false, "9", 0}, {false, "8\ntypo", 1},
+		{true, "6\nq", 0}, {true, "1\n--fleet", 1}, {true, "2\n", 1}, {false, "9\nq", 0}, {false, "8\ntypo", 1},
 	} {
 		var out, err bytes.Buffer
-		code := menu(context.Background(), strings.NewReader(tc.choice+"\n"), &out, &err, tc.workstation, nil)
+		code := guided(context.Background(), strings.NewReader(tc.choice+"\n"), printer{out: &out, width: 44}, printer{out: &err, width: 44}, tc.workstation, options{})
 		if code != tc.want || !strings.Contains(out.String(), "Stacksmith") {
 			t.Fatal(tc, code, out.String())
 		}

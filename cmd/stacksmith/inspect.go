@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"github.com/j2-ms/stacksmith/internal/discovery"
 	"github.com/j2-ms/stacksmith/internal/fleet"
+	"github.com/j2-ms/stacksmith/internal/progress"
 	"slices"
 )
 
@@ -23,7 +25,11 @@ func inspectFleet(ctx context.Context, inv fleet.Inventory, only string, observe
 	slices.Sort(names)
 	code := 2
 	rows := []fleet.Result{}
-	for _, n := range names {
+	for i, n := range names {
+		if ctx.Err() != nil {
+			return rows, 1, ctx.Err()
+		}
+		progress.Report(ctx, fmt.Sprintf("Host %d of %d: %s", i+1, len(names), n))
 		h := inv.Hosts[n]
 		s, e := observe(ctx, h.Address)
 		r := fleet.Result{Name: n, Role: h.Role, Code: 2}

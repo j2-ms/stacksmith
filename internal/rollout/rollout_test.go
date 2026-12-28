@@ -20,7 +20,7 @@ import (
 type harness struct {
 	coordinator
 	clock     time.Time
-	stored    progress
+	stored    Progress
 	snapshots map[string]discovery.Snapshot
 	applied   []string
 	plans     map[string]string
@@ -53,9 +53,9 @@ func newHarness(t *testing.T) *harness {
 		}
 		return errors.New("unverified")
 	}
-	h.save = func(p progress) error {
+	h.save = func(p Progress) error {
 		b, _ := json.Marshal(p)
-		h.stored = progress{}
+		h.stored = Progress{}
 		return json.Unmarshal(b, &h.stored)
 	}
 	h.remote = func(ctx context.Context, inv fleet.Inventory, n string, args []string) ([]fleet.Result, error) {
@@ -158,7 +158,7 @@ func TestRolloutDrift(t *testing.T) {
 		},
 		"timer":         func(h *harness) { s := h.snapshots["alpha"]; s.Maintenance.Active = true; h.snapshots["alpha"] = s },
 		"role":          func(h *harness) { s := h.snapshots["alpha"]; s.Role = "combined"; h.snapshots["alpha"] = s },
-		"write failure": func(h *harness) { h.save = func(progress) error { return errors.New("full disk") } },
+		"write failure": func(h *harness) { h.save = func(Progress) error { return errors.New("full disk") } },
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := newHarness(t)

@@ -60,7 +60,7 @@ func parse(b []byte, mode string) (Config, error) {
 	var cfg Config
 	dec := yaml.NewDecoder(strings.NewReader(string(b)))
 	dec.KnownFields(true)
-	if len(b) > 65536 || dec.Decode(&cfg) != nil || dec.Decode(&struct{}{}) != io.EOF || !hostname.MatchString(cfg.Server) || len(cfg.Server) > 253 || placeholder(cfg.Server) {
+	if len(b) > 65536 || dec.Decode(&cfg) != nil || dec.Decode(&struct{}{}) != io.EOF || !ValidServer(cfg.Server) {
 		return cfg, errors.New("provide a single valid bootstrap YAML document with the management FQDN")
 	}
 	if mode == "join" {
@@ -141,6 +141,10 @@ func credential(target string) (string, error) {
 }
 
 var tailnet = netip.MustParsePrefix("100.64.0.0/10")
+
+func ValidServer(host string) bool {
+	return len(host) <= 253 && hostname.MatchString(host) && !placeholder(host)
+}
 
 func placeholder(host string) bool {
 	for _, suffix := range []string{"example.com", "example.net", "example.org", "invalid", "localhost", "example"} {

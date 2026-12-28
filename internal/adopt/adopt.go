@@ -61,13 +61,17 @@ func read(k string) (Baseline, error) {
 	}
 	return b, nil
 }
+func ValidComponent(target string) bool {
+	return target == "" || target == "all" || slices.Contains(components, target)
+}
+
 func Prepare(s discovery.Snapshot, target string) (Change, error) { return prepare(s, target, read) }
 func prepare(s discovery.Snapshot, target string, lookup func(string) (Baseline, error)) (Change, error) {
 	c := Change{Impact: plan.Impact{Changes: []string{}, Preserves: []string{"Credentials, listeners, workloads, volumes and maintenance schedules"}, Restarts: []string{}, Downtime: "None", Recovery: "Only new local baselines are written. Original owners retain control.", Verification: []string{"Compare each recorded component with local inventory"}}}
 	if !s.Docker {
 		return c, errors.New("complete Docker inventory required")
 	}
-	if target != "" && target != "all" && !slices.Contains(components, target) {
+	if !ValidComponent(target) {
 		return c, errors.New("unknown adoption component")
 	}
 	found := false

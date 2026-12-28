@@ -1,0 +1,281 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+	"unicode/utf8"
+
+	"github.com/j2-ms/stacksmith/internal/catalog"
+	"github.com/j2-ms/stacksmith/internal/control"
+	"github.com/j2-ms/stacksmith/internal/discovery"
+	"github.com/j2-ms/stacksmith/internal/fleet"
+	"github.com/j2-ms/stacksmith/internal/plan"
+	"github.com/j2-ms/stacksmith/internal/progress"
+	"github.com/j2-ms/stacksmith/internal/rollout"
+)
+
+func TestFocusedHelp(t *testing.T) {
+	for name, topic := range topics {
+		args := append(strings.Fields(name), "--help")
+		var out, diag bytes.Buffer
+		if code := execute(t.Context(), args, &out, &diag); code != 0 || diag.Len() != 0 || !strings.Contains(out.String(), topic.example+"\n") ||
+			!strings.Contains(out.String(), "Example\n") || !strings.Contains(strings.Join(strings.Fields(out.String()), " "), topic.effect) {
+			t.Errorf("%q: %d %s %s", name, code, out.String(), diag.String())
+		}
+	}
+	for _, width := range []int{44, 80} {
+		for _, args := range [][]string{nil, {"inspect"}, {"doctor"}} {
+			var out bytes.Buffer
+			if err := (printer{out: &out, width: width}).help(args); err != nil {
+				t.Fatal(err)
+			}
+			for _, line := range strings.Split(out.String(), "\n") {
+				if utf8.RuneCountInString(line) > width {
+					t.Errorf("%d columns: %q", width, line)
+				}
+			}
+		}
+	}
+}
+
+func TestJSONAnywhereAndRedirects(t *testing.T) {
+	for _, tc := range []struct {
+		args string
+		code int
+	}{
+		{"--version --json", 0}, {"inspect --help --json", 0}, {"--json --help", 0},
+		{"--host invalid --inventory missing status --json", 1}, {"inspect --json", 1},
+		{"--bad --json", 1}, {"apply --plan bad --json", 1}, {"uninstall --json", 1},
+		{"uninstall cli --host spark --json", 1}, {"plan uninstall cli --fleet --json", 1},
+		{"uninstall cli --catalog /tmp --json", 1}, {"uninstall cli --tag v1.2.3 --json", 1},
+	} {
+		var out, diag bytes.Buffer
+		code := execute(t.Context(), strings.Fields(tc.args), &out, &diag)
+		if code != tc.code || !json.Valid(out.Bytes()) || bytes.Count(out.Bytes(), []byte{'\n'}) != 1 || diag.Len() != 0 ||
+			(code == 1 && !strings.Contains(out.String(), `"schemaVersion":1,"`) && !strings.Contains(out.String(), `"schemaVersion":1}`)) {
+			t.Errorf("%q: %d %q %q", tc.args, code, out.String(), diag.String())
+		}
+	}
+	var out, diag bytes.Buffer
+	if code := execute(t.Context(), []string{"inspect", "--help"}, &out, &diag); code != 0 || diag.Len() != 0 ||
+		strings.ContainsAny(out.String(), "\x1b·") || strings.Contains(out.String(), "Choose [1]") {
+		t.Fatal(code, out.String(), diag.String())
+	}
+}
+
+func TestObservationCoverage(t *testing.T) {
+	for _, tc := range []struct {
+		complete    bool
+		count       int
+		want, avoid string
+	}{
+		{false, 0, "Docker inventory unavailable", "0 containers"},
+		{false, 2, "Docker inventory incomplete", "0 containers"},
+		{true, 0, "0 containers seen", "unavailable"},
+		{true, 12, "12 containers seen", "unavailable"},
+	} {
+		var out bytes.Buffer
+		o := options{args: []string{"inspect", "operator@compute"}}
+		s := discovery.Snapshot{Host: "compute", OS: "linux", Docker: tc.complete, Containers: make([]discovery.Container, tc.count)}
+		(printer{out: &out, width: 44}).render(s, o, 2)
+		for _, want := range []string{tc.want, "compute · Partial inspection (exit 2)", "Tailscale status unknown", "Credentials and journals unchecked", "Check journals directly on compute", "\nstacksmith doctor operator@compute\n"} {
+			if !strings.Contains(out.String(), want) {
+				t.Errorf("missing %q in %s", want, out.String())
+			}
+		}
+		if strings.Contains(out.String(), tc.avoid) || strings.Contains(out.String(), "disconnected") {
+			t.Fatal(out.String())
+		}
+	}
+}
+
+func TestFleetPrioritizesFailuresAndKeepsReadableHosts(t *testing.T) {
+	r := report{1, "compute", []discovery.Finding{
+		{Status: "passed", ID: "pass", Message: "All good"},
+		{Status: "unverified", ID: "gap", Message: "No access"},
+		{Status: "failed", ID: "urgent", Resource: "host\x1b\r\n\u202e", Message: "Review listeners."},
+	}}
+	partial, _ := json.Marshal(r)
+	good, _ := json.Marshal(report{1, "server", r.Findings[:1]})
+	rows := []fleet.Result{{Name: "server", Output: good}, {Name: "compute", Code: 2, Output: partial}, {Name: "lost", Code: 1, Error: "SSH failed"}}
+	o := options{args: []string{"doctor"}, verbose: true, inventory: "private fleet.yml", all: true}
+	var out bytes.Buffer
+	p := printer{out: &out, width: 44, ascii: true}
+	p.render(rows, o, 1)
+	s := out.String()
+	prev := -1
+	for _, want := range []string{"1 failed, 1 partial, 1 succeeded", "lost - Failed", "compute - Health", "urgent", "gap", "All good", "server - Health"} {
+		if i := strings.Index(s, want); i <= prev {
+			t.Fatalf("missing or unordered %q: %s", want, s)
+		} else {
+			prev = i
+		}
+	}
+	if strings.ContainsAny(s, "{}\x1b\r\u202e") || rows[0].Name != "server" {
+		t.Fatal(s, rows)
+	}
+	out.Reset()
+	o.verbose = false
+	p.render(rows[:2], o, 2)
+	if !strings.Contains(out.String(), "\nstacksmith doctor --verbose --host compute --inventory 'private fleet.yml'\n") ||
+		strings.Contains(out.String(), "All good") {
+		t.Fatal(out.String())
+	}
+}
+
+func TestBriefAndRolloutStayReadable(t *testing.T) {
+	var out bytes.Buffer
+	p := printer{out: &out, width: 44, ascii: true}
+	o := options{args: []string{"brief"}, verbose: true}
+	s := discovery.Snapshot{Host: "private-host", Role: "agent"}
+	b := summarize(s, []discovery.Finding{{ID: "inventory.docker", Status: "unverified", Resource: "private-name", Message: "private-text"}})
+	p.render(b, o, 2)
+	if strings.Contains(out.String(), "private") || !strings.Contains(out.String(), "inventory.docker") || strings.Contains(out.String(), "0 containers") {
+		t.Fatal(out.String())
+	}
+	o = options{args: []string{"rollout", "status"}, inventory: "operators.yml"}
+	out.Reset()
+	p.render(rollout.Progress{Status: "verification-required", Canary: "spark", Pending: "spark", Version: "1.2.3", Next: "rollout approve:forged"}, o, 0)
+	if !strings.Contains(out.String(), "stacksmith rollout resume --inventory operators.yml\n") || strings.Contains(out.String(), "forged") {
+		t.Fatal(out.String())
+	}
+}
+
+func testPlan() plan.Plan {
+	return plan.New(time.Now(), plan.Request{Action: "adopt", Target: "maintenance"}, discovery.Snapshot{Host: "test-host"}, nil,
+		plan.Impact{Changes: []string{"Record baseline"}, Preserves: []string{"Credentials"}, Restarts: []string{"None"},
+			Downtime: "None", Recovery: "Retain journal", BackupRequired: true, Verification: []string{"Check baseline"}})
+}
+
+func TestReviewAndFreshDecision(t *testing.T) {
+	x := testPlan()
+	for _, tc := range []struct {
+		input   string
+		applied bool
+		code    int
+	}{
+		{"", false, 1}, {"apply " + x.ID, false, 1}, {"\nq\n", false, 0}, {"apply\nq\n", false, 0}, {"b\nq\n", false, 0},
+		{"apply " + strings.Repeat("a", 64) + "\nq\n", false, 0}, {"apply " + x.ID + "\nq\n", true, 0},
+	} {
+		var out, diag bytes.Buffer
+		g := guide{ctx: t.Context(), input: bufio.NewReader(strings.NewReader("3\nmistake\nmaintenance\n" + tc.input)), p: printer{out: &out, width: 44, color: true}, diag: printer{out: &diag, width: 44}}
+		stage, apply := 0, 0
+		g.run = func(ctx context.Context, o options) (any, int, error) {
+			if o.id != "" {
+				apply++
+				if o.id != x.ID || !strings.Contains(out.String(), "\n"+x.ID+"\n") {
+					t.Fatal(o, out.String())
+				}
+				return nil, 1, errors.New("receipt lost")
+			}
+			if !slices.Equal(o.args, []string{"plan", "adopt", "maintenance"}) {
+				t.Fatal(o.args)
+			}
+			stage++
+			return x, 0, nil
+		}
+		if code := g.home(false); code != tc.code || stage != 1 || apply != 0 && !tc.applied || tc.applied && apply != 1 {
+			t.Fatal(tc, code, stage, apply, out.String(), diag.String())
+		}
+		for _, want := range []string{"test-host", "Changes", "Preserved", "Credentials", "Restarts", "Downtime", "Recovery", "Verified backup required", "Verification", "Expires", "\n" + x.ID + "\n", "\nsudo stacksmith apply --plan " + x.ID + "\n"} {
+			if !strings.Contains(out.String(), want) {
+				t.Errorf("%s missing %q", out.String(), want)
+			}
+		}
+		if !strings.Contains(diag.String(), "Try again") || tc.applied && !strings.Contains(diag.String(), "/var/lib/stacksmith/operations.jsonl") || !tc.applied && !strings.Contains(out.String(), "Plan saved.") {
+			t.Fatal(out.String(), diag.String())
+		}
+	}
+}
+
+func TestExpiredPlanCannotBeApproved(t *testing.T) {
+	x := testPlan()
+	x.Expires = time.Now().Add(-time.Second)
+	g := guide{ctx: t.Context(), input: bufio.NewReader(strings.NewReader("apply " + x.ID + "\n")), p: printer{out: io.Discard}, diag: printer{out: io.Discard}}
+	if !errors.Is(g.review(x), back) {
+		t.Fatal("expected fresh review")
+	}
+}
+
+func TestWorkstationCorrectionsAndDuplicateSource(t *testing.T) {
+	roots := []string{t.TempDir(), t.TempDir()}
+	for _, root := range roots {
+		dir := filepath.Join(root, "app")
+		if err := os.Mkdir(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		for name, contents := range map[string]string{"stacksmith.yml": "schemaVersion: 1\nname: App\naccess: private\nbackup: app\n", ".env.example": "", "docker-compose.yml": "services: {}\n"} {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(contents), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	var out, diag bytes.Buffer
+	code := guided(t.Context(), strings.NewReader("typo\n1\n--fleet\nb\n5\nmissing\napp\n9\n2\nq\n"), printer{out: &out, width: 44}, printer{out: &diag, width: 44}, true, options{roots: roots})
+	if code != 0 || !strings.Contains(out.String(), "\nSource and Compose file\n"+roots[1]+"\n") || strings.Count(out.String(), "Application ID") != 2 || strings.Count(diag.String(), "Try again") != 3 {
+		t.Fatal(code, out.String(), diag.String())
+	}
+	out.Reset()
+	diag.Reset()
+	code = execute(t.Context(), []string{"secrets", "list", "app", "--catalog", roots[0], "--catalog", roots[1]}, &out, &diag)
+	if code != 1 || !strings.Contains(diag.String(), "stacksmith catalog list --catalog") || !strings.Contains(diag.String(), roots[1]) {
+		t.Fatal(code, diag.String())
+	}
+	if _, err := catalog.Describe(roots, "app", "/srv"); !errors.Is(err, catalog.ErrAmbiguous) {
+		t.Fatal(err)
+	}
+}
+
+func TestCommandsHonorScope(t *testing.T) {
+	x := testPlan()
+	var out bytes.Buffer
+	p := printer{out: &out, width: 44, color: true}
+	o := options{args: []string{"plan", "adopt", "maintenance"}, host: x.Host, inventory: "fleet.local.yml"}
+	data, _ := json.Marshal(x)
+	p.render([]fleet.Result{{Name: x.Host, Output: data}}, o, 0)
+	if !strings.Contains(out.String(), "\nstacksmith apply --plan "+x.ID+" --host test-host --inventory fleet.local.yml\n") {
+		t.Fatal(out.String())
+	}
+	out.Reset()
+	p.receipt(control.Receipt{Action: "prepare", Target: "app", Catalogs: []string{"/catalogue one", "/srv/other"}}, options{})
+	if !strings.Contains(out.String(), "\nsudo stacksmith verify app --catalog '/catalogue one' --catalog /srv/other\n") {
+		t.Fatal(out.String())
+	}
+	out.Reset()
+	p.command("stacksmith", "doctor", "host\nother")
+	if strings.Contains(out.String(), "stacksmith doctor") {
+		t.Fatal("printed a modified target")
+	}
+}
+
+// Run the real workstation guide in the Linux PTY fixture without a runtime
+// platform override or a test mode in the shipping binary.
+func TestWorkstationPTY(t *testing.T) {
+	if os.Getenv("STACKSMITH_TEST_WORKSTATION") != "1" {
+		t.Skip("run via tests/terminal.py")
+	}
+	ctx, cancel := signal.NotifyContext(t.Context(), os.Interrupt)
+	defer cancel()
+	o := options{ascii: os.Getenv("STACKSMITH_TEST_ASCII") == "1"}
+	p, interactive := console(os.Stdout, os.Stderr, o)
+	if !interactive {
+		t.Fatal("expected a terminal")
+	}
+	diag := p
+	diag.out = os.Stderr
+	ctx = progress.With(ctx, func(s string) { diag.text("Working" + diag.sep() + s) })
+	if code := guided(ctx, os.Stdin, p, diag, true, o); code != 0 {
+		t.Fatalf("guide exited %d", code)
+	}
+}

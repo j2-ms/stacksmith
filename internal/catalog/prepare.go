@@ -36,38 +36,53 @@ func resolve(roots []string, id, base string, local bool) (Preparation, error) {
 		!dataPath.MatchString(filepath.ToSlash(strings.TrimPrefix(base, filepath.VolumeName(base))))) {
 		return empty, errors.New("use a clean absolute service base with simple path components")
 	}
-	var selected string
+	sources, err := Sources(roots, id)
+	if err != nil {
+		return empty, err
+	}
+	if len(sources) > 1 {
+		return empty, ErrAmbiguous
+	}
+	p, _, err := describe(sources[0], id, base, local)
+	return p, err
+}
+
+var ErrAmbiguous = errors.New("ambiguous service ID; select one catalogue")
+
+// Sources locates the same candidates for interactive selection and for
+// unambiguous direct commands. No descriptor hooks or secrets are read.
+func Sources(roots []string, id string) ([]string, error) {
+	if !slug.MatchString(id) {
+		return nil, errors.New("invalid service ID")
+	}
+	var matches []string
 	for _, root := range roots {
 		if err := checkCheckout(root); err != nil {
-			return empty, err
+			return nil, err
 		}
 		dir, err := os.Lstat(filepath.Join(root, id))
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
 		if err != nil {
-			return empty, err
+			return nil, err
 		}
 		if !dir.IsDir() {
-			return empty, errors.New("invalid service directory")
+			return nil, errors.New("invalid service directory")
 		}
 		_, err = os.Lstat(filepath.Join(root, id, "stacksmith.yml"))
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
 		if err != nil {
-			return empty, err
+			return nil, err
 		}
-		if selected != "" {
-			return empty, errors.New("ambiguous service ID; select one catalogue")
-		}
-		selected = root
+		matches = append(matches, root)
 	}
-	if selected == "" {
-		return empty, errors.New("service not found in the selected catalogues")
+	if len(matches) == 0 {
+		return nil, errors.New("service not found in the selected catalogues")
 	}
-	p, _, err := describe(selected, id, base, local)
-	return p, err
+	return matches, nil
 }
 
 func inspect(root, id, base string) (Preparation, descriptor, error) {

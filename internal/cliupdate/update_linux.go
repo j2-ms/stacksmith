@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/j2-ms/stacksmith/internal/progress"
 	"github.com/j2-ms/stacksmith/internal/state"
 	"github.com/j2-ms/stacksmith/scripts"
 )
@@ -84,6 +85,7 @@ func Plan(ctx context.Context, tag, commit string) (Change, error) {
 	cmd.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=" + work, "TMPDIR=" + work}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	progress.Report(ctx, "Downloading and verifying "+tag+" and signed checksums")
 	if _, err = cmd.Output(); err != nil {
 		if ctx.Err() != nil {
 			return c, ctx.Err()
@@ -163,6 +165,7 @@ func (c Change) Apply(ctx context.Context) error {
 		return err
 	}
 	// Probe only the verified candidate, before touching the live name.
+	progress.Report(ctx, "Checking the staged CLI version")
 	probe, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(probe, stage.Name(), "--json", "--version")
@@ -183,6 +186,7 @@ func (c Change) Apply(ctx context.Context) error {
 	if err != nil || before != c.Before {
 		return errors.New("installed CLI changed since verification")
 	}
+	progress.Report(ctx, "Saving the recovery copy before replacement")
 	if err = preserve(binary, c.Previous(), c.Before); err != nil {
 		return fmt.Errorf("cannot preserve previous CLI: %w", err)
 	}
