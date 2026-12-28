@@ -443,18 +443,22 @@ exec /usr/bin/sync "$@"
         self.install()
         path = Path("/run/stacksmith/docker.sock")
         path.parent.mkdir(parents=True, exist_ok=True)
-        plan = self.cli("uninstall", "cli")["id"]
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
-            sock.bind(str(path))
-            try:
-                for args in (("uninstall", "cli"), ("apply", "--plan", plan)):
+
+        def assert_blocked(*args):
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+                sock.bind(str(path))
+                try:
                     response = self.cli(*args, ok=False)
                     self.assertIn("filter socket", response["error"]["message"])
                     self.assertTrue(path.is_socket())
                     self.check_live(old)
-                self.assertFalse((state / "plans" / (plan + ".used")).exists())
-            finally:
-                path.unlink()
+                finally:
+                    path.unlink()
+
+        assert_blocked("uninstall", "cli")
+        plan = self.cli("uninstall", "cli")["id"]
+        assert_blocked("apply", "--plan", plan)
+        self.assertFalse((state / "plans" / (plan + ".used")).exists())
 
     def test_removal_checks_dependencies_at_preview_and_apply(self):
         self.install()
