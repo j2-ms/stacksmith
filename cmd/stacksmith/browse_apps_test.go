@@ -12,7 +12,7 @@ import (
 	"github.com/j2-ms/stacksmith/internal/catalog"
 )
 
-func TestMenuCatalogueUsesTheListedSource(t *testing.T) {
+func TestCatalogueUsesTheListedSource(t *testing.T) {
 	// These are mock entries. Keep all six on one page even when the
 	// Windows test runner supplies a very long temporary directory.
 	dir := filepath.Join(filepath.VolumeName(t.TempDir())+string(filepath.Separator), "apps")
@@ -23,7 +23,7 @@ func TestMenuCatalogueUsesTheListedSource(t *testing.T) {
 		{ID: "demo", Root: dir}, {ID: "demo", Root: first + "\n"},
 	}
 	var out, diag bytes.Buffer
-	g := guide{ctx: t.Context(), input: bufio.NewReader(strings.NewReader("0\n7\nno\n3\n4\n5\n6\n2\n\n\n")),
+	g := guide{ctx: t.Context(), input: bufio.NewReader(strings.NewReader("0\n7\n8\n3\n4\n5\n6\n2\n\n\n")),
 		p: printer{out: &out, width: 96, guided: true}, diag: printer{out: &diag, width: 44}}
 	calls := 0
 	g.run = func(_ context.Context, o options) (any, int, error) {
@@ -34,7 +34,7 @@ func TestMenuCatalogueUsesTheListedSource(t *testing.T) {
 		return catalog.Preparation{Entry: entries[1], Inputs: []string{"DEMO_USER"}}, 0, nil
 	}
 	o := options{args: []string{"catalog", "list"}, roots: []string{first, second, first + "\n"}}
-	if err := g.browse(entries, o, 0); err != nil || calls != 1 || !strings.Contains(out.String(), "2 demo") ||
+	if err := g.browseApps(entries, o); err != nil || calls != 1 || !strings.Contains(out.String(), "2 demo") ||
 		!strings.Contains(out.String(), "DEMO_USER") || strings.Contains(out.String(), "stacksmith secrets") ||
 		strings.Count(diag.String(), "Choose a listed") != 3 || strings.Count(diag.String(), "Check the selected") != 4 {
 		t.Fatal(err, calls, out.String(), diag.String())

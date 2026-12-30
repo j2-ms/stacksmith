@@ -67,9 +67,6 @@ func (g *guide) reviewJoin(o *options, host string, settings base.JoinSettings) 
 			return nil
 		case "", "n", "no":
 			g.p.text("No Server contacted. No Agent installed.")
-			if err := g.done(); err != nil {
-				return err
-			}
 			return back
 		}
 		g.diag.warn("Type y to check the Server or press Enter to go back.")

@@ -18,8 +18,6 @@ import (
 
 func (p printer) inventory(complete bool, count int) {
 	switch {
-	case !complete && count == 0 && p.guided && p.width < 44:
-		p.warn("Container count unknown.")
 	case complete || count > 0:
 		noun := "containers"
 		if count == 1 {
@@ -143,8 +141,6 @@ func coverageGap(id string) string {
 
 func (p printer) dockerAdvice(o options) {
 	switch {
-	case p.guided && p.width < 44:
-		p.text("Check Docker access.")
 	case o.destination() != "" || o.host != "" || o.all:
 		p.text("Check the Docker service and account access on the selected host.")
 	case os.Geteuid() != 0:
@@ -179,14 +175,10 @@ func (p printer) snapshot(s discovery.Snapshot, o options, code int) {
 		p.warn("Local host checks require Linux. Choose a Linux host to inspect.")
 		return
 	}
-	compact := p.guided && !o.verbose
-	narrow := compact && p.width < 44
 	warnings := hostWarnings(s)
 	label := "Inventory read"
 	if code == 1 {
 		label = "Unconfirmed inspection"
-	} else if code == 2 && narrow {
-		label = "Partial inspection"
 	} else if code == 2 {
 		label = "Partial inspection (exit 2)"
 	} else if !s.Docker || len(s.Issues) > 0 {
@@ -196,15 +188,11 @@ func (p printer) snapshot(s discovery.Snapshot, o options, code int) {
 	}
 	host := p.observationHeading(o, s.Host, label)
 	m := s.Maintenance
-	for i, warning := range warnings {
-		if compact && (i >= 3 || narrow && i > 0) {
-			p.warn(fmt.Sprintf("%d more in details.", len(warnings)-i))
-			break
-		}
+	for _, warning := range warnings {
 		p.warn(warning)
 	}
 	p.inventory(s.Docker, len(s.Containers))
-	if !s.Docker && !narrow {
+	if !s.Docker {
 		p.dockerAdvice(o)
 	}
 	switch {
@@ -220,11 +208,8 @@ func (p printer) snapshot(s discovery.Snapshot, o options, code int) {
 	remote := len(o.args) > 0 && o.args[0] == "inspect"
 	if remote {
 		p.warn("Credentials and journals unchecked")
-		if !narrow {
-			p.text("Check journals directly on " + host)
-		}
+		p.text("Check journals directly on " + host)
 	}
-	var gaps []string
 	seen := map[string]bool{}
 	for _, issue := range s.Issues {
 		switch issue {
@@ -232,11 +217,11 @@ func (p printer) snapshot(s discovery.Snapshot, o options, code int) {
 			"docker.list-incomplete", "docker.unavailable", "maintenance.journal-unreadable", "maintenance.lock-unavailable":
 			continue
 		case "maintenance.timer-unknown":
-			if m.Installed && !compact && (!m.TimerKnown || !m.NextRunKnown) {
+			if m.Installed && (!m.TimerKnown || !m.NextRunKnown) {
 				continue // The timer and service states below show what is known.
 			}
 		case "maintenance.service-unknown":
-			if m.Installed && !compact && m.ServiceState == "" {
+			if m.Installed && m.ServiceState == "" {
 				continue
 			}
 		}
@@ -246,26 +231,13 @@ func (p printer) snapshot(s discovery.Snapshot, o options, code int) {
 		}
 		if !seen[msg] {
 			seen[msg] = true
-			gaps = append(gaps, msg)
+			p.warn(msg)
 		}
 	}
-	for i, gap := range gaps {
-		if compact && (narrow || i > 0) {
-			p.text(fmt.Sprintf("%d more unchecked in details.", len(gaps)-i))
-			break
-		}
-		p.warn(gap)
-	}
-	if !narrow && s.Role != "" && s.Role != "unknown" {
+	if s.Role != "" && s.Role != "unknown" {
 		p.text("Observed role" + p.sep() + s.Role)
 	}
-	if !compact {
-		p.maintenance(s, o)
-	} else if m.ServiceRunning() {
-		p.warn("Maintenance is running. Check details before changing services.")
-	} else if m.Installed && !narrow {
-		p.text("See details for the maintenance schedule.")
-	}
+	p.maintenance(s, o)
 	if o.verbose {
 		p.raw("")
 		p.title("Inventory details")
@@ -280,8 +252,11 @@ func (p printer) snapshot(s discovery.Snapshot, o options, code int) {
 				}
 			}
 		}
-		for _, issue := range s.Issues {
-			p.text("Unchecked" + p.sep() + issue)
+		if !remote {
+			// Inspections include these IDs in the health checks below.
+			for _, issue := range s.Issues {
+				p.text("Unchecked" + p.sep() + issue)
+			}
 		}
 		for _, c := range s.Containers {
 			p.text(c.Name + p.sep() + c.State + " " + c.Health)
@@ -295,6 +270,10 @@ func (p printer) snapshot(s discovery.Snapshot, o options, code int) {
 				p.text("Image ID")
 				p.raw(c.ImageID)
 			}
+		}
+		if remote {
+			p.raw("")
+			p.findings(observedReport(s, false), o)
 		}
 	}
 }
@@ -455,7 +434,15 @@ func (p printer) reportInventory(r report, o options) {
 // Human summaries can group related gaps. Details retain the check IDs,
 // severity and affected resources. JSON retains the original check order.
 func (p printer) findings(r report, o options) bool {
-	host := p.observationHeading(o, r.Host, "Health and access")
+	// A verbose inspection has just printed the host, recovery warnings,
+	// inventory and role from this observation. Include every check once.
+	afterInventory := len(o.args) != 0 && o.args[0] == "inspect"
+	host := r.Host
+	if afterInventory {
+		p.title("Health and access")
+	} else {
+		host = p.observationHeading(o, r.Host, "Health and access")
+	}
 	if r.workstation() {
 		p.warn("This is a workstation. Choose a Linux host to inspect.")
 		if !o.verbose {
@@ -466,7 +453,7 @@ func (p printer) findings(r report, o options) bool {
 		p.warn("No checks reported. Verify the host directly.")
 		return false
 	}
-	if r.snapshot != nil {
+	if !afterInventory && r.snapshot != nil {
 		for _, warning := range recoveryWarnings(*r.snapshot) {
 			p.warn(warning)
 		}
@@ -487,11 +474,7 @@ func (p printer) findings(r report, o options) bool {
 		}
 		return priority[b.Severity] - priority[a.Severity]
 	})
-	narrow := p.guided && !o.verbose && p.width < 44
-	limit := 3
-	if narrow {
-		limit = 1
-	}
+	const limit = 3
 	shown, grouped := 0, 0
 	inventoryShown, details := false, false
 	for _, f := range findings {
@@ -524,14 +507,18 @@ func (p printer) findings(r report, o options) bool {
 			if o.verbose {
 				p.text(checkTitle(f.Status) + p.sep() + f.ID)
 			}
-			p.reportInventory(r, o)
+			if !afterInventory {
+				p.reportInventory(r, o)
+			}
 			continue
 		}
 		if gap := coverageGap(f.ID); gap != "" && f.Status == "unverified" {
 			if o.verbose {
 				p.text("Unverified" + p.sep() + f.ID)
 			}
-			p.warn(gap)
+			if !afterInventory {
+				p.warn(gap)
+			}
 			continue
 		}
 		if o.verbose {
@@ -547,17 +534,13 @@ func (p printer) findings(r report, o options) bool {
 		}
 	}
 	if grouped != 0 {
-		if narrow {
-			p.warn("Credentials and journals unchecked.")
-		} else {
-			p.warn("Credentials and journals unchecked. Check directly on " + host + ".")
-		}
+		p.warn("Credentials and journals unchecked. Check directly on " + host + ".")
 		details = true
 	}
-	if showInventory && !inventoryShown {
+	if !afterInventory && showInventory && !inventoryShown {
 		p.reportInventory(r, o)
 	}
-	if !narrow && r.snapshot != nil {
+	if !afterInventory && r.snapshot != nil {
 		switch {
 		case r.snapshot.Role != "" && r.snapshot.Role != "unknown":
 			p.text("Observed role" + p.sep() + r.snapshot.Role)
@@ -567,11 +550,7 @@ func (p printer) findings(r report, o options) bool {
 			p.text("Keep the maintenance records for recovery.")
 		}
 	}
-	if narrow {
-		p.text(fmt.Sprintf("%d failed, %d unverified", counts["failed"], counts["unverified"]))
-	} else {
-		p.counts(counts)
-	}
+	p.counts(counts)
 	if omitted := len(findings) - shown - grouped; omitted > 0 {
 		if omitted == 1 {
 			p.text("1 check omitted.")
@@ -636,9 +615,12 @@ func (p printer) followUp(o options) {
 	}
 	switch o.args[0] {
 	case "inspect":
+		if o.verbose {
+			return
+		}
 		if destination := o.destination(); destination != "" {
 			p.next("Check findings"+usingSSH, "stacksmith", "doctor", destination)
-		} else if remote && !o.verbose {
+		} else if remote {
 			p.next("Inspect again for details"+usingSSH, o.command("inspect", "--verbose")...)
 		}
 	case "discover", "status":
@@ -653,6 +635,46 @@ func (p printer) followUp(o options) {
 			p.next("Check counts again"+usingSSH, o.command("brief", "--verbose")...)
 		}
 	}
+}
+
+type displayedHost struct {
+	fleet.Result
+	priority int
+}
+
+// Keep JSON in request order. In human output surface lost connections
+// first, then any urgent problems even among partial inspections.
+func fleetDisplay(rows []fleet.Result, inspect bool) ([]displayedHost, [3]int) {
+	hosts := make([]displayedHost, len(rows))
+	var totals [3]int
+	for i, r := range rows {
+		h := displayedHost{Result: r}
+		switch {
+		case r.Error != "" || r.Code == 1:
+			totals[0]++
+		case r.Code == 2:
+			totals[1]++
+			h.priority = 2
+			var s discovery.Snapshot
+			if inspect && json.Unmarshal(r.Output, &s) == nil && (!s.Docker || len(hostWarnings(s)) != 0) {
+				h.priority = 1
+			}
+		default:
+			totals[2]++
+			h.priority = 3
+		}
+		hosts[i] = h
+	}
+	slices.SortStableFunc(hosts, func(a, b displayedHost) int { return a.priority - b.priority })
+	return hosts, totals
+}
+
+func (p printer) fleetHeading(o options, totals [3]int) {
+	p.title("Fleet" + p.sep() + o.scope(totals[0]+totals[1]+totals[2]))
+	if safeInventoryPath(o.inventory) {
+		p.raw(o.inventory)
+	}
+	p.text(fmt.Sprintf("%d failed, %d partial, %d succeeded", totals[0], totals[1], totals[2]))
 }
 
 func (p printer) fleet(rows []fleet.Result, o options) {

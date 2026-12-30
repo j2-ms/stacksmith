@@ -10,7 +10,7 @@ import (
 	"github.com/j2-ms/stacksmith/internal/plan"
 )
 
-// A direct, explicit preview always stops after saving the plan. The menu
+// A direct, explicit preview always stops after saving the plan. A guided task
 // uses the same planner but supplies its own decision after the review.
 func (o options) offerDecision() bool {
 	return len(o.args) > 0 && isChange(o.args[0]) && o.args[0] != "plan" &&
@@ -144,7 +144,7 @@ func (g *guide) review(x plan.Plan) error {
 	p.guided, p.out = true, &buf
 	p.review(x, options{})
 	p.raw("")
-	p.text("Press Enter to decide later. Type d to read the review by page.")
+	p.text("Press Enter to decide later.")
 	for {
 		if word == "" {
 			p.title(question + " [y/N]")
@@ -154,20 +154,14 @@ func (g *guide) review(x plan.Plan) error {
 		}
 		s, err := g.readDecision(&buf)
 		answer := strings.ToLower(s)
-		if err == nil && answer == "d" {
-			if err := g.pages(func(p printer) { p.guided = true; p.review(x, options{}) }); err != nil {
-				return err
-			}
-			p.text("Press Enter to decide later.")
-			continue
-		}
 		if err != nil || answer == "" || answer == "n" || answer == "no" {
 			g.p.text("Plan saved. The change has not started.")
 			g.p.text(x.Host + g.p.sep() + strings.TrimSpace(x.Request.Action+" "+x.Request.Target))
 			g.p.expiry(x.Expires)
-			g.p.text(`In the Linux menu on this host, choose "` + savedWorkLabel + `".`)
+			g.p.text("To review this plan later on the same host")
+			g.p.shell("stacksmith resume")
 			if err == nil || errors.Is(err, back) {
-				return g.done()
+				return nil
 			}
 			return err
 		}
@@ -198,9 +192,8 @@ func (g *guide) afterChange(x control.Receipt, o options) error {
 	var buf bytes.Buffer
 	p := g.p
 	p.out = &buf
-	// A direct review uses menu-style prompts, then returns to the shell.
-	// Show the next command there. Only a menu can offer the check in place.
-	p.guided = !g.direct
+	// Each receipt includes the follow-up command before returning to the shell.
+	p.guided = false
 	p.receipt(x, o)
 	if _, err := buf.WriteTo(g.p.out); err != nil {
 		g.diag.warn("Could not display the result. Check the host and operation journal. Do not repeat the change.")
@@ -213,43 +206,7 @@ func (g *guide) afterChange(x control.Receipt, o options) error {
 		step.verified = true
 		return nil
 	}
-	if x.Target == "cli" && (x.Action == "update" || x.Action == "uninstall") {
-		// The running menu belongs to the replaced or unlinked executable.
-		return quit
-	}
-	if g.direct {
-		return nil
-	}
-	args := []string{"doctor"}
-	label := "Check health and access"
-	switch {
-	case x.Action == "prepare":
-		if len(x.Catalogs) == 0 {
-			return g.done()
-		}
-		args = withRoots([]string{"verify", x.Target}, x.Catalogs)
-		label = "Check managed files"
-	case x.Action == "maintenance" && x.Target == "disable":
-		args = []string{"status"}
-		label = "Check service status"
-	}
-	for {
-		g.p.text("c  " + label)
-		s, err := g.read("d for the receipt. Enter goes back. q quits.")
-		if err != nil || s == "" {
-			return err
-		}
-		switch s {
-		case "c":
-			return g.task(args)
-		case "d":
-			if err := g.pages(func(p printer) { p.receipt(x, o) }); err != nil {
-				return err
-			}
-		default:
-			g.diag.warn("Choose c to check, d for details or Enter to go back.")
-		}
-	}
+	return nil
 }
 
 func (g *guide) directReview(x plan.Plan) int {

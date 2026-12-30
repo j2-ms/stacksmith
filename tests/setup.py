@@ -23,8 +23,8 @@ ASK_TOKEN = "protected file path (hidden)"
 
 class Setup(ServerFixture):
     @contextmanager
-    def terminal(self, *, menu=False, width=44, umask=-1, config=None, command=SETUP):
-        args = [CLI] if menu else [CLI, *command]
+    def terminal(self, *, width=44, umask=-1, config=None, command=SETUP):
+        args = [CLI, *command]
         if config:
             args += ["--config", config]
         env = {"PATH": "/usr/bin:/bin", "TERM": "xterm", "NO_COLOR": "1", "LANG": "C.UTF-8"}
@@ -43,14 +43,12 @@ class Setup(ServerFixture):
             term.send(answer + "\n")
         return text
 
-    def config(self, term, devices="100.64.0.2", peers=""):
+    def config(self, term, devices="100.64.0.2"):
         self.prompt(term, "Management hostname", HOST)
         self.prompt(term, "ACME contact email", "ops@mydomain.test")
         self.prompt(term, "Admin device addresses", devices)
-        self.prompt(term, "Status-only peers", peers)
 
-    def menu_setup(self, term, role="server"):
-        self.prompt(term, "Choose [1]", "6")
+    def choose_role(self, term, role="server"):
         ready = self.prompt(term, "Server readiness", role)
         self.assertIn("Local checks passed", ready)
         self.assertIn("No plan saved", ready)
@@ -75,6 +73,24 @@ class Setup(ServerFixture):
             term.send("\n")
         return plan
 
+    def test_first_host_needs_no_role_selection(self):
+        with self.terminal(command=("setup",)) as term:
+            first = self.prompt(term, "Management hostname", HOST)
+            self.assertIn("Set up Portainer with HTTPS", first)
+            self.assertIn("Server readiness", first)
+            self.assertIn(IP, first)
+            self.assertNotIn("Combined", first)
+            self.prompt(term, "ACME contact email", "ops@mydomain.test")
+            self.prompt(term, "Admin device addresses", "100.64.0.2")
+            token = self.prompt(term, ASK_TOKEN, SECRET)
+            self.assertNotIn("Status-only peers", token)
+            self.prompt(term, "Type save", "save")
+            self.expect_plan(term)
+            term.finish()
+            self.assertIn(b"stacksmith resume", term.transcript[term.stdout])
+        self.assertEqual(TOKEN.read_text(), SECRET + "\n")
+        self.assertIn(HOST, CONFIG.read_text())
+
     def test_first_plan_corrections_and_hidden_entry(self):
         with self.terminal() as term:
             self.prompt(term, "Management hostname", "https://" + HOST)
@@ -87,9 +103,6 @@ class Setup(ServerFixture):
                 self.prompt(term, "Admin device addresses", invalid)
                 term.expect("Try again", error=True)
             self.prompt(term, "Admin device addresses", "100.64.0.2, 100.64.0.3")
-            self.prompt(term, "Status-only peers", "100.64.0.3")
-            term.expect("Try again", error=True)
-            self.prompt(term, "Status-only peers", "")
             self.prompt(term, ASK_TOKEN)
             self.assertFalse(termios.tcgetattr(term.stdout)[3] & termios.ECHO)
             term.send(SECRET + "!\n")
@@ -100,6 +113,12 @@ class Setup(ServerFixture):
                 self.assertIn(item, review)
             self.assertTrue(termios.tcgetattr(term.stdout)[3] & termios.ECHO)
             self.assertFalse(ROOT.exists() or STATE.exists())
+            # Optional peer access stays off unless chosen during review.
+            term.send("peers\n")
+            self.prompt(term, "Status-only peers", "100.64.0.3")
+            term.expect("Try again", error=True)
+            self.prompt(term, "Status-only peers", "")
+            self.prompt(term, "Type save to write")
             # A pasted second line must not save settings after a typo.
             term.send("yes\nsave\n")
             term.expect("listed field", error=True)
@@ -131,20 +150,21 @@ class Setup(ServerFixture):
             term.finish()
         self.assertEqual([p.stat().st_ino for p in (CONFIG, TOKEN)], identities)
 
-    def test_menu_offers_setup_and_defers_separate_apply(self):
-        with self.terminal(menu=True, width=80) as term:
-            self.menu_setup(term)
-            self.config(term, "loopback", "100.64.0.3")
+    def test_init_offers_setup_and_defers_separate_apply(self):
+        with self.terminal(command=("init",), width=80) as term:
+            self.choose_role(term)
+            self.config(term, "loopback")
             self.prompt(term, ASK_TOKEN, SECRET)
+            self.prompt(term, "Type save to write", "peers")
+            self.prompt(term, "Status-only peers", "100.64.0.3")
             review = self.prompt(term, "127.0.0.1:9443", "save")
             self.assertIn("cannot verify", review)
             plan = self.expect_plan(term)
             changes = " ".join(plan["impact"]["changes"])
             for item in ("127.0.0.1:9443", HOST + ":9443", "GET /api/status", "100.64.0.3"):
                 self.assertIn(item, changes)
-            deferred = self.prompt(term, "Plan saved.", "q")
-            self.assertNotIn("Choose [1]", deferred)
-            self.assertIn("Review saved work", deferred)
+            term.expect("Plan saved.")
+            term.expect("stacksmith resume")
             term.finish()
         self.assertIn("adminAccess: loopback", CONFIG.read_text())
         self.assertNotIn("adminIPs", CONFIG.read_text())
@@ -187,12 +207,11 @@ class Setup(ServerFixture):
         with self.terminal() as term:
             self.prompt(term, "Management hostname", HOST)
             self.prompt(term, "ACME contact email", "ops@mydomain.test")
-            self.prompt(term, "Admin device addresses", "100.64.0.2")
-            self.prompt(term, "Status-only peers")
+            self.prompt(term, "Admin device addresses")
             attrs = termios.tcgetattr(term.stdout)
             attrs[3] &= ~termios.ICANON
             termios.tcsetattr(term.stdout, termios.TCSANOW, attrs)
-            term.send("\n")
+            term.send("100.64.0.2\n")
             term.expect("hidden terminal", error=True)
             term.finish(1)
             self.assertNotIn(b"(hidden)", term.transcript[term.stdout])
@@ -230,11 +249,11 @@ class Setup(ServerFixture):
         self.assertEqual(TOKEN.read_text(), SECRET + "\n")
 
     def test_interrupted_install_decision_keeps_saved_inputs_and_plan(self):
-        for menu in (False, True):
+        for command in (SETUP, ("setup",), ("init",)):
             for answer in ("eof", signal.SIGINT):
-                with self.subTest(menu=menu, answer=answer), self.terminal(menu=menu) as term:
-                    if menu:
-                        self.menu_setup(term)
+                with self.subTest(command=command, answer=answer), self.terminal(command=command) as term:
+                    if command == ("init",):
+                        self.choose_role(term)
                     if CONFIG.exists():
                         term.expect("Both private inputs")
                     else:
@@ -350,12 +369,13 @@ class Setup(ServerFixture):
 
     def test_local_blockers_precede_token(self):
         (MOCK / "volumes").write_text("stacksmith_portainer-data")
-        with self.terminal() as term:
-            term.expect("stacksmith_portainer-data", error=True)
-            term.finish(1)
-            self.assertNotIn(b"(hidden)", term.transcript[term.stdout])
-        with self.terminal(menu=True) as term:
-            self.prompt(term, "Choose [1]", "6")
+        for command in (SETUP, ("setup",)):
+            with self.terminal(command=command) as term:
+                term.expect("stacksmith_portainer-data", error=True)
+                term.finish(1)
+                self.assertNotIn(b"(hidden)", term.transcript[term.stdout])
+                self.assertNotIn(b"> ", term.transcript[term.stdout])
+        with self.terminal(command=("init",)) as term:
             pending = self.prompt(term, "stacksmith_portainer-data", "q")
             self.assertNotIn("Combined", pending)
             self.assertNotIn("Choose [1]", pending)
@@ -370,15 +390,15 @@ class Setup(ServerFixture):
             term.finish(1)
             self.assertNotIn(b"(hidden)", term.transcript[term.stdout])
         self.assertFalse(ROOT.exists() or STATE.exists())
-        with self.terminal(menu=True, width=20) as term:
-            self.menu_setup(term, "combined")
+        with self.terminal(command=("init",), width=20) as term:
+            self.choose_role(term, "combined")
             self.config(term, "100.64.0.2, local")
             self.prompt(term, ASK_TOKEN, SECRET)
             review = self.prompt(term, "local backups", "save")
             self.assertIn("100.64.0.2, " + IP, review)
             plan = self.expect_plan(term, role="combined")
             self.assertIn("portainer_agent:9001", str(plan["impact"]))
-            self.prompt(term, "Plan saved.", "q")
+            term.expect("Plan saved.")
             term.finish()
         self.assertIn(IP, CONFIG.read_text())
         with self.terminal(command=combined) as term:
@@ -387,32 +407,29 @@ class Setup(ServerFixture):
             term.finish()
             self.assertNotIn(b"(hidden)", term.transcript[term.stdout])
 
-    def test_menu_keeps_custom_config_and_never_offers_filter(self):
+    def test_init_keeps_custom_config_and_never_offers_filter(self):
         self.write_inputs()
         settings = MOCK / "chosen settings.yml"
         CONFIG.rename(settings)
         before = settings.read_bytes(), settings.stat().st_ino
-        with self.terminal(menu=True, config=settings) as term:
-            self.prompt(term, "Choose [1]", "6")
+        with self.terminal(command=("init",), config=settings) as term:
             choices = self.prompt(term, str(settings), "filter")
             self.assertNotIn("Filter only", choices)
             self.prompt(term, "Combined", "combined")
             plan = self.expect_plan(term, role="combined")
             self.assertEqual(plan["request"]["config"], str(settings))
-            self.prompt(term, "Plan saved.", "q")
+            term.expect("Plan saved.")
             term.finish()
             self.assertNotIn(b"(hidden)", term.transcript[term.stdout])
         self.assertFalse(CONFIG.exists())
         self.assertEqual(before, (settings.read_bytes(), settings.stat().st_ino))
 
     def test_readiness_details_do_not_repeat_inventory_or_save_anything(self):
-        with self.terminal(menu=True, width=44) as term:
-            self.prompt(term, "Choose [1]", "6")
-            self.prompt(term, "No plan saved.")
+        with self.terminal(command=("init", "--verbose"), width=44) as term:
+            details = self.prompt(term, "No plan saved.")
+            self.assertIn("Clear", details)
             (MOCK / "inventory-called").unlink()
-            term.send("d\n")
-            self.prompt(term, "Server readiness", "")
-            self.prompt(term, "Server readiness", "q")
+            term.send("\n")
             term.finish()
         self.assertFalse((MOCK / "inventory-called").exists() or STATE.exists() or ROOT.exists())
 
@@ -422,14 +439,13 @@ class Setup(ServerFixture):
         settings = MOCK / "agent settings.yml"
         settings.write_text(f"server: {other}\n")
         settings.chmod(0o600)
-        with self.terminal(menu=True, config=settings) as term:
-            self.prompt(term, "Choose [1]", "7")
+        with self.terminal(command=("join",), config=settings) as term:
             review = self.prompt(term, f"Check {other}? [y/N]", "typo\ny")
             self.assertIn(str(settings), review)
             self.assertIn("administer Docker", review)
             self.assertNotIn(HOST, review)
             self.prompt(term, f"Check {other}? [y/N]", "")
-            self.prompt(term, "No Server contacted.", "q")
+            term.expect("No Server contacted.")
             term.finish()
         self.assertFalse(STATE.exists() or (MOCK / "inventory-called").exists())
         with self.terminal(command=("join",), config=settings) as term:

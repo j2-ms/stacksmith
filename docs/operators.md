@@ -6,17 +6,19 @@ Start on one host. Leave Git stacks with Portainer and updates with their existi
 
 Use a trusted operator workstation. Tailscale SSH must already work, and the remote Linux host needs Python 3 and the Docker CLI for a container inventory.
 
-Check your version with `stacksmith --version`. This guide covers v0.5.0. Run `stacksmith` as your usual user. Opening the menu shows the local name, platform and access without connecting. Use `--ascii` for plain labels or set `NO_COLOR` to turn off color.
+Run `stacksmith` to see the version and common tasks. This prints help and exits without checking the host. Use `stacksmith --help --verbose` for all commands. Use `--ascii` for plain labels or set `NO_COLOR` to turn off color.
 
-Choose **Inspect a host over Tailscale** and enter your SSH destination. On Linux, **Inspect this host** and **Check local health and access** stay on the current machine.
+To see the inventory and findings together, ask for the full report. Replace `operator@compute` with your Tailscale SSH destination.
 
-Press **r** for findings and **d** for details where offered. Both use the inspection on screen, with its original destination and UTC time of receipt. A different reported hostname never redirects the check. Returning to the main menu discards the inspection. Start another inspection for fresh data. On v0.4.0, **r** makes another connection.
+```sh
+stacksmith inspect operator@compute --verbose
+```
 
-Use **n** and **p** for next and previous pages. Enter or **b** goes back from a result. **q** quits. Type `h 1` for help with choice 1, or look up a command in **Command reference**.
+Stacksmith derives the findings from the same reply. A different reported hostname never redirects the check. Running another command starts a fresh inspection. On the Linux host, `stacksmith status` and `stacksmith doctor` check the current machine. Add `--verbose` to either for detail.
 
 ### Direct commands
 
-Each command below opens its **own connection** and finishes without a menu. Replace `operator@compute` with your destination. For a local build, use the copy you started, such as `./stacksmith` or `.\stacksmith.exe`.
+Each command below opens its **own connection** and exits after printing its result. Replace `operator@compute` with your destination. For a local build, use the copy you started, such as `./stacksmith` or `.\stacksmith.exe`.
 
 ```sh
 stacksmith inspect operator@compute
@@ -31,7 +33,7 @@ If inspection fails, check the reported step. Stacksmith withholds raw SSH error
 
 ### Inspect a fleet
 
-The workstation menu and direct commands both default to **`fleet.yml` in the current directory**. Use each machine's exact hostname as its key. Keep this file private and store credentials elsewhere.
+Fleet commands default to **`fleet.yml` in the current directory**. Use each machine's exact hostname as its key. Keep this file private and store credentials elsewhere.
 
 ```yaml
 schemaVersion: 1
@@ -44,9 +46,9 @@ hosts:
     role: agent
 ```
 
-In **Inspect a fleet**, confirm the path and destinations. Type a listed number to connect to one host or **all** for the whole file. Enter alone goes back to the path. Correct a missing, invalid or changed file before connecting. Stacksmith never searches for a replacement.
+Check the path and destinations. Choose one host with `--host NAME` or the whole file with `--fleet`. Correct a missing, invalid or changed file before connecting. Stacksmith never searches for a replacement.
 
-Failures appear first. Select a result by number for the original address and evidence. Reviewing another result or returning to the list keeps the selected file and scope without reconnecting. A hostname or role mismatch requires an independent identity check.
+Failures appear first. Add `--verbose` to get findings for the selected hosts from the same replies. A hostname or role mismatch requires an independent identity check.
 
 For a direct check of another file, name it explicitly. Each example starts a new inspection.
 
@@ -61,9 +63,9 @@ On Linux, [verify the installation](release.md#first-install) and [confirm that 
 
 Review the host, effects, recovery and time left. **Enter** or **n** leaves the plan for later. To start now, answer **y** at `[y/N]` or type the exact word shown for a higher-impact change. Use `--plan` on a change to stop at the preview. **`apply --plan ID` starts the approved change without another prompt.**
 
-Choose **13 · Review saved work** on the original host. A number opens the record read-only. For eligible unused plans, **c** rechecks that exact plan and asks for a fresh decision within its original 15 minutes. Check [saved work and receipts](work.md) after a disconnect. Never retry an uncertain operation.
+Run `stacksmith resume` on the original host. A number opens the record read-only. For an eligible plan, you can request a recheck before making a fresh decision within the original 15 minutes. Check [saved work and receipts](work.md) after a disconnect. Never retry an uncertain operation.
 
-**12 · Remove Stacksmith** checks dependencies before offering to save a plan. A deferred removal can block a new one. Use `sudo stacksmith work removal` for the read-only check alone.
+`stacksmith uninstall cli` checks dependencies before offering to save a plan. A deferred removal can block a new one. Use `sudo stacksmith work removal` for the read-only check alone.
 
 ## Baseline a host
 
@@ -75,7 +77,7 @@ sudo stacksmith doctor
 sudo stacksmith plan adopt --component maintenance
 ```
 
-In the menu, **Record this host's current setup** shows detected components and gaps. Review existing owners, storage, current images, listeners, timer and active transactions. A plan writes only private metadata. Repeat for `portainer`, `agent`, `traefik` or `applications` as applicable, or use `adopt` for all recognized components.
+In a Linux terminal, `stacksmith adopt` shows detected components and gaps. Review existing owners, storage, current images, listeners, timer and active transactions. A plan writes only private metadata. Repeat for `portainer`, `agent`, `traefik` or `applications` as applicable, or use `adopt` for all recognized components.
 
 Adoption saves a write-once reference under `/var/lib/stacksmith/baseline`. The current owner keeps control. Run `sudo stacksmith doctor` to compare the host against available baselines. Container and image IDs can differ after an update. Investigate drift before changing anything. Preserve project names, credentials and volume identities. Never run a fresh bootstrap over an existing deployment.
 
@@ -83,7 +85,7 @@ In **Browse applications**, select the app and source to inspect inputs. Reading
 
 ## Will maintenance run again?
 
-Choose **14 · Check, pause or resume the schedule** on Linux. For a fuller check including private records, an administrator can run
+Run `stacksmith maintenance` on Linux to check, pause or resume the schedule. For a fuller check including private records, an administrator can run
 
 ```sh
 sudo stacksmith status
@@ -107,11 +109,11 @@ Review any pending transaction or unreadable journal with the owner. **resume** 
 
 ## Upgrade services once
 
-On v0.5.0, choose **8 · Upgrade this host's services** or run `stacksmith upgrade` in a Linux terminal. [Review the managed services](../internal/maintenance/README.md#upgrade-this-host) on that host, including any local Agent and Traefik router. Check image identities, restarts, downtime and recovery. This task needs no scheduler and leaves applications, schedules, the CLI and other hosts alone.
+Run `stacksmith upgrade` in a Linux terminal. [Review the managed services](../internal/maintenance/README.md#upgrade-this-host) on that host, including any local Agent and Traefik router. Check image identities, restarts, downtime and recovery. This task needs no scheduler and leaves applications, schedules, the CLI and other hosts alone.
 
 Replacing Portainer Server requires a verified backup under 24 hours old for the same host, Server, container and image. If a backup is missing or expired, you can review and approve a separate encrypted backup. After verification, review the fresh upgrade plan and decide again. If identity or integrity checks fail, preserve the evidence and [check recovery settings and receipts](../internal/recovery/README.md#operation-and-verification).
 
-**11 · Update Stacksmith** and bare `stacksmith update` in a local Linux terminal select the [CLI update](release.md#update-the-cli). Before replacing v0.4.0, [migrate service commands](release.md#migrate-service-commands-from-v040). A local `update` with redirection, `--json` or `--plan` requires an explicit target.
+`stacksmith update` in a local Linux terminal selects the [CLI update](release.md#update-the-cli). Before replacing v0.4.0, [migrate service commands](release.md#migrate-service-commands-from-v040). A local `update` with redirection, `--json` or `--plan` requires an explicit target.
 
 | Preview | Scope |
 | --- | --- |

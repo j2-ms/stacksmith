@@ -63,7 +63,7 @@ var appID = regexp.MustCompile("^[a-z][a-z0-9_-]{0,62}$")
 
 // Reconstruct a single task from parsed, non-secret selections. Never forward
 // os.Args, an apply approval, a command line string or a relative file path.
-func (o options) operatorArgs(menu bool) ([]string, error) {
+func (o options) operatorArgs(guided bool) ([]string, error) {
 	invalid := errors.New("Choose a valid local task before requesting administrator access. Review the command help.")
 	if len(o.args) == 0 || o.id != "" || o.all || o.host != "" || o.asJSON || o.check {
 		return nil, invalid
@@ -78,7 +78,7 @@ func (o options) operatorArgs(menu bool) ([]string, error) {
 	valid := false
 	switch cmd {
 	case "work":
-		valid = menu && plain && (target == "" || target == "removal")
+		valid = guided && plain && (target == "" || target == "removal")
 	case "adopt":
 		valid = adopt.ValidComponent(target)
 	case "prepare", "backup", "restore":
@@ -170,8 +170,8 @@ func taskIdentity(mode, selection string, args []string) (string, string, error)
 	return host, plan.Digest([]any{host, installation, mode, selection, args}), nil
 }
 
-// A menu remains at its original access level. The child has no home screen
-// and handles this task's review, fresh decision and receipt before exiting.
+// The parent stays at its original access level. The child only runs the selected task
+// and handles its review, fresh decision and receipt before exiting.
 const (
 	taskQuit   = 70
 	taskFailed = 71
@@ -186,7 +186,7 @@ func protectedTask(ctx context.Context, args []string, out, errOut io.Writer) in
 		return refuse()
 	}
 	mode, claimed, selection, args := args[0], args[1], args[2], args[3:]
-	if mode != "menu" && mode != "direct" || selection != "-" && !plan.ValidID.MatchString(selection) {
+	if mode != "guided" && mode != "direct" || selection != "-" && !plan.ValidID.MatchString(selection) {
 		return refuse()
 	}
 	o, err := parse(args)
@@ -194,7 +194,7 @@ func protectedTask(ctx context.Context, args []string, out, errOut io.Writer) in
 	if err != nil || !interactive {
 		return refuse()
 	}
-	canonical, err := o.operatorArgs(mode == "menu")
+	canonical, err := o.operatorArgs(mode == "guided")
 	if err != nil || !slices.Equal(canonical, args) {
 		return refuse()
 	}
@@ -204,7 +204,7 @@ func protectedTask(ctx context.Context, args []string, out, errOut io.Writer) in
 	}
 	ctx, stop := signal.NotifyContext(ctx, syscall.SIGHUP, syscall.SIGTERM)
 	defer stop()
-	p.guided = mode == "menu"
+	p.guided = mode == "guided"
 	diag := p
 	diag.out = errOut
 	ctx = progress.With(ctx, func(phase string) { diag.text("Working" + diag.sep() + phase) })
@@ -241,7 +241,7 @@ func (g *guide) access(o options) (bool, error) {
 			g.p.title(host + g.p.sep() + "Stacksmith " + version)
 			g.p.text("You're running the latest stable version of Stacksmith.")
 			g.p.text("This compares versions only. It does not verify the installed file.")
-			return true, g.done()
+			return true, nil
 		}
 		if err != nil {
 			return true, err
@@ -260,7 +260,7 @@ func (g *guide) access(o options) (bool, error) {
 		case cmd == "prepare":
 			g.ctx = catalog.WithSelection(g.ctx, g.binding)
 		default:
-			return true, errors.New("The selected task changed. Start again from the original menu.")
+			return true, errors.New("The selected task changed. Start again from the original task.")
 		}
 	}
 	return false, nil
@@ -272,7 +272,7 @@ func (g *guide) requestAccess(o options) error {
 	if err != nil {
 		return err
 	}
-	mode, selection := "menu", g.binding
+	mode, selection := "guided", g.binding
 	if g.direct {
 		mode = "direct"
 	}
@@ -327,7 +327,7 @@ func (g *guide) requestAccess(o options) error {
 	command.WaitDelay = 5 * time.Second
 	err = command.Run()
 	// Discard input left behind by authentication before returning to the
-	// original menu, even if access was denied. A dead terminal ends it.
+	// original account, even if access was denied. A dead terminal ends it.
 	if !g.direct && g.fresh() != nil {
 		g.diag.warn("Lost the administrator session. Check saved work and the journal on " + host + " before continuing.")
 		return applyFailed

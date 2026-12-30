@@ -57,16 +57,16 @@ The workflow builds on a read-only runner, signs on a separate OIDC-enabled runn
 
 ## Maintain the verifier pins
 
-[One source](../scripts/start) serves as the pinned launcher, the published `install.sh` and the verifier embedded in each CLI. The pins in the installed binary remain authoritative for its update. A proposed update cannot authorize its own verifier.
+[One source](../scripts/start) serves as the pinned launcher, the published `install.sh` and the verifier embedded in each CLI. Keep `main/scripts/start` and its SHA-256 digest fixed across routine releases. The launcher chooses the signed stable release at run time. This lets the same command work before and after publication. The pins in the installed binary remain authoritative for its update. A proposed update cannot authorize its own verifier.
 
 1. Review the chosen [official Cosign release](https://github.com/sigstore/cosign/releases/tag/v3.1.7), changes, security notices and [Sigstore verification instructions](https://docs.sigstore.dev/cosign/system_config/installation/). Obtain both standalone Linux files and check their provenance with already trusted tools. Never run a download to decide whether to trust it.
 2. Compute `sha256sum cosign-linux-amd64 cosign-linux-arm64`. Compare both results independently with the upstream checksums and release asset digests. Include the version, source, both digests and verification evidence for independent PR review.
-3. Change the release URL, progress message and **both** pins in `scripts/start`, the [v0.3.0 compatibility example](release.md#system-cosign-for-v030), signing job and network-disabled fixture together. Recompute `sha256sum scripts/start` after all changes. Update every pinned README and guide command, including strict selection and saving recovery. Use the new release tag in the URLs.
+3. Change the release URL, progress message and **both** pins in `scripts/start`, the [v0.3.0 compatibility example](release.md#system-cosign-for-v030), signing job and network-disabled fixture together. Treat a change to the launcher as a separate trust decision. Preserve the existing launcher path and bytes for saved instructions when introducing a new one, unless it must be retired for safety. Check the new digest, the stable URL, strict selection and recovery together. Never tie the launcher URL to the new release tag.
 4. Run both native CI jobs and review clean installs with and without a trusted system tool. Test cancellation, corruption and a failed signature. Check that failures preserve the old executable and no system-wide Cosign appears. Keep release authorization separate.
 
 ## Reproduction and tests
 
-Use the clean tagged source on Linux with Go 1.27.5. The workflow rebuilds with a fresh compiler cache, compares binaries byte-for-byte and checks the amd64 CLI version and embedded license files. Check the release tag in the launcher URLs and compare the README and recovery guide pins with `sha256sum scripts/start`. Compare the signed installer with `scripts/start` and the signed license files with `LICENSE` and `NOTICE` in the tagged source. For v0.1.0 through v0.3.0, the installer was `scripts/verify-release.sh`. Signatures include ephemeral credentials and timestamps.
+Use the clean tagged source on Linux with Go 1.27.5. The workflow rebuilds with a fresh compiler cache, compares binaries byte-for-byte and checks the amd64 CLI version and embedded license files. Compare the fixed README and recovery guide pins with `sha256sum scripts/start` and verify that the same launcher installs consecutive releases. Compare the signed installer with `scripts/start` and the signed license files with `LICENSE` and `NOTICE` in the tagged source. For v0.1.0 through v0.3.0, the installer was `scripts/verify-release.sh`. Signatures include ephemeral credentials and timestamps.
 
 ```bash
 (

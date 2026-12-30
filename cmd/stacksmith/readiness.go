@@ -53,16 +53,50 @@ func (p printer) readiness(r base.Readiness, verbose bool) {
 	}
 }
 
-// Always check with the current account first. Viewing findings, reading
-// help and backing out of this screen never require private settings.
-func (g *guide) chooseSetup() ([]string, error) {
+func (g *guide) checkServer() (base.Readiness, error) {
 	result, _, err := g.run(g.ctx, options{args: []string{"init", "server"}, check: true})
 	if err != nil {
-		return nil, err
+		return base.Readiness{}, err
 	}
 	r, ok := result.(base.Readiness)
 	if !ok || len(r.Checks) == 0 {
-		return nil, errors.New("Could not check this host. Review local access before setup.")
+		return base.Readiness{}, errors.New("Could not check this host. Review local access before setup.")
+	}
+	return r, nil
+}
+
+// A first host has a known goal. Use init to choose other roles.
+// Never ask for private settings or sudo to explain an existing conflict.
+func (g *guide) firstHostCheck() error {
+	g.p.title("Set up Portainer with HTTPS")
+	g.p.text("Portainer will manage Docker on this host. Traefik will serve HTTPS over Tailscale.")
+	r, err := g.checkServer()
+	if err != nil {
+		return err
+	}
+	if slices.ContainsFunc(r.Checks, func(c base.ReadinessCheck) bool { return c.Status == "blocked" }) ||
+		r.Err() != nil && os.Geteuid() == 0 {
+		g.diag.readiness(r, g.defaults.verbose)
+		g.diag.next("If you already run Portainer, inspect this host", installedCLI, "status")
+		return applyFailed
+	}
+	_, unchecked := g.p.readinessSummary(r)
+	if unchecked > 0 {
+		g.p.text("Setup will repeat these checks with administrator access before asking for settings.")
+	}
+	if r.Address != "" {
+		g.p.text("Point your Portainer hostname to this Tailscale address")
+		g.p.raw(r.Address)
+	}
+	return nil
+}
+
+// Always check with the current account first. Viewing findings, reading
+// help and backing out of this screen never require private settings.
+func (g *guide) chooseSetup() ([]string, error) {
+	r, err := g.checkServer()
+	if err != nil {
+		return nil, err
 	}
 	path := g.defaults.config
 	if path != "" && !safeAbsolutePath(path) {
@@ -75,6 +109,9 @@ func (g *guide) chooseSetup() ([]string, error) {
 		return c.ID == "docker.config" && c.Status == "blocked"
 	})
 	narrow := g.p.width < 44
+	if g.defaults.verbose {
+		g.p.readiness(r, true)
+	}
 	for {
 		blocked, unchecked := g.p.readinessSummary(r)
 		if clear {
@@ -120,8 +157,7 @@ func (g *guide) chooseSetup() ([]string, error) {
 		if filter {
 			g.p.text("f  Filter only for Traefik")
 		}
-		g.p.text("d  Checks   h  Help")
-		answer, err := g.read("Enter back. q quits.")
+		answer, err := g.read("Choose a role. Enter cancels.")
 		if err != nil {
 			return nil, err
 		}
@@ -129,16 +165,6 @@ func (g *guide) chooseSetup() ([]string, error) {
 		switch answer {
 		case "":
 			return nil, back
-		case "h":
-			if err = g.readHelp([]string{"init"}); err != nil {
-				return nil, err
-			}
-			continue
-		case "d", "check":
-			if err = g.display(func(p printer) { p.readiness(r, true) }, true); err != nil {
-				return nil, err
-			}
-			continue
 		case "f", "filter":
 			if filter {
 				return []string{"init", "filter"}, nil
@@ -155,6 +181,6 @@ func (g *guide) chooseSetup() ([]string, error) {
 				return []string{"init", role, "--config", path}, nil
 			}
 		}
-		g.diag.warn("Choose a listed option or press Enter to go back.")
+		g.diag.warn("Choose a listed role or press Enter to cancel.")
 	}
 }

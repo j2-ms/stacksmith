@@ -21,13 +21,15 @@ import (
 	"github.com/j2-ms/stacksmith/internal/rollout"
 )
 
+func (p printer) version() { p.text("Stacksmith " + version) }
+
 func (p printer) render(result any, o options, code int) {
 	switch x := result.(type) {
 	case string:
 		// Trusted embedded license texts must be byte-identical offline.
 		fmt.Fprint(p.out, x)
 	case map[string]any:
-		p.text("Stacksmith " + version)
+		p.version()
 	case fleet.Inventory:
 		// Preserve a reusable inventory even without --json.
 		enc := json.NewEncoder(p.out)

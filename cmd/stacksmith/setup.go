@@ -10,7 +10,7 @@ import (
 )
 
 func (g *guide) serverSetup(role string) error {
-	title := "Set up a new Server"
+	title := "Set up Portainer and Traefik"
 	if role == "combined" {
 		title += " with a local Agent"
 	}
@@ -30,7 +30,7 @@ func (g *guide) serverSetup(role string) error {
 	if s.HasConfig() {
 		g.p.text("Keeping the existing Server settings.")
 	} else {
-		fields = append(fields, "name", "email", "access", "peers")
+		fields = append(fields, "name", "email", "access")
 	}
 	if s.HasToken() {
 		g.p.text("Keeping the existing Cloudflare token.")
@@ -60,7 +60,9 @@ func (g *guide) serverSetup(role string) error {
 		p.out = &view
 		p.reviewServer(s)
 		p.text("To edit one answer, type " + strings.Join(fields, ", ") + ".")
-		p.text("d shows the review in pages.")
+		if !s.HasConfig() {
+			p.text("To let other hosts check the Portainer version, type peers.")
+		}
 		p.title("Type save to write inputs and plan [Enter cancels]")
 		choice, err := g.readDecision(&view)
 		if errors.Is(err, back) {
@@ -76,8 +78,8 @@ func (g *guide) serverSetup(role string) error {
 		if choice == "save" {
 			break
 		}
-		if choice == "d" {
-			if err = g.display(func(p printer) { p.reviewServer(s) }, true); err != nil {
+		if choice == "peers" && !s.HasConfig() {
+			if err := g.serverField(s, choice); err != nil && !errors.Is(err, back) {
 				return err
 			}
 			continue
@@ -113,14 +115,14 @@ func (g *guide) serverField(s *base.ServerSetup, field string) error {
 	cfg := &s.Config
 	switch field {
 	case "name":
-		g.p.text("Use the full private DNS name for the Portainer certificate and browser. It must resolve to this Server's Tailscale IPv4.")
+		g.p.text("Enter the name you want to open in your browser, such as admin.example.net. Point it to " + s.Address + " in DNS.")
 		name, err := g.ask(question{"Management hostname", cfg.Server, func(v string) error { return s.CheckName(g.ctx, v) }})
 		if err == nil {
 			cfg.Server = name
 		}
 		return err
 	case "email":
-		g.p.text("Traefik uses this contact for the ACME certificate account.")
+		g.p.text("Traefik uses this address for the HTTPS certificate account.")
 		email, err := g.ask(question{"ACME contact email", cfg.Email, func(v string) error {
 			if !base.ValidEmail(v) {
 				return errors.New("Use an email address at your real domain.")
@@ -132,9 +134,9 @@ func (g *guide) serverField(s *base.ServerSetup, field string) error {
 		}
 		return err
 	case "access":
-		g.p.text("Enter the Tailscale IPv4 of each device you browse from, separated by commas. Do not use the Server address or a network range.")
-		g.p.text("To allow backups from this Server, add local to the list. This also lets local processes reach login and the API. Portainer still requires authentication.")
-		g.p.text("Only if you manage a restricted TCP forward, type loopback to keep login and API on " + base.AdminListener + ". Core cannot verify your access policy.")
+		g.p.text("Which devices can reach the sign-in page? Enter their Tailscale IPv4 addresses, separated by commas.")
+		g.p.text("For local backups, add local. This also lets processes on this host reach sign-in and the API.")
+		g.p.text("If you manage a restricted TCP forward, type loopback instead. Sign-in stays on " + base.AdminListener + ".")
 		devices := slices.Clone(cfg.AdminIPs)
 		if i := slices.Index(devices, s.Address); i >= 0 {
 			devices[i] = "local"

@@ -75,6 +75,14 @@ sys.exit(1 if mode in ("denied", "queued") else 0)
     sudo.chmod(0o755)
     case.addCleanup(sudo.unlink)
     case.addCleanup(mode.unlink, missing_ok=True)
+    # A bare invocation prints the version and command help, then exits.
+    with terminal([live], env, 80, uid=uid) as term:
+        term.finish()
+        help_text = term.transcript[term.stdout].decode()
+        case.assertIn(old, help_text)
+        case.assertIn("update", help_text)
+        case.assertNotIn("> ", help_text)
+    case.assertFalse(calls.read_text() or (api / "requests").read_bytes() or state.exists())
     # Neither version equality nor public metadata errors need a private lock.
     case.publish(old)
     with terminal([live, "update"], env, 80, uid=uid) as term:
@@ -161,28 +169,35 @@ sys.exit(1 if mode in ("denied", "queued") else 0)
                             Before=active, After="", Manifest=""))
     args = ["update", "cli", "--ascii"]
 
-    def handoff():
+    def handoff(kind, selection, argv):
         info = live.stat()
         installation = dict(Digest=active, Device=info.st_dev, Inode=info.st_ino, Changed=info.st_ctime_ns)
-        identity = checksum([socket.gethostname(), installation, "direct", binding, args])
-        return [str(live), "--local-task", "direct", identity, binding, *args]
+        identity = checksum([socket.gethostname(), installation, kind, selection, argv])
+        return [str(live), "--local-task", kind, identity, selection, *argv]
 
-    command = handoff()
+    command = handoff("direct", binding, args)
     case.assertEqual([json.loads(line) for line in calls.read_text().splitlines()], [["--", *command]] * 4)
     mode.write_text("queued")
-    with terminal([live], env, 80, uid=uid) as term:
-        case.assertIn("Standard user", term.screen())
-        term.send("11\n")
-        term.expect("> ")
-        term.send("\n")
+    # A denied request to inspect private records ends this task. Queued
+    # terminal input must not trigger another attempt or select a record.
+    requests = (api / "requests").read_bytes()
+    with terminal([live, "resume", "--verbose"], env, 80, uid=uid) as term:
+        notice = term.expect("Signing in does not approve a change.")
+        case.assertIn(socket.gethostname(), notice)
+        case.assertIn("private work", notice)
         term.expect("Simulated denial", error=True)
-        term.send("\nq\n")
-        term.expect("> ")
-        term.send("\n")
-        case.assertIn("Standard user", term.screen())
-        term.send("q\n")
-        term.finish()
-    case.assertEqual(len(calls.read_text().splitlines()), 5)
+        term.send("\n1\ny\ny\n")
+        term.finish(1)
+        failure = " ".join(term.transcript[term.stderr].decode().split())
+        case.assertIn("Could not confirm administrator access", failure)
+        case.assertIn("ask an administrator", failure)
+        case.assertNotIn(b"> ", term.transcript[term.stdout])
+    sessions = calls.read_text().splitlines()
+    case.assertEqual(len(sessions), 5)
+    expected = handoff("guided", "-", ["work", "--ascii", "--verbose"])
+    case.assertEqual(json.loads(sessions[-1]), ["--", *expected])
+    case.assertEqual((api / "requests").read_bytes(), requests)
+    case.assertFalse(state.exists())
     mode.write_text("password")
     with terminal([live, "update"], env, 80, uid=uid) as term:
         term.expect("Simulated system sign-in", error=True)
@@ -218,7 +233,7 @@ sys.exit(1 if mode in ("denied", "queued") else 0)
         case.assertIn(b"Cannot confirm the original task", term.transcript[term.stderr])
     case.assertFalse(state.exists())
     case.assertEqual((api / "requests").read_bytes(), requests)
-    command = handoff()
+    command = handoff("direct", binding, args)
     case.publish(new, release_id=43)
     with terminal(command, env, 80) as term:
         term.finish(71)
@@ -228,6 +243,7 @@ sys.exit(1 if mode in ("denied", "queued") else 0)
     with terminal(command, env, 80) as term:
         plan, _ = case.expect_decision(term)
         term.send("y\n")
-        term.finish(70)
+        term.finish()
+        case.assertIn(b"stacksmith --version", term.transcript[term.stdout])
     case.check_live(new)
     case.assertEqual([p.stem for p in state.glob("plans/*.used")], [plan])

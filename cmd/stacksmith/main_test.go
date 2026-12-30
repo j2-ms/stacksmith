@@ -121,18 +121,30 @@ func TestEscapeControl(t *testing.T) {
 	}
 }
 
-func TestGuidedMenus(t *testing.T) {
-	for _, tc := range []struct {
-		workstation bool
-		choice      string
-		want        int
-	}{
-		{true, "6\nq", 0}, {true, "1\n--fleet", 1}, {true, "2\n", 1}, {false, "9\nq", 0}, {false, "8\ntypo", 1},
-	} {
-		var out, err bytes.Buffer
-		code := guided(context.Background(), strings.NewReader(tc.choice+"\n"), printer{out: &out, width: 44}, printer{out: &err, width: 44}, tc.workstation, options{})
-		if code != tc.want || !strings.Contains(out.String(), "Stacksmith") {
-			t.Fatal(tc, code, out.String())
+func TestBareCommandPrintsVersionAndHelpWithoutInspecting(t *testing.T) {
+	run := func(args ...string) string {
+		t.Helper()
+		var out, diag bytes.Buffer
+		if code := execute(t.Context(), args, &out, &diag); code != 0 || diag.Len() > 0 || strings.Contains(out.String(), "> ") {
+			t.Fatal(code, args, out.String(), diag.String())
+		}
+		return out.String()
+	}
+	if got, want := run(), run("--version")+run("--help"); got != want {
+		t.Fatal(got, want)
+	}
+	for _, width := range []int{20, 44, 80} {
+		var b bytes.Buffer
+		p := printer{width: width, out: &b, ascii: true}
+		p.version()
+		p.gettingStarted()
+		if rowsUsed(b.String(), width) > 23 {
+			t.Fatalf("first screen overflows at %d: %s", width, b.String())
+		}
+		for _, command := range []string{"setup", "status", "update", "upgrade", "resume", "--help --verbose"} {
+			if !strings.Contains(b.String(), "\nstacksmith "+command+"\n") {
+				t.Fatal(command, b.String())
+			}
 		}
 	}
 }

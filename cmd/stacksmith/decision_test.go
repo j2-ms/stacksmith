@@ -169,33 +169,23 @@ func TestLostReceiptStopsWithoutOfferingAnotherAction(t *testing.T) {
 
 func TestPostChangeCheckUsesTheSelectedAppAndSource(t *testing.T) {
 	var out bytes.Buffer
-	g := newGuide(t.Context(), strings.NewReader("c\nq\n"), printer{out: &out, width: 44, guided: true}, printer{out: io.Discard}, options{})
+	g := newGuide(t.Context(), strings.NewReader(""), printer{out: &out, width: 44, guided: true}, printer{out: io.Discard}, options{})
 	x := control.Receipt{Action: "prepare", Target: "app", Host: "compute", Status: "applied", Catalogs: []string{"/catalogue one"}}
-	checked := 0
-	g.run = func(_ context.Context, o options) (any, int, error) {
-		checked++
-		if !slices.Equal(o.args, []string{"verify", "app"}) || !slices.Equal(o.roots, x.Catalogs) || o.id != "" {
-			t.Fatal(o)
-		}
-		return "Checked", 0, nil
+	g.run = func(_ context.Context, _ options) (any, int, error) {
+		t.Fatal("receipt must not run another command")
+		return nil, 1, nil
 	}
-	if err := g.afterChange(x, options{}); !errors.Is(err, quit) || checked != 1 || strings.Contains(out.String(), "sudo ") {
-		t.Fatal(err, checked, out.String())
+	if err := g.afterChange(x, options{}); err != nil || !strings.Contains(out.String(), "\nsudo stacksmith verify app --catalog '/catalogue one'\n") {
+		t.Fatal(err, out.String())
 	}
 }
 
-func TestMenuHelpNeverRunsTheExample(t *testing.T) {
-	var out bytes.Buffer
-	g := newGuide(t.Context(), strings.NewReader("9\nwrong\nupdate cli\n\n11\n\nh\nq\n"), printer{out: &out, width: 80}, printer{out: io.Discard}, options{})
-	calls := 0
-	g.run = func(_ context.Context, o options) (any, int, error) {
-		calls++
-		if !slices.Equal(o.args, []string{"update", "cli"}) {
-			t.Fatal(o)
+func TestHelpNeverRunsTheExample(t *testing.T) {
+	for _, args := range [][]string{{"--help", "--verbose"}, {"update", "cli", "--help"}, {"inspect", "--help", "--verbose"}, {"setup", "--help"}} {
+		var out, diag bytes.Buffer
+		if code := execute(t.Context(), args, &out, &diag); code != 0 || diag.Len() != 0 ||
+			!strings.Contains(out.String(), "stacksmith ") || strings.Contains(out.String(), "> ") {
+			t.Fatal(code, args, out.String(), diag.String())
 		}
-		return nil, 1, errors.New("unavailable")
-	}
-	if code := g.home(false); code != 0 || calls != 1 || strings.Count(out.String(), "Stacksmith · update cli\n") != 2 {
-		t.Fatal(code, calls, out.String())
 	}
 }

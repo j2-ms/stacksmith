@@ -1,0 +1,270 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"runtime"
+	"slices"
+	"strings"
+
+	"github.com/j2-ms/stacksmith/internal/adopt"
+	"github.com/j2-ms/stacksmith/internal/catalog"
+	"github.com/j2-ms/stacksmith/internal/control"
+	"github.com/j2-ms/stacksmith/internal/plan"
+	"github.com/j2-ms/stacksmith/internal/recovery"
+)
+
+type guide struct {
+	ctx                       context.Context
+	input                     *bufio.Reader
+	p, diag                   printer
+	defaults                  options
+	run                       func(context.Context, options) (any, int, error)
+	fresh                     func() error
+	direct                    bool
+	local, child, workstation bool
+	binding                   string
+	recheck                   func(context.Context, string, string) (plan.Plan, error)
+	backup                    *backupStep
+}
+
+var (
+	back        = errors.New("back")
+	quit        = errors.New("quit")
+	applyFailed = errors.New("apply failed")
+)
+
+// A line is an answer only after Enter. A signal must also cancel a blocked
+// read (including while the operator is reviewing a saved plan).
+func (g *guide) readLine(label string) (string, error) {
+	if g.ctx.Err() != nil {
+		return "", g.ctx.Err()
+	}
+	if label != "" {
+		g.p.title(label)
+	}
+	if n, err := fmt.Fprint(g.p.out, "> "); err != nil {
+		return "", err
+	} else if n != 2 {
+		return "", io.ErrShortWrite
+	}
+	type answer struct {
+		s   string
+		err error
+	}
+	done := make(chan answer, 1)
+	go func() {
+		s, err := g.input.ReadString('\n')
+		done <- answer{s, err}
+	}()
+	select {
+	case <-g.ctx.Done():
+		return "", g.ctx.Err()
+	case a := <-done:
+		if a.err != nil {
+			return "", a.err
+		}
+		if g.ctx.Err() != nil {
+			return "", g.ctx.Err()
+		}
+		s := strings.TrimSuffix(strings.TrimSuffix(a.s, "\n"), "\r")
+		if s != clean(s) {
+			return "", errors.New("unexpected control character")
+		}
+		return strings.TrimSpace(s), nil
+	}
+}
+
+func (g *guide) read(label string) (string, error) {
+	answer, err := g.readLine(label)
+	switch answer {
+	case "b", "back":
+		return "", back
+	case "q", "quit":
+		return "", quit
+	}
+	return answer, err
+}
+
+type question struct {
+	label, initial string
+	validate       func(string) error
+}
+
+func (g *guide) ask(q question) (string, error) {
+	for {
+		label := q.label
+		if q.initial != "" {
+			label += " [Enter for " + q.initial + "]"
+		}
+		s, err := g.read(label)
+		if err != nil {
+			return "", err
+		}
+		if s == "" {
+			s = q.initial
+		}
+		if err = q.validate(s); err != nil {
+			g.diag.warn("Try again" + g.p.sep() + err.Error())
+			continue
+		}
+		return s, nil
+	}
+}
+
+func (g *guide) application() ([]string, error) {
+	roots := g.defaults.roots
+	if len(roots) == 0 {
+		cwd, err := os.Getwd()
+		if err != nil {
+			return nil, err
+		}
+		g.p.text("Enter uses this directory")
+		g.p.raw(cwd)
+		root, err := g.ask(question{"Absolute catalogue path", "", func(s string) error {
+			if s == "" {
+				s = cwd
+			}
+			return catalog.CheckCheckout(s)
+		}})
+		if err != nil {
+			return nil, err
+		}
+		if root == "" {
+			root = cwd
+		}
+		roots = []string{root}
+	}
+	return withRoots([]string{"catalog", "list"}, roots), nil
+}
+
+func (g *guide) chooseBaseline() ([]string, error) {
+	if err := g.describeAdoption(); err != nil {
+		return nil, err
+	}
+	g.p.text("Choose portainer, agent, traefik, maintenance or applications.")
+	target, err := g.ask(question{"Component", "all", func(s string) error {
+		if !adopt.ValidComponent(s) {
+			return errors.New("choose a listed component or all")
+		}
+		return nil
+	}})
+	return []string{"plan", "adopt", target}, err
+}
+
+func (g *guide) taskError(o options, cause error) error {
+	if errors.Is(cause, applyFailed) || errors.Is(cause, quit) || errors.Is(cause, back) || errors.Is(cause, io.EOF) {
+		return cause
+	}
+	g.diag.failure(o, cause)
+	return applyFailed
+}
+
+func (g *guide) task(args []string) error {
+	if g.ctx.Err() != nil {
+		return g.ctx.Err()
+	}
+	o, err := parse(args)
+	if err != nil {
+		return err
+	}
+	o.verbose = g.defaults.verbose
+	cmd, _ := o.localCommand()
+	if (cmd == "init" || cmd == "join") && o.config == "" && !o.setup && !o.check {
+		o.config = g.defaults.config
+	}
+	g.p.raw("")
+	return g.perform(o)
+}
+
+// Information carried forward from a specific selection belongs to this
+// task alone. A later task starts with the original account and context.
+func (g *guide) perform(o options) error {
+	taskGuide := *g
+	g = &taskGuide
+	if g.ctx.Err() != nil {
+		return g.ctx.Err()
+	}
+	if o.firstHost {
+		if err := g.firstHostCheck(); err != nil {
+			return g.taskError(o, err)
+		}
+	}
+	if g.local {
+		if handled, err := g.access(o); handled {
+			if err != nil && !errors.Is(err, quit) && !errors.Is(err, applyFailed) {
+				g.diag.failure(o, err)
+				return applyFailed
+			}
+			return err
+		}
+	}
+	if slices.Equal(o.args, []string{"join"}) && !o.preview {
+		if err := g.confirmJoin(&o); err != nil {
+			return g.taskError(o, err)
+		}
+	}
+	if o.setup {
+		if err := g.serverSetup(o.args[1]); err != nil {
+			if errors.Is(err, quit) || errors.Is(err, back) {
+				g.p.text("Setup cancelled. No files saved.")
+				if g.direct {
+					return applyFailed
+				}
+				return err
+			}
+			if errors.Is(err, io.EOF) || errors.Is(err, context.Canceled) {
+				return err
+			}
+			return g.taskError(o, err)
+		}
+		o.setup = false
+	}
+	result, code, err := g.run(g.ctx, o)
+	if err != nil {
+		// A failed sync or audit may follow a successful commit. Stop here,
+		// including when the old executable may already have been replaced.
+		if o.id != "" {
+			if r, ok := result.(control.Receipt); ok {
+				g.diag.componentResults(r.Components)
+			}
+			g.diag.failure(o, err)
+			return applyFailed
+		}
+		if errors.Is(err, recovery.ErrBackupRequired) && slices.Equal(o.args, []string{"upgrade"}) && !o.preview && g.backup == nil {
+			return g.backupForUpgrade(o, err)
+		}
+		return g.taskError(o, err)
+	}
+	switch x := result.(type) {
+	case plan.Plan:
+		if g.direct && !o.offerDecision() {
+			g.p.review(x, o)
+			return nil
+		}
+		g.p.guided = true
+		return g.review(x)
+	case []catalog.Entry:
+		return g.browseApps(x, o)
+	case control.Receipt:
+		return g.afterChange(x, o)
+	case control.WorkReport:
+		if len(o.args) == 1 {
+			return g.chooseWork(x)
+		}
+	case control.RemovalReport:
+		return g.checkRemoval(x)
+	}
+	g.p.render(result, o, code)
+	return nil
+}
+
+func newGuide(ctx context.Context, in io.Reader, p, diag printer, defaults options) *guide {
+	g := &guide{ctx: ctx, input: bufio.NewReader(in), p: p, diag: diag, defaults: defaults, run: dispatch, local: in == os.Stdin && runtime.GOOS == "linux", recheck: control.Recheck}
+	g.fresh = g.freshDecision
+	return g
+}

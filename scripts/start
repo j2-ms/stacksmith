@@ -680,8 +680,13 @@ if [[ $mode == install ]]; then
     printf 'Check the filesystem and installed digest before continuing. Do not rerun the installer.\n' >&2
     exit 1
   fi
-  printf 'Installed %s\n%s\n\nCheck the first result in your shell\ntype -a stacksmith\n' "$tag" "$destination"
-  printf 'Stop if it is missing, an alias or a different file. Expect\n%s\n' "$destination"
-  printf '\nConfirm the version\nstacksmith --version\n'
-  printf '\nRead this Linux host without changing it\nstacksmith status\n'
+  printf 'Installed Stacksmith %s\n%s\n' "$tag" "$destination"
+  printf '\nCheck which copy your shell will run\nhash -r\ntype -a stacksmith\n'
+  printf 'Continue only if the first result is this file\n%s\n' "$destination"
+  if [[ $tag =~ ^v0\.[0-4]\. ]]; then
+    printf '\nCheck the version and this host\nstacksmith --version\nstacksmith status\n'
+  else
+    printf '\nSet up Portainer with HTTPS on a new host\nstacksmith setup\n'
+    printf '\nShow the version and other tasks\nstacksmith\n'
+  fi
 fi

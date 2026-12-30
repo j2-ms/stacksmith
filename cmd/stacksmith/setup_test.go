@@ -2,13 +2,56 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/j2-ms/stacksmith/internal/base"
 )
+
+func TestFirstHostSetupOnlyUsesLocalServerTask(t *testing.T) {
+	o, err := parse([]string{"setup", "--ascii"})
+	if err != nil || !o.firstHost || !o.setup || !o.offerDecision() || !slices.Equal(o.args, []string{"init", "server"}) {
+		t.Fatal(o, err)
+	}
+	args, err := o.operatorArgs(false)
+	if err != nil || !slices.Equal(args, []string{"init", "server", "--setup", "--ascii"}) {
+		t.Fatal(args, err)
+	}
+	for _, flags := range []string{"", "--json", "--config /tmp/settings", "--host remote", "--fleet", "--inventory hosts.yml",
+		"--catalog /tmp/apps", "--plan", "--setup", "--check", "--tag v1.0.0", "--reconciled bad", "agent"} {
+		var out, diag bytes.Buffer
+		code := execute(t.Context(), strings.Fields("setup "+flags), &out, &diag)
+		if code != 1 || strings.Contains(out.String()+diag.String(), "> ") ||
+			flags == "" && !strings.Contains(diag.String(), "terminal") ||
+			flags == "--json" && (!json.Valid(out.Bytes()) || diag.Len() > 0) {
+			t.Fatal(flags, code, out.String(), diag.String())
+		}
+	}
+	for _, width := range []int{20, 44, 80} {
+		var out, diag bytes.Buffer
+		g := newGuide(t.Context(), strings.NewReader(""), printer{out: &out, width: width}, printer{out: &diag, width: width}, o)
+		g.direct = true
+		checked := false
+		g.run = func(_ context.Context, op options) (any, int, error) {
+			if checked || !op.check || op.setup || !slices.Equal(op.args, []string{"init", "server"}) {
+				t.Fatal("unexpected task", op)
+			}
+			checked = true
+			return base.Readiness{Host: "compute", Checks: []base.ReadinessCheck{
+				{Status: "blocked", Resource: "Portainer data", Message: "Keep the existing volume."},
+			}}, 2, nil
+		}
+		err := g.perform(o)
+		if !errors.Is(err, applyFailed) || !checked || !strings.Contains(strings.Join(strings.Fields(diag.String()), " "), "Keep the existing volume.") ||
+			!strings.Contains(diag.String(), "\nstacksmith status\n") || strings.Contains(out.String(), "> ") {
+			t.Fatal(err, out.String(), diag.String())
+		}
+	}
+}
 
 func TestGuidedSetupRequiresExplicitLocalTerminal(t *testing.T) {
 	for _, args := range []string{"--setup", "status --setup", "init filter --setup", "plan init server --setup",

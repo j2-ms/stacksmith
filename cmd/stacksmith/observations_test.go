@@ -3,12 +3,10 @@ package main
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"runtime"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/j2-ms/stacksmith/internal/discovery"
 )
@@ -148,43 +146,56 @@ func TestObservationUrgencyAndOmittedChecks(t *testing.T) {
 	}
 }
 
-func TestInspectionMenuPreservesTheVisibleResult(t *testing.T) {
-	// These gaps match the empty remote observation in the terminal trial.
-	s := discovery.Snapshot{
-		SchemaVersion: 1, Host: "compute", Arch: "amd64", OS: "linux", Docker: true, Role: "unknown",
-		Issues: []string{"maintenance.service-unknown", "maintenance.timer-unknown", "remote.credentials-unverified", "remote.journals-unverified", "tailscale.status-unknown"},
-	}
-	received := time.Date(2026, 11, 30, 8, 12, 34, 0, time.UTC)
+func TestInspectionUsesOneSnapshotAndKeepsDestination(t *testing.T) {
+	const destination = "operator@alias"
 	for _, width := range []int{20, 44, 80} {
 		for _, unhealthy := range []bool{false, true} {
-			view := s
+			s := discovery.Snapshot{
+				SchemaVersion: 1, Host: "compute", Arch: "amd64", OS: "linux", Docker: true, Role: "unknown",
+				Issues: []string{"maintenance.service-unknown", "maintenance.timer-unknown", "remote.credentials-unverified", "remote.journals-unverified", "tailscale.status-unknown"},
+			}
+			count := "0 containers seen"
 			if unhealthy {
-				view.Containers = []discovery.Container{{Name: "web", State: "running", Health: "unhealthy"}}
+				s.Containers = []discovery.Container{{ID: strings.Repeat("a", 64), Name: "web", State: "running", Health: "unhealthy"}}
+				count = "1 container seen"
 			}
-			var out bytes.Buffer
-			g := newGuide(t.Context(), strings.NewReader("q\n"), printer{out: &out, width: width, ascii: true, guided: true}, printer{out: &out, width: width}, options{})
-			o := options{args: []string{"inspect", "operator@alias"}}
-			err := g.browseObservation(view, o, 2, received)
-			lines := strings.Split(strings.TrimSpace(out.String()), "\n")
-			count := 0
-			for _, line := range lines {
-				count += screenRows(line, width)
-			}
-			screen := strings.Join(strings.Fields(out.String()), " ")
-			if !errors.Is(err, quit) || count > 24 || !strings.Contains(screen, "operator@alias") ||
-				!strings.Contains(screen, "08:12:34 UTC") || !strings.Contains(screen, "Enter goes back") ||
-				unhealthy != strings.Contains(screen, "web") {
-				t.Fatalf("%d columns, %d rows, %v: %s", width, count, err, out.String())
-			}
-			if width < 44 || unhealthy {
-				continue
-			}
-			out.Reset()
-			g = newGuide(t.Context(), strings.NewReader("d\nr\nd\n\n"), g.p, g.diag, options{})
-			err = g.browseObservation(view, o, 2, received)
-			if err != nil || strings.Contains(out.String(), "Page ") || strings.Count(strings.Join(strings.Fields(out.String()), " "), "08:12:34 UTC") != 4 ||
-				!strings.Contains(out.String(), "inventory.docker") || !strings.Contains(out.String(), "remote.journals-unverified") {
-				t.Fatalf("%d columns, %v: %s", width, err, out.String())
+			before, _ := json.Marshal(s)
+			for _, verbose := range []bool{false, true} {
+				var out bytes.Buffer
+				o := options{args: []string{"inspect", destination}, verbose: verbose}
+				(printer{out: &out, width: width, ascii: true}).render(s, o, 2)
+				screen := strings.Join(strings.Fields(out.String()), " ")
+				for _, want := range []string{destination + " - Partial inspection (exit 2)", "Reported hostname compute",
+					"Credentials and journals unchecked", "Check journals directly on " + destination, "Tailscale status unknown", count} {
+					if strings.Count(screen, want) != 1 {
+						t.Fatalf("%d columns, expected %q once in %s", width, want, out.String())
+					}
+				}
+				if strings.Contains(screen, "web") != unhealthy || strings.Contains(screen, "stacksmith doctor compute") ||
+					strings.Contains(screen, "stacksmith inspect") || strings.Contains(screen, "Enter ") || strings.Contains(screen, "omitted") {
+					t.Fatal(out.String())
+				}
+				if !verbose {
+					if !strings.Contains(out.String(), "\nstacksmith doctor "+destination+"\n") ||
+						!strings.Contains(screen, "Check findings over a new SSH connection") ||
+						strings.Contains(screen, "Inventory details") || strings.Contains(screen, "Health and access") {
+						t.Fatal(out.String())
+					}
+					continue
+				}
+				if strings.Contains(screen, "stacksmith doctor") || !strings.Contains(screen, "Inventory details linux/amd64") ||
+					!strings.Contains(screen, "Health and access") || unhealthy && !strings.Contains(out.String(), "\n"+s.Containers[0].ID+"\n") {
+					t.Fatal(out.String())
+				}
+				_, checks, _ := strings.Cut(screen, "Health and access")
+				for _, f := range discovery.Diagnose(s) {
+					if strings.Count(checks, f.ID) != 1 {
+						t.Fatalf("expected %s once in %s", f.ID, checks)
+					}
+				}
+				if after, _ := json.Marshal(s); !bytes.Equal(before, after) {
+					t.Fatal("printing inspection changed the JSON snapshot")
+				}
 			}
 		}
 	}

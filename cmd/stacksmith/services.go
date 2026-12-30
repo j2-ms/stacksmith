@@ -13,20 +13,6 @@ import (
 	"github.com/j2-ms/stacksmith/internal/maintenance"
 )
 
-func (g *guide) serviceTask() ([]string, error) {
-	g.p.title("Upgrade services on this host")
-	g.p.text("Check the managed Server, Agent and router for updates. Apps, other hosts and schedules stay as they are.")
-	g.p.text("Before replacing Portainer Server, Stacksmith checks the backup and can help you make one.")
-	s, err := g.ask(question{"Type upgrade to review or h for help. Enter goes back.", "", oneOf("", "upgrade", "h")})
-	if err != nil || s == "" {
-		return nil, backOr(err)
-	}
-	if s == "h" {
-		return nil, backOr(g.readHelp([]string{"upgrade"}))
-	}
-	return []string{"upgrade"}, nil
-}
-
 func backOr(err error) error {
 	if err == nil {
 		return back
@@ -64,25 +50,21 @@ func (g *guide) scheduleTask() ([]string, error) {
 		g.p.text(reason)
 	}
 	if action == "" {
-		return nil, backOr(g.done())
+		return nil, back
 	}
 	verb := "pause"
 	if action == "enable" {
 		verb = "resume"
 	}
 	for {
-		choice, err := g.read("Type " + verb + " to review. h for help. Enter goes back.")
+		choice, err := g.read("Type " + verb + " to review. Enter leaves the schedule unchanged.")
 		if err != nil || choice == "" {
 			return nil, backOr(err)
 		}
-		if choice == "h" {
-			if err := g.pages(func(p printer) { _ = p.help([]string{"maintenance", action}) }); err != nil {
-				return nil, err
-			}
-		} else if choice == verb {
+		if choice == verb {
 			return []string{"maintenance", action}, nil
 		} else {
-			g.diag.warn("Choose " + verb + ", h or Enter.")
+			g.diag.warn("Choose " + verb + " or press Enter.")
 		}
 	}
 }
@@ -127,7 +109,7 @@ func (g *guide) backupForUpgrade(o options, cause error) error {
 		}
 		if s == "" {
 			g.p.text("No upgrade or backup started.")
-			return g.done()
+			return nil
 		}
 		if s == "backup" {
 			break

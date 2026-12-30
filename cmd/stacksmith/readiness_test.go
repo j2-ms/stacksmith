@@ -43,14 +43,14 @@ func TestServerCheckIsOnlyLocalAndReadOnly(t *testing.T) {
 	}
 }
 
-func TestSetupMenuStartsWithOneReadOnlyHostCheck(t *testing.T) {
+func TestRoleSelectionStartsWithOneReadOnlyHostCheck(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "selected settings.yml")
 	for _, tc := range []struct {
 		name, config, input string
 		blocked             bool
 		want                []string
 	}{
-		{"Server after typo and details", "", "mistake\nd\n\ns\n", false, []string{"init", "server", "--setup"}},
+		{"Server after typo", "", "mistake\nserver\n", false, []string{"init", "server", "--setup"}},
 		{"combined", "", "combined\n", false, []string{"init", "combined", "--setup"}},
 		{"filter", "", "f\n", false, []string{"init", "filter"}},
 		{"file based", path, "filter\nserver\n", false, []string{"init", "server", "--config", path}},
@@ -76,7 +76,7 @@ func TestSetupMenuStartsWithOneReadOnlyHostCheck(t *testing.T) {
 				}
 				return base.Readiness{Host: "lab", Address: "100.64.0.1", Checks: []base.ReadinessCheck{check}}, 0, nil
 			}
-			got, err := g.selectTask(false, 6)
+			got, err := g.chooseSetup()
 			if calls != 1 || !slices.Equal(got, tc.want) || tc.want == nil && !errors.Is(err, back) || tc.want != nil && err != nil {
 				t.Fatal(calls, got, err, out.String())
 			}
@@ -107,7 +107,7 @@ func TestSetupReadinessStaysVisibleAtTheRolePrompt(t *testing.T) {
 			text := strings.Join(strings.Fields(out.String()), " ")
 			wantRole := status == "clear" || status == "unchecked" && os.Geteuid() != 0
 			if rowsUsed(out.String(), width) > 24 || !strings.Contains(text, "No plan saved.") ||
-				!strings.Contains(text, "Enter back.") || strings.Contains(text, "Combined") != wantRole {
+				!strings.Contains(text, "Enter cancels.") || strings.Contains(text, "Combined") != wantRole {
 				t.Fatal("role prompt lost the result or offered an invalid role", width, out.String())
 			}
 		}

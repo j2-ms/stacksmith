@@ -58,35 +58,37 @@ Give each router its own [Cloudflare API token](https://go-acme.github.io/lego/d
 
 ## Guided Server setup
 
-In a private Linux terminal, start `stacksmith` and choose **6 · Set up this host**. The first check uses your current account. Press **d** for all findings or **h** for help. Enter goes back without saving anything. Resolve blockers before installing a Server.
-
-- Choose **s** for a Server with direct Docker access and Traefik.
-- Choose **c** for a Server and Traefik with a separate local Agent for Docker access.
-- Choose **f** for just the [Traefik filter](#filter-only-and-partial-failures). It is unavailable with `--config`.
-
-These choices start a review. You decide separately whether to start services. If your account could not complete every check, setup repeats them with administrator access. The installed CLI can use sudo for this task. Signing in never approves a change.
-
-Once DNS points to this host, have your certificate contact email and token ready. To go straight to guided Server setup, run
+For your first host, run this from your usual login in a private Linux terminal.
 
 ```sh
-stacksmith init server --setup
+stacksmith setup
 ```
 
-Use `stacksmith init combined --setup` for a Server with a local Agent.
+This sets up Portainer Server with direct access to Docker and uses Traefik for HTTPS. The current installer supports Cloudflare DNS validation. Have a [hostname, a Cloudflare token](#management-dns-and-credentials) and a certificate contact email ready. Other Traefik certificate methods are outside this release.
+
+Stacksmith checks the host before asking for private settings. It can request administrator access through sudo if needed. Signing in with sudo never approves a change. If you see a conflict, preserve the existing resources. To see every check separately, run `stacksmith init server --check --verbose`.
 
 1. Check the displayed host and Tailscale IPv4. Setup checks local readiness, the installed filter prerequisites and any local Agent requirements. Use the management hostname without a scheme, path or port. The email is for the ACME account.
-2. Enter the individual Tailscale IPv4 addresses of your **browser devices**, separated by commas. The Server already has status access. For [local Portainer backups](../internal/recovery/README.md#operation-and-verification), you can also explicitly authorize processes on the Server to reach login and the API. Add `local` to the list, for example `100.64.0.2, local`. Portainer still requires authentication. If you operate a restricted forward, read [separate management access](#separate-management-access) before choosing `loopback`. Leave additional status-only peers at **none** unless another host needs to check the version.
+2. Enter the individual Tailscale IPv4 addresses of your **browser devices**, separated by commas. The Server already has status access. For [local Portainer backups](../internal/recovery/README.md#operation-and-verification), you can also explicitly authorize processes on the Server to reach login and the API. Add `local` to the list, for example `100.64.0.2, local`. Portainer still requires authentication. If you operate a restricted forward, read [separate management access](#separate-management-access) before choosing `loopback`. Other hosts have no status access by default. To add a device that only needs to check the version, type `peers` when reviewing your answers.
 3. Wait for **(hidden)**. Enter the token or the absolute path of a protected root-owned file containing it. Neither is shown as you type. Existing valid inputs at the default paths are reused. Use **b** to go back or **q** to leave.
-4. Review the access list, certificate contact and each **Create** or **Keep** path. Press **d** to read by page. Type a field name to correct just that answer. Enter cancels. Type **save** to write the missing files. Services stay stopped. If both files already exist, setup checks them and skips this write decision.
+4. Review the access list, certificate contact and each **Create** or **Keep** path. Type a field name to correct just that answer. Enter cancels. Type **save** to write the missing files. Services stay stopped. If both files already exist, setup checks them and skips this write decision.
 5. Review the proposed installation. If you see **Type install to continue**, press Enter to decide later or type **install** to start the installation now. Use **install** only when you are authorized. Saving settings and starting services are two decisions.
 
-Setup uses a root-owned `/etc/stacksmith` (0700) and root-owned `bootstrap.yml` and `cloudflare-token` (0600). It refuses unsafe ownership, links or modes and never overwrites an input. Before **save** nothing is written. A failed or interrupted save can leave complete files on disk. Check them privately and preserve anything unexpected for administrator review. If no installation started, run guided setup again to keep valid files and supply only missing answers. If you deferred an installation, choose **Review saved work** on this host. After possible service changes, [check the journal and local resources](#filter-only-and-partial-failures) first.
+Setup uses a root-owned `/etc/stacksmith` (0700) and root-owned `bootstrap.yml` and `cloudflare-token` (0600). It refuses unsafe ownership, links or modes and never overwrites an input. Before **save** nothing is written. A failed or interrupted save can leave complete files on disk. Check them privately and preserve anything unexpected for administrator review. If no installation started, run guided setup again to keep valid files and supply only missing answers. If you deferred an installation, run `stacksmith resume` on this host. After possible service changes, [check the journal and local resources](#filter-only-and-partial-failures) first.
 
-On v0.4.0, direct setup stops after saving the plan. On that version, review the printed command before running it. Redirected input or output, `--json`, remote targets and custom paths cannot start guided setup. Use [private files](#server-or-combined) for automation.
+Redirected input or output, `--json`, remote targets and custom paths cannot start guided setup. Use [private files](#server-or-combined) for automation.
+
+### Other roles
+
+Run `stacksmith init` for a host check and a choice of roles. **Server** is the same role as `stacksmith setup`. **Combined** adds a separate local Agent for Docker access. **Filter** installs just the [Traefik socket filter](#filter-only-and-partial-failures). The filter does not take a settings file. You can also go straight to `stacksmith init combined --setup`. The explicit `stacksmith init server --setup` form remains available.
+
+### Earlier versions
+
+If `stacksmith setup` is missing, check `stacksmith --version`. On v0.4.0, [check sudo’s search path](release.md#find-the-active-copy) and run `sudo stacksmith init server --setup`. That version stops after saving the plan. Review it and use the printed command to start the installation. For other versions, follow the guide linked from the [installed release](https://github.com/j2-ms/stacksmith/releases).
 
 ## Server or combined
 
-For file-based setup, use a secret manager or trusted editor. Create the root-owned directory and files with the modes above. Keep their parent directories root-owned and protected against group or other writes. To select a different protected YAML file, pass `--config` with its absolute path to the menu or plan command. This keeps the token in its usual place. Stacksmith checks the selected file and never searches for a replacement.
+For file-based setup, use a secret manager or trusted editor. Create the root-owned directory and files with the modes above. Keep their parent directories root-owned and protected against group or other writes. To select a different protected YAML file, pass `--config` with its absolute path to `stacksmith init` or the plan command. This keeps the token in its usual place. Stacksmith checks the selected file and never searches for a replacement.
 
 By default, Traefik restricts Portainer's login page and API at `https://admin.example.net` to individual Tailscale IPv4 addresses in `adminIPs`. The list is required unless you explicitly isolate the management listener. Networks are refused. Existing explicit lists still work. Reaching login permits a sign-in attempt. Portainer still requires authentication to administer Docker.
 
@@ -156,7 +158,7 @@ In `/etc/stacksmith/bootstrap.yml`, only `server` is required. Use a lowercase, 
 server: admin.example.net
 ```
 
-Choose **7 · Connect this host to Portainer** in the Linux menu or run the following in a private terminal.
+Run the following in a private terminal on the host you want to connect.
 
 ```sh
 stacksmith join
@@ -169,7 +171,7 @@ stacksmith join
 
 For local HTTPS apps, set `routing: true`, provide `email` and the Cloudflare token as above and point app DNS at this host's Tailscale address. Omit routing and email to run only the Agent. Use `stacksmith upgrade` for a one-time review of the managed Agent and any local router.
 
-The menu and bare `join` leave forwarding alone and refuse `forwardAgent: true`. If you intend to use Tailscale Serve, first restrict tailnet TCP 9001 to the management Server and verify other peers have no access. Then select `forwardAgent: true` in the Agent settings and review an explicit named preview. Stacksmith checks Serve metadata and cannot verify the tailnet access policy.
+Bare `join` leaves forwarding alone and refuses `forwardAgent: true`. If you intend to use Tailscale Serve, first restrict tailnet TCP 9001 to the management Server and verify other peers have no access. Then select `forwardAgent: true` in the Agent settings and review an explicit named preview. Stacksmith checks Serve metadata and cannot verify the tailnet access policy.
 
 Scripts and explicit previews require the full Server name. The following command compares the name with the selected settings before DNS or HTTPS. A mismatch stops the check without contacting either Server.
 

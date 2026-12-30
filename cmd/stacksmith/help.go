@@ -11,11 +11,11 @@ type topic struct {
 
 var topics = map[string]topic{
 	"inspect": {
-		"inspect [user@]host",
-		"From your workstation, read a Linux host over existing Tailscale SSH with /usr/bin/python3. Installs nothing. Credentials and journals stay unchecked, so a useful result exits 2. Use --inventory FILE with --fleet or --host NAME.",
+		"inspect [user@]host [--verbose]",
+		"Use --verbose for inventory and health findings from one connection per host. From your workstation, read a Linux host over existing Tailscale SSH with /usr/bin/python3. Installs nothing. Credentials and journals stay unchecked, so a useful result exits 2. Use --inventory FILE with --fleet or --host NAME.",
 		"stacksmith inspect operator@compute"},
 	"status": {
-		"status [--fleet | --host NAME]",
+		"status [--fleet | --host NAME] [--verbose]",
 		"Read Docker, Tailscale and maintenance on Linux. Check the timer at boot, its next run and the separate service result. To pause scheduling, see maintenance disable --help. For installed hosts use SSH with --inventory FILE. Missing evidence exits 2.",
 		"stacksmith status --fleet --inventory fleet.yml"},
 	"discover": {
@@ -23,7 +23,7 @@ var topics = map[string]topic{
 		"Read a Linux host locally or installed hosts over SSH. Review ownership and coverage before adoption. Use --json for the complete inventory.",
 		"stacksmith discover --verbose"},
 	"doctor": {
-		"doctor [user@host]",
+		"doctor [user@host] [--verbose]",
 		"Read health and access findings. A destination uses Tailscale SSH and Python with the same limits as inspect. Use --fleet or --host NAME with --inventory FILE for installed CLIs over SSH. A local Linux check can also read private baselines when authorized. Exit 2 means failed or incomplete checks. For a fresh Server, use init server --check on that Linux host.",
 		"stacksmith doctor operator@compute"},
 	"brief": {
@@ -39,8 +39,8 @@ var topics = map[string]topic{
 		"Check Linux host health. With APP, use the original catalogue to check only declared directories and the private handoff. For SSH, add --host NAME and use the catalogue path on that host. Operator inputs, deployment and runtime health stay unchecked.",
 		sudoCLI + "verify paperless --catalog /srv/catalogue"},
 	"catalog": {
-		"catalog list | search TERM",
-		"Browse local descriptors without running hooks. Repeat --catalog with absolute paths to compare sources. The default is the current directory.",
+		"catalog [list | search TERM] [--catalog PATH]",
+		"Run catalog to choose an app and see its inputs. Portainer deploys apps. For scripts, use catalog list or catalog search. No hooks run. Repeat --catalog with absolute paths to compare sources. The default is the current directory.",
 		"stacksmith catalog list --catalog /srv/catalogue"},
 	"catalog search": {
 		"catalog search TERM [--catalog PATH]",
@@ -57,11 +57,15 @@ var topics = map[string]topic{
 	"adopt": {
 		"adopt [--component NAME]",
 		"Record a write-once comparison baseline on apply. Choose portainer, agent, traefik, maintenance or applications. The default covers all recognized components. Existing workloads and owners stay in place.",
-		sudoCLI + "adopt --component maintenance --plan"},
+		"stacksmith adopt --component maintenance --plan"},
+	"setup": {
+		"setup",
+		"Set up Portainer and Traefik on this Linux host. Start from your usual login in a private terminal. Check Docker and Tailscale first. Review the private settings before saving them, then decide whether to start services. Finish by signing in to Portainer over HTTPS.",
+		"stacksmith setup"},
 	"init": {
-		"init server | combined | filter",
-		"Set up a Server, a Server with a local Agent, or just the socket filter. Check this host before installation. For either Server role use --setup in a terminal or --config PATH with private settings.",
-		sudoCLI + "init combined --plan"},
+		"init [server | combined | filter]",
+		"For a first host, use setup. Run init to choose a Server, a Server with a local Agent, or just the socket filter. Check this host before installation. For either Server role use --setup in a terminal or --config PATH with private settings.",
+		"stacksmith init combined --plan"},
 	"init server": {
 		"init server [--check | --setup | --config PATH]",
 		"Use --check locally before DNS or credentials to check reserved Docker names and Traefik ports. This saves no plan. Exit 2 means blocked or unchecked resources. In a terminal, --setup reviews and saves only missing private inputs before planning. Planning repeats the checks. Apply starts Traefik and Portainer Server with Docker socket access.",
@@ -69,7 +73,7 @@ var topics = map[string]topic{
 	"init combined": {
 		"init combined [--setup | --config PATH]",
 		"Use private bootstrap settings or review missing inputs with --setup. A separate installation starts Traefik, Portainer Server and a matching local Agent with Docker access.",
-		sudoCLI + "init combined --plan"},
+		"stacksmith init combined --plan"},
 	"init filter": {
 		"init filter",
 		"Apply installs the systemd socket filter for Traefik. Existing containers keep their mounts until a separate handoff.",
@@ -83,9 +87,9 @@ var topics = map[string]topic{
 		"For a new deployment, select a reviewed absolute catalogue path. Apply creates only declared directories and a private handoff when needed. Portainer deploys the app. For migration, preserve existing credentials and volumes. Adoption records a baseline only.",
 		sudoCLI + "prepare paperless --catalog /srv/catalogue --plan"},
 	"maintenance": {
-		"maintenance install | enable | disable",
-		"Install plans an updater and disabled timer. Enable separately to start scheduling. Disable pauses a recognized Core or legacy timer. Review status and any recovery first.",
-		sudoCLI + "maintenance install --plan"},
+		"maintenance [install | enable | disable]",
+		"Run maintenance to check the schedule, pause it or resume it. Install plans an updater and disabled timer. Enable separately to start scheduling. Disable pauses a recognized Core or legacy timer. Review status and any recovery first.",
+		"stacksmith maintenance install --plan"},
 	"maintenance disable": {
 		"maintenance disable",
 		"Apply stops and disables only the verified Core or legacy stacksmith-maintenance.timer. A running service continues. Workloads, recovery journals and failure evidence stay in place. Review status before resuming. A missed run may start immediately.",
@@ -116,8 +120,8 @@ var topics = map[string]topic{
 		"stacksmith update cli --plan"},
 	"uninstall": {
 		"uninstall cli [--reconciled ID ...]",
-		"On the installed Linux host, preview removal of only /usr/local/bin/stacksmith. Use work removal to check blockers without saving a plan. Hand off filter, observer, fleet and job dependencies first. Apply stops no services and preserves data, backups and journals. For interrupted work, check the host, saved plan and journal first. Only after independent reconciliation, repeat --reconciled once per unresolved full plan ID. This records your review for this removal only.",
-		sudoCLI + "uninstall cli"},
+		"Check this host before removing only /usr/local/bin/stacksmith. Type plan to save a preview if the checks pass. Use work removal to check blockers without saving a plan. Hand off filter, observer, fleet and job dependencies first. Apply stops no services and preserves data, backups and journals. For interrupted work, check the host, saved plan and journal first. Only after independent reconciliation, repeat --reconciled once per unresolved full plan ID. This records your review for this removal only.",
+		"stacksmith uninstall cli"},
 	"backup": {
 		"backup APP",
 		"Apply writes an encrypted restic snapshot from Portainer or a prepared export. Confirm private recovery settings and a separate password copy first.",
@@ -166,6 +170,10 @@ var topics = map[string]topic{
 		"rollout resume --inventory FILE",
 		"On the trusted Linux coordinator, verify the pending host and save confirmed progress without repeating an apply. Review the host journal first.",
 		sudoCLI + "rollout resume --inventory fleet.yml"},
+	"resume": {
+		"resume [--verbose]",
+		"Choose a saved change on this Linux host. Read it, recheck the original plan and decide whether to start it. Opening a record changes nothing. Use work for a read-only report.",
+		"stacksmith resume"},
 	"work": {
 		"work [ID | removal]",
 		"Read private plans and receipts on the original Linux host as an administrator. Use a full ID for the original effects or --verbose for all records. Use work removal to check blockers. This command never saves, resumes or approves work.",
@@ -201,31 +209,84 @@ func helpTopic(args []string) string {
 	return args[0]
 }
 
+// The first screen is a task index. Keep each example usable on its own
+// and put subcommands and script options one request away.
+func (p printer) gettingStarted() {
+	narrow := p.width < 44
+	if narrow {
+		p.title("Portainer over HTTPS")
+	} else {
+		p.title("Set up Portainer with HTTPS on Linux")
+	}
+	p.shell("stacksmith setup")
+	p.title("Check this host")
+	p.shell("stacksmith status")
+	p.raw("")
+	p.title("Update Stacksmith")
+	p.shell("stacksmith update")
+	p.title("Upgrade services")
+	p.shell("stacksmith upgrade")
+	p.title("Resume saved work")
+	p.shell("stacksmith resume")
+	p.raw("")
+	if !narrow {
+		p.title("Inspect a host from your workstation")
+		p.shell("stacksmith inspect operator@compute")
+	}
+	p.title("All commands")
+	p.shell("stacksmith --help --verbose")
+	if narrow {
+		p.text("-h or --help")
+		p.text("-v or --version")
+		p.text("--verbose for detail")
+	} else {
+		p.text("Add -h or --help to any command.")
+		p.text("Use -v or --version to check this CLI.")
+		p.text("Use --verbose for more detail.")
+	}
+}
+
+func (p printer) commandIndex(verbose bool) {
+	if !verbose {
+		p.gettingStarted()
+		return
+	}
+	p.title("Stacksmith commands")
+	p.text("For instructions and examples, add --help to a command.")
+	p.shell("stacksmith setup --help")
+	for _, group := range []struct{ title, commands string }{
+		{"Set up a Linux host", "setup, init, join, adopt"},
+		{"Check a host or fleet", "status, doctor, inspect, discover, brief, export, verify"},
+		{"Prepare apps for Portainer", "catalog, secrets list, prepare"},
+		{"Maintain services", "upgrade, maintenance, rollout, egress"},
+		{"Back up and recover", "backup, restore, recover"},
+		{"Review and continue work", "work, resume, plan, apply"},
+		{"Manage the CLI", "update, update cli, uninstall cli, licenses"},
+	} {
+		p.raw("")
+		p.title(group.title)
+		p.text(group.commands)
+	}
+	p.raw("")
+	p.title("Options")
+	p.text("--host NAME or --fleet uses --inventory FILE (default " + defaultInventory + ").")
+	p.text("--catalog PATH selects a local app catalogue.")
+	p.text("--json returns one value without prompts for scriptable commands.")
+	p.text("--verbose shows details. --ascii uses plain labels.")
+}
+
+func (p printer) commandHelp(o options) error {
+	if len(o.args) == 1 {
+		p.commandIndex(o.verbose)
+		return nil
+	}
+	return p.help(o.args[1:])
+}
+
 func (p printer) help(args []string) error {
 	name := helpTopic(args)
 	if name == "" || name == "help" {
-		p.title("Stacksmith" + p.sep() + "Portainer host toolkit")
-		p.text("Read a host without installing there")
-		p.shell("stacksmith inspect operator@compute")
-		p.raw("")
-		p.title("Workstation")
-		p.text("inspect, doctor, catalog, secrets list")
-		p.title("Linux host")
-		p.text("status, discover, doctor, brief, export, verify")
-		p.text("plan, adopt, init, join, prepare, apply, work")
-		p.text("upgrade (services), maintenance, rollout, egress")
-		p.text("backup, restore, recover")
-		p.title("CLI")
-		p.text("update (Stacksmith), update cli, uninstall cli, licenses")
-		p.raw("")
-		p.text("Check your version with -v or --version.")
-		p.text("Use -h or --help for command details.")
-		p.shell("stacksmith update cli --help")
-		p.text("--host NAME or --fleet with --inventory FILE (default " + defaultInventory + ")")
-		p.text("--catalog PATH selects a local source")
-		p.text("--json returns one value without prompts")
-		p.text("--verbose shows details")
-		p.text("--ascii uses plain labels")
+		p.gettingStarted()
 		return nil
 	}
 	t, ok := topics[name]
@@ -256,7 +317,7 @@ func (p printer) help(args []string) error {
 		p.title("Stacksmith" + p.sep() + name)
 	}
 	switch {
-	case !preview && (name == "update" || name == "update cli" || name == "upgrade" || name == "join" || name == "init server" || name == "init combined"):
+	case !preview && (name == "adopt" || name == "maintenance" || name == "uninstall" || name == "init" || name == "update" || name == "update cli" || name == "upgrade" || name == "join" || name == "init server" || name == "init combined"):
 		p.shell("stacksmith " + t.usage)
 	case command == "work" || command == "rollout" || isChange(command) && command != "plan":
 		p.raw(sudoCLI + t.usage)
@@ -291,6 +352,12 @@ func (p printer) help(args []string) error {
 	} else if name == "update" && !preview {
 		p.text("For scripts, run with administrator access and name the target.")
 		p.raw(sudoCLI + "update cli --plan --json")
+	} else if name == "resume" {
+		p.text("For scripts, read saved evidence with work --json.")
+	} else if name == "setup" {
+		p.text("For scripts, supply private settings and use init server --plan. For other roles, see init --help.")
+	} else if name == "catalog" {
+		p.text("For scripts, use catalog list --json or catalog search TERM --json.")
 	} else if name != "socket-filter" {
 		p.text("Use --json for scripts. Use --verbose for detail.")
 	}

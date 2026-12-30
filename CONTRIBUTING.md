@@ -34,7 +34,7 @@ Expect `dev` for a local build. Use `./stacksmith` or `.\stacksmith.exe` in plac
 
 | Task | Start here | Focused check |
 | --- | --- | --- |
-| Commands, help, menus and reports | [CLI](cmd/stacksmith) | `go test ./cmd/stacksmith` |
+| Commands, help, prompts and reports | [CLI](cmd/stacksmith) | `go test ./cmd/stacksmith` |
 | Docker, Tailscale and pre-install probes | [Discovery](internal/discovery) | `go test ./internal/discovery` |
 | SSH, inventory and canary batches | [Fleet](internal/fleet) and [rollout](internal/rollout) | `go test ./internal/fleet ./internal/rollout` |
 | Approval, journal or host lock | [Control](internal/control), [plan](internal/plan) and [state](internal/state) | `go test ./internal/plan ./internal/control` |
@@ -47,7 +47,7 @@ Expect `dev` for a local build. Use `./stacksmith` or `.\stacksmith.exe` in plac
 
 Start with an ordinary account, a reviewed checkout and a dedicated branch. Use [CI's toolchain](.github/workflows/ci.yml) for reproducibility and the [workstation build](#build-and-test) for your OS. Avoid installing a development build over a signed executable.
 
-The first menu shows the build version and context in one heading. Check both contexts at 20, 44 and 80 columns, including plain output. The [artwork](assets/brand/README.md) ships with Core and [brand.go](brand.go) places the dark lockup in Portainer's 155 × 55 space. Check the logos in light and dark themes. When changing [the launcher](scripts/start), update the SHA-256 pins and versioned URLs in the [README](README.md) and [recovery guide](docs/release.md#save-the-recovery-tool) together.
+Use the [vision](VISION.md) and [shared vocabulary](UBIQUITOUS_LANGUAGE.md) when changing a task. Check that `stacksmith` shows the version and help and exits without starting an inspection. Check `--verbose` and plain output at 20, 44 and 80 columns. The [artwork](assets/brand/README.md) ships with Core and [brand.go](brand.go) places the dark lockup in Portainer's 155 × 55 space. Check the logos in light and dark themes. Keep the [install command](README.md#install-the-cli) stable across releases. Review [launcher trust and verifier changes](docs/releasing.md#maintain-the-verifier-pins) separately.
 
 For a small help change, edit [the command topics](cmd/stacksmith/help.go), add a transcript expectation and run the focused CLI tests. Inspect the result with `./stacksmith inspect --help`. No Docker, SSH or credentials are needed.
 

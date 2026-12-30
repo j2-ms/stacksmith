@@ -2,9 +2,9 @@
 
 Place `stacksmith.yml` next to `docker-compose.yml` and `.env.example` under a service ID such as `paperless/` in a reviewed catalogue checkout. Those three files contribute to the plan digest. Local checkouts can be searched together. An ID present in two catalogues needs an explicit choice of checkout for preparation.
 
-In the menu, choose **4** to browse. Use **s** to search by name, ID or requirement, then enter a displayed number to read the input names. Enter goes back to the same page. **r** explicitly reloads the selected sources. If the checkout or its files changed, reload and choose again. Stacksmith does not try a different source for that selection.
+Run `stacksmith catalog`. Type a name, ID or requirement to search or enter a displayed number to read the input names. After reading inputs you can choose another app from the same list. Enter finishes. A new search reads the selected sources again. Type `*` to clear a search. If files changed, search again and review the new selection. Stacksmith does not try a different source for that selection.
 
-On Linux, choose **f** when offered to review the files for a new app. Verify the source, credentials policy, volumes and owner before approving preparation. Use **c** on the receipt to check managed files in place. Deployment, operator inputs and runtime health remain separate checks. Workstations only browse and read inputs.
+On Linux, answer **y** when asked to review file preparation for a new app. Verify the source, credentials policy, volumes and owner before approving preparation. Preparation verifies managed files. The receipt gives you a command to check them again. Deployment, operator inputs and runtime health remain separate checks. Workstations only browse and read inputs.
 
 ```yaml
 schemaVersion: 1

@@ -25,7 +25,7 @@ import (
 // Anything else in the reader, including an earlier "yes", is stale.
 type freshAnswer struct{ prompt, input string }
 
-func simulatedMenu(t *testing.T, out *bytes.Buffer, input string, answers ...freshAnswer) *guide {
+func simulatedTask(t *testing.T, out *bytes.Buffer, input string, answers ...freshAnswer) *guide {
 	t.Helper()
 	p := printer{out: out, width: 80, ascii: true, guided: true}
 	g := newGuide(t.Context(), strings.NewReader(input), p, p, options{})
@@ -128,7 +128,7 @@ func TestScheduleReviewUsesObservedState(t *testing.T) {
 				t.Fatal(action, why)
 			}
 			var out bytes.Buffer
-			g := simulatedMenu(t, &out, "\n")
+			g := simulatedTask(t, &out, "\n")
 			checks := 0
 			g.run = func(_ context.Context, o options) (any, int, error) {
 				if !slices.Equal(o.args, []string{"status"}) || o.id != "" {
@@ -137,7 +137,7 @@ func TestScheduleReviewUsesObservedState(t *testing.T) {
 				checks++
 				return s, 2, nil
 			}
-			if _, err := g.selectTask(false, 14); !errors.Is(err, back) || checks != 1 ||
+			if _, err := g.scheduleTask(); !errors.Is(err, back) || checks != 1 ||
 				strings.Contains(out.String(), "Type resume") != (action == "enable") ||
 				strings.Contains(out.String(), "Type pause") != (action == "disable") {
 				t.Fatal(checks, err, out.String())
@@ -167,14 +167,14 @@ func TestUpgradeBackupNeedsSeparateFreshApprovals(t *testing.T) {
 		{"lost terminal", []freshAnswer{offer, {backup.ID, "yes"}}, 2, io.EOF},
 		{"verification failed", []freshAnswer{offer, approve}, 3, applyFailed},
 		{"wrong receipt", []freshAnswer{offer, approve}, 3, applyFailed},
-		{"missing after backup", []freshAnswer{offer, {backup.ID, "yes\n\n"}}, 4, nil},
+		{"missing after backup", []freshAnswer{offer, {backup.ID, "yes\n\n"}}, 4, applyFailed},
 		{"defer upgrade", []freshAnswer{offer, approve, {upgrade.ID, "\n\n"}}, 4, nil},
 		{"cancel upgrade", []freshAnswer{offer, approve, {upgrade.ID, "upgrade"}}, 4, io.EOF},
 		{"upgrade", []freshAnswer{offer, approve, {upgrade.ID, "y\nupgrade\n"}, {"Type upgrade", "upgrade\n\n"}}, 5, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var out bytes.Buffer
-			g := simulatedMenu(t, &out, "upgrade\nbackup\ny\nupgrade\n", tc.answers...)
+			g := simulatedTask(t, &out, "upgrade\nbackup\ny\nupgrade\n", tc.answers...)
 			var calls []string
 			g.run = func(_ context.Context, o options) (any, int, error) {
 				call := strings.TrimSpace(strings.Join(o.args, " ") + " " + o.id)
@@ -211,11 +211,7 @@ func TestUpgradeBackupNeedsSeparateFreshApprovals(t *testing.T) {
 					return r, 0, nil
 				}
 			}
-			args, err := g.selectTask(false, 8)
-			if err != nil {
-				t.Fatal(err)
-			}
-			err = g.task(args)
+			err := g.task([]string{"upgrade"})
 			if !errors.Is(err, tc.err) || !slices.Equal(calls, want[:tc.calls]) ||
 				strings.Contains(out.String(), "Backup verified") != (tc.calls >= 4) ||
 				strings.Contains(out.String(), "Portainer Server - changed") != (tc.calls == 5) ||
@@ -230,7 +226,7 @@ func TestLocalAgentUpgradeNeedsNoServerBackup(t *testing.T) {
 	x := plan.New(time.Now(), plan.Request{Action: "upgrade"}, discovery.Snapshot{Host: "worker", Role: "agent"}, nil,
 		plan.Impact{Changes: []string{"Replace Portainer Agent"}, Restarts: []string{"Portainer Agent"}})
 	var out bytes.Buffer
-	g := simulatedMenu(t, &out, "upgrade\n", freshAnswer{"Upgrade the reviewed services on worker? [y/N]", "yes\n\n"})
+	g := simulatedTask(t, &out, "upgrade\n", freshAnswer{"Upgrade the reviewed services on worker? [y/N]", "yes\n\n"})
 	plans, applies := 0, 0
 	g.run = func(_ context.Context, o options) (any, int, error) {
 		if slices.Equal(o.args, []string{"upgrade"}) {
@@ -284,7 +280,7 @@ func TestUpgradeStopsWithTheReportedComponentOutcomes(t *testing.T) {
 func TestUpgradeNeverOffersToReplaceUncertainEvidence(t *testing.T) {
 	for _, args := range []string{"upgrade", "upgrade --plan", "plan upgrade"} {
 		var out bytes.Buffer
-		g := simulatedMenu(t, &out, "backup\nupgrade\n")
+		g := simulatedTask(t, &out, "backup\nupgrade\n")
 		g.direct = true
 		g.run = func(_ context.Context, o options) (any, int, error) {
 			if args == "upgrade" {

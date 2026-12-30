@@ -1,87 +1,67 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"runtime"
 	"slices"
+	"strconv"
+	"strings"
 
 	"github.com/j2-ms/stacksmith/internal/catalog"
 	"github.com/j2-ms/stacksmith/internal/plan"
 )
 
-// Search the displayed snapshot. Only a deliberate reload reads the list
-// again. A chosen row always keeps its own checkout, ID and file digest.
+// Keep the checkout and digest from the chosen row. A new search reads
+// the sources again. Inspecting an entry never redirects to another source.
 func (g *guide) browseApps(entries []catalog.Entry, o options) error {
-	query, previous := "", 0
+	query := ""
 	for {
 		filtered := catalog.Filter(entries, query)
-		rows := make([]string, len(filtered))
-		for i, e := range filtered {
-			row := clean(e.ID) + g.p.sep() + clean(e.Name) + g.p.sep() + clean(e.Access)
-			if len(o.roots) > 1 || o.verbose {
-				row += "\n" + clean(e.Root)
-			}
-			rows[i] = row
-		}
-		label := fmt.Sprintf("%d apps", len(rows))
+		label := fmt.Sprintf("%d apps", len(filtered))
 		if query != "" {
 			label += g.p.sep() + query
 		}
-		header := func(p printer) { p.title(label) }
-		var key string
-		var err error
-		i := -1
-		if len(rows) == 0 {
-			header(g.p)
+		g.p.title(label)
+		for i, e := range filtered {
+			g.p.text(fmt.Sprintf("%d  %s", i+1, e.ID) + g.p.sep() + e.Name + g.p.sep() + e.Access)
+			if len(o.roots) > 1 || o.verbose {
+				g.p.raw(e.Root)
+			}
+		}
+		if len(filtered) == 0 {
 			g.p.text("No matching apps. Check the source or search again.")
-			key, err = g.read("s search. r reload. Enter back. q quit.")
-			if key == "" && err == nil {
-				err = back
-			}
-		} else {
-			i, key, err = g.chooseList(header, rows, "Number for inputs. s search. r reload.", func(s string) bool { return s == "s" || s == "r" }, previous)
 		}
-		if errors.Is(err, back) {
-			if query != "" {
-				query, previous = "", 0
-				continue
-			}
-			return nil
+		if query != "" {
+			g.p.text("Type * for all apps.")
 		}
-		if err != nil {
+		answer, err := g.readLine("App number or search term. Enter finishes.")
+		if err != nil || answer == "" {
 			return err
 		}
-		switch key {
-		case "s":
-			next, err := g.read("App name, ID or requirement. Enter shows all.")
-			if errors.Is(err, back) {
-				continue
-			}
-			if err != nil {
-				return err
-			}
-			query, previous = next, 0
-			continue
-		case "r":
-			fresh, _, err := g.run(g.ctx, o)
+		index, err := strconv.Atoi(answer)
+		if err != nil {
+			result, _, err := g.run(g.ctx, o)
 			if err != nil {
 				g.diag.warn("Cannot reload the selected catalogue. Check the original path. The previous list is unchanged.")
 				continue
 			}
-			list, ok := fresh.([]catalog.Entry)
+			fresh, ok := result.([]catalog.Entry)
 			if !ok {
 				return catalog.ErrChanged
 			}
-			entries, previous = list, 0
+			entries, query = fresh, answer
+			if query == "*" {
+				query = ""
+			}
 			continue
 		}
-		if i < 0 {
-			g.diag.warn("Choose s, r or Enter.")
+		if index < 1 || index > len(filtered) {
+			g.diag.warn("Choose a listed number or search again.")
 			continue
 		}
-		previous = i
-		e := filtered[i]
+		e := filtered[index-1]
 		if !appID.MatchString(e.ID) || !safeAbsolutePath(e.Root) || !slices.Contains(o.roots, e.Root) || !plan.ValidID.MatchString(e.Digest) {
 			g.diag.warn("Check the selected application ID and catalogue path.")
 			continue
@@ -107,18 +87,29 @@ func (g *guide) appInputs(selected catalog.Entry) error {
 		return catalog.ErrChanged
 	}
 	canPrepare := !g.workstation && runtime.GOOS == "linux" && info.FileStatus == catalog.FilesProposed
-	action, err := g.pageAction(func(p printer) {
-		p.preparation(info)
-		if canPrepare {
-			p.text("For new apps only. Portainer deploys the app separately. Keep existing credentials and volumes when migrating.")
+	g.p.preparation(info)
+	if !canPrepare {
+		return nil
+	}
+	g.p.text("For new apps only. Portainer deploys the app separately. Keep existing credentials and volumes when migrating.")
+	for {
+		var prompt bytes.Buffer
+		p := g.p
+		p.out = &prompt
+		p.title("Review file preparation? [y/N]")
+		answer, err := g.readDecision(&prompt)
+		if err != nil {
+			return err
 		}
-	}, func(p printer) {
-		if canPrepare {
-			p.text("f reviews private files for " + selected.ID + ".")
+		switch strings.ToLower(answer) {
+		case "", "n", "no":
+			return nil
+		case "y", "yes":
+		default:
+			g.diag.warn("Type y to review or press Enter to keep browsing.")
+			continue
 		}
-	}, func(key string) bool { return key == "f" && canPrepare })
-	if err != nil || action == "" {
-		return err
+		break
 	}
 	// Recheck before requesting access. Check again while planning as
 	// administrator, then let the saved plan protect apply as usual.
@@ -128,5 +119,8 @@ func (g *guide) appInputs(selected catalog.Entry) error {
 	}
 	next := *g
 	next.binding = selected.Digest
-	return next.task([]string{"prepare", selected.ID, "--catalog", selected.Root})
+	if err := next.task([]string{"prepare", selected.ID, "--catalog", selected.Root}); err != nil {
+		return err
+	}
+	return quit
 }

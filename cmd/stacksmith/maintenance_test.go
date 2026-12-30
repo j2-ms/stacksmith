@@ -65,18 +65,16 @@ func TestStatusSeparatesTimerServiceAndRecovery(t *testing.T) {
 	}
 }
 
-func TestPauseMenuAndReceipt(t *testing.T) {
+func TestPauseTaskAndReceipt(t *testing.T) {
 	for _, tc := range []struct {
-		choice      int
 		input, want string
 	}{
-		{8, "upgrade\n", "upgrade"},
-		{14, "pause\n", "maintenance disable"},
-		{14, "resume\n", "maintenance enable"},
+		{"pause\n", "maintenance disable"},
+		{"resume\n", "maintenance enable"},
 	} {
 		g := guide{ctx: t.Context(), input: bufio.NewReader(strings.NewReader(tc.input)), p: printer{out: io.Discard}, diag: printer{out: io.Discard}}
 		g.run = func(_ context.Context, o options) (any, int, error) {
-			if tc.choice != 14 || !slices.Equal(o.args, []string{"status"}) {
+			if !slices.Equal(o.args, []string{"status"}) {
 				t.Fatal("unexpected task", o)
 			}
 			m := discovery.Maintenance{Installed: true, TimerKnown: true, TimerState: "active", TimerFileState: "enabled", NextRunKnown: true, ServiceState: "inactive"}
@@ -86,7 +84,7 @@ func TestPauseMenuAndReceipt(t *testing.T) {
 			}
 			return discovery.Snapshot{Host: "compute", Maintenance: m}, 0, nil
 		}
-		args, err := g.selectTask(false, tc.choice)
+		args, err := g.scheduleTask()
 		if err != nil || !slices.Equal(args, strings.Fields(tc.want)) {
 			t.Fatal(args, err)
 		}
