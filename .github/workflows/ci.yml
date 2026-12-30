@@ -48,6 +48,13 @@ jobs:
           ref: 8e2fbf80419a1ffeaa9243f0a4fd961e4de569b2
           path: .v0.4.0
           persist-credentials: false
+      - name: Check out the published v0.5.0 source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: j2-ms/stacksmith
+          ref: d983222b1b629685a3774759fdda77025118535e
+          path: .v0.5.0
+          persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
         with:
           go-version: '1.27.5'
@@ -63,12 +70,12 @@ jobs:
           python3 tests/verify-licenses.py
           fixture=$(mktemp -d "$RUNNER_TEMP/stacksmith.XXXXXXXX")
           sha256sum LICENSE NOTICE > "$fixture/licenses.sha256"
-          # Rebuild all four published versions before exercising upgrades.
+          # Rebuild the five published versions before exercising upgrades.
           # A synthetic stable, candidate and successor cover CLI trials.
-          for tag in v0.1.0 v0.2.0 v0.3.0 v0.4.0 v0.5.0 v1.2.3 v1.2.4 v1.2.5; do
+          for tag in v0.1.0 v0.2.0 v0.3.0 v0.4.0 v0.5.0 v0.6.0 v1.2.3 v1.2.4 v1.2.5; do
             src=.
             installer=scripts/start
-            if [[ "$tag" == v0.4.0 ]]; then
+            if [[ "$tag" =~ ^v0\.[45]\.0$ ]]; then
               src=".$tag"
               installer="$src/scripts/start"
             elif [[ "$tag" =~ ^v0\.[123]\.0$ ]]; then
@@ -84,6 +91,9 @@ jobs:
                 -o "$fixture/$tag/stacksmith-linux-$arch" ./cmd/stacksmith
             done
           done
+          # The same pinned launcher must work on both sides of the upgrade.
+          (cd "$fixture/v0.5.0" && sha256sum --strict -c "$GITHUB_WORKSPACE/tests/v0.5.0.sha256")
+          cmp "$fixture/v0.5.0/install.sh" "$fixture/v0.6.0/install.sh"
           (cd "$fixture/v0.1.0" && sha256sum --strict -c "$GITHUB_WORKSPACE/tests/v0.1.0.sha256")
           (cd "$fixture/v0.2.0" && sha256sum --strict -c "$GITHUB_WORKSPACE/tests/v0.2.0.sha256")
           (cd "$fixture/v0.3.0" && sha256sum --strict -c "$GITHUB_WORKSPACE/tests/v0.3.0.sha256")
@@ -93,7 +103,7 @@ jobs:
             --mount "type=bind,src=$fixture,dst=/fixture,readonly" \
             python:3.13-slim@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f \
             python3 -IS /fixture/cli-release.py
-          echo "candidate=$fixture/v0.5.0/stacksmith-linux-$(dpkg --print-architecture)" >> "$GITHUB_OUTPUT"
+          echo "candidate=$fixture/v0.6.0/stacksmith-linux-$(dpkg --print-architecture)" >> "$GITHUB_OUTPUT"
       - name: Exercise Server readiness and guided setup without a network
         env:
           CANDIDATE: ${{ steps.native.outputs.candidate }}
@@ -110,12 +120,12 @@ jobs:
               python:3.13-slim@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f \
               python3 -IS "/fixture/$script.py"
           done
-      - name: Install signed v0.3.0 and v0.4.0 releases using the new launcher and real temporary Cosign
+      - name: Install signed v0.3.0, v0.4.0 and v0.5.0 releases with the pinned launcher and real temporary Cosign
         run: |
           set -euo pipefail
           # No checkout, keys, tokens, Docker socket or writable host paths.
           # Keep the online check separate from the network-disabled fixtures.
-          for tag in v0.3.0 v0.4.0; do
+          for tag in v0.3.0 v0.4.0 v0.5.0; do
             commit=$(git -C ".$tag" rev-parse HEAD)
             [[ "$commit" =~ ^[0-9a-f]{40}$ ]]
             docker run --rm -i --security-opt no-new-privileges -e "TAG=$tag" -e "COMMIT=$commit" \

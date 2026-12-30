@@ -198,7 +198,14 @@ class Docs(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("bash"), "Bash required to render the release introduction")
     def test_release_introduction(self):
+        release = self.render_introduction("v0.6.0")
+        for expected in ("save-the-recovery-tool", "`stacksmith update`", "before-upgrading",
+                         "try-one-cli-candidate", "Ordinary updates skip prereleases"):
+            self.assertIn(expected, release)
+        self.assertNotIn("New in v0.5.0", release)
+        self.assertNotIn("try-one-cli-candidate", self.render_introduction("v0.6.1"))
         current = self.render_introduction("v0.5.0")
+        self.assertNotIn("try-one-cli-candidate", current)
         for expected in ("New in v0.5.0", "temporary Cosign", "Upgrading from v0.3.0",
                          "full plan ID", "save-the-recovery-tool", "Scripts", "guided-server-setup",
                          "`stacksmith setup`", "`stacksmith status`", "`stacksmith resume`", "`--verbose`",
