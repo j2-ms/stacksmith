@@ -57,14 +57,18 @@ func (r Readiness) Err() error {
 // CheckServer does not read bootstrap settings or credentials, take the host
 // lock, create private state or stage a plan.
 func CheckServer(ctx context.Context) (Readiness, error) {
+	return checkRoleReadiness(ctx, "server")
+}
+
+func checkRoleReadiness(ctx context.Context, role string) (Readiness, error) {
 	if runtime.GOOS != "linux" {
-		return Readiness{}, errors.New("check Server readiness locally on the Linux host")
+		return Readiness{}, errors.New("Check Server readiness locally on the Linux host.")
 	}
 	s, err := discovery.Collect(ctx)
 	if err != nil {
 		return Readiness{}, err
 	}
-	r := checkHost(ctx, s, Change{Target: "server"})
+	r := checkHost(ctx, s, Change{Target: role})
 	return r, ctx.Err()
 }
 
@@ -93,6 +97,13 @@ func checkHost(ctx context.Context, s discovery.Snapshot, c Change) Readiness {
 	r.tailscale(s.Tailscale)
 	c.Address = r.Address
 	r.resources(ctx, &s, c)
+	if c.agent() && r.Err() == nil {
+		if !vacantAgentTCP(s.Tailscale) {
+			r.add("agent.serve", "Agent TCP 9001", "blocked", "Check for an existing Tailscale Serve or Funnel listener")
+		} else if err := checkAgent(ctx); err != nil {
+			r.add("agent.docker", "Agent requirements", "unchecked", err.Error())
+		}
+	}
 	return r
 }
 
@@ -178,7 +189,7 @@ func CheckLoopback(ctx context.Context) error {
 		return err
 	}
 	if !s.Docker {
-		return errors.New("complete Docker inventory required to check the management port")
+		return errors.New("Check access to Docker on this host before checking the management port.")
 	}
 	var r Readiness
 	r.loopback(&s)
@@ -186,7 +197,7 @@ func CheckLoopback(ctx context.Context) error {
 }
 
 func (r *Readiness) loopback(s *discovery.Snapshot) {
-	r.endpoint(s, "management", adminAddress, adminPort, probeTCP)
+	r.endpoint(s, "management", adminEndpoint.Addr().String(), int(adminEndpoint.Port()), probeTCP)
 }
 
 // Docker can publish ports without a host listener. Serve can intercept

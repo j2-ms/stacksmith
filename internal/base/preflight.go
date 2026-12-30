@@ -45,7 +45,7 @@ func filterExists(ctx context.Context) (bool, error) {
 			props[k] = v
 		}
 		if props["DropInPaths"] != "" || !vacant(unit+".d") {
-			return false, errors.New("preserve existing filter overrides")
+			return false, errors.New("Preserve the existing filter overrides and check who manages them.")
 		}
 		if props["LoadState"] == "not-found" && vacant(unit) {
 			continue
@@ -53,15 +53,15 @@ func filterExists(ctx context.Context) (bool, error) {
 		data, e := state.Read(unit)
 		expected, err := asset(name)
 		if e != nil || err != nil || !bytes.Equal(data, expected) || props["LoadState"] != "loaded" || props["FragmentPath"] != unit || props["NeedDaemonReload"] != "no" {
-			return false, errors.New("unexpected filter unit or ownership; preserve existing installation")
+			return false, errors.New("The filter unit or its owner differs from the expected installation. Preserve the existing files for review.")
 		}
 		count++
 	}
 	if count != 0 && count != len(units) {
-		return false, errors.New("partial filter installation; manual review required")
+		return false, errors.New("The existing filter installation is incomplete. Review its systemd units before continuing.")
 	}
 	if count == 0 && (!vacant(filterSocket) || !vacant(unitsDir+"sockets.target.wants/stacksmith-filter.socket")) {
-		return false, errors.New("unexpected filter socket or activation link")
+		return false, errors.New("Check the existing filter socket or activation link before setup.")
 	}
 	if !vacant(socketDir) {
 		if e := state.CheckPath(socketDir, false); e != nil {
@@ -73,7 +73,7 @@ func filterExists(ctx context.Context) (bool, error) {
 		}
 		for _, entry := range entries {
 			if entry.Name() != "docker.sock" || entry.Type()&os.ModeSocket == 0 {
-				return false, errors.New("dedicated filter directory contains unrelated files")
+				return false, errors.New("The filter directory contains unrelated files. Check their owner and purpose before setup.")
 			}
 		}
 	}
@@ -84,7 +84,7 @@ func planFilter(ctx context.Context, c *Change) error {
 	exe, err := os.Executable()
 	fi, e := os.Lstat(binary)
 	if err != nil || exe != binary || e != nil || !trustedFile(fi) || state.CheckPath("/usr/local/bin", false) != nil {
-		return errors.New("install the verified root-owned executable at /usr/local/bin/stacksmith first")
+		return errors.New("Install the verified root-owned executable at /usr/local/bin/stacksmith first.")
 	}
 	c.FilterExisting, err = filterExists(ctx)
 	if err != nil {
@@ -92,7 +92,7 @@ func planFilter(ctx context.Context, c *Change) error {
 	}
 	if c.FilterExisting {
 		if _, err = run(ctx, "systemctl", "is-active", "--quiet", "stacksmith-filter.socket"); err != nil {
-			return errors.New("existing filter socket inactive; review its installation")
+			return errors.New("The existing filter socket is inactive. Check its installation before continuing.")
 		}
 		c.Impact.Preserves = append(c.Impact.Preserves, "Existing Stacksmith filter units")
 	} else {
@@ -105,7 +105,7 @@ func planFilter(ctx context.Context, c *Change) error {
 func installFilter(ctx context.Context, c Change) error {
 	existing, e := filterExists(ctx)
 	if e != nil || existing != c.FilterExisting {
-		return errors.New("filter installation changed; re-plan")
+		return progress.Failure("The filter installation changed. Review the systemd units and socket before continuing")
 	}
 	if !existing {
 		for _, name := range units {
@@ -113,7 +113,7 @@ func installFilter(ctx context.Context, c Change) error {
 			if e != nil {
 				return e
 			}
-			if e = state.WriteNew(unitsDir+name, data); e != nil {
+			if e = writeNew(ctx, unitsDir+name, data); e != nil {
 				return e
 			}
 		}
@@ -133,7 +133,28 @@ func installFilter(ctx context.Context, c Change) error {
 	if _, e = run(ctx, "systemctl", "is-active", "--quiet", "stacksmith-filter.socket"); e != nil {
 		return e
 	}
-	if e = state.CheckPath(socketDir, false); e != nil {
+	return verifyFilterSocket(ctx)
+}
+
+// VerifyFilter checks the installed units and live discovery route without
+// enabling the socket or deliberately activating an idle service. Installation
+// alone may use a first ping to activate a newly installed filter.
+func VerifyFilter(ctx context.Context) error {
+	var check Change
+	if err := planFilter(ctx, &check); err != nil {
+		return err
+	}
+	if !check.FilterExisting {
+		return errors.New("The discovery filter is missing. Check how Traefik reaches Docker before continuing.")
+	}
+	if _, err := run(ctx, "systemctl", "is-active", "--quiet", "stacksmith-filter.service"); err != nil {
+		return errors.New("The discovery filter service is inactive or unavailable. Check its status before continuing.")
+	}
+	return verifyFilterSocket(ctx)
+}
+
+func verifyFilterSocket(ctx context.Context) error {
+	if e := state.CheckPath(socketDir, false); e != nil {
 		return e
 	}
 	fi, e := os.Lstat(filterSocket)
@@ -143,6 +164,10 @@ func installFilter(ctx context.Context, c Change) error {
 	tr := &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "unix", filterSocket)
 	}}
+	return pingFilter(ctx, tr)
+}
+
+func pingFilter(ctx context.Context, tr http.RoundTripper) error {
 	client := http.Client{Timeout: 10 * time.Second, Transport: tr, CheckRedirect: noRedirect}
 	req, e := http.NewRequestWithContext(ctx, "GET", "http://docker/_ping", nil)
 	if e != nil {
@@ -150,10 +175,16 @@ func installFilter(ctx context.Context, c Change) error {
 	}
 	resp, e := client.Do(req)
 	if e != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		return progress.Failure("Filtered Docker endpoint unavailable")
 	}
 	defer resp.Body.Close()
 	body, e := io.ReadAll(io.LimitReader(resp.Body, 32))
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 	if resp.StatusCode != 200 || e != nil || string(body) != "OK" || resp.Header.Get("API-Version") == "" {
 		return progress.Failure("Discovery socket failed Docker negotiation")
 	}
@@ -169,15 +200,15 @@ func checkAgent(ctx context.Context) error {
 	a, _, _ := strings.Cut(v, ".")
 	major, _ := strconv.Atoi(a)
 	if major < 28 {
-		return errors.New("require Engine 28+ for loopback port isolation")
+		return errors.New("Use Docker Engine 28 or later for loopback port isolation")
 	}
 	dir, e := run(ctx, "docker", "info", "--format", "{{.DockerRootDir}}")
 	if e != nil || dir != "/var/lib/docker" {
-		return errors.New("custom Docker volume directory requires manual Agent provisioning")
+		return errors.New("Check Docker storage. An Agent with a custom volume directory needs a manual installation")
 	}
 	nets, e := run(ctx, "docker", "network", "ls", "--format", "{{.Name}}")
 	if e != nil || slices.Contains(strings.Fields(nets), "stacksmith_agent") {
-		return errors.New("cannot establish a fresh Agent bridge")
+		return errors.New("Check the Docker network list and preserve any existing stacksmith_agent bridge")
 	}
 	return nil
 }
@@ -228,7 +259,11 @@ func (r *Readiness) dockerResources(ctx context.Context, server bool, invoke fun
 	}
 }
 
-func checkCoreState(s discovery.Snapshot, role string) bool {
+// CheckCoreState matches the managed router and Server to the reviewed role.
+func CheckCoreState(s discovery.Snapshot, role string) bool {
+	if role != "join" && role != "server" && role != "combined" {
+		return false
+	}
 	router, server := false, false
 	for _, v := range s.Containers {
 		if v.Project != "stacksmith" {
@@ -252,7 +287,11 @@ func checkCoreState(s discovery.Snapshot, role string) bool {
 	return s.Docker && router && server == (role != "join")
 }
 
-func checkAgentState(s discovery.Snapshot, combined bool) bool {
+// CheckAgentState checks the private Agent listener, network and Docker access.
+func CheckAgentState(s discovery.Snapshot, combined bool) bool {
+	if !s.Docker {
+		return false
+	}
 	for _, v := range s.Containers {
 		if v.Name != "portainer_agent" {
 			continue

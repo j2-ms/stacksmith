@@ -100,20 +100,19 @@ func startAgent(ctx context.Context, expected, secret string, c Change) error {
 		return e
 	}
 	s, e := discovery.Collect(ctx)
-	if e != nil || !s.Docker || !checkAgentState(s, combined) || !vacantAgentTCP(s.Tailscale) {
+	if e != nil || !s.Docker || !CheckAgentState(s, combined) || !vacantAgentTCP(s.Tailscale) {
 		return progress.Failure("Agent metadata or listener changed. Check Docker and Serve before registration")
 	}
-	if c.ServerConfig.Forward {
-		if combined {
-			return errors.New("refusing remote forwarding for a local Agent")
-		}
-		if _, e = run(ctx, "tailscale", "serve", "--bg", "--tcp=9001", "tcp://127.0.0.1:9001"); e != nil {
-			return e
-		}
-		s, e = discovery.Collect(ctx)
-		if e != nil || !s.Tailscale.ServeKnown || !s.Tailscale.AgentForward || s.Tailscale.AgentFunnel {
-			return progress.Failure("Could not verify private Tailscale forwarding. Inspect access immediately")
-		}
+	return nil
+}
+
+func forwardAgent(ctx context.Context) error {
+	if _, err := run(ctx, "tailscale", "serve", "--bg", "--tcp=9001", "tcp://127.0.0.1:9001"); err != nil {
+		return err
+	}
+	s, err := discovery.Collect(ctx)
+	if err != nil || !s.Tailscale.ServeKnown || !s.Tailscale.AgentForward || s.Tailscale.AgentFunnel {
+		return progress.Failure("Could not verify private Tailscale forwarding. Inspect access immediately")
 	}
 	return nil
 }

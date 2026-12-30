@@ -42,7 +42,7 @@ func TestManagementRoutePorts(t *testing.T) {
 	}
 }
 
-func routeTestArgs(t *testing.T, command []string, loopback bool) []string {
+func routeTestArgs(t *testing.T, command []string, mode string) ([]string, []routeListener) {
 	t.Helper()
 	// Check the real Compose result before substituting any test ports.
 	want := map[string]string{
@@ -52,10 +52,11 @@ func routeTestArgs(t *testing.T, command []string, loopback bool) []string {
 		"websecure-secondary": "127.0.0.2:443",
 		"health":              "127.0.0.2:8082",
 	}
-	if loopback {
-		want["portainer-local"] = adminListener
+	if mode == Loopback {
+		want["portainer-local"] = AdminListener
 	}
 	var args []string
+	var listeners []routeListener
 	for _, flag := range command {
 		entry, ok := strings.CutPrefix(flag, "--entrypoints.")
 		if !ok && !strings.HasPrefix(flag, "--providers.docker") {
@@ -69,9 +70,7 @@ func routeTestArgs(t *testing.T, command []string, loopback bool) []string {
 			}
 			delete(want, name)
 			ep := routeTestEndpoint(address)
-			if err := probeTCP(ep.Addr(), int(ep.Port())); err != nil {
-				t.Fatalf("fixture needs free TCP %s: %v", ep, err)
-			}
+			listeners = append(listeners, routeListener{name, address})
 			flag = "--entrypoints." + name + ".address=" + ep.String()
 		}
 		args = append(args, flag)
@@ -79,7 +78,7 @@ func routeTestArgs(t *testing.T, command []string, loopback bool) []string {
 	if len(want) != 0 {
 		t.Fatalf("missing Traefik listeners in access test: %v", want)
 	}
-	return args
+	return args, listeners
 }
 
 // Run only inside tests/live-filter.sh. Use actual Compose expansion, the
@@ -94,10 +93,6 @@ func TestManagementRoutes(t *testing.T) {
 		network != "ss-filter-"+os.Getenv("GITHUB_RUN_ID")+"-"+os.Getenv("GITHUB_RUN_ATTEMPT") ||
 		os.Getenv("DOCKER_HOST") != "unix:///var/run/docker.sock" {
 		t.Fatal("requires a disposable GitHub-hosted filter test")
-	}
-	// The forward is managed by this test, outside of Traefik.
-	if err := probeTCP(netip.MustParseAddr("127.0.0.5"), 9443); err != nil {
-		t.Fatalf("fixture needs free TCP 127.0.0.5:9443: %v", err)
 	}
 	dir := t.TempDir()
 	cmd := exec.CommandContext(t.Context(), "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
@@ -147,15 +142,41 @@ func TestManagementRoutes(t *testing.T) {
 			}
 			var spec struct {
 				Services map[string]struct {
-					Image   string
-					Command []string
-					Labels  map[string]string
+					Image      string
+					Command    []string
+					Labels     map[string]string
+					User       string
+					Privileged bool
+					CapAdd     []string `json:"cap_add"`
+					CapDrop    []string `json:"cap_drop"`
 				}
 			}
 			data, err := cmd.Output()
 			if err != nil || json.Unmarshal(data, &spec) != nil {
 				t.Fatal("could not render access fixture", err)
 			}
+			service := spec.Services["traefik"]
+			if service.Image == "" || service.Privileged || service.User != "" || len(service.CapAdd)+len(service.CapDrop) > 0 {
+				t.Fatal("recheck the access fixture against the Traefik image, user and capabilities")
+			}
+			flags, listeners := routeTestArgs(t, service.Command, mode)
+			t.Run("privileged-ports", func(t *testing.T) {
+				testPrivilegedPorts(t, service.Image, mode, listeners)
+			})
+			for i, l := range listeners {
+				ep := routeTestEndpoint(l.address)
+				listeners[i].address = ep.String()
+				if err := probeTCP(ep.Addr(), int(ep.Port())); err != nil {
+					t.Fatalf("%s: port check failed: %s: %v (before startup)", mode, listeners[i], err)
+				}
+			}
+			forward := routeListener{"controlled forward", "127.0.0.5:9443"}
+			if mode == Loopback {
+				if err := probeTCP(netip.MustParseAddr("127.0.0.5"), 9443); err != nil {
+					t.Fatalf("%s: port check failed: %s: %v (before startup)", mode, forward, err)
+				}
+			}
+			var routerID string
 			for _, name := range []string{"portainer", "traefik"} {
 				service := spec.Services[name]
 				var args []string
@@ -175,9 +196,12 @@ func TestManagementRoutes(t *testing.T) {
 					args = append(args, "--network", "host", "--mount", "type=bind,src="+dir+",dst=/tls,readonly",
 						"--mount", "type=bind,src=/run/stacksmith,dst=/run/stacksmith,readonly", service.Image,
 						"--providers.file.filename=/tls/tls.yml", "--global.checknewversion=false")
-					args = append(args, routeTestArgs(t, service.Command, mode == Loopback)...)
+					args = append(args, flags...)
 				}
-				startContainer(t, args...)
+				id := startContainer(t, args...)
+				if name == "traefik" {
+					routerID = id
+				}
 			}
 			probe := func(client, name, port, method, path string) (string, error) {
 				host := name + ".mydomain.test"
@@ -193,7 +217,13 @@ func TestManagementRoutes(t *testing.T) {
 			check := func(want, client, name, port, method, path string) {
 				t.Helper()
 				if got, err := probe(client, name, port, method, path); got != want || (err != nil) != (want == "000") {
-					t.Fatalf("client %s %s %s:%s%s got %s (%v), want %s", client, method, name, port, path, got, err, want)
+					requireRouter(t, routerID, mode, listeners)
+					target := routeListener{"websecure-tailscale", routeTestEndpoint("127.0.0.5:443").String()}
+					if port == "9443" {
+						target = forward
+					}
+					t.Fatalf("%s: HTTPS check failed: %s: client %s %s %s:%s%s got %s (%v), want %s (Traefik running)",
+						mode, target, client, method, name, port, path, got, err, want)
 				}
 			}
 			deadline := time.Now().Add(45 * time.Second)
@@ -202,9 +232,11 @@ func TestManagementRoutes(t *testing.T) {
 				if status == "200" && err == nil {
 					break
 				}
+				requireRouter(t, routerID, mode, listeners)
 				if time.Now().After(deadline) {
 					app, appErr := probe("4", "app", "443", "GET", "/")
-					t.Fatalf("status route HTTP %s (%v), app HTTP %s (%v)", status, err, app, appErr)
+					t.Fatalf("%s: HTTPS check failed: websecure-tailscale %s: status HTTP %s (%v), app HTTP %s (%v) (Traefik running)",
+						mode, routeTestEndpoint("127.0.0.5:443"), status, err, app, appErr)
 				}
 				time.Sleep(time.Second)
 			}
@@ -237,7 +269,7 @@ func TestManagementRoutes(t *testing.T) {
 	}
 }
 
-func startContainer(t *testing.T, args ...string) {
+func startContainer(t *testing.T, args ...string) string {
 	t.Helper()
 	id, err := exec.CommandContext(t.Context(), "docker", append([]string{"run", "--detach"}, args...)...).Output()
 	if err != nil {
@@ -261,6 +293,7 @@ func startContainer(t *testing.T, args ...string) {
 			t.Error("could not remove test container", err)
 		}
 	})
+	return container
 }
 
 // Stand-in for an operator's separately managed TCP policy. Change the
@@ -284,7 +317,7 @@ func controlledForward(t *testing.T) *atomic.Bool {
 			}
 			go func() {
 				defer client.Close()
-				local, err := net.DialTimeout("tcp4", adminListener, 2*time.Second)
+				local, err := net.DialTimeout("tcp4", AdminListener, 2*time.Second)
 				if err != nil {
 					return
 				}

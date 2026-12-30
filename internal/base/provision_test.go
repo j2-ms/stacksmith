@@ -178,27 +178,27 @@ func TestPostflight(t *testing.T) {
 	s := discovery.Snapshot{Docker: true, Containers: []discovery.Container{
 		{Project: "stacksmith", Name: "stacksmith_traefik", Kind: "traefik", HostNetwork: true, State: "running", Owner: "stacksmith"},
 	}}
-	if !checkCoreState(s, "join") || checkCoreState(s, "server") {
+	if !CheckCoreState(s, "join") || CheckCoreState(s, "server") {
 		t.Fatal("unexpected routing mode")
 	}
 	s.Containers = append(s.Containers, discovery.Container{Project: "stacksmith", Name: "stacksmith_portainer", Kind: "portainer", AgentSecret: true, Networks: []string{"stacksmith_management"}, State: "running", Owner: "stacksmith"})
-	if !checkCoreState(s, "combined") || checkCoreState(s, "server") {
+	if !CheckCoreState(s, "combined") || CheckCoreState(s, "server") {
 		t.Fatal("unexpected combined mode")
 	}
 	s.Containers[1].DockerSocket = true
-	if checkCoreState(s, "combined") || !checkCoreState(s, "server") {
+	if CheckCoreState(s, "combined") || !CheckCoreState(s, "server") {
 		t.Fatal("unexpected direct socket")
 	}
 	s.Containers[0].DockerSocket = true
-	if checkCoreState(s, "server") {
+	if CheckCoreState(s, "server") {
 		t.Fatal("unsafe provider")
 	}
 	s.Containers = append(s.Containers, discovery.Container{Name: "portainer_agent", Kind: "agent", State: "running", Owner: "stacksmith", DockerSocket: true, AgentSecret: true, Networks: []string{"stacksmith_agent"}, Ports: []discovery.Port{{HostIP: "127.0.0.1", ContainerPort: 9001, HostPort: 9001, Protocol: "tcp"}}})
-	if !checkAgentState(s, false) || checkAgentState(s, true) {
+	if !CheckAgentState(s, false) || CheckAgentState(s, true) {
 		t.Fatal("unexpected Agent network")
 	}
 	s.Containers[2].Ports[0].HostIP = "0.0.0.0"
-	if checkAgentState(s, false) {
+	if CheckAgentState(s, false) {
 		t.Fatal("unsafe Agent listener")
 	}
 }
@@ -206,7 +206,7 @@ func TestPostflight(t *testing.T) {
 func TestCancelBeforeActions(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	_, err := Plan(ctx, discovery.Snapshot{}, "join", "")
+	_, err := Plan(ctx, discovery.Snapshot{}, "join", "", "admin.mydomain.test")
 	if !errors.Is(err, context.Canceled) || !errors.Is(Apply(ctx, Change{}), context.Canceled) {
 		t.Fatal("ignored cancellation")
 	}
