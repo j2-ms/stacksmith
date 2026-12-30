@@ -164,7 +164,7 @@ class Docs(unittest.TestCase):
                        "uninstall-the-cli", "troubleshooting"):
             self.assertIn("$guide#" + anchor, links)
 
-    def render_introduction(self, tag):
+    def render_introduction(self, tag, operation="stable"):
         workflow = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
         # Render only the introduction. Never invoke the publication command.
         start = workflow.index('          source="https://github.com/')
@@ -173,7 +173,7 @@ class Docs(unittest.TestCase):
         with tempfile.TemporaryDirectory() as work:
             result = subprocess.run(["bash", "-peu", "-c", script], cwd=work, capture_output=True,
                                     env={"GITHUB_REPOSITORY": "j2-ms/stacksmith", "GITHUB_SHA": commit,
-                                         "GITHUB_REF_NAME": tag, "RUNNER_TEMP": "."})
+                                         "GITHUB_REF_NAME": tag, "RUNNER_TEMP": ".", "OPERATION": operation})
             self.assertEqual((result.returncode, result.stderr), (0, b""))
             notes = (Path(work) / "notes.md").read_text(encoding="utf-8")
         self.check_command_names(notes, tag)
@@ -198,6 +198,10 @@ class Docs(unittest.TestCase):
         later = self.render_introduction("v0.5.1")
         self.assertNotIn("New in v0.5.0", later)
         self.assertNotIn("Upgrading from v0.3.0", later)
+        self.assertNotIn("Pre-release", later)
+        candidate = self.render_introduction("v0.7.0", "candidate")
+        self.assertTrue(candidate.startswith("**While marked Pre-release**"))
+        self.assertIn("one-time trial", candidate)
 
     @unittest.skipUnless(shutil.which("bash"), "Bash required for syntax checks")
     def test_shell_examples_parse(self):

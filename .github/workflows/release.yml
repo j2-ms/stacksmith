@@ -3,14 +3,24 @@ name: Release Core
 on:
   workflow_dispatch:
     inputs:
+      operation:
+        description: Publish a new stable release or candidate, or promote an existing candidate
+        type: choice
+        options: [stable, candidate, promote]
+        required: true
+        default: stable
       reviewed_commit:
         description: Full approved main commit SHA for the selected release tag
         type: string
         required: true
       publish:
-        description: Type "publish vX.Y.Z with public Sigstore metadata" using the selected tag
+        description: Exact publication or promotion consent for this tag from docs/releasing.md
         type: string
         required: true
+      inventory_sha256:
+        description: For promotion only, the independently reviewed candidate inventory SHA-256
+        type: string
+        required: false
 
 permissions: {}
 concurrency:
@@ -19,7 +29,7 @@ concurrency:
 
 jobs:
   build:
-    if: github.repository == 'j2-ms/stacksmith' && github.ref_type == 'tag'
+    if: github.repository == 'j2-ms/stacksmith' && github.ref_type == 'tag' && inputs.operation != 'promote'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -29,43 +39,87 @@ jobs:
       artifact: ${{ steps.upload.outputs.artifact-id }}
       tag_sha: ${{ steps.target.outputs.tag_sha }}
     steps:
-      - name: Require explicit publication consent and passing main CI for the approved commit
+      - &authorize
+        name: Require explicit consent and passing main CI for the approved commit
         id: authorize
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           COMMIT: ${{ inputs.reviewed_commit }}
           CONSENT: ${{ inputs.publish }}
+          OPERATION: ${{ inputs.operation }}
+          INVENTORY: ${{ inputs.inventory_sha256 }}
         run: |
           set -euo pipefail
           fail() { echo "::error::$1"; exit 1; }
-          [[ "$GITHUB_REF" == "refs/tags/$GITHUB_REF_NAME" &&
+          [[ "$GITHUB_REF" == "refs/tags/$GITHUB_REF_NAME" && ${#GITHUB_REF_NAME} -le 64 &&
              "$GITHUB_REF_NAME" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] ||
-            fail "Select a stable vX.Y.Z release tag"
-          [[ "$CONSENT" == "publish $GITHUB_REF_NAME with public Sigstore metadata" ]] ||
-            fail "Publication acknowledgement does not match this tag"
+            fail "Select a numeric vX.Y.Z release tag"
+          case "$OPERATION" in
+            stable)    [[ -z "$INVENTORY" && "$CONSENT" == "publish $GITHUB_REF_NAME with public Sigstore metadata" ]] ;;
+            candidate) [[ -z "$INVENTORY" && "$CONSENT" == "publish candidate $GITHUB_REF_NAME with public Sigstore metadata (immutable releases confirmed)" ]] ;;
+            promote)   [[ "$INVENTORY" =~ ^[0-9a-f]{64}$ && "$CONSENT" == "promote $GITHUB_REF_NAME to stable" ]] ;;
+            *) false ;;
+          esac || fail "Consent does not match the requested operation, tag and inventory"
           [[ "$COMMIT" =~ ^[0-9a-f]{40}$ && "$COMMIT" == "$GITHUB_SHA" ]] ||
             fail "The approved commit must match the full dispatch SHA"
           gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=$COMMIT&per_page=1" |
             jq -e '.workflow_runs[0] | .head_sha == env.GITHUB_SHA and .head_branch == "main" and
               .event == "push" and .status == "completed" and .conclusion == "success"' ||
             fail "The approved commit needs a successful Core push run on main"
-      # Repeat this step before signing and publishing, without checking out code in either job.
+      # Repeat on every runner. Signing and release writes never check out the repository.
       - &check_target
         name: Verify the release tag still points to the approved main commit
         id: target
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          OPERATION: ${{ inputs.operation }}
         run: |
           set -euo pipefail
           fail() { echo "::error::$1"; exit 1; }
           api="repos/$GITHUB_REPOSITORY"
-          # Only tokens with push access can also see draft releases.
+          stable=
+          # Require immutable rollback assets. A repository administrator still
+          # needs to confirm immutability is enabled for new releases.
+          # The commit covered by every signature declares rollback compatibility.
+          if [[ "$OPERATION" != stable ]]; then
+            stable=$(gh api "$api/releases/latest" | jq -er '
+              select(.draft == false and .prerelease == false and .immutable == true) | .tag_name') ||
+              fail "Ship trial support in an immutable stable release first"
+            [[ "$stable" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] ||
+              fail "Cannot establish the stable version"
+            gh api "$api/contents/scripts/candidate.py?ref=$stable" |
+              jq -e '.type == "file" and .path == "scripts/candidate.py" and (.size | type == "number" and . > 0)' ||
+              fail "Ship trial support on stable first"
+            gh api "$api/contents/.github/trial-base?ref=$GITHUB_SHA" |
+              jq -e --arg tag "$stable" '.type == "file" and .path == ".github/trial-base" and
+                .encoding == "base64" and (.content | @base64d) == ($tag + "\n")' ||
+              fail "Review and test recovery to the current stable release first"
+          fi
+          # Only tokens with push access can also see draft releases. Compare each
+          # numeric component by digit count and then text, without rounding.
           gh api --paginate "$api/releases?per_page=100" |
-            jq -se 'length > 0 and all(.[]; type == "array" and
-              all(.[]; .tag_name | type == "string" and . != env.GITHUB_REF_NAME))' ||
-            fail "Cannot confirm the absence of an existing release for this tag"
+            jq -se --arg stable "$stable" '
+              def version:
+                if length <= 64 and (test("[^v0-9.]") | not) and
+                  test("^v(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)$")
+                then .[1:] | split(".") | map([length,.]) else error("Invalid release tag") end;
+              length > 0 and all(.[]; type == "array") and
+              (add | all(.[]; .tag_name | type == "string") and
+                ([.[] | select(.tag_name == env.GITHUB_REF_NAME)] |
+                  if env.GITHUB_JOB == "verify" or env.GITHUB_JOB == "promote" then
+                    length == 1 and .[0].draft == false and .[0].prerelease == true and .[0].immutable == true
+                  else length == 0 end) and
+                ($stable == "" or
+                  (([.[] | select(.tag_name == $stable and .draft == false and .prerelease == false and .immutable == true)] | length == 1) and
+                   ($stable | version) >= ("v0.6.0" | version) and
+                   ($stable | version) < (env.GITHUB_REF_NAME | version) and
+                   all(.[] | select(.draft != true and .tag_name != env.GITHUB_REF_NAME);
+                     .draft == false and (.prerelease | type == "boolean") and
+                     (.tag_name | version) < (env.GITHUB_REF_NAME | version) and
+                     (.prerelease == true or (.tag_name | version) <= ($stable | version))))))' ||
+            fail "Release already exists, is missing, has been superseded or cannot be verified"
           gh api "$api/branches/main" | jq -e '.commit.sha == env.GITHUB_SHA' ||
             fail "Cannot confirm the approved commit is still the tip of main"
           gh api "$api/git/matching-refs/heads/$GITHUB_REF_NAME" |
@@ -84,20 +138,32 @@ jobs:
               ;;
             *) fail "Unexpected release tag type" ;;
           esac
-          if [[ "$GITHUB_JOB" == build ]]; then
+          if [[ "$GITHUB_JOB" == build || "$GITHUB_JOB" == verify ]]; then
             echo "tag_sha=$tag_sha" >> "$GITHUB_OUTPUT"
           else
-            [[ "$tag_sha" == "$PINNED_TAG_SHA" ]] || fail "Release tag changed after build authorization"
+            [[ "$tag_sha" == "$PINNED_TAG_SHA" ]] || fail "Release tag changed after authorization"
           fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Verify the launcher served at the README URL
+      - &launcher
+        name: Verify the launcher served at the README URL
         id: launcher
         shell: bash
+        env:
+          OPERATION: ${{ inputs.operation }}
         run: |
           set -euo pipefail
+          if [[ "$OPERATION" == stable && ( -e .github/trial-base || -L .github/trial-base ) ]]; then
+            echo "::error::This source declares a trial. Publish a candidate and promote it separately."
+            exit 1
+          fi
+          if [[ "$OPERATION" != stable ]]; then
+            [[ -f .github/trial-base && ! -L .github/trial-base ]]
+            selection=$(bash -p scripts/start --resolve)
+            printf '%s\n' "${selection%% *}" | cmp - .github/trial-base
+          fi
           # Core CI checked both guides' SHA-256 pins against this file.
           # Compare the public bytes without executing the download.
           url=$(grep -Eo 'https://raw\.githubusercontent\.com/j2-ms/stacksmith/main/scripts/start' README.md)
@@ -166,7 +232,8 @@ jobs:
           path: dist
           merge-multiple: true
           digest-mismatch: error
-      - name: Install pinned Cosign v3.1.7
+      - &cosign
+        name: Install pinned Cosign v3.1.7
         shell: bash
         run: |
           set -euo pipefail
@@ -201,6 +268,9 @@ jobs:
 
   publish:
     needs: [build, sign]
+    outputs:
+      signed_artifact: ${{ needs.sign.outputs.artifact }}
+      tag_sha: ${{ needs.build.outputs.tag_sha }}
     env:
       PINNED_TAG_SHA: ${{ needs.build.outputs.tag_sha }}
     runs-on: ubuntu-24.04
@@ -216,10 +286,12 @@ jobs:
           digest-mismatch: error
       - *check_target
       - name: Publish exact assets once, without creating or moving a tag
+        id: create
         shell: bash
         working-directory: dist
         env:
           GH_TOKEN: ${{ github.token }}
+          OPERATION: ${{ inputs.operation }}
         run: |
           set -euo pipefail
           sha256sum stacksmith-linux-amd64 stacksmith-linux-arm64 | cmp - SHA256SUMS
@@ -238,7 +310,19 @@ jobs:
           else
             highlights="Run \`stacksmith\` in a terminal for the version and common tasks or \`stacksmith inspect --help\` for one task. On an installed Linux host you can preview a signed CLI update or check what would block removal."
           fi
+          flags=()
+          channel=
+          case "$OPERATION" in
+            stable) ;;
+            candidate)
+              flags=(--prerelease --latest=false)
+              channel="**While marked Pre-release**, this CLI is for an explicitly approved, one-time trial on an existing installation. Keep ordinary installs and updates on stable. Read the [trial and recovery instructions]($guide#try-one-cli-candidate) first."
+              ;;
+            *) exit 1 ;;
+          esac
           cat > "$RUNNER_TEMP/notes.md" <<EOF
+          $channel
+
           Set up Portainer over HTTPS on your own Linux host. Stacksmith prepares and maintains the host. Use Portainer to deploy your apps.
 
           From your workstation, try an existing Tailscale SSH login such as \`stacksmith inspect operator@compute\`. A result like **12 containers seen** can still exit 2 because credentials and journals are unchecked.
@@ -254,7 +338,123 @@ jobs:
           Reviewed commit $GITHUB_SHA. For strict selection, confirm the tag and full commit independently. Verify install.sh before execution.
           EOF
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
-            --title "Stacksmith Core $GITHUB_REF_NAME" \
+            "${flags[@]}" --title "Stacksmith Core $GITHUB_REF_NAME" \
             --generate-notes --notes-file "$RUNNER_TEMP/notes.md" \
             install.sh{,.sigstore.json} stacksmith-linux-amd64{,.sigstore.json} stacksmith-linux-arm64{,.sigstore.json} \
             SHA256SUMS{,.sigstore.json} LICENSE{,.sigstore.json} NOTICE{,.sigstore.json}
+
+  # Verify published bytes through the same public endpoints as the installed
+  # updater. The promotion dispatch skips build, sign and publish entirely.
+  verify:
+    needs: publish
+    if: >-
+      !cancelled() && github.repository == 'j2-ms/stacksmith' && github.ref_type == 'tag' &&
+      ((inputs.operation == 'candidate' && needs.publish.result == 'success') ||
+       (inputs.operation == 'promote' && needs.publish.result == 'skipped'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      tag_sha: ${{ steps.target.outputs.tag_sha }}
+      manifest: ${{ steps.inventory.outputs.manifest }}
+    steps:
+      - *authorize
+      - *check_target
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - *launcher
+      - *cosign
+      - name: Retrieve the exact signed artifact for comparison after publication
+        if: inputs.operation == 'candidate'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.publish.outputs.signed_artifact }}
+          path: ${{ runner.temp }}/signed
+          merge-multiple: true
+          digest-mismatch: error
+      - name: Verify all published files, signatures and the reviewed inventory
+        id: inventory
+        shell: bash
+        env:
+          OPERATION: ${{ inputs.operation }}
+          INVENTORY: ${{ inputs.inventory_sha256 }}
+          TAG_OBJECT: ${{ steps.target.outputs.tag_sha }}
+          PUBLISHED_TAG: ${{ needs.publish.outputs.tag_sha }}
+        run: |
+          set -euo pipefail
+          assets="$RUNNER_TEMP/assets"
+          PATH="$RUNNER_TEMP:$PATH" bash -p scripts/start --download-all "$GITHUB_REF_NAME" "$GITHUB_SHA" "$assets"
+          if [[ "$OPERATION" == candidate ]]; then
+            [[ "$TAG_OBJECT" == "$PUBLISHED_TAG" ]]
+            diff -qr "$RUNNER_TEMP/signed" "$assets"
+          fi
+          cmp "$assets/install.sh" scripts/start
+          cmp "$assets/LICENSE" LICENSE
+          cmp "$assets/NOTICE" NOTICE
+          bash -p scripts/start --resolve |
+            python3 -ISB scripts/candidate.py --resolve "$GITHUB_REF_NAME" "$assets" > "$RUNNER_TEMP/inventory.json"
+          cd "$RUNNER_TEMP"
+          jq -e '.tag == env.GITHUB_REF_NAME and .commit == env.GITHUB_SHA and .tagObject == env.TAG_OBJECT' inventory.json
+          checksum=$(sha256sum inventory.json)
+          if [[ "$OPERATION" == promote && "${checksum%% *}" != "$INVENTORY" ]]; then
+            echo "::error::Published files or release identity differ from the reviewed inventory."
+            exit 1
+          fi
+          cat inventory.json
+          echo "$checksum"
+          echo "manifest=$(cat inventory.json)" >> "$GITHUB_OUTPUT"
+
+  promote:
+    needs: verify
+    if: >-
+      !cancelled() && github.repository == 'j2-ms/stacksmith' && github.ref_type == 'tag' &&
+      inputs.operation == 'promote' && needs.verify.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: write
+    env:
+      PINNED_TAG_SHA: ${{ needs.verify.outputs.tag_sha }}
+    steps:
+      - *authorize
+      - *check_target
+      - name: Promote the reviewed immutable release by ID and confirm stable discovery
+        id: promote
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MANIFEST: ${{ needs.verify.outputs.manifest }}
+          INVENTORY: ${{ inputs.inventory_sha256 }}
+        run: |
+          set -euo pipefail
+          api="repos/$GITHUB_REPOSITORY"
+          checksum=$(printf '%s\n' "$MANIFEST" | sha256sum)
+          [[ "${checksum%% *}" == "$INVENTORY" ]]
+          id=$(jq -er 'select(.tag == env.GITHUB_REF_NAME and .commit == env.GITHUB_SHA and
+            .tagObject == env.PINNED_TAG_SHA) | .releaseID' <<< "$MANIFEST")
+          [[ "$id" =~ ^[1-9][0-9]{0,19}$ ]]
+          stable=$(jq -er '.stable' <<< "$MANIFEST")
+          gh api "$api/git/ref/tags/$stable" |
+            jq -e --argjson m "$MANIFEST" '.ref == ("refs/tags/" + $m.stable) and .object.sha == $m.stableTagObject'
+          gh api "$api/releases/latest" |
+            jq -e --argjson m "$MANIFEST" '.id == $m.stableReleaseID and .tag_name == $m.stable and
+              .draft == false and .prerelease == false and .immutable == true'
+          check_release() {
+            jq -e --argjson m "$MANIFEST" --argjson candidate "$1" '
+              .id == $m.releaseID and .tag_name == $m.tag and .immutable == true and
+              .draft == false and .prerelease == $candidate and
+              (.target_commitish == "main" or .target_commitish == $m.commit) and
+              (if $candidate then .published_at == $m.publishedAt else true end) and
+              all(.assets[]; .state == "uploaded") and
+              (.assets | map({id,name,size,digest}) | sort_by(.name)) == $m.assets'
+          }
+          gh api "$api/releases/$id" | check_release true
+          # One mutation, no automatic retry. A lost response can mean success.
+          echo "If interrupted, inspect release $id and releases/latest before any further decision."
+          gh api --method PATCH "$api/releases/$id" -F prerelease=false -f make_latest=true | check_release false
+          gh api "$api/releases/latest" | check_release false
