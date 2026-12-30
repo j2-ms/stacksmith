@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/j2-ms/stacksmith/internal/base"
 	"github.com/j2-ms/stacksmith/internal/control"
 	"github.com/j2-ms/stacksmith/internal/plan"
 )
@@ -17,8 +18,8 @@ func (o options) offerDecision() bool {
 		!o.preview && !o.asJSON && !o.all && o.host == "" && !o.check
 }
 
-// Routine changes use a default-no question. Keep a deliberate action word
-// for removal, Docker access and a possible Portainer database migration.
+// Keep a deliberate action word for removal, granting a remote Server
+// Docker access, the standalone filter and possible database migrations.
 func decisionPrompt(x plan.Plan) (question, word string) {
 	r, host := x.Request, x.Host
 	switch r.Action {
@@ -62,9 +63,9 @@ func decisionPrompt(x plan.Plan) (question, word string) {
 	case "init":
 		switch r.Target {
 		case "server":
-			return "Install Portainer Server and Traefik on " + host + "?", "install"
+			return "Install Portainer and Traefik on " + host + " now?", ""
 		case "combined":
-			return "Install Portainer Server, Agent and Traefik on " + host + "?", "install"
+			return "Install Portainer, Agent and Traefik on " + host + " now?", ""
 		case "filter":
 			return "Install the Docker socket filter on " + host + "?", "install"
 		}
@@ -142,10 +143,20 @@ func (g *guide) review(x plan.Plan) error {
 	var buf bytes.Buffer
 	p := g.p
 	p.guided, p.out = true, &buf
-	p.review(x, options{})
-	p.raw("")
-	p.text("Press Enter to decide later.")
+	install := x.Request.Action == "init" && (x.Request.Target == "server" || x.Request.Target == "combined") || x.Request.Action == "join"
+	if install && !g.defaults.verbose {
+		p.installReview(x)
+	} else {
+		p.review(x, options{})
+	}
 	for {
+		p.raw("")
+		if install {
+			p.text("Type details for the full plan.")
+			p.text("Enter keeps the settings for later.")
+		} else {
+			p.text("Press Enter to decide later.")
+		}
 		if word == "" {
 			p.title(question + " [y/N]")
 		} else {
@@ -154,6 +165,10 @@ func (g *guide) review(x plan.Plan) error {
 		}
 		s, err := g.readDecision(&buf)
 		answer := strings.ToLower(s)
+		if err == nil && install && answer == "details" {
+			p.review(x, options{})
+			continue
+		}
 		if err != nil || answer == "" || answer == "n" || answer == "no" {
 			g.p.text("Plan saved. The change has not started.")
 			g.p.text(x.Host + g.p.sep() + taskName(x.Request.Action, x.Request.Target))
@@ -179,8 +194,37 @@ func (g *guide) review(x plan.Plan) error {
 		}
 		// The answer never supplies the target or ID. Apply reloads and
 		// revalidates this exact plan under the host lock before dispatch.
-		return g.task([]string{"apply", "--plan", x.ID})
+		err = g.task([]string{"apply", "--plan", x.ID})
+		if errors.Is(err, base.ErrDevicesChanged) {
+			if canReselect(x.Request) {
+				return g.task([]string{"init", x.Request.Target, "--setup"})
+			}
+			g.diag.warn(err.Error())
+			return applyFailed
+		}
+		return err
 	}
+}
+
+func canReselect(r plan.Request) bool {
+	return r.Action == "init" && (r.Target == "server" || r.Target == "combined") && r.Config == ""
+}
+
+// Use the exact changes from the saved plan. File metadata, individual
+// probes, timing and audit ID remain available in place through details.
+func (p printer) installReview(x plan.Plan) {
+	p.raw("")
+	p.title(x.Host + p.sep() + "Review " + taskName(x.Request.Action, x.Request.Target))
+	if x.Request.Config != "" {
+		p.raw(x.Request.Config)
+	}
+	for _, change := range x.Impact.Changes {
+		p.text(change)
+	}
+	if len(x.Impact.Preserves) > 0 {
+		p.text("Unchanged" + p.sep() + strings.Join(x.Impact.Preserves, ", ") + ".")
+	}
+	p.text(x.Impact.Recovery)
 }
 
 func (g *guide) afterChange(x control.Receipt, o options) error {
@@ -216,7 +260,7 @@ func (g *guide) directReview(x plan.Plan) int {
 
 func directExit(err error, diag printer) int {
 	switch {
-	case err == nil, errors.Is(err, quit), errors.Is(err, back):
+	case err == nil, errors.Is(err, quit), errors.Is(err, back), errors.Is(err, changeGoal):
 		return 0
 	case !errors.Is(err, applyFailed):
 		diag.warn("The review was interrupted. No further action requested.")

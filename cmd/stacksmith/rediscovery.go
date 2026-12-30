@@ -39,11 +39,14 @@ func (g *guide) rediscover(o options) (bool, error) {
 			return true, err
 		}
 		err = g.requestAccess(o)
-		if err != nil && !errors.Is(err, applyFailed) && !errors.Is(err, quit) {
+		if err != nil && !errors.Is(err, applyFailed) && !errors.Is(err, quit) && !errors.Is(err, changeGoal) {
 			g.diag.warn("I couldn't confirm the result on " + host + ".")
 			g.diag.text(explanation(err.Error()))
 			g.diag.shell("stacksmith setup")
 			return true, applyFailed
+		}
+		if errors.Is(err, changeGoal) {
+			return false, nil
 		}
 		return true, err
 	}
@@ -68,6 +71,9 @@ func (g *guide) rediscover(o options) (bool, error) {
 		return true, g.task([]string{"init", x.Role, "--setup"})
 	default:
 		g.p.text("No prior Portainer setup in the saved work.")
+		if g.child {
+			return true, changeGoal
+		}
 		return false, nil
 	}
 }

@@ -287,6 +287,14 @@ func (p printer) detail(s string) {
 	words := strings.Fields(s)
 	start := 0
 	for i, word := range words {
+		if word == "/api/status" && i > start && words[i-1] == "GET" {
+			if i-1 > start {
+				p.text(strings.Join(words[start:i-1], " "))
+			}
+			p.raw("GET /api/status")
+			start = i + 1
+			continue
+		}
 		if !strings.HasPrefix(word, "/") && !plan.ValidID.MatchString(word) {
 			continue
 		}

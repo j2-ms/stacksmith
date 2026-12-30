@@ -101,8 +101,8 @@ func TestLocalDecisionNamesTheChangeAndRepeatsAfterATypo(t *testing.T) {
 		{"maintenance", "update-server", "Update Portainer Server on compute?", "update"},
 		{"join", "admin.mydomain.test", "Let admin.mydomain.test manage Docker on compute?", "join"},
 		{"join", "", "Let the configured server manage Docker on compute?", "join"},
-		{"init", "server", "Install Portainer Server and Traefik on compute?", "install"},
-		{"init", "combined", "Install Portainer Server, Agent and Traefik on compute?", "install"},
+		{"init", "server", "Install Portainer and Traefik on compute now?", ""},
+		{"init", "combined", "Install Portainer, Agent and Traefik on compute now?", ""},
 		{"init", "filter", "Install the Docker socket filter on compute?", "install"},
 	} {
 		t.Run(tc.action+" "+tc.target, func(t *testing.T) {

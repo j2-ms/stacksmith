@@ -13,7 +13,9 @@ CLI, the guides and the implementation.
 | **Portainer Server** | The web interface and API where the operator manages Docker environments and deploys applications. Say **Portainer** when the distinction from an Agent is clear. |
 | **Portainer Agent** | A service that lets a Portainer Server manage Docker on a host. A **combined** installation runs the Server and an Agent on the same host. |
 | **Traefik** | The reverse proxy that routes requests to Portainer and applications and serves their HTTPS certificates. |
-| **Management hostname** | The DNS name the operator chooses for Portainer. The **sign-in address** includes HTTPS and any required port. |
+| **Portainer hostname** | The full DNS name of the Portainer Server, such as `admin.orchard.test`. It resolves to the Server’s Tailscale address. An A record gives the IPv4 address directly. A CNAME points to another hostname. |
+| **Sign-in address** | The HTTPS URL for the browser, including any required port. The Portainer hostname is only the name inside that URL. |
+| **Docker environment** | The Docker host as it appears in Portainer. Confirm its identity before deploying an app. |
 | **DNS provider** | The service that can publish DNS records for a domain. Traefik can use it to prove control of a name when requesting a certificate. Cloudflare is one example. |
 | **Administrator device** | A device allowed to reach Portainer’s sign-in page and API. Portainer still authenticates the person. Access to a version check alone grants no sign-in access. |
 

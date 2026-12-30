@@ -41,9 +41,11 @@ type Config struct {
 	Email       string   `yaml:"email,omitempty"`
 	AdminAccess string   `yaml:"adminAccess,omitempty"`
 	AdminIPs    []string `yaml:"adminIPs,omitempty"`
-	AgentIPs    []string `yaml:"agentIPs,omitempty"`
-	Forward     bool     `yaml:"forwardAgent,omitempty"`
-	Routing     bool     `yaml:"routing,omitempty"`
+	// Private setup evidence only. Traefik receives just the address list.
+	Devices  []discovery.Device `yaml:"browserDevices,omitempty"`
+	AgentIPs []string           `yaml:"agentIPs,omitempty"`
+	Forward  bool               `yaml:"forwardAgent,omitempty"`
+	Routing  bool               `yaml:"routing,omitempty"`
 }
 type Change struct {
 	Impact                                                        plan.Impact
@@ -67,7 +69,7 @@ func parse(b []byte, mode string) (Config, error) {
 		return cfg, errors.New("Check the bootstrap settings. Use one YAML document with the full lowercase Server name in server, without a scheme, path or port.")
 	}
 	if mode == "join" {
-		if cfg.AdminAccess != "" || len(cfg.AdminIPs) != 0 || len(cfg.AgentIPs) != 0 || cfg.Routing != (cfg.Email != "") || cfg.Routing && !ValidEmail(cfg.Email) {
+		if cfg.AdminAccess != "" || len(cfg.AdminIPs) != 0 || len(cfg.Devices) != 0 || len(cfg.AgentIPs) != 0 || cfg.Routing != (cfg.Email != "") || cfg.Routing && !ValidEmail(cfg.Email) {
 			return cfg, errors.New("Check the Agent settings. Use server and optional forwardAgent. For local routing, set routing to true and supply an ACME email.")
 		}
 		return cfg, nil
@@ -160,7 +162,7 @@ func credential(target string) (string, error) {
 	return string(b), nil
 }
 
-var tailnet = netip.MustParsePrefix("100.64.0.0/10")
+var tailnet = netip.MustParsePrefix(discovery.TailnetRange)
 
 func ValidServer(host string) bool {
 	return len(host) <= 253 && hostname.MatchString(host) && !placeholder(host)
@@ -229,7 +231,7 @@ func (c *Change) loadBootstrap(path string) error {
 }
 
 func Plan(ctx context.Context, s discovery.Snapshot, target, path, requested string) (Change, error) {
-	c := Change{Target: target, Impact: plan.Impact{Changes: []string{}, Preserves: []string{"Existing applications, volumes and timers"}, Restarts: []string{}, Downtime: "None expected for new resources", Recovery: "No automatic teardown. Inspect partial resources before retrying.", Verification: []string{}}}
+	c := Change{Target: target, Impact: plan.Impact{Changes: []string{}, Preserves: []string{"existing apps", "volumes", "schedules"}, Restarts: []string{}, Downtime: "None expected for new resources", Recovery: "No automatic cleanup. Check partial work before retrying.", Verification: []string{}}}
 	if ctx.Err() != nil {
 		return c, ctx.Err()
 	}
@@ -276,6 +278,9 @@ func Plan(ctx context.Context, s discovery.Snapshot, target, path, requested str
 		}
 	}
 	cfg := c.ServerConfig
+	if e := cfg.verifyDevices(ctx, c.Address); e != nil {
+		return c, e
+	}
 	if cfg.AdminAccess == Loopback {
 		local.loopback(&s)
 		if err := local.Err(); err != nil {
@@ -310,7 +315,7 @@ func Plan(ctx context.Context, s discovery.Snapshot, target, path, requested str
 			}
 			c.RoutingToken = plan.Digest(token)
 		}
-		c.Impact.Changes = append(c.Impact.Changes, "Deploy host-network Traefik on "+c.Address+" and loopback using the dedicated Cloudflare token")
+		c.Impact.Changes = append(c.Impact.Changes, "Traefik uses "+c.Address+" and loopback, with Cloudflare for HTTPS.")
 		c.Impact.Verification = append(c.Impact.Verification, "Confirm Traefik HTTPS listener and private ping endpoint")
 	}
 	if c.agent() {
@@ -320,20 +325,20 @@ func Plan(ctx context.Context, s discovery.Snapshot, target, path, requested str
 		return c, e
 	}
 	if target == "join" {
-		c.Impact.Changes = append(c.Impact.Changes, "Create a dedicated stacksmith_agent bridge and grant "+cfg.Server+" Docker administration via portainer/agent:"+c.Version+" on 127.0.0.1:9001")
+		c.Impact.Changes = append(c.Impact.Changes, "Create the stacksmith_agent network. "+cfg.Server+" will control Docker through Agent "+c.Version+" on 127.0.0.1:9001.")
 		if cfg.Forward {
 			c.Impact.Changes = append(c.Impact.Changes, "Forward Tailscale TCP 9001. Confirm tailnet policy restricts this to the management host before approval.")
 		}
 	} else {
-		c.Impact.Changes = append(c.Impact.Changes, "Create private management bridge, deploy Portainer Server with a locally served Stacksmith logo and generate initial credentials")
-		c.Impact.Changes = append(c.Impact.Changes, cfg.AccessSummary(c.Address)...)
-		c.Impact.Preserves = append(c.Impact.Preserves, "Operator-managed access policy and forwarding")
+		c.Impact.Changes = append(c.Impact.Changes, "Create a private network and initial credentials.")
+		c.Impact.Preserves = append(c.Impact.Preserves, "Tailscale policy and forwarding")
 		if target == "combined" {
 			c.Impact.Changes = append(c.Impact.Changes, "Grant local Docker administration to the version-matched standalone Agent via stacksmith_management and loopback only. Register portainer_agent:9001 in Portainer.")
 		} else {
-			c.Impact.Changes = append(c.Impact.Changes, "Grant local Docker administration directly to Portainer Server")
+			c.Impact.Changes = append(c.Impact.Changes, "Portainer will control Docker here.")
 		}
-		c.Impact.Verification = append(c.Impact.Verification, "Verify Portainer status via trusted HTTPS on "+cfg.Server)
+		c.Impact.Changes = append(c.Impact.Changes, cfg.AccessSummary(c.Address)...)
+		c.Impact.Verification = append(c.Impact.Verification, "Check GET /api/status over HTTPS on "+cfg.Server+" from this host without credentials. Test other devices separately.")
 		if cfg.AdminAccess == Loopback {
 			c.Impact.Verification = append(c.Impact.Verification, "Check the same version via the loopback TLS listener. Test permitted, denied and revoked clients independently.")
 		}
@@ -450,6 +455,9 @@ func Apply(ctx context.Context, c Change) error {
 	current := Change{Target: c.Target}
 	if err := current.loadBootstrap(c.path); err != nil || current.Settings != c.Settings {
 		return progress.Failure("Bootstrap settings changed. Check the private file before reviewing another installation")
+	}
+	if err := current.ServerConfig.verifyDevices(ctx, c.Address); err != nil {
+		return progress.Failure(err.Error())
 	}
 	secret, err := credential(c.Target)
 	if err != nil || plan.Digest(secret) != c.Credential {

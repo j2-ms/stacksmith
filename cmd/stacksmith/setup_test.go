@@ -12,7 +12,7 @@ import (
 	"github.com/j2-ms/stacksmith/internal/base"
 )
 
-func TestFirstHostSetupOnlyUsesLocalServerTask(t *testing.T) {
+func TestFirstHostAsksBeforeAnyServerChecks(t *testing.T) {
 	o, err := parse([]string{"setup", "--ascii"})
 	if err != nil || !o.firstHost || !o.setup || !o.offerDecision() || !slices.Equal(o.args, []string{"init", "server"}) {
 		t.Fatal(o, err)
@@ -33,7 +33,7 @@ func TestFirstHostSetupOnlyUsesLocalServerTask(t *testing.T) {
 	}
 	for _, width := range []int{20, 44, 80} {
 		var out, diag bytes.Buffer
-		g := newGuide(t.Context(), strings.NewReader(""), printer{out: &out, width: width}, printer{out: &diag, width: width}, o)
+		g := newGuide(t.Context(), strings.NewReader("1\n"), printer{out: &out, width: width}, printer{out: &diag, width: width}, o)
 		g.direct = true
 		checked := false
 		g.run = func(_ context.Context, op options) (any, int, error) {
@@ -47,7 +47,7 @@ func TestFirstHostSetupOnlyUsesLocalServerTask(t *testing.T) {
 		}
 		err := g.perform(o)
 		if !errors.Is(err, applyFailed) || !checked || !strings.Contains(strings.Join(strings.Fields(diag.String()), " "), "Keep the existing volume.") ||
-			!strings.Contains(diag.String(), "\nstacksmith status\n") || strings.Contains(out.String(), "> ") {
+			!strings.Contains(diag.String(), "\nstacksmith status\n") || !strings.Contains(out.String(), "> ") {
 			t.Fatal(err, out.String(), diag.String())
 		}
 	}
@@ -90,36 +90,38 @@ func TestGuidedSetupRequiresExplicitLocalTerminal(t *testing.T) {
 }
 
 func TestDeviceCorrectionRetainsOtherAnswers(t *testing.T) {
-	s := &base.ServerSetup{Address: "100.64.0.1"}
-	if err := setDevices(s, "100.64.0.2, 100.64.0.3", true); err != nil {
+	s := &base.Setup{Address: "100.64.0.1"}
+	if err := chooseDevices(s, nil, "100.64.0.2, 100.64.0.3"); err != nil {
 		t.Fatal(err)
 	}
-	if err := setDevices(s, "100.64.0.4", false); err != nil {
+	if err := setStatusPeers(s, "100.64.0.4"); err != nil {
 		t.Fatal(err)
 	}
 	for _, value := range []string{"100.64.0.1", "100.64.0.4", "100.64.0.0/10", "100.64.0.5,", "none"} {
-		if err := setDevices(s, value, true); err == nil || !slices.Equal(s.Config.AdminIPs, []string{"100.64.0.2", "100.64.0.3"}) {
+		if err := chooseDevices(s, nil, value); err == nil || !slices.Equal(s.Config.AdminIPs, []string{"100.64.0.2", "100.64.0.3"}) {
 			t.Fatal("unsafe correction or lost answers", value)
 		}
 	}
-	if err := setDevices(s, "none", false); err != nil || len(s.Config.AgentIPs) != 0 {
+	if err := setStatusPeers(s, "none"); err != nil || len(s.Config.AgentIPs) != 0 {
 		t.Fatal(err, s.Config.AgentIPs)
 	}
-	if setDevices(s, "local", true) == nil || setDevices(s, "local", false) == nil {
-		t.Fatal("local needs an explicit browser device and administrator scope")
+	if chooseDevices(s, nil, "local") == nil || setStatusPeers(s, "local") == nil {
+		t.Fatal("Local access requires a separate choice")
 	}
-	if err := setDevices(s, "100.64.0.2, local", true); err != nil ||
-		!slices.Equal(s.Config.AdminIPs, []string{"100.64.0.2", s.Address}) {
-		t.Fatal(err, s.Config.AdminIPs)
+	var out bytes.Buffer
+	g := newGuide(t.Context(), strings.NewReader("y\nn\n"), printer{out: &out, width: 44}, printer{}, options{})
+	g.fresh = func() error { return nil }
+	if err := g.backupAccess(s); err != nil || !slices.Contains(s.Config.AdminIPs, s.Address) {
+		t.Fatal(err, s.Config)
 	}
-	if err := setDevices(s, "100.64.0.2", true); err != nil || slices.Contains(s.Config.AdminIPs, s.Address) {
-		t.Fatal("keeping the Server in the administrator list must be explicit")
+	if err := g.backupAccess(s); err != nil || slices.Contains(s.Config.AdminIPs, s.Address) {
+		t.Fatal(err, s.Config)
 	}
 }
 
 func TestServerReviewExplainsOptionalAgentAccess(t *testing.T) {
 	for _, mode := range []string{"", base.Loopback} {
-		s := &base.ServerSetup{Address: "100.64.0.1", Config: base.Config{Server: "admin.mydomain.test", AdminAccess: mode}}
+		s := &base.Setup{Address: "100.64.0.1", Config: base.Config{Server: "admin.mydomain.test", AdminAccess: mode}}
 		if mode == "" {
 			s.Config.AdminIPs = []string{"100.64.0.2"}
 		}
@@ -132,7 +134,7 @@ func TestServerReviewExplainsOptionalAgentAccess(t *testing.T) {
 		}
 		out.Reset()
 		g := newGuide(t.Context(), strings.NewReader("100.64.0.3\n"), p, p, options{})
-		if err := g.serverField(s, "peers"); err != nil {
+		if err := g.setupField(s, "peers"); err != nil {
 			t.Fatal(err)
 		}
 		if !strings.Contains(strings.Join(strings.Fields(out.String()), " "), "joining Agent needs GET /api/status") ||

@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/j2-ms/stacksmith/internal/discovery"
 )
 
 const (
@@ -43,6 +45,38 @@ func (cfg Config) CheckAccess() error {
 		}
 		seen[ip] = true
 	}
+	names, ids := map[string]bool{}, map[string]bool{}
+	for _, d := range cfg.Devices {
+		if !d.Valid() || !seen[d.Address] || !slices.Contains(cfg.AdminIPs, d.Address) || names[d.Name] || ids[d.ID] {
+			return errors.New("Check the saved browser devices. Each name and identity must match a distinct administrator address.")
+		}
+		delete(seen, d.Address)
+		names[d.Name], ids[d.ID] = true, true
+	}
+	return nil
+}
+
+var ErrDNSTimeout = errors.New("The DNS check timed out. Check the resolver on this host.")
+
+var ErrDevicesChanged = errors.New("A browser device is missing, offline or changed. Check Tailscale and choose devices again before installation.")
+
+func (cfg Config) verifyDevices(ctx context.Context, address string) error {
+	if len(cfg.Devices) == 0 {
+		return nil
+	}
+	peers := discovery.BrowserDevices(ctx, address)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return cfg.matchDevices(peers)
+}
+
+func (cfg Config) matchDevices(peers []discovery.Device) error {
+	for _, d := range cfg.Devices {
+		if !slices.Contains(peers, d) {
+			return ErrDevicesChanged
+		}
+	}
 	return nil
 }
 
@@ -63,25 +97,40 @@ func (cfg Config) statusClients(address string) []string {
 	return out
 }
 
-// AccessSummary is shared by the input review and the saved plan.
+// Show each grant once. The status route also accepts every browser
+// device, but repeating that list makes the distinct grants hard to see.
 func (cfg Config) AccessSummary(address string) []string {
-	var lines []string
+	lines := []string{"https://" + cfg.authority()}
+	local := slices.Contains(cfg.AdminIPs, address)
 	if cfg.AdminAccess == Loopback {
-		lines = []string{
-			"Portainer login and API only on " + AdminListener + " via Traefik. Local processes can reach them.",
-			"Remote access to https://" + cfg.authority() + " requires your restricted TCP forward. Core cannot verify who can use it.",
-			"No management login on the shared app listener. An IP and port rule cannot separate names on the same listener.",
-		}
+		lines = append(lines, "Login and API only on "+AdminListener+". Local processes can reach them.",
+			"Remote access needs a restricted TCP forward. Stacksmith cannot verify your policy.",
+			"No login on the shared app listener.")
 	} else {
-		lines = []string{"Traefik allows the Portainer login and API at https://" + cfg.Server + " only from " + strings.Join(cfg.AdminIPs, ", ") + "."}
-		if slices.Contains(cfg.AdminIPs, address) {
-			lines = append(lines, "Processes on this Server can reach login and the API, including for local backups.")
-		} else {
-			lines = append(lines, "The Server has status access only. Local Portainer backups and Server upgrades need administrator access from this host.")
+		lines = append(lines, "Sign-in and API access by IP")
+		for _, ip := range cfg.AdminIPs {
+			name := "Manual"
+			if ip == address {
+				name = "This host (local backups)"
+			}
+			for _, d := range cfg.Devices {
+				if d.Address == ip {
+					name = d.Name
+					break
+				}
+			}
+			lines = append(lines, name+"  "+ip)
+		}
+		lines = append(lines, "Access stays with these IPs. Revoke it before replacing a device.")
+		if !local {
+			lines = append(lines, "This host has status access only.")
 		}
 	}
-	return append(lines, "Portainer still requires authentication for administration.",
-		"GET /api/status on "+address+":443 is also available without sign-in to "+strings.Join(cfg.statusClients(address), ", ")+".")
+	lines = append(lines, "Administration requires authentication.")
+	if len(cfg.AgentIPs) > 0 {
+		lines = append(lines, "Additional status-only peers", strings.Join(cfg.AgentIPs, ", "))
+	}
+	return lines
 }
 
 func (cfg Config) managementEnv(address string) []string {
@@ -129,7 +178,7 @@ func resolveServer(ctx context.Context, host, address string, join bool, lookup 
 	}
 	local, err := netip.ParseAddr(address)
 	if !ValidServer(host) || err != nil || !tailnet.Contains(local) {
-		return "", errors.New("Check the management name and this host's Tailscale IPv4 address.")
+		return "", errors.New("Check the Portainer hostname and this host's Tailscale IPv4 address.")
 	}
 	probe, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -138,17 +187,17 @@ func resolveServer(ctx context.Context, host, address string, join bool, lookup 
 		return "", ctx.Err()
 	}
 	if probe.Err() != nil {
-		return "", errors.New("The management DNS check timed out. Check the resolver on this host.")
+		return "", ErrDNSTimeout
 	}
 	if err != nil || len(addrs) != 1 || !tailnet.Contains(addrs[0].Unmap()) {
-		return "", errors.New("Check management DNS. The Server name must resolve to one Tailscale IPv4 address.")
+		return "", errors.New("Check DNS. The Portainer hostname must resolve to one Tailscale IPv4 address.")
 	}
 	target := addrs[0].Unmap().String()
 	if (target == address) == join {
 		if join {
 			return "", errors.New("The configured Server name points to this machine. Check DNS and choose a remote Server for the Agent.")
 		}
-		return "", errors.New("The management name must point to this Server's Tailscale IPv4 address. Check DNS before setup.")
+		return "", errors.New("The Portainer hostname must point to this Server's Tailscale IPv4 address. Check DNS before setup.")
 	}
 	return target, nil
 }

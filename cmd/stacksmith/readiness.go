@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/j2-ms/stacksmith/internal/base"
+	"github.com/j2-ms/stacksmith/internal/discovery"
 )
 
 func (p printer) readinessSummary(r base.Readiness) (blocked, unchecked int) {
@@ -35,7 +36,7 @@ func (p printer) readinessChecks(r base.Readiness, verbose bool) {
 			}
 			p.raw("")
 			p.warn(status + p.sep() + check.Resource)
-			p.text(check.Message)
+			p.text(strings.TrimSuffix(check.Message, ".") + ".")
 		}
 	}
 	p.raw("")
@@ -47,7 +48,7 @@ func (p printer) readiness(r base.Readiness, verbose bool) {
 	clear := r.Err() == nil
 	if clear {
 		p.text("Local checks passed. Reserved Docker names are available. Traefik can bind TCP 80, 443 and 8082 on the required addresses.")
-		p.text("No resources reserved. Use " + r.Address + " for management DNS.")
+		p.text("No resources reserved. Point the Portainer hostname at " + r.Address + ".")
 	} else {
 		p.text("Preserve existing resources. Resolve the findings before setup.")
 	}
@@ -84,41 +85,65 @@ func canSetUpServer(r base.Readiness) bool {
 func (g *guide) stopSetup(r base.Readiness) error {
 	diag := g.diag
 	diag.guided = false
-	diag.readiness(r, g.defaults.verbose)
+	if g.defaults.verbose {
+		diag.readiness(r, true)
+	} else {
+		diag.title(r.Host + diag.sep() + "Before setup")
+		if os.Geteuid() != 0 {
+			r.Checks = slices.DeleteFunc(slices.Clone(r.Checks), func(c base.ReadinessCheck) bool { return c.Status == "unchecked" })
+		}
+		diag.readinessChecks(r, false)
+		diag.next("After resolving these findings, continue with", installedCLI, "setup")
+	}
 	diag.next("If you already run Portainer, inspect this host", installedCLI, "status")
 	return applyFailed
 }
 
-// Several unchecked ports or reserved names can have the same cause.
-// Keep the first prompt short. Verbose output lists each individual check.
-func uncheckedResources(r base.Readiness) string {
-	var names []string
-	for _, c := range r.Checks {
-		if c.Status != "unchecked" {
+// Offer goals before any Server checks, sudo or private input. Going back
+// from the first answer ends the selected privileged task, if any.
+var changeGoal = errors.New("choose another setup goal")
+
+func (g *guide) firstUse(o options) error {
+	host, err := discovery.LocalHostname()
+	if err != nil {
+		return err
+	}
+	for {
+		g.p.title("How do you want to manage Docker on " + host + "?")
+		g.p.raw("")
+		g.p.text("1. Run Portainer here. Open it over HTTPS.")
+		g.p.text("2. Connect to Portainer elsewhere. Install only the Agent here.")
+		g.p.raw("")
+		choice, err := g.read("Choose 1 or 2. Enter quits.")
+		if err != nil {
+			return err
+		}
+		task := o
+		switch strings.ToLower(choice) {
+		case "":
+			return quit
+		case "1", "server":
+			g.p.text("Checking this host for Portainer and Traefik.")
+			// A privileged ReadSetup already performs the full check.
+			if !g.local || os.Geteuid() != 0 || o.verbose {
+				if err := g.firstHostCheck(); err != nil {
+					return g.taskError(o, err)
+				}
+			}
+		case "2", "agent":
+			task.args, task.setup = []string{"join"}, false
+		default:
+			g.diag.warn("Choose 1 to run Portainer or 2 to connect this host.")
 			continue
 		}
-		name := c.Resource
-		group, _, _ := strings.Cut(c.ID, ".")
-		switch group {
-		case "docker":
-			name = "Docker resources"
-		case "host":
-			name = "host ports"
-		case "core", "status", "config":
-			name = "reserved paths"
+		if err := g.perform(task); !errors.Is(err, changeGoal) {
+			return err
 		}
-		if !slices.Contains(names, name) {
-			names = append(names, name)
-		}
+		g.p.text("Nothing saved. No services started.")
 	}
-	return strings.Join(names, ", ")
 }
 
-// A first host has a known goal. Use init to choose other roles.
-// Never ask for private settings or sudo to explain an existing conflict.
 func (g *guide) firstHostCheck() error {
-	g.p.title("Set up Portainer with HTTPS")
-	g.p.text("Portainer will manage Docker on this host. Traefik will serve HTTPS over Tailscale.")
 	r, err := g.checkServer()
 	if err != nil {
 		return err
@@ -126,18 +151,9 @@ func (g *guide) firstHostCheck() error {
 	if !canSetUpServer(r) {
 		return g.stopSetup(r)
 	}
-	_, unchecked := g.p.readinessSummary(r)
 	if g.defaults.verbose {
+		g.p.readinessSummary(r)
 		g.p.readinessChecks(r, true)
-	} else if unchecked > 0 {
-		g.p.text("Unchecked" + g.p.sep() + uncheckedResources(r))
-	}
-	if unchecked > 0 {
-		g.p.text("Setup will recheck with administrator access before asking for settings.")
-	}
-	if r.Address != "" {
-		g.p.text("Point your Portainer hostname to this Tailscale address")
-		g.p.raw(r.Address)
 	}
 	return nil
 }
@@ -184,7 +200,7 @@ func (g *guide) chooseSetup() ([]string, error) {
 	}
 	if clear {
 		g.p.text("Local checks passed.")
-		g.p.text("Management DNS " + r.Address)
+		g.p.text("Tailscale IPv4 " + r.Address)
 	}
 	g.p.text("No plan saved.")
 	for {

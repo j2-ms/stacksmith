@@ -6,7 +6,7 @@ import "errors"
 
 func systemSudo() bool { return false }
 
-func (g *guide) hiddenInput() (string, error) {
+func (g *guide) hiddenInput(label string) (string, error) {
 	return "", errors.New("hidden setup input requires a Linux terminal")
 }
 

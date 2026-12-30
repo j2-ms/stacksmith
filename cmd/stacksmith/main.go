@@ -139,8 +139,8 @@ func parse(args []string) (options, error) {
 			return o, errors.New("Choose one local task in a terminal. For scripts, use work or catalog list.")
 		}
 	}
-	// The short first-run command only selects the existing local Server
-	// setup. Keep the same checks, privileged task and approval boundaries.
+	// The interactive goal is chosen before dispatch. The initial options
+	// constrain setup to the same local terminal as init server --setup.
 	if len(o.args) > 0 && o.args[0] == "setup" {
 		if len(o.args) != 1 || o.setup || o.preview || o.check || o.asJSON || o.all || o.host != "" ||
 			o.config != "" || len(o.roots) != 0 || seen["--inventory"] {

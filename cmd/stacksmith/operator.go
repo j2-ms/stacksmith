@@ -181,6 +181,7 @@ func taskIdentity(mode, selection string, args []string) (string, string, error)
 const (
 	taskQuit   = 70
 	taskFailed = 71
+	taskBack   = 72
 )
 
 func protectedTask(ctx context.Context, args []string, out, errOut io.Writer) int {
@@ -225,6 +226,9 @@ func protectedTask(ctx context.Context, args []string, out, errOut io.Writer) in
 	err = g.perform(o)
 	if errors.Is(err, quit) {
 		return taskQuit
+	}
+	if errors.Is(err, changeGoal) {
+		return taskBack
 	}
 	if directExit(err, diag) != 0 {
 		return taskFailed
@@ -311,9 +315,13 @@ func (g *guide) requestAccess(o options) error {
 	var notice bytes.Buffer
 	p := g.p
 	p.out = &notice
-	p.title("Administrator access on " + host)
-	p.text("Stacksmith needs administrator access to " + reason + ".")
-	p.text("sudo may ask for your password. Signing in does not approve a change.")
+	if o.setup || cmd == "join" && target == "" {
+		p.text("I need sudo to finish checking " + host + ". Nothing will be installed yet.")
+	} else {
+		p.title("Administrator access on " + host)
+		p.text("Stacksmith needs administrator access to " + reason + ".")
+		p.text("sudo may ask for your password. Signing in does not approve a change.")
+	}
 	// Rediscovery already explained the read-only check before asking.
 	if !o.firstHost {
 		if _, err := notice.WriteTo(g.p.out); err != nil {
@@ -348,6 +356,8 @@ func (g *guide) requestAccess(o options) error {
 		switch exit.ExitCode() {
 		case taskQuit:
 			return quit
+		case taskBack:
+			return changeGoal
 		case taskFailed:
 			return applyFailed
 		}

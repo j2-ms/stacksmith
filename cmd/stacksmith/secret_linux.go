@@ -34,8 +34,8 @@ func (g *guide) freshDecision() error {
 
 // Only prompt after confirming echo is off. Keep canonical line editing,
 // discard pending input and restore settings even on cancellation.
-func (g *guide) hiddenInput() (answer string, err error) {
-	unavailable := errors.New("cannot confirm hidden terminal input. Use a private Cloudflare token file")
+func (g *guide) hiddenInput(label string) (answer string, err error) {
+	unavailable := errors.New("cannot confirm hidden terminal input. Use a private Linux terminal")
 	fd := os.Stdin.Fd()
 	var before, actual syscall.Termios
 	if g.input.Buffered() != 0 || terminalAttributes(fd, syscall.TCGETS, &before) != nil || before.Lflag&syscall.ICANON == 0 {
@@ -60,5 +60,5 @@ func (g *guide) hiddenInput() (answer string, err error) {
 	if terminalAttributes(fd, syscall.TCGETS, &actual) != nil || actual.Lflag&(syscall.ECHO|syscall.ECHONL) != 0 {
 		return "", unavailable
 	}
-	return reader.read("Cloudflare token or protected file path (hidden)")
+	return reader.read(label + " (hidden)")
 }

@@ -12,9 +12,11 @@ import (
 	"strings"
 
 	"github.com/j2-ms/stacksmith/internal/adopt"
+	"github.com/j2-ms/stacksmith/internal/base"
 	"github.com/j2-ms/stacksmith/internal/catalog"
 	"github.com/j2-ms/stacksmith/internal/control"
 	"github.com/j2-ms/stacksmith/internal/plan"
+	"github.com/j2-ms/stacksmith/internal/progress"
 	"github.com/j2-ms/stacksmith/internal/recovery"
 )
 
@@ -157,7 +159,7 @@ func (g *guide) chooseBaseline() ([]string, error) {
 }
 
 func (g *guide) taskError(o options, cause error) error {
-	if errors.Is(cause, applyFailed) || errors.Is(cause, quit) || errors.Is(cause, back) || errors.Is(cause, io.EOF) {
+	if errors.Is(cause, applyFailed) || errors.Is(cause, quit) || errors.Is(cause, back) || errors.Is(cause, changeGoal) || errors.Is(cause, io.EOF) {
 		return cause
 	}
 	g.diag.failure(o, cause)
@@ -189,18 +191,19 @@ func (g *guide) perform(o options) error {
 	if g.ctx.Err() != nil {
 		return g.ctx.Err()
 	}
+	if !o.verbose && (o.setup || slices.Equal(o.args, []string{"join"})) {
+		g.ctx = progress.StepsOnly(g.ctx)
+	}
 	if o.firstHost {
 		if handled, err := g.rediscover(o); handled {
 			return err
 		}
 		o.firstHost = false
-		if err := g.firstHostCheck(); err != nil {
-			return g.taskError(o, err)
-		}
+		return g.firstUse(o)
 	}
 	if g.local {
 		if handled, err := g.access(o); handled {
-			if err != nil && !errors.Is(err, quit) && !errors.Is(err, applyFailed) {
+			if err != nil && !errors.Is(err, quit) && !errors.Is(err, applyFailed) && !errors.Is(err, changeGoal) {
 				g.diag.failure(o, err)
 				return applyFailed
 			}
@@ -213,7 +216,10 @@ func (g *guide) perform(o options) error {
 		}
 	}
 	if o.setup {
-		if err := g.serverSetup(o.args[1]); err != nil {
+		if _, err := g.setupInputs(o.args[1]); err != nil {
+			if errors.Is(err, changeGoal) {
+				return err
+			}
 			if errors.Is(err, quit) || errors.Is(err, back) {
 				g.p.text("Setup cancelled. No files saved.")
 				if g.direct {
@@ -233,6 +239,11 @@ func (g *guide) perform(o options) error {
 		// A failed sync or audit may follow a successful commit. Stop here,
 		// including when the old executable may already have been replaced.
 		if o.id != "" {
+			if errors.Is(err, base.ErrDevicesChanged) {
+				// Only the pre-dispatch check returns this sentinel. The
+				// caller still holds the exact previously reviewed request.
+				return err
+			}
 			if r, ok := result.(control.Receipt); ok {
 				g.diag.componentResults(r.Components)
 			}

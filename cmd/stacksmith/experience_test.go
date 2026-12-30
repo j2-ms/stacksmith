@@ -483,7 +483,7 @@ func TestFirstSignInHelpExplainsDnsAccessAndScriptAlternatives(t *testing.T) {
 			}
 			continue
 		}
-		for _, part := range []string{"DNS-only A", "Zone / DNS / Edit", "hidden prompt", "stacksmith init server --check --verbose", "Sign in as admin", "/etc/stacksmith/core/admin-password", "Change the password"} {
+		for _, part := range []string{"Portainer hostname", "A record or a CNAME", "DNS only", "Zone / DNS / Edit", "hidden prompt", "stacksmith init server --check --verbose", "Sign in as admin", "/etc/stacksmith/core/admin-password", "Change the password"} {
 			if !strings.Contains(got, part) {
 				t.Errorf("%s missing %s", flags, part)
 			}
