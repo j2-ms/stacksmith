@@ -24,9 +24,10 @@ func terminalAttributes(fd, request uintptr, attrs *syscall.Termios) error {
 func (g *guide) freshDecision() error {
 	fd := os.Stdin.Fd()
 	var attrs syscall.Termios
-	if g.input.Buffered() != 0 || terminalAttributes(fd, syscall.TCGETS, &attrs) != nil ||
+	// Flush both layers. A paste can span the Go reader and the tty queue.
+	if _, err := g.input.Discard(g.input.Buffered()); err != nil || terminalAttributes(fd, syscall.TCGETS, &attrs) != nil ||
 		attrs.Lflag&syscall.ICANON == 0 || terminalAttributes(fd, setAndFlush, &attrs) != nil {
-		return errors.New("cannot confirm a fresh terminal decision. Start setup again")
+		return errors.New("cannot confirm a fresh terminal decision")
 	}
 	return nil
 }

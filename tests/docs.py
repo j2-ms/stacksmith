@@ -15,6 +15,10 @@ LINK = re.compile(r"\[[^\]]+\]\(([^)\s]+)\)")
 BLOCK = re.compile(r"```(\w*)\n(.*?)\n```", re.DOTALL)
 
 
+def markdown_files():
+    return (path for path in ROOT.rglob("*.md") if ".git" not in path.parts)
+
+
 def anchors(path):
     text = BLOCK.sub("", path.read_text(encoding="utf-8"))
     return {re.sub(r"[^\w -]", "", title.lower()).replace(" ", "-")
@@ -32,11 +36,30 @@ class Docs(unittest.TestCase):
             self.assertIn(anchor, anchors(dest), (doc, url))
 
     def test_local_links(self):
-        for path in ROOT.rglob("*.md"):
-            if ".git" in path.parts:
-                continue
+        for path in markdown_files():
             for url in LINK.findall(BLOCK.sub("", path.read_text(encoding="utf-8"))):
                 self.check_link(path, url)
+
+    def check_command_names(self, text, source):
+        # Keep file locations in prose, checksum arguments and recovery checks.
+        # Match the executable in shell examples and inline commands only.
+        for number, line in enumerate(text.splitlines(), 1):
+            location = f"{source}:{number}"
+            self.assertNotRegex(line, r"(?:^\s*|&&\s*|\bsudo\s+)/usr/local/bin/stacksmith(?=\s|`|$)", location)
+            self.assertNotIn("`/usr/local/bin/stacksmith ", line, location)
+
+    def test_installed_command_examples(self):
+        for path in markdown_files():
+            self.check_command_names(path.read_text(encoding="utf-8"), path)
+        examples = BLOCK.findall((ROOT / "README.md").read_text(encoding="utf-8"))
+        self.assertIn(("sh", "stacksmith status"), examples)
+        self.assertIn(("sh", "sudo stacksmith"), examples)
+
+    def test_sudo_lookup_in_release_guide(self):
+        guide = (ROOT / "docs/release.md").read_text(encoding="utf-8")
+        active = guide.split("## Find the active copy\n", 1)[1].split("\n## ", 1)[0]
+        self.assertIn(("sh", "sudo -l -- stacksmith"), BLOCK.findall(active))
+        self.assertIn("`/usr/local/bin/stacksmith`", active.split("sudo -l -- stacksmith", 1)[1])
 
     def test_preserved_entry_points(self):
         for path, ids in {
@@ -95,13 +118,15 @@ class Docs(unittest.TestCase):
     def test_upgrade_distinguishes_the_old_prompt_from_the_approved_command(self):
         guide = (ROOT / "docs/release.md").read_text(encoding="utf-8")
         update = guide.split("## Update the CLI\n", 1)[1].split("## Check the installed file\n", 1)[0]
+        self.assertIn("`[y/N]`", update)
+        self.assertIn("v0.4.0", update)
         self.assertIn("v0.1.0", update)
         self.assertIn("`stacksmith apply --plan <id>`", update)
         self.assertIn("full 64-character ID", update)
         plan, apply = [script for lang, script in BLOCK.findall(update) if lang == "bash"]
-        self.assertIn('sudo /usr/local/bin/stacksmith update cli --tag "$tag" --commit "$commit"', plan)
+        self.assertIn('sudo stacksmith update cli --tag "$tag" --commit "$commit" --plan', plan)
         self.assertNotIn("apply --plan", plan)
-        self.assertIn('sudo /usr/local/bin/stacksmith apply --plan "$id"', apply)
+        self.assertIn('sudo stacksmith apply --plan "$id"', apply)
 
     def test_release_links_use_the_approved_commit(self):
         workflow = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
@@ -132,6 +157,7 @@ class Docs(unittest.TestCase):
                                          "GITHUB_REF_NAME": tag, "RUNNER_TEMP": "."})
             self.assertEqual((result.returncode, result.stderr), (0, b""))
             notes = (Path(work) / "notes.md").read_text(encoding="utf-8")
+        self.check_command_names(notes, tag)
         for example in ("`stacksmith inspect operator@compute`", "`status --fleet`", "`discover --fleet`",
                         "exit 1", "exit 2", "unknown role", "Other hosts' results"):
             self.assertIn(example, notes)
@@ -145,7 +171,7 @@ class Docs(unittest.TestCase):
         current = self.render_introduction("v0.4.0")
         for expected in ("New in v0.4.0", "temporary Cosign", "Upgrading from v0.3.0",
                          "full plan ID", "save-the-recovery-tool", "Scripts", "guided-server-setup",
-                         "maintenance disable --plan", "separate-management-access", "init server --check",
+                         "`sudo stacksmith maintenance disable --plan`", "separate-management-access", "init server --check",
                          "check-the-installed-file", "docs/work.md", "CONTRIBUTING.md#build-and-test"):
             self.assertIn(expected, current)
         later = self.render_introduction("v0.4.1")
@@ -154,10 +180,8 @@ class Docs(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("bash"), "Bash required for syntax checks")
     def test_shell_examples_parse(self):
-        for path in [ROOT / "README.md", ROOT / "CONTRIBUTING.md",
-                     *ROOT.glob("docs/*.md"), *ROOT.glob("internal/*/README.md")]:
+        for path in markdown_files():
             text = path.read_text(encoding="utf-8")
-            self.assertNotIn("sudo stacksmith ", text, path)
             for lang, script in BLOCK.findall(text):
                 if lang in ("sh", "bash"):
                     result = subprocess.run(["bash", "-n"], input=script, text=True, capture_output=True)

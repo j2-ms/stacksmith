@@ -53,21 +53,29 @@ Enter the tag and commit, review the exact target and type `install`. This path 
 
 ## Find the active copy
 
-Back in your ordinary Linux shell, compare the installed version with the one your shell finds.
+On Linux, these examples assume `stacksmith` runs the verified, root-owned file at `/usr/local/bin/stacksmith`. If you are unsure which copy Bash will run, clear its cached paths and check the search order.
 
 ```bash
-/usr/local/bin/stacksmith --version
+hash -r
 type -a stacksmith
 ```
 
-Expect the approved tag at the absolute path. Once you recognize the first result from `type -a` as the intended installation, check that `stacksmith --version` agrees. If Bash reports **command not found** or an older copy, run `hash -r` and check `type -a stacksmith` again. Check aliases, wrappers and PATH order. Use the absolute path until you have verified the intended copy. Check scheduled jobs and sudo separately. Never overwrite an unexplained installation.
+The installed file should appear first. Resolve unexpected aliases, functions or PATH entries before running the CLI. Once you recognize the file, expect `stacksmith --version` to show the approved tag. Never overwrite an unexplained installation.
+
+**Sudo can use a different search path.** If you are unsure which copy `sudo stacksmith` would run, [ask sudo to list the command](https://man7.org/linux/man-pages/man8/sudo.8.html) without starting Stacksmith.
+
+```sh
+sudo -l -- stacksmith
+```
+
+Expect `/usr/local/bin/stacksmith`. Use `sudo stacksmith` only if sudo searches trusted directories and selects that verified file. If the path differs, no command appears or sudo denies the check, ask the host administrator to check `secure_path` and your permissions before continuing. Check scheduled jobs separately.
 
 ## First check
 
 As your usual user on Linux, read local evidence. No adoption is needed.
 
 ```sh
-/usr/local/bin/stacksmith status
+stacksmith status
 ```
 
 Look for the hostname and inventory coverage. **Exit 2** can mean your account could not read Docker or private journals. Ask the host operator to check locally. Avoid granting Docker access just to complete the report.
@@ -140,19 +148,24 @@ Repeat the path check. Expect `/usr/local/bin/cosign`, a regular file owned by U
 
 ## Before upgrading
 
-Read the proposed version's compatibility notes. [Save the recovery tool](#save-the-recovery-tool). On v0.3.0 and newer, `sudo /usr/local/bin/stacksmith work` shows [recent and unfinished work](work.md). Finish approved work, check outstanding plans, the private operation journal, maintenance transactions and any [rollout](../internal/rollout/README.md#recovery). Pause competing operators and reconcile missing receipts first. Keep an independent record of the **host**, active version, approved release, full plan ID, both hashes and recovery path. Confirm space and hard-link support on the installation filesystem. Keep the last known-good executable through your rollback window and until the replacement has passed a meaningful check.
+Read the proposed version's compatibility notes. [Save the recovery tool](#save-the-recovery-tool). On v0.3.0 and newer, `sudo stacksmith work` shows [recent and unfinished work](work.md). Finish approved work, check outstanding plans, the private operation journal, maintenance transactions and any [rollout](../internal/rollout/README.md#recovery). Pause competing operators and reconcile missing receipts first. Keep an independent record of the **host**, active version, approved release, full plan ID, both hashes and recovery path. Confirm space and hard-link support on the installation filesystem. Keep the last known-good executable through your rollback window and until the replacement has passed a meaningful check.
 
 - `update` plans routine Traefik or Agent maintenance. `update server` plans a separately backed-up Portainer upgrade. See [service maintenance](../internal/maintenance/README.md#actions).
 - `update cli` changes only the installed CLI. Services keep running, including processes already using the old executable. Future invocations use the new copy. Updates require an approved plan. No background update runs.
 
 ## Update the CLI
 
-**From v0.4.0 or newer**, run `sudo /usr/local/bin/stacksmith` and choose **11**. Enter selects published stable. For an independently approved tag and revision choose `strict`. At the decision prompt Enter defers. Only after approval type `apply`, a space and the full plan ID. The menu exits after replacing its own executable.
+**From v0.4.0 or newer**, run `sudo stacksmith` and choose **11**. Enter selects the latest stable release. For an independently approved tag and revision, choose `strict`. Check the host, versions, hashes and recovery path before you decide.
+
+- **On v0.4.0**, the menu asks for `apply`, a space and the full plan ID. A direct `sudo stacksmith update cli` stops after the preview.
+- **When the update question ends in `[y/N]`**, check the version and host. If you are ready and authorized, type `y` and press Enter. Press Enter alone or answer `n` to keep the plan without starting the update. The menu and the direct command both use the exact change on screen.
+
+Confirmation starts the update immediately. The menu exits after replacing its own executable.
 
 For the same published stable preview directly, run
 
 ```sh
-sudo /usr/local/bin/stacksmith update cli --plan
+sudo stacksmith update cli --plan
 ```
 
 Stable selection trusts the publisher. It refuses an older or identical version. The private plan records `publishedStable: true`, the exact tag and commit. Apply rechecks the public release, Git object, revision, bytes, host and installed executable. A changed selection requires a new review. If GitHub's public API is unavailable or rate limited, stop and check connectivity or wait for the limit to reset.
@@ -162,10 +175,10 @@ Stable selection trusts the publisher. It refuses an older or identical version.
 ```bash
 (
   set -euo pipefail
-  /usr/local/bin/stacksmith --version
+  stacksmith --version
   read -r -p 'Approved release tag ' tag
   read -r -p 'Approved commit SHA ' commit
-  sudo /usr/local/bin/stacksmith update cli --tag "$tag" --commit "$commit"
+  sudo stacksmith update cli --tag "$tag" --commit "$commit" --plan
 )
 ```
 
@@ -173,21 +186,21 @@ Compare host, current and proposed versions, architecture, source commit, hashes
 
 **Upgrading from v0.1.0?** The version check prints JSON. The plan ends with `stacksmith apply --plan <id>`. Copy just the **full 64-character ID** from that line. If v0.1.0 reports `apply requires a plan ID`, check for missing characters or extra text against the approved plan. Newer versions also show the ID under `Single-use plan ID`.
 
-Only after fresh approval, use the installed path on the same Linux host. The plan is single-use and expires after 15 minutes. A changed input requires new review.
+**If you stopped at a preview**, review the plan and follow your team's approval process. Stacksmith does not check external approvals. Running the command below starts the change immediately, without a second prompt. Use the same [verified installation](#find-the-active-copy) on the same Linux host. The plan is single-use and expires after 15 minutes. A changed input requires new review.
 
 ```bash
 (
   set -euo pipefail
   read -r -p 'Approved plan ID ' id
-  sudo /usr/local/bin/stacksmith apply --plan "$id"
+  sudo stacksmith apply --plan "$id"
 )
 ```
 
 A successful receipt names the tag and previous executable. Both planning and apply support `--json`. If the receipt is missing, [check the host and journal](#interruption-and-rollback) before acting. Otherwise confirm the active copy and repeat the first check.
 
 ```sh
-/usr/local/bin/stacksmith --version
-/usr/local/bin/stacksmith status
+stacksmith --version
+stacksmith status
 ```
 
 Plans bind the executable. Discard outstanding approvals made with another binary, including remote plans for a replaced host. Review fresh plans and batch approvals as needed. A rollback never reauthorizes a consumed ID.
@@ -320,14 +333,14 @@ Expect the old version. Back as your ordinary user, repeat [the read-only check]
 
 ## Uninstall the CLI
 
-First [save the recovery tool](#save-the-recovery-tool). On v0.3.0 and newer, `sudo /usr/local/bin/stacksmith work removal` lists [blockers and unknowns](work.md) without staging a plan. Hand off external callers separately.
+First [save the recovery tool](#save-the-recovery-tool). On v0.3.0 and newer, `sudo stacksmith work removal` lists [blockers and unknowns](work.md) without staging a plan. Hand off external callers separately.
 
-On v0.2.0 and newer, run `sudo /usr/local/bin/stacksmith` in a terminal and choose **12**. After review and approval, type `apply` followed by a space and the full plan ID. Enter saves the preview for later.
+On v0.2.0 and newer, run `sudo stacksmith` in a terminal and choose **12**. Review the checks below. Press Enter at the decision to leave it for later. If you are authorized and ready to remove the CLI now, type `remove` when prompted. Menus through v0.4.0 ask for `apply` followed by a space and the full plan ID.
 
 For a separate preview, use the active, trusted installation. For an older version without `uninstall cli`, first review a [compatible update](#update-the-cli). If the executable is broken, use [rollback](#interruption-and-rollback) or ask for help. Workstation builds are separate files. Check their callers before retiring only the copy you built.
 
 ```sh
-sudo /usr/local/bin/stacksmith uninstall cli
+sudo stacksmith uninstall cli --plan
 ```
 
 This previews removal of **only** `/usr/local/bin/stacksmith` and saves a private plan. Nothing stops automatically. All calls to that path will fail after removal. Docker workloads, Portainer deployments, independent maintenance timers, configuration, credentials, volumes, previous binaries, recovery data, private plans and journals stay in place. Service teardown and erasing data are separate decisions.
@@ -355,7 +368,7 @@ Only if the CLI is installed and removal is still intended, request a **new prev
 (
   set -euo pipefail
   read -r -p 'Independently reconciled plan ID ' interrupted
-  sudo /usr/local/bin/stacksmith uninstall cli --reconciled "$interrupted"
+  sudo stacksmith uninstall cli --reconciled "$interrupted" --plan
 )
 ```
 

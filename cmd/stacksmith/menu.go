@@ -6,11 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/j2-ms/stacksmith/internal/adopt"
 	"github.com/j2-ms/stacksmith/internal/base"
@@ -27,6 +27,8 @@ type guide struct {
 	p, diag  printer
 	defaults options
 	run      func(context.Context, options) (any, int, error)
+	fresh    func() error
+	direct   bool
 }
 
 var (
@@ -41,8 +43,14 @@ func (g *guide) read(label string) (string, error) {
 	if g.ctx.Err() != nil {
 		return "", g.ctx.Err()
 	}
-	g.p.title(label)
-	fmt.Fprint(g.p.out, "> ")
+	if label != "" {
+		g.p.title(label)
+	}
+	if n, err := fmt.Fprint(g.p.out, "> "); err != nil {
+		return "", err
+	} else if n != 2 {
+		return "", io.ErrShortWrite
+	}
 	type answer struct {
 		s   string
 		err error
@@ -203,9 +211,10 @@ func (g *guide) application(task string) ([]string, error) {
 }
 
 func (g *guide) release() ([]string, error) {
-	g.p.text("Finish pending work. Stable trusts the publisher's choice. Strict requires an independently approved tag and commit. Both preview a signed update.")
+	g.p.text("Finish any work in progress first. Press Enter for the latest signed stable release.")
+	g.p.text("To choose a specific version, type strict. You will need the approved tag and commit.")
 	for {
-		channel, err := g.ask(question{"Release selection (stable, strict)", "stable", oneOf("stable", "strict")})
+		channel, err := g.ask(question{"Release", "stable", oneOf("stable", "strict")})
 		if err != nil || channel == "stable" {
 			return []string{"update", "cli"}, err
 		}
@@ -262,12 +271,15 @@ func (g *guide) selectTask(workstation bool, choice int) ([]string, error) {
 		g.p.text("For a new deployment only. If migrating, preserve credentials and volumes. Adoption records a baseline only.")
 		return g.application("prepare")
 	case 6:
-		roles := []string{"server", "combined", "filter"}
+		roles := []string{"server", "combined"}
 		if g.defaults.config == "" {
-			g.p.text("Choose setup for guided Server settings, or a role to plan from existing files.")
-			roles = append(roles, "setup")
+			g.p.text("Choose check to inspect this host first, setup for guided Server settings, or a role to use existing files.")
+			roles = append(roles, "filter", "check", "setup")
 		}
 		role, err := g.ask(question{"Role (" + strings.Join(roles, ", ") + ")", "", oneOf(roles...)})
+		if role == "check" {
+			return []string{"init", "server", "--check"}, err
+		}
 		if role == "setup" {
 			return []string{"init", "server", "--setup"}, err
 		}
@@ -302,30 +314,74 @@ func (g *guide) selectTask(workstation bool, choice int) ([]string, error) {
 	return []string{"help"}, nil
 }
 
-func (g *guide) review(x plan.Plan) error {
+// Keep a result visible until the reader chooses to leave it.
+func (g *guide) done() error {
+	if g.direct {
+		return nil
+	}
+	_, err := g.ask(question{"Press Enter for the menu. q quits.", "", func(s string) error {
+		if s != "" {
+			return errors.New("press Enter for the menu or q to quit")
+		}
+		return nil
+	}})
+	return err
+}
+
+// The command reference is a reader. Input here never reaches dispatch.
+func (g *guide) reference() error {
+	g.p.title("Command reference")
+	g.p.text(strings.Join(slices.Sorted(maps.Keys(topics)), ", "))
 	g.p.raw("")
-	g.p.text("Enter leaves the saved plan for later. After approval, type apply followed by a space and the full plan ID.")
+	g.p.text("For example, type update cli. Reading help runs no commands.")
 	for {
-		s, err := g.read("Decision [Enter to defer]")
+		s, err := g.read("Type a command name for help. Enter goes back. q quits.")
 		if err != nil || s == "" {
-			g.p.text("Plan saved. No apply requested.")
-			g.p.raw(x.ID)
 			return err
 		}
-		if s != "apply "+x.ID {
-			g.diag.warn("Expected apply and this full ID, or Enter to defer.")
+		args := strings.Fields(s)
+		if s == "--version" {
+			args = []string{"version"}
+		}
+		if topics[helpTopic(args)].usage == "" {
+			g.diag.warn("Choose a listed command, such as update cli.")
 			continue
 		}
-		if !time.Now().Before(x.Expires) {
-			g.diag.warn("Expired. No apply requested. Review a fresh plan.")
-			return back
+		g.p.raw("")
+		if err := g.p.help(args); err != nil {
+			return err
 		}
-		err = g.task([]string{"apply", "--plan", x.ID})
-		if err == nil && x.Request.ChangesCLI() {
-			// The running menu still belongs to the old or unlinked inode.
-			return quit
+	}
+}
+
+func (g *guide) taskError(o options, cause error) error {
+	diag := g.diag
+	diag.guided = true
+	diag.failure(o, cause)
+	name := helpTopic(o.args)
+	if topics[name].usage == "" {
+		return g.done()
+	}
+	setup := errors.Is(cause, base.ErrServerInputs) && name == "init server" && !o.setup && o.config == ""
+	for {
+		if setup {
+			g.p.text("s  Review missing Server settings")
 		}
-		return err
+		g.p.text("h  Help with " + name)
+		s, err := g.read("Press Enter for the menu. q quits.")
+		if err != nil || s == "" {
+			return err
+		}
+		if s == "h" {
+			if err := g.p.help(strings.Fields(name)); err != nil {
+				return err
+			}
+			return g.done()
+		}
+		if s == "s" && setup {
+			return g.task([]string{"init", "server", "--setup"})
+		}
+		g.diag.warn("Choose a listed option, Enter for the menu or q to quit.")
 	}
 }
 
@@ -343,7 +399,7 @@ func (g *guide) task(args []string) error {
 	}
 	g.p.raw("")
 	if o.args[0] == "help" {
-		return g.p.help(nil)
+		return g.reference()
 	}
 	if o.setup {
 		if err := g.serverSetup(); err != nil {
@@ -354,56 +410,62 @@ func (g *guide) task(args []string) error {
 			if errors.Is(err, io.EOF) || errors.Is(err, context.Canceled) {
 				return err
 			}
-			g.diag.failure(o, err)
-			return back
+			return g.taskError(o, err)
 		}
 		o.setup = false
 	}
 	result, code, err := g.run(g.ctx, o)
 	if err != nil {
-		g.diag.failure(o, err)
 		// A failed sync or audit may follow a successful commit. Stop here,
 		// including when the old executable may already have been replaced.
 		if o.id != "" {
+			g.diag.failure(o, err)
 			return applyFailed
 		}
-		return back
+		return g.taskError(o, err)
+	}
+	switch x := result.(type) {
+	case plan.Plan:
+		return g.review(x)
+	case discovery.Snapshot, report, brief, []catalog.Entry:
+		return g.browse(result, o, code)
+	case control.Receipt:
+		return g.afterChange(x, o)
+	case base.Readiness:
+		g.p.readiness(x, o.verbose)
+		if x.Err() != nil || g.defaults.config != "" {
+			return g.done()
+		}
+		g.p.text("s  Start guided setup once the name points to " + x.Address)
+		for {
+			s, err := g.read("Enter goes back. q quits.")
+			if err != nil || s == "" {
+				return err
+			}
+			if s == "s" {
+				return g.task([]string{"init", "server", "--setup"})
+			}
+			g.diag.warn("Choose s for setup, Enter for the menu or q to quit.")
+		}
 	}
 	g.p.render(result, o, code)
-	if x, ok := result.(plan.Plan); ok {
-		return g.review(x)
-	}
 	if x, ok := result.(control.WorkReport); ok && len(o.args) == 1 {
 		return g.chooseWork(x)
 	}
-	if destination := o.destination(); o.args[0] == "inspect" && destination != "" {
-		// Offer a second read of the operator's destination, never of a
-		// hostname supplied by the remote response. Enter leaves it alone.
-		g.p.raw("")
-		g.p.title("Menu")
-		g.p.text("r  Review findings for " + destination)
-		choice, err := g.ask(question{"Enter goes back. q quits.", "", func(s string) error {
-			if s != "" && s != "r" {
-				return errors.New("choose r to review or Enter to go back")
-			}
-			return nil
-		}})
-		if err != nil || choice != "r" {
-			return err
-		}
-		return g.task([]string{"doctor", destination})
-	}
-	return nil
+	return g.done()
 }
 
+const savedWorkLabel = "Review saved work and removal checks"
+
 func (g *guide) home(workstation bool) int {
+	g.p.guided = true
 	title := "Linux host"
 	names := []string{
-		"Inspect this host (read only)", "Check local health and access", "Plan adoption",
-		"Browse applications", "Plan files for a new app", "Plan a new host",
-		"Plan joining a server", "Plan service maintenance", "Command reference",
-		"Inspect a host over Tailscale", "Plan a signed CLI update", "Preview CLI removal",
-		"Saved work and removal checks",
+		"Inspect this host (read only)", "Check local health and access", "Record this host's current setup",
+		"Browse applications", "Prepare files for an app", "Set up this host",
+		"Connect this host to Portainer", "Manage service updates", "Command reference",
+		"Inspect a host over Tailscale", "Update Stacksmith", "Remove Stacksmith",
+		savedWorkLabel,
 	}
 	if workstation {
 		title = "Operator workstation"
@@ -420,6 +482,9 @@ func (g *guide) home(workstation bool) int {
 			g.p.text(fmt.Sprintf("%d  %s", i+1, n))
 		}
 		g.p.raw("")
+		if !workstation {
+			g.p.text("You review changes before they run.")
+		}
 		g.p.text("Enter selects 1. b goes back. q quits.")
 		s, err := g.read("Choose [1]")
 		if err == nil {
@@ -452,7 +517,9 @@ func (g *guide) home(workstation bool) int {
 }
 
 func newGuide(ctx context.Context, in io.Reader, p, diag printer, defaults options) *guide {
-	return &guide{ctx: ctx, input: bufio.NewReader(in), p: p, diag: diag, defaults: defaults, run: dispatch}
+	g := &guide{ctx: ctx, input: bufio.NewReader(in), p: p, diag: diag, defaults: defaults, run: dispatch}
+	g.fresh = g.freshDecision
+	return g
 }
 
 func guided(ctx context.Context, in io.Reader, p, diag printer, workstation bool, defaults options) int {

@@ -10,7 +10,18 @@ Check your version with `stacksmith -v` or `stacksmith --version`. On v0.4.0 and
 
 Run `stacksmith` in a terminal for the menu. The first heading shows the build version and whether you are on a Linux host or an operator workstation. Use `stacksmith --ascii` for plain labels or set `NO_COLOR` to turn off color. Choose **Inspect a host over Tailscale** and enter your destination. On Linux, **Check local health and access** stays on your current machine.
 
-After inspection, press **r** to review findings for the same destination. This makes a second read-only connection, even if the host reported a different name. Enter or **b** goes back. **q** quits. To run the printed shell command, leave the menu first. It uses the executable you started, including a local build such as `./stacksmith` or `.\stacksmith.exe`. If the path cannot be displayed safely, choose your trusted copy and supply the indicated arguments.
+In the menu, press **r** to review findings from the inspection on screen. This uses the same observation, even if the host reports a different name. To get fresh data, inspect again. On v0.4.0, **r** makes a second connection. For a local check, Stacksmith also compares saved adoption records when available.
+
+Press **d** where offered to see details. In **Browse applications**, choose a number to see the inputs for that app and source. Reading the inputs creates no files. In **Command reference**, type a name such as `update cli` to read about it. Press **h** when offered to see help after a problem. Enter or **b** takes you back. **q** quits.
+
+For a local change on Linux, check the host and what will change before you answer. The menu and direct commands ask the same question.
+
+- **Press Enter alone** or answer **n** to keep the plan without starting the change. You can read it under **Review saved work and removal checks**.
+- **To start now**, answer **y** at `[y/N]` and press Enter. When setting up a host (`init`), joining a server, upgrading Portainer Server or removing the CLI, type the word shown instead. Confirm only if you are authorized.
+
+Use `--plan` to stop at the preview. A command that starts with `stacksmith apply` or `sudo stacksmith apply` runs the reviewed change without another prompt.
+
+Direct read-only commands finish without waiting for input. Their examples use `stacksmith` when it selects the same executable. For a local build outside the search path, use the copy you started, such as `./stacksmith` or `.\stacksmith.exe`.
 
 For a direct inspection, replace `operator@compute` with your Tailscale SSH destination.
 
@@ -41,15 +52,15 @@ hosts:
 
 ## Baseline a host
 
-After authorizing installation, [verify and install the Linux CLI](release.md#first-install) at `/usr/local/bin/stacksmith`. Use [`update cli`](release.md#update-the-cli) for later CLI replacements. Service maintenance never updates the CLI. On the host, start with the following.
+After authorizing installation, [verify and install the Linux CLI](release.md#first-install) at `/usr/local/bin/stacksmith`. [Confirm that sudo selects that copy](release.md#find-the-active-copy). Use [`update cli`](release.md#update-the-cli) for later CLI replacements. Service maintenance never updates the CLI. On the host, start with the following.
 
 ```sh
-sudo /usr/local/bin/stacksmith discover
-sudo /usr/local/bin/stacksmith doctor
-sudo /usr/local/bin/stacksmith plan adopt --component maintenance
+sudo stacksmith discover
+sudo stacksmith doctor
+sudo stacksmith plan adopt --component maintenance
 ```
 
-Review the host, components, existing owners, storage, current images, listener bindings, timer and active transactions. A plan writes only private metadata. To proceed, supply the complete ID in the returned command. Run `sudo /usr/local/bin/stacksmith doctor` again. Repeat for `portainer`, `agent`, `traefik` or `applications` as applicable, or use `adopt` for all recognized components.
+Review the host, components, existing owners, storage, current images, listener bindings, timer and active transactions. A plan writes only private metadata. To proceed, supply the complete ID in the returned command. Run `sudo stacksmith doctor` again. Repeat for `portainer`, `agent`, `traefik` or `applications` as applicable, or use `adopt` for all recognized components.
 
 Adoption records an initial comparison point under `/var/lib/stacksmith/baseline`. It leaves containers, credentials, projects, routes, volumes, timers and the original script untouched. Baselines are write-once and include container and image IDs. After an update, doctor can still report drift and adopting all components can fail with "baseline differs". Use `stacksmith plan adopt --component maintenance` to adopt just maintenance, or specify another component that has no baseline. Existing baselines remain unchanged. Investigate drift before changing anything. Preserve project names and volume identities. Never run a fresh bootstrap over an existing deployment.
 
@@ -58,7 +69,7 @@ Adoption records an initial comparison point under `/var/lib/stacksmith/baseline
 On the Linux host, check scheduling and any recovery work before a rebuild or maintenance window.
 
 ```sh
-sudo /usr/local/bin/stacksmith status
+sudo stacksmith status
 ```
 
 Read **Timer now**, **Next run** and **Maintenance timer at boot** together. An active timer can still fire after boot scheduling is disabled. An inactive but enabled timer can return on reboot. A configured calendar and random delay describe the schedule even when there is no next run. An unknown next run needs a local systemd check.
@@ -68,10 +79,10 @@ The **last maintenance service result** belongs to the updater. A failed service
 To prevent the next run, choose **8**, then **disable** in the Linux menu or request a preview.
 
 ```sh
-sudo /usr/local/bin/stacksmith maintenance disable --plan
+sudo stacksmith maintenance disable --plan
 ```
 
-Review the host, timer, Core or legacy identity and preserved resources. Use the returned apply command only after approval. Check `status` again after apply and on the next boot. Expect **disabled**, **inactive** and **No next run scheduled**. See [resume or recover after interruption](../internal/maintenance/README.md#pause-and-resume) or [retire a legacy updater](../internal/maintenance/README.md#retire-a-legacy-updater) before reusing a host.
+Review the host, timer, Core or legacy identity and preserved resources. If authorized, answer **y** when the menu asks whether to pause scheduled maintenance. If you used `--plan`, run the apply command from that preview instead. Check `status` again after the change and on the next boot. Expect **disabled**, **inactive** and **No next run scheduled**. See [resume or recover after interruption](../internal/maintenance/README.md#pause-and-resume) or [retire a legacy updater](../internal/maintenance/README.md#retire-a-legacy-updater) before reusing a host.
 
 ## Before taking over updates
 
@@ -92,7 +103,7 @@ Use explicit arguments and `--json`. The CLI returns one JSON value and never pr
 | 1 | Request refused or failed. Preserve evidence, especially after an attempted apply. |
 | 2 | Partial observation or failed or unverified check. Parse the result and resolve uncertainties before acting. |
 
-For a new Server, [check local resources before DNS or credentials](bootstrap.md#check-server-readiness) with `sudo /usr/local/bin/stacksmith init server --check --json`. Check every `checks[].status` for `blocked` or `unchecked` on exit 2. This read-only check saves no plan. Use `doctor` for current health.
+For a new Server, [check local resources before DNS or credentials](bootstrap.md#check-server-readiness) with `sudo stacksmith init server --check --json`. Check every `checks[].status` for `blocked` or `unchecked` on exit 2. This read-only check saves no plan. Use `doctor` for current health.
 
 In `status --json`, v1 retains `maintenance.timerKnown`, `enabled`, `active`, `schedule`, `randomDelay`, `serviceResult` and `pending`. Use these additional fields when present.
 
@@ -109,7 +120,7 @@ Approval distinguishes a scheduled run, no next run and unknown scheduling. A ch
 
 A host plan includes `id`, `host`, `request`, `created`, `expires`, `fingerprint` and `impact`. Review changes, preserved resources, restarts, downtime, backup requirements and recovery. A plan ID is a consistency check. Whoever has unrestricted root can produce and apply a plan. Keep authorization outside the agent.
 
-On the Linux host, use the trusted installed copy. Only after approval run `sudo /usr/local/bin/stacksmith apply --plan "$id" --json` with the full ID. Apply rechecks the current host, machine identity, binary, observed inventory and operation inputs. IDs expire after 15 minutes. After a lost connection, inspect the host and `/var/lib/stacksmith/operations.jsonl` before taking further action. A started record without a terminal receipt means the outcome is uncertain. Never auto-retry or silently replan. The private local audit is writable by root. Retain independent approval and audit records. [Reconcile interrupted work before removal](release.md#reconcile-interrupted-work-before-removal) only after independent verification on the host. Never automate that decision.
+On the Linux host, use the trusted installed copy. Only after approval run `sudo stacksmith apply --plan "$id" --json` with the full ID. Apply rechecks the current host, machine identity, binary, observed inventory and operation inputs. IDs expire after 15 minutes. After a lost connection, inspect the host and `/var/lib/stacksmith/operations.jsonl` before taking further action. A started record without a terminal receipt means the outcome is uncertain. Never auto-retry or silently replan. The private local audit is writable by root. Retain independent approval and audit records. [Reconcile interrupted work before removal](release.md#reconcile-interrupted-work-before-removal) only after independent verification on the host. Never automate that decision.
 
 When local apply records a confirmed stop, `error.stoppedBefore` names the step it never attempted. See [saved work](work.md#scripts) for the values. The plan is still consumed.
 

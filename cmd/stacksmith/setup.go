@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"slices"
 	"strings"
@@ -10,7 +11,7 @@ import (
 
 func (g *guide) serverSetup() error {
 	g.p.title("Set up a new Server")
-	g.p.text("Check this host, review missing inputs and save a plan. No services will start. b goes back. q quits.")
+	g.p.text("Check this host and review the settings. Saving them does not start services. b goes back. q quits.")
 	s, err := base.ReadServerSetup(g.ctx)
 	if err != nil {
 		return err
@@ -49,17 +50,13 @@ func (g *guide) serverSetup() error {
 			}
 			continue
 		}
-		if err := g.freshDecision(); err != nil {
-			return err
-		}
-		g.reviewServer(s)
-		g.p.text("To edit one answer, type " + strings.Join(fields, ", ") + ".")
-		choice, err := g.ask(question{"Type save to write inputs and plan [Enter cancels]", "", func(v string) error {
-			if v == "" || v == "save" || slices.Contains(fields, v) {
-				return nil
-			}
-			return errors.New("type save, a listed field name or Enter to cancel")
-		}})
+		var view bytes.Buffer
+		p := g.p
+		p.out = &view
+		p.reviewServer(s)
+		p.text("To edit one answer, type " + strings.Join(fields, ", ") + ".")
+		p.title("Type save to write inputs and plan [Enter cancels]")
+		choice, err := g.readDecision(&view)
 		if errors.Is(err, back) {
 			i, editing = len(fields)-1, true
 			continue
@@ -73,7 +70,12 @@ func (g *guide) serverSetup() error {
 		if choice == "save" {
 			break
 		}
-		i, editing = slices.Index(fields, choice), true
+		field := slices.Index(fields, choice)
+		if field < 0 {
+			g.diag.warn("Type save, a listed field name or Enter to cancel.")
+			continue
+		}
+		i, editing = field, true
 	}
 	if err = s.Save(g.ctx); err != nil {
 		g.diag.warn("Save unconfirmed. No services started. Check the private files and run setup again to keep completed inputs.")
@@ -171,15 +173,15 @@ func setDevices(s *base.ServerSetup, value string, admin bool) error {
 	return nil
 }
 
-func (g *guide) reviewServer(s *base.ServerSetup) {
-	g.p.raw("")
-	g.p.title(s.Host + g.p.sep() + "Review Server inputs")
-	g.p.text("Certificate name " + s.Config.Server)
-	g.p.text("ACME contact " + s.Config.Email)
+func (p printer) reviewServer(s *base.ServerSetup) {
+	p.raw("")
+	p.title(s.Host + p.sep() + "Review Server inputs")
+	p.text("Certificate name " + s.Config.Server)
+	p.text("ACME contact " + s.Config.Email)
 	for _, line := range s.Config.AccessSummary(s.Address) {
-		g.p.text(line)
+		p.text(line)
 	}
-	g.p.text("Cloudflare token hidden. Token scope and external access unchecked.")
+	p.text("Cloudflare token hidden. Token scope and external access unchecked.")
 	for _, file := range []struct {
 		path, mode string
 		keep       bool
@@ -188,8 +190,8 @@ func (g *guide) reviewServer(s *base.ServerSetup) {
 		if file.keep {
 			action = "Keep"
 		}
-		g.p.text(action + " (root, " + file.mode + ")")
-		g.p.raw(file.path)
+		p.text(action + " (root, " + file.mode + ")")
+		p.raw(file.path)
 	}
-	g.p.text("Then save a private plan under /var/lib/stacksmith. Starting services requires separate approval.")
+	p.text("After you save these files, you can review the installation and decide whether to start services.")
 }

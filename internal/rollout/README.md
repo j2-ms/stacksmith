@@ -62,14 +62,14 @@ named canary. Choose an Agent running an older release. Stacksmith refuses
 an already-current canary and all downgrades.
 
 ```sh
-sudo /usr/local/bin/stacksmith rollout start:spark --inventory /etc/stacksmith/fleet.yml
+sudo stacksmith rollout start:spark --inventory /etc/stacksmith/fleet.yml
 ```
 
 Check [saved progress](#read-saved-progress) before approving. Compare
 the inventory, previous and target versions, endpoints and restart impact.
 
 ```sh
-sudo /usr/local/bin/stacksmith rollout status --inventory /etc/stacksmith/fleet.yml
+sudo stacksmith rollout status --inventory /etc/stacksmith/fleet.yml
 ```
 
 Only after independent approval, enter the full batch ID in Bash.
@@ -77,13 +77,13 @@ The Agent connection may briefly drop.
 
 ```bash
 read -r -p 'Approved batch ID ' id &&
-  sudo /usr/local/bin/stacksmith rollout approve:"$id" --inventory /etc/stacksmith/fleet.yml
+  sudo stacksmith rollout approve:"$id" --inventory /etc/stacksmith/fleet.yml
 ```
 
 Verify the canary in Portainer before staging the next batch.
 
 ```sh
-sudo /usr/local/bin/stacksmith rollout next --inventory /etc/stacksmith/fleet.yml
+sudo stacksmith rollout next --inventory /etc/stacksmith/fleet.yml
 ```
 
 Approve each subsequent batch separately. Hosts update serially in

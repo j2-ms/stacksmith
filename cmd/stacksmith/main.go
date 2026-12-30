@@ -234,11 +234,16 @@ func execute(ctx context.Context, args []string, out, errOut io.Writer) int {
 		o.args = []string{"status"}
 		o.remote = []string{"status"}
 	}
+	var g *guide
+	if err == nil && interactive && runtime.GOOS == "linux" && o.offerDecision() {
+		g = newGuide(ctx, os.Stdin, p, diag, o)
+	}
 	if err == nil && o.setup && o.args[0] == "init" {
 		if !interactive {
 			err = errors.New("guided setup needs a local terminal with private input and output. Use protected files and --plan for automation")
+		} else if g == nil {
+			err = errors.New("guided setup requires a Linux terminal")
 		} else {
-			g := newGuide(ctx, os.Stdin, p, diag, o)
 			err = g.serverSetup()
 			if errors.Is(err, quit) || errors.Is(err, back) {
 				diag.text("Setup cancelled. No files saved.")
@@ -256,6 +261,9 @@ func execute(ctx context.Context, args []string, out, errOut io.Writer) int {
 		} else {
 			result, code, e := dispatch(ctx, o)
 			if e == nil {
+				if x, ok := result.(plan.Plan); ok && g != nil && code == 0 {
+					return g.directReview(x)
+				}
 				if o.asJSON {
 					if json.NewEncoder(out).Encode(result) != nil {
 						return 1

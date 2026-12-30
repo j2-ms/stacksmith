@@ -232,7 +232,7 @@ jobs:
 
           **New Servers** — [Check reserved names and ports]($source/docs/bootstrap.md#check-server-readiness) before setting up DNS. [Guided setup]($source/docs/bootstrap.md#guided-server-setup) saves missing private inputs after review. A separate apply starts services. Keep individual admin addresses or [isolate management on loopback]($source/docs/bootstrap.md#separate-management-access) behind your own restricted TCP forward. Existing routes stay in place.
 
-          **Maintenance** — Check scheduling separately from the last service result. Preview \`sudo /usr/local/bin/stacksmith maintenance disable --plan\` to pause a recognized timer. [Retirement]($source/internal/maintenance/README.md#retire-a-legacy-updater) is separate. Keep completed history and resolve pending recovery before rebuilding.
+          **Maintenance** — Check scheduling separately from the last service result. Preview \`sudo stacksmith maintenance disable --plan\` to pause a recognized timer. [Retirement]($source/internal/maintenance/README.md#retire-a-legacy-updater) is separate. Keep completed history and resolve pending recovery before rebuilding.
 
           **Scripts** — \`init server --check\` exits 2 for blocked or unchecked resources. Guided input requires a terminal. File-based plans and explicit release pins remain supported. Review the [v1 contract]($source/docs/operators.md#agent-contract) and [report problems safely]($guide#report-a-problem)."
           else

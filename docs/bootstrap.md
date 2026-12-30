@@ -2,7 +2,7 @@
 
 For a new Server, [check the host](#check-server-readiness), [set up DNS](#management-dns-and-credentials) and [walk through setup](#guided-server-setup). You can reach a plan without writing YAML or starting any service.
 
-Inspect existing installations with `sudo /usr/local/bin/stacksmith status` and `sudo /usr/local/bin/stacksmith doctor`. To keep managing one, [review adoption](operators.md#baseline-a-host). To repurpose a former Agent, [retire its legacy updater](../internal/maintenance/README.md#retire-a-legacy-updater) separately. Pausing or adopting it leaves the installation in place. Bootstrap never replaces it.
+[Confirm that sudo selects the verified CLI](release.md#find-the-active-copy). Inspect existing installations with `sudo stacksmith status` and `sudo stacksmith doctor`. To keep managing one, [review adoption](operators.md#baseline-a-host). To repurpose a former Agent, [retire its legacy updater](../internal/maintenance/README.md#retire-a-legacy-updater) separately. Pausing or adopting it leaves the installation in place. Bootstrap never replaces it.
 
 | Choose | Local Docker administration | HTTPS |
 | --- | --- | --- |
@@ -20,7 +20,7 @@ Use Linux with systemd, a [verified root-owned CLI](release.md#first-install) at
 Before setting up DNS or credentials, you can check the new Server's local resources in one step. Run this on the intended host.
 
 ```sh
-sudo /usr/local/bin/stacksmith init server --check
+sudo stacksmith init server --check
 ```
 
 No bootstrap file is needed. The check saves no plan and starts or stops no service. Planning runs the same checks automatically. Use `doctor` for the health of an existing installation.
@@ -58,20 +58,21 @@ Give each router its own [Cloudflare API token](https://go-acme.github.io/lego/d
 
 ## Guided Server setup
 
-On the intended Linux Server, with its management name, certificate contact email and token ready, open a private terminal. Use menu **6**, then **setup**, or run this directly.
+On the intended Linux Server, open a private terminal. Choose **6** and then **check** where available to inspect the host first. When the checks pass and the name points to the right address, press **s** to continue. Have your certificate contact email and token ready. You can also choose **setup** under **6** or run this directly.
 
 ```sh
-sudo /usr/local/bin/stacksmith init server --setup
+sudo stacksmith init server --setup
 ```
 
 1. Check the displayed host and Tailscale IPv4. Setup checks local readiness and the installed filter prerequisites. Use the management hostname without a scheme, path or port. The email is for the ACME account.
 2. Enter the individual Tailscale IPv4 addresses of your **browser devices**, separated by commas. The Server already has status access. Keep the default of **none** for additional status-only peers unless another host needs to check the version. If you operate your own restricted forward, read [separate management access](#separate-management-access) before choosing `loopback`.
 3. Wait for **(hidden)**. Enter the token or the absolute path of a protected root-owned file containing it. Neither is shown as you type. Existing valid inputs at the default paths are reused. Use **b** to go back or **q** to leave.
-4. Review the access list, certificate contact and each **Create** or **Keep** path. Type a field name to correct just that answer. Enter cancels. Only **save** creates the missing inputs and continues to the ordinary plan. Saving grants no permission to apply.
+4. Review the access list, certificate contact and each **Create** or **Keep** path. Type a field name to correct just that answer. Enter cancels. Type **save** to write the missing files. Services stay stopped.
+5. Review the proposed installation. If you see **Type install to continue**, press Enter to decide later or type **install** to start the installation now. Use **install** only when you are authorized. Saving settings and starting services are two decisions.
 
 Setup uses a root-owned `/etc/stacksmith` (0700) and root-owned `bootstrap.yml` and `cloudflare-token` (0600). It refuses unsafe ownership, links or modes and never overwrites an input. Before confirmation nothing is saved. After a disconnect, run setup again to reuse any completed files. Leave unexpected or incomplete files private for administrator review. If planning fails after saving, fix the reported problem and repeat `init server --plan`.
 
-The direct command finishes with a single-use plan and starts no services. In the menu, Enter at the plan defers it. Exit 1 means the direct setup did not finish, including cancellation. Redirected input or output, `--json`, remote targets and custom paths cannot start setup. Use the file path below for automation.
+On v0.4.0, direct setup stops after saving the plan. On that version, review the printed command before running it. If you lose the result after starting the installation, [check the saved work](work.md) before continuing. Redirected input or output, `--json`, remote targets and custom paths cannot start setup. Use the file path below for automation.
 
 ## Server or combined
 
@@ -113,7 +114,7 @@ Both modes apply only to new installations. Editing bootstrap inputs, adopting o
 Replace placeholder domains before planning. For the file-based path, save the raw token in `/etc/stacksmith/cloudflare-token`. Choose the role in the plan command and review the proposed access.
 
 ```sh
-sudo /usr/local/bin/stacksmith init server --plan
+sudo stacksmith init server --plan
 ```
 
 Use the displayed apply command only after approval on this host. It starts the systemd socket filter, Traefik and Portainer. It verifies Docker discovery, Traefik's private ping and HTTPS listener, container metadata and the Server version through trusted HTTPS.
@@ -149,13 +150,13 @@ email: ops@example.net
 For local HTTPS apps, set `routing: true`, provide the ACME email and Cloudflare token as above and point app DNS at this host's Tailscale address. Omit both routing and email to run only the Agent. Plan router updates separately on hosts with Agent-only maintenance.
 
 ```sh
-sudo /usr/local/bin/stacksmith join admin.example.net --plan
+sudo stacksmith join admin.example.net --plan
 ```
 
 Review the proposed permissions and forwarding. Only after approval use the displayed apply command. The Agent image matches the Server version reported over trusted HTTPS. A credential-free loopback probe checks the Agent's self-signed HTTPS endpoint for its version. It does not authenticate the peer. Register the host's private Tailscale address on port 9001 in Portainer once forwarding is in place. Confirm authenticated connectivity from the Server and verify an unrelated peer cannot reach it.
 
 ## Filter only and partial failures
 
-Use `sudo /usr/local/bin/stacksmith init filter --plan` and review before applying the returned plan. The socket is `/run/stacksmith/docker.sock`. Mount the dedicated parent directory read-only into Traefik, remove its raw Docker socket mount and point the provider at `unix:///run/stacksmith/docker.sock`. Filter installation leaves running containers untouched.
+Use `sudo stacksmith init filter --plan` and review before applying the returned plan. The socket is `/run/stacksmith/docker.sock`. Mount the dedicated parent directory read-only into Traefik, remove its raw Docker socket mount and point the provider at `unix:///run/stacksmith/docker.sock`. Filter installation leaves running containers untouched.
 
-On failure, preserve the plan ID, inspect the local services and use `sudo /usr/local/bin/stacksmith status` again. Check the [operation journal and saved work](work.md) before trying another change. A late port conflict, DNS, certificate, permission or connectivity failure can leave new units, private files or containers in place. Avoid repeated provisioning and volume deletion. Resolve the underlying problem, verify the deployment manually and review adoption. Bootstrap leaves existing services and timer ownership in place.
+On failure, preserve the plan ID, inspect the local services and use `sudo stacksmith status` again. Check the [operation journal and saved work](work.md) before trying another change. A late port conflict, DNS, certificate, permission or connectivity failure can leave new units, private files or containers in place. Avoid repeated provisioning and volume deletion. Resolve the underlying problem, verify the deployment manually and review adoption. Bootstrap leaves existing services and timer ownership in place.

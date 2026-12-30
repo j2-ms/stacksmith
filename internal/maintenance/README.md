@@ -53,8 +53,8 @@ As an authorized Linux administrator, check the intended host and request
 a timer-only plan.
 
 ```sh
-sudo /usr/local/bin/stacksmith status
-sudo /usr/local/bin/stacksmith maintenance disable --plan
+sudo stacksmith status
+sudo stacksmith maintenance disable --plan
 ```
 
 Review the host, **Core** or **legacy** identity and the exact
@@ -144,8 +144,8 @@ timer remains disabled and inactive. Resuming requires a separate decision.
 After successful retirement, check again.
 
 ```sh
-sudo /usr/local/bin/stacksmith status
-sudo /usr/local/bin/stacksmith init server --check
+sudo stacksmith status
+sudo stacksmith init server --check
 ```
 
 Completed component records can remain in place as **Maintenance history

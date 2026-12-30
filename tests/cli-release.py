@@ -63,7 +63,12 @@ def setUpModule():
     # README commands with a narrow stand-in for sudo and no network.
     executable(live.with_name("sudo"), r"""#!/bin/bash
 set -eu
-[[ $1 == /bin/bash || $1 == /usr/local/bin/stacksmith ]]
+if [[ $1 == stacksmith ]]; then
+  [[ $(type -P stacksmith) -ef /usr/local/bin/stacksmith ]]
+  shift
+  exec /usr/local/bin/stacksmith "$@"
+fi
+[[ $1 == /bin/bash ]]
 exec "$@"
 """)
     shutil.copyfile(fixtures / "start", releases / "start")
@@ -397,10 +402,13 @@ class Release(unittest.TestCase):
         self.addCleanup(saved.replace, cosign)
         self.assertFalse(Path("/usr/bin/cosign").exists())
 
-    def launcher(self, *, save=False):
+    def terminal(self, argv, *, width=44):
         terminal = runpy.run_path(str(fixtures / "terminal.py"))["Terminal"]
         env = {"TERM": "dumb", "PATH": "/usr/local/bin:/usr/bin:/bin"}
-        return terminal(["/bin/bash", "-p", "-c", self.save if save else self.bootstrap], env, 44)
+        return terminal(argv, env, width)
+
+    def launcher(self, *, save=False):
+        return self.terminal(["/bin/bash", "-p", "-c", self.save if save else self.bootstrap])
 
     def test_readme_install_update_and_offline_recovery_without_system_cosign(self):
         self.without_system_cosign()
@@ -1025,7 +1033,7 @@ exec /usr/bin/sync "$@"
                       commits[new], str(self.prev)):
             self.assertIn("\n" + value + "\n", preview.stdout)
         plan = preview.stdout.split("Single-use plan ID\n")[1].splitlines()[0]
-        self.assertIn(f"sudo {live} apply --plan {plan}", preview.stdout)
+        self.assertIn(f"\nsudo stacksmith apply --plan {plan}\n", preview.stdout)
         # Lose the response after commit. Establish the outcome without replay.
         subprocess.run([live, "--json", "apply", "--plan", plan], check=True,
                        stdout=subprocess.DEVNULL, timeout=30)
@@ -1085,10 +1093,95 @@ exec /usr/bin/sync "$@"
         for path, expected in retained.items():
             self.assertEqual((path.stat().st_ino, digest(path)), expected)
 
+    def expect_decision(self, term, *, removal=False):
+        review = term.expect("> ")
+        self.assertNotIn("apply --plan", review)
+        prompt = " ".join(review.split())
+        self.assertIn("Press Enter to decide later.", prompt)
+        plan = review.split("Single-use plan ID\n")[1].splitlines()[0]
+        self.assertRegex(plan, r"^[0-9a-f]{64}$")
+        saved = json.loads((state / "plans" / (plan + ".json")).read_text())
+        host = saved["host"]
+        if removal:
+            self.assertIn(f"Remove the Stacksmith CLI from {host}? Type remove to continue.", prompt)
+            self.assertNotIn("[y/N]", prompt)
+        else:
+            self.assertIn(f"Update Stacksmith to {new} on {host}? [y/N]", prompt)
+        self.assertFalse((state / "plans" / (plan + ".used")).exists())
+        return plan, review
+
+    def test_direct_terminal_update_applies_only_the_reviewed_plan(self):
+        self.install()
+        with self.terminal(["stacksmith", "update", "cli"], width=80) as term:
+            plan, review = self.expect_decision(term)
+            for value in (commits[new], digest(live), digest(fixtures / new / native), str(self.prev)):
+                self.assertIn("\n" + value + "\n", review)
+            # A second operator can stage another plan while we read.
+            # Approve the one shown here, even when a newer one exists.
+            self.assertNotEqual(self.plan(), plan)
+            term.send("yes\n")
+            term.expect("Installed Stacksmith " + new)
+            term.finish()
+            self.assertNotIn(b"stacksmith --version", term.transcript[term.stdout])
+        self.check_live(new)
+        self.assertEqual([p.stem for p in state.glob("plans/*.used")], [plan])
+        records = [json.loads(line) for line in (state / "operations.jsonl").read_bytes().splitlines()]
+        self.assertEqual([(r["id"], r["status"]) for r in records], [(plan, "started"), (plan, "applied")])
+
+    def test_direct_terminal_refuses_changed_release_without_replanning(self):
+        self.install()
+        with self.terminal(["stacksmith", "update", "cli"]) as term:
+            plan, _ = self.expect_decision(term)
+            self.publish(new, release_id=43)
+            term.send("y\n")
+            term.expect("Apply stopped before dispatch", error=True)
+            term.finish(1)
+        self.assertEqual([p.stem for p in state.glob("plans/*.json")], [plan])
+        self.assertFalse(list(state.glob("plans/*.used")))
+        self.assertFalse(self.prev.exists() or (state / "operations.jsonl").exists())
+        self.check_live(old)
+
+    def test_direct_terminal_previews_finish_without_a_decision(self):
+        self.install()
+        for args in (["update", "cli", "--plan"], ["plan", *self.args]):
+            with self.subTest(args=args), self.terminal(["stacksmith", *args]) as term:
+                term.finish()
+                review = term.transcript[term.stdout].decode().replace("\r", "")
+                plan = review.split("Single-use plan ID\n")[1].splitlines()[0]
+                self.assertRegex(plan, r"^[0-9a-f]{64}$")
+                self.assertIn(f"\nsudo stacksmith apply --plan {plan}\n", review)
+                self.assertNotIn("[y/N]", review)
+                self.assertNotIn("> ", review)
+        self.check_live(old)
+        self.assertFalse(list(state.glob("plans/*.used")))
+
+    def test_direct_terminal_defer_and_interrupt_never_apply(self):
+        self.install()
+        with self.terminal(["stacksmith", "uninstall", "cli"]) as term:
+            self.expect_decision(term, removal=True)
+            term.send("yes\n")
+            self.assertIn("Type remove to continue.", term.expect("> "))
+            term.send("\n")
+            term.expect("Plan saved.")
+            term.finish()
+        with self.terminal(["stacksmith", *self.args]) as term:
+            self.expect_decision(term)
+            term.send("N\n")
+            term.expect("Plan saved.")
+            term.finish()
+        for interrupt in (signal.SIGINT, signal.SIGHUP):
+            with self.subTest(interrupt=interrupt), self.terminal(["stacksmith", *self.args]) as term:
+                self.expect_decision(term)
+                term.send("y")  # No Enter.
+                term.process.send_signal(interrupt)
+                term.finish(1)
+        self.check_live(old)
+        self.assertFalse(self.prev.exists() or list(state.glob("plans/*.used")))
+        self.assertFalse((state / "operations.jsonl").exists())
+
     def test_terminal_defer_then_reconnect_and_approve(self):
         self.install()
-        terminal = runpy.run_path(str(fixtures / "terminal.py"))["Terminal"]
-        with terminal([live], {"TERM": "dumb", "PATH": "/usr/local/bin:/usr/bin:/bin"}, 44) as term:
+        with self.terminal([live]) as term:
             term.expect("> ")
             term.send("11\n")
             term.expect("> ")
@@ -1102,29 +1195,35 @@ exec /usr/bin/sync "$@"
             term.send("short\n")
             term.expect("Try again", error=True)
             term.expect("> ")
-            term.send(commits[new] + "\n")
+            # A pasted answer already queued during verification must not
+            # count as approval. The same applies after an invalid answer.
+            term.send(commits[new] + "\ny\n")
             term.expect("Downloading and verifying", error=True)
-            review = term.expect("Decision")
-            plan = review.split("Single-use plan ID\n")[1].splitlines()[0]
-            self.assertIn(f"\nsudo {live} apply --plan {plan}\n", review)
+            plan, review = self.expect_decision(term)
             self.assertIn("\n" + str(self.prev) + "\n", review)
+            term.send("typo\nyes\n")
+            retry = " ".join(term.expect("> ").split())
+            self.assertIn(f"Update Stacksmith to {new} on {socket.gethostname()}? [y/N]", retry)
             term.send("\n")
-            term.expect("Plan saved")
-            term.expect("Choose")
+            term.expect("Plan saved.")
+            self.assertIn("Choose [1]", term.expect("> "))
             term.send("q\n")
             term.finish()
         self.check_live(old)
         self.assertFalse((state / "plans" / (plan + ".used")).exists())
-        self.assertEqual(self.cli("apply", "--plan", plan)["status"], "applied")
+        with self.terminal(["stacksmith", "apply", "--plan", plan]) as term:
+            term.finish()
+            receipt = term.transcript[term.stdout].decode().replace("\r", "")
+            self.assertIn("applied\n" + plan + "\n", receipt)
+            self.assertIn("\nstacksmith --version\n", receipt)
+            self.assertNotIn("> ", receipt)
         self.check_live(new)
         self.cli("apply", "--plan", plan, ok=False)
         self.check_live(new)
 
     def test_stale_menu_cannot_stage_work_for_a_replacement_cli(self):
         self.install()
-        terminal = runpy.run_path(str(fixtures / "terminal.py"))["Terminal"]
-        env = {"TERM": "dumb", "PATH": "/usr/local/bin:/usr/bin:/bin"}
-        with terminal([live], env, 44) as term:
+        with self.terminal([live]) as term:
             term.expect("> ")
             plan = self.plan()
             self.cli("apply", "--plan", plan)
@@ -1132,7 +1231,10 @@ exec /usr/bin/sync "$@"
             term.expect("> ")
             term.send("maintenance\n")
             term.expect("running CLI was moved", error=True)
+            self.assertIn("Press Enter for the menu.", term.expect("> "))
+            term.send("\n")
             term.expect("Choose [1]")
+            term.expect("> ")
             term.send("q\n")
             term.finish()
         self.assertEqual([p.stem for p in state.glob("plans/*.json")], [plan])
@@ -1140,20 +1242,20 @@ exec /usr/bin/sync "$@"
 
     def test_menu_exits_after_changing_its_own_executable(self):
         self.install()
-        terminal = runpy.run_path(str(fixtures / "terminal.py"))["Terminal"]
-        env = {"TERM": "dumb", "PATH": "/usr/local/bin:/usr/bin:/bin"}
-        for choice in ("11", "12"):
-            with terminal(["/bin/bash", "-p", "-c", self.menu], env, 44) as term:
+        for choice, answer in (("11", "y"), ("12", "remove")):
+            with self.terminal(["/bin/bash", "-p", "-c", self.menu]) as term:
                 term.expect("> ")
                 term.send(choice + "\n")
                 if choice == "11":
                     term.expect("> ")
                     term.send("\n")
-                review = term.expect("Decision")
-                plan = review.split("Single-use plan ID\n")[1].splitlines()[0]
-                term.send("apply " + plan + "\n")
+                plan, _ = self.expect_decision(term, removal=choice == "12")
+                term.send(answer + "\n")
                 term.expect("applied")
+                if choice == "11":
+                    term.expect("Installed Stacksmith " + new)
                 term.finish()
+                self.assertTrue((state / "plans" / (plan + ".used")).is_file())
             if choice == "11":
                 self.check_live(new)
             else:

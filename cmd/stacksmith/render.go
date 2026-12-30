@@ -95,7 +95,7 @@ func (p printer) failure(o options, err error) {
 		return
 	}
 	if errors.Is(err, base.ErrServerInputs) && helpTopic(o.args) == "init server" {
-		p.text("Server inputs are missing. Keep using protected files for automation.")
+		p.text("Some Server settings are missing. Use protected files for automation.")
 		p.next("Review and save missing inputs on this host", "sudo", installedCLI, "init", "server", "--setup")
 		return
 	}
@@ -136,17 +136,23 @@ func (p printer) catalogue(entries []catalog.Entry, o options) {
 	for _, e := range entries {
 		counts[e.ID]++
 	}
-	for _, e := range entries {
-		p.text(e.ID + p.sep() + e.Name + p.sep() + e.Access)
+	for i, e := range entries {
+		line := e.ID + p.sep() + e.Name + p.sep() + e.Access
+		if p.guided {
+			line = fmt.Sprintf("%d  %s", i+1, line)
+		}
+		p.text(line)
 		if counts[e.ID] > 1 || o.verbose || len(o.roots) > 1 {
 			p.raw(e.Root)
 		}
-		if counts[e.ID] > 1 && o.host == "" {
+		if !p.guided && counts[e.ID] > 1 && o.host == "" {
 			p.command("stacksmith", "secrets", "list", e.ID, "--catalog", e.Root)
 		}
 	}
 	if len(entries) == 0 {
 		p.text("Check the catalogue directory and search term.")
+	} else if p.guided {
+		return
 	} else if slices.ContainsFunc(entries, func(e catalog.Entry) bool { return counts[e.ID] > 1 }) {
 		p.text("Duplicate app IDs. Select one reviewed source with --catalog.")
 	} else if o.host == "" {
@@ -254,7 +260,7 @@ func (p printer) impact(r plan.Request, i plan.Impact) {
 	if i.BackupRequired {
 		p.warn("Verified backup required")
 	} else if r.ChangesCLI() && r.Action == "update" {
-		p.text("The plan saves the current executable before replacement.")
+		p.text("When you install the update, Stacksmith saves a copy of the current version first.")
 	} else {
 		p.text("No backup required by this plan")
 	}
@@ -263,14 +269,25 @@ func (p printer) impact(r plan.Request, i plan.Impact) {
 }
 
 func (p printer) review(x plan.Plan, o options) {
-	p.title(x.Host + p.sep() + "Review " + x.Request.Action + " " + x.Request.Target)
+	task := x.Request.Action + " " + x.Request.Target
+	if x.Request.ChangesCLI() {
+		task = "Stacksmith update"
+		if x.Request.Action == "uninstall" {
+			task = "Stacksmith removal"
+		}
+	}
+	p.title(x.Host + p.sep() + "Review " + task)
 	if x.Request.ChangesCLI() && o.host == "" {
 		p.text("Current CLI " + version)
 		if x.Request.Action == "update" {
-			p.text("Resolve pending operations before approval. Other plans bound to this executable need fresh review after replacement.")
+			p.text("Finish any work in progress first. After this update, you will need new plans for other changes saved with this version.")
 		}
 	}
-	p.text("Saved a private plan. No change applied.")
+	if x.Request.Action == "init" && x.Request.Target == "server" {
+		p.text("Saved a private plan. Services have not started.")
+	} else {
+		p.text("Saved a private plan. No change applied.")
+	}
 	p.impact(x.Request, x.Impact)
 	if x.Request.Action == "prepare" {
 		if o.host == "" {
@@ -282,9 +299,16 @@ func (p printer) review(x plan.Plan, o options) {
 	p.raw("")
 	p.title("Single-use plan ID")
 	p.raw(x.ID)
-	p.text("Expires " + x.Expires.Format(time.RFC3339))
-	if plan.ValidID.MatchString(x.ID) && time.Now().Before(x.Expires) {
-		p.next("Only after separate approval on "+x.Host, o.command("apply", "--plan", x.ID)...)
+	remaining := time.Until(x.Expires)
+	p.text("Expires " + x.Expires.UTC().Format("2 Jan 2006 at 15:04:05 UTC"))
+	if remaining > 0 {
+		p.text(fmt.Sprintf("Time left to decide%s%d min %d sec", p.sep(), int(remaining/time.Minute), int(remaining/time.Second)%60))
+	}
+	if p.guided {
+		return
+	}
+	if plan.ValidID.MatchString(x.ID) && remaining > 0 {
+		p.next("Review the changes above. If you are authorized and ready, run this command to start the change on "+x.Host+". Stacksmith will not ask again.", o.command("apply", "--plan", x.ID)...)
 	} else {
 		p.warn("Plan invalid or expired. Review a fresh plan.")
 	}
@@ -296,12 +320,21 @@ func (p printer) receipt(x control.Receipt, o options) {
 	switch {
 	case x.Action == "uninstall":
 		p.text("Removed the CLI only. No services stopped. Retained state and backups are still on this host.")
-		p.next("Check for other copies", "type", "-a", "stacksmith")
+		if p.guided {
+			p.text("Check whether your shell still finds another copy of Stacksmith.")
+		} else {
+			p.next("Check for other copies", "type", "-a", "stacksmith")
+		}
 	case x.Action == "update" && x.Target == "cli":
 		p.text("Previous executable")
 		p.raw(x.Previous)
-		p.text("Review fresh plans for outstanding work.")
-		p.next("Confirm "+x.Tag, installedCLI, "--version")
+		p.text("Make new plans for any changes saved with the old version.")
+		// The current process belongs to the replaced executable.
+		p.title("Installed Stacksmith " + x.Tag)
+		p.text("Check that your shell finds the new copy before using it.")
+		if !p.guided {
+			p.raw("stacksmith --version")
+		}
 	case x.Action == "maintenance" && x.Target == "disable":
 		p.text("Verified stacksmith-maintenance.timer is inactive, disabled at boot and has no next run.")
 		p.text("A service already in progress can still finish. Review recovery before resuming. A missed run may start immediately.")
@@ -311,6 +344,7 @@ func (p printer) receipt(x control.Receipt, o options) {
 			p.next("Check the service and private journals", o.command("status")...)
 		}
 	case x.Action == "prepare":
+		p.text("Preparation complete. Deployment and runtime health are still unchecked.")
 		if len(x.Catalogs) == 0 {
 			p.text("Use the reviewed catalogue to check any managed files on that host.")
 		} else {

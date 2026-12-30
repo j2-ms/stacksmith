@@ -84,7 +84,7 @@ func (p printer) work(x control.WorkReport, detail bool) {
 				p.impact(plan.Request{Action: item.Action, Target: item.Target, Config: item.Config, Catalogs: item.Catalogs}, *item.Impact)
 			}
 			if item.Status == "unused" && !x.Incomplete() {
-				p.text("Reading a plan grants no approval and leaves its expiry unchanged. Apply requires separate review.")
+				p.text("Reading this plan does not start the change or extend the time left. Review it before you decide.")
 			}
 		}
 	}
@@ -96,7 +96,9 @@ func (p printer) work(x control.WorkReport, detail bool) {
 		p.text(fmt.Sprintf("%d older records omitted. Use work --verbose to include them.", x.Omitted))
 	}
 	if !detail && len(x.Items) > 0 {
-		p.text("Use work with the full ID to see the original impact and receipt evidence.")
+		if !p.guided {
+			p.text("Use work with the full ID to see the original impact and receipt evidence.")
+		}
 		p.text("Saved records do not recheck today's host, executable or inputs.")
 	}
 }

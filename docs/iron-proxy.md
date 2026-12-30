@@ -13,7 +13,7 @@ sudo useradd --system --user-group --no-create-home --home-dir /nonexistent --sh
 Plan the private resources and review paths and permissions before approving the displayed apply command.
 
 ```sh
-sudo /usr/local/bin/stacksmith egress init --plan
+sudo stacksmith egress init --plan
 ```
 
 The initial plan generates no secret. Its approved apply creates `/srv/iron-proxy` under a trusted root-owned `/srv`, a private CA, a public certificate, `proxy.yaml` and `probes.json`. Files are root-owned, group `stacksmith-iron`, mode 0440 in a 0750 directory. The proxy gets read access through the group. Keep the entire directory in an encrypted restricted backup. Rerunning with intact files preserves the existing CA and policy. Incomplete or foreign installations stop for review. Never delete an existing directory to force initialization.
@@ -25,7 +25,7 @@ For an existing catalogue install, retain its exact CA, trust relationships, net
 Deploy the reviewed `iron-proxy/docker-compose.yml` revision via Portainer. Set `IRON_PROXY_CONFIG_DIR=/srv/iron-proxy` and `IRON_PROXY_UID` and `IRON_PROXY_GID` from the plan or `id -u stacksmith-iron` and `id -g stacksmith-iron`. Check user namespace mapping before deploying. Keep other workloads off the egress bridge. Once healthy, plan the checks and review the destinations before approving the displayed apply command.
 
 ```sh
-sudo /usr/local/bin/stacksmith egress verify --plan
+sudo stacksmith egress verify --plan
 ```
 
 The verifier checks Docker-reported health, observed network membership, an internal client bridge with a private IPv4 address, CA validity and matching private key. From the Linux host it makes two explicit HTTPS GET requests via that bridge's proxy address, trusting only the dedicated CA. The included smoke policy allows `https://example.com/` (200) and denies `https://example.com/blocked` (403). The approved probes send traffic and can create proxy or upstream log entries. No response bodies are emitted.

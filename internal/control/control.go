@@ -210,8 +210,11 @@ func runningDigest() ([]byte, error) {
 }
 
 func authorized() error {
-	if runtime.GOOS != "linux" || os.Geteuid() != 0 {
-		return errors.New("local changes require an authorized Linux host operator; discovery remains available")
+	if runtime.GOOS != "linux" {
+		return errors.New("Run this change on the Linux host you want to manage.")
+	}
+	if os.Geteuid() != 0 {
+		return errors.New("Stacksmith needs administrator access for this change. If you have permission, use sudo with the verified installation.")
 	}
 	return nil
 }
