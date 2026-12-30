@@ -10,6 +10,8 @@ import (
 	"github.com/j2-ms/stacksmith/internal/discovery"
 )
 
+var errHiddenUnavailable = errors.New("cannot confirm hidden terminal input. Use a private Linux terminal")
+
 func (g *guide) setupInputs(role string) (*base.Setup, error) {
 	s, err := base.ReadSetup(g.ctx, role)
 	if err != nil {
@@ -264,6 +266,12 @@ func (g *guide) setupField(s *base.Setup, field string) error {
 		}
 		for {
 			value, err := g.hiddenInput(label + " or protected file path")
+			if errors.Is(err, errHiddenUnavailable) {
+				g.diag.warn(explanation(err.Error()))
+				g.diag.text("Or have an administrator save the credential privately in this root-owned file with mode 0600, then try again.")
+				g.diag.raw(s.CredentialPath())
+				return applyFailed
+			}
 			if err != nil {
 				return err
 			}

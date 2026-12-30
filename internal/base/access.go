@@ -64,7 +64,7 @@ func (cfg Config) CheckAccess() error {
 
 var ErrDNSTimeout = errors.New("The DNS check timed out. Check the resolver on this host.")
 
-var ErrDevicesChanged = errors.New("A device is missing, offline or changed. Check the Server address and choose devices again before installation.")
+var ErrDevicesChanged = errors.New("A device is missing, offline or changed. Wake sleeping devices and check the Server address before reviewing the list again.")
 
 func (cfg Config) verifyDevices(ctx context.Context, address string) error {
 	// The Server cannot inherit a browser's grant or leave its own local
@@ -118,7 +118,7 @@ func (cfg Config) AccessSummary(address string) []string {
 			"Remote access needs a restricted TCP forward. Stacksmith cannot verify your policy.",
 			"No login on the shared app listener.")
 	} else {
-		lines = append(lines, "Sign-in and API access by IP")
+		lines = append(lines, "Sign-in and API access by IP (fixed list)")
 		for _, ip := range cfg.AdminIPs {
 			name := "Manual"
 			for _, d := range cfg.Devices {
@@ -132,12 +132,12 @@ func (cfg Config) AccessSummary(address string) []string {
 			}
 			lines = append(lines, name+"  "+ip)
 		}
-		lines = append(lines, "Access stays with these IPs. Revoke it before replacing a device.")
+		lines = append(lines, "Revoke IP access before replacing devices.")
 		if !local {
 			lines = append(lines, "This host has status access only.")
 		}
 	}
-	lines = append(lines, "Administration requires authentication.")
+	lines = append(lines, "GET /api/status needs no sign-in.", "Administration requires authentication.")
 	if len(cfg.AgentIPs) > 0 {
 		lines = append(lines, "Additional status-only peers", strings.Join(cfg.AgentIPs, ", "))
 	}

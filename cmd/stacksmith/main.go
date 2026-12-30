@@ -279,7 +279,14 @@ func execute(ctx context.Context, args []string, out, errOut io.Writer) int {
 	if err == nil && interactive && runtime.GOOS == "linux" && o.localChange() {
 		g := newGuide(ctx, os.Stdin, p, diag, o)
 		g.direct = true
-		return directExit(g.perform(o), diag)
+		err := g.perform(o)
+		// A sudo child can return Back to the original goal menu. An
+		// explicit init --setup has no menu to return to.
+		if o.setup && !o.firstHost && errors.Is(err, changeGoal) {
+			p.text("Setup cancelled. No services started.")
+			return 1
+		}
+		return directExit(err, diag)
 	}
 	if err == nil && o.setup && o.args[0] == "init" {
 		err = errors.New("Guided setup requires a local Linux terminal with private input and output. Use protected files and --plan for automation.")

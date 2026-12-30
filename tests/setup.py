@@ -154,7 +154,16 @@ class Setup(ServerFixture):
             term.finish()
         self.assertFalse(ROOT.exists() or STATE.exists())
 
-    def tailnet(self, *, second="kite", address="100.64.0.3", identity="private-kite", extra=0):
+    def test_back_from_direct_setup_cancels_without_saving(self):
+        for role in ("server", "combined"):
+            with self.subTest(role=role), self.terminal(command=("init", role, "--setup")) as term:
+                self.prompt(term, "Portainer hostname", "b")
+                term.expect("Setup cancelled.")
+                term.finish(1)
+                self.assertNotIn(b"Choose 1 or 2", term.transcript[term.stdout])
+                self.assertFalse(ROOT.exists() or STATE.exists())
+
+    def tailnet(self, *, second="kite", address="100.64.0.3", identity="private-kite", extra=0, online=True):
         def device(name, stable, ip, **flags):
             return dict(ID=stable, DNSName=name + ".orchard.ts.net.", TailscaleIPs=[ip],
                         Online=True, InNetworkMap=True, **flags)
@@ -162,11 +171,46 @@ class Setup(ServerFixture):
                      two=device(second, identity, address),
                      other=device("studio", "private-studio", "100.64.0.4"),
                      stale=device("retired", "private-retired", "100.64.0.5", Expired=True))
+        peers["two"]["Online"] = online
         for n in range(extra):
             peers[str(n)] = device(f"workstation-{n:02d}", f"fixture-{n}", f"100.64.0.{n+10}")
         status = dict(BackendState="Running", CurrentTailnet=dict(MagicDNSSuffix="orchard.ts.net"),
                       Self=device("cedar", "private-self", IP), Peer=peers)
         (MOCK / "peers").write_text(json.dumps(status))
+
+    def test_direct_apply_reports_a_sleeping_device_and_keeps_the_plan(self):
+        self.tailnet()
+        with self.terminal() as term:
+            self.config(term, "fern,kite")
+            self.prompt(term, ASK_TOKEN, SECRET)
+            review = self.prompt(term, SAVE, "y")
+            self.assertIn("GET /api/status needs no sign-in.", review)
+            # The ordinary two-device review should fit a 44 x 24 terminal.
+            visible = Terminal.last_rows(term.expect("> "), term.width)
+            for text in ("Review installation", "Sign-in and API access by IP (fixed list)",
+                         "fern 100.64.0.2", "kite 100.64.0.3", "Revoke IP access",
+                         "GET /api/status needs no sign-in.", "Administration requires authentication.",
+                         "No automatic cleanup", "Install Portainer", "now? [y/N]"):
+                self.assertIn(text, visible)
+            term.send("\n")
+            term.finish()
+        plan_path, = (STATE / "plans").glob("*.json")
+        saved = CONFIG.read_bytes(), TOKEN.read_bytes()
+        self.tailnet(online=False)
+        with self.terminal(command=("apply", "--plan", plan_path.stem)) as term:
+            term.finish(1)
+            error = " ".join(term.transcript[term.stderr].decode().split())
+            for expected in ("Apply stopped before dispatch.", "Wake sleeping devices", "stacksmith resume"):
+                self.assertIn(expected, error)
+            self.assertNotIn("review was interrupted", error)
+            self.assertNotIn(b"> ", term.transcript[term.stdout])
+        self.tailnet()
+        with self.terminal(command=("setup",)) as term:
+            self.assertEqual(self.expect_plan(term)["id"], plan_path.stem)
+            term.finish()
+            self.assertNotIn(b"(hidden)", term.transcript[term.stdout])
+        self.assertEqual((CONFIG.read_bytes(), TOKEN.read_bytes()), saved)
+        self.assertFalse(any((STATE / "plans").glob("*.used")))
 
     def test_device_selection_is_bound_to_what_the_operator_reviewed(self):
         self.tailnet()
@@ -263,7 +307,8 @@ class Setup(ServerFixture):
                 for ip in ["100.64.0.2", *(f"100.64.0.{n+10}" for n in range(25))]:
                     self.assertEqual(review.split().count(ip), 1, ip)
                 last = Terminal.last_rows(review, width)
-                for text in ("No automatic cleanup", "Enter keeps the settings", "Install Portainer", "now? [y/N]"):
+                for text in ("GET /api/status needs no sign-in.", "No automatic cleanup", "Enter keeps the settings",
+                             "Install Portainer", "now? [y/N]"):
                     self.assertIn(text, last)
                 self.assertNotIn("Single-use plan ID", review)
                 term.send("details\n")
