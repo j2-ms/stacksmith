@@ -30,6 +30,15 @@ func TestBackupRoutesUseOnlyTheInstalledAdministrativeListener(t *testing.T) {
 		{device, "100.64.0.9:443", deviceEnv, loopbackEnv},
 		{device + ":9443", base.AdminListener, loopbackEnv, deviceEnv},
 	} {
+		target := StatusTarget{host: endpoint.Host, local: endpoint.Address}
+		if got := target.LoginURL([]byte(tc.valid)); got != tc.origin {
+			t.Errorf("wrong installed sign-in route %q", got)
+		}
+		agent := target
+		agent.remote = true
+		if agent.LoginURL([]byte(tc.valid)) != "" {
+			t.Error("assumed the login port of an Agent's remote Server")
+		}
 		a, err := adminRoute(endpoint, tc.origin)
 		if err != nil || a.Listener != tc.want || !a.matchesAccess([]byte(tc.valid)) || a.matchesAccess([]byte(tc.other)) {
 			t.Fatal("wrong administration listener", err)
@@ -38,9 +47,10 @@ func TestBackupRoutesUseOnlyTheInstalledAdministrativeListener(t *testing.T) {
 			tc.valid + "PORTAINER_HOSTNAME=other.mydomain.test\n",
 			strings.Replace(tc.valid, "100.64.0.9", "100.64.0.3", 1),
 			strings.Replace(tc.valid, "PORTAINER_ADMIN_RANGES=", "IGNORED=", 1),
+			strings.Replace(tc.valid, "PORTAINER_ADMIN_RANGES=", "PORTAINER_ADMIN_RANGES=100.64.0.0/10,", 1),
 			strings.ReplaceAll(tc.valid, "admin.mydomain.test", "other.mydomain.test"),
 		} {
-			if a.matchesAccess([]byte(bad)) {
+			if a.matchesAccess([]byte(bad)) || target.LoginURL([]byte(bad)) != "" {
 				t.Error("unsafe management settings accepted")
 			}
 		}
@@ -65,6 +75,42 @@ func fixtureClient(s *httptest.Server) *http.Client {
 	pool.AddCert(s.Certificate())
 	client.Transport.(*http.Transport).TLSClientConfig = &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}
 	return client
+}
+
+func TestObserveInstalledServerChecksHTTPSWithoutCredentials(t *testing.T) {
+	const host, local = "example.com", "100.64.0.8" // Name covered by the disposable test certificate.
+	for _, remote := range []bool{false, true} {
+		address := local
+		if remote {
+			address = "100.64.0.9"
+		}
+		target := StatusTarget{host: host, local: local, remote: remote}
+		var calls atomic.Int32
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			if r.Method != "GET" || r.URL.RequestURI() != "/api/status" || r.Host != host || r.TLS == nil || r.TLS.ServerName != host ||
+				r.Header.Get("Authorization") != "" || r.Header.Get("Cookie") != "" || r.Header.Get("X-API-Key") != "" {
+				t.Error("unexpected Portainer status request")
+			}
+			io.WriteString(w, `{"Version":"2.45.6","InstanceID":"this-server"}`)
+		}))
+		defer srv.Close()
+		got, err := target.observe(t.Context(), func(_ context.Context, name, addr string, join bool) (string, error) {
+			if name != host || addr != local || join != remote {
+				t.Fatal("wrong resolution policy")
+			}
+			return address, nil
+		}, func(listener string) *http.Client {
+			if listener != address+":443" {
+				t.Fatal("wrong pinned listener")
+			}
+			return fixtureClient(srv)
+		})
+		want := Server{Host: host, Address: address, Version: "2.45.6", InstanceID: "this-server"}
+		if err != nil || got != want || calls.Load() != 1 {
+			t.Fatal("unconfirmed status", err)
+		}
+	}
 }
 
 func TestNativeBackupVerifiesBothRoutesBeforeSendingKey(t *testing.T) {

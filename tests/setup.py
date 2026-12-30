@@ -250,18 +250,23 @@ class Setup(ServerFixture):
         self.assertEqual(TOKEN.read_text(), SECRET + "\n")
 
     def test_interrupted_install_decision_keeps_saved_inputs_and_plan(self):
-        for command in (SETUP, ("setup",), ("init",)):
+        for command in (("setup",), SETUP, ("init",)):
             for answer in ("eof", signal.SIGINT):
                 with self.subTest(command=command, answer=answer), self.terminal(command=command) as term:
                     if command == ("init",):
                         self.choose_role(term)
-                    if CONFIG.exists():
+                    if command == ("setup",) and CONFIG.exists():
+                        term.expect("Settings saved.")
+                    elif CONFIG.exists():
                         term.expect("Both private inputs")
                     else:
                         self.config(term)
                         self.prompt(term, ASK_TOKEN, SECRET)
                         self.prompt(term, "Type save", "save")
                     plan = self.expect_plan(term, defer=False)
+                    if command == ("setup",):
+                        self.assertEqual(list((STATE / "plans").glob("*.json")),
+                                         [STATE / "plans" / (plan["id"] + ".json")])
                     if answer == "eof":
                         term.send("\x04")
                     else:
@@ -281,8 +286,9 @@ class Setup(ServerFixture):
         source = MOCK / "private-input"
         source.write_text(SECRET)
         source.chmod(0o644)
-        with self.terminal() as term:
+        with self.terminal(command=("setup",)) as term:
             text = self.prompt(term, ASK_TOKEN, str(source))
+            self.assertIn("Found private Server settings.", text)
             self.assertNotIn("Management hostname", text)
             term.expect("Try again", error=True)
             source.chmod(0o600)

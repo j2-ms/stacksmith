@@ -50,14 +50,19 @@ def executable(path, source):
 
 
 def setUpModule():
+    prepare_releases((*commits, legacy, previous, recent, current, candidate))
+
+
+def prepare_releases(tags):
+    """The isolated Portainer check only needs one build from this checkout."""
     if (not Path("/.dockerenv").exists() or Path(__file__) != fixtures / "cli-release.py"
             or live.exists() or state.exists() or os.geteuid() != 0):
         raise RuntimeError("requires the empty release-test container")
     Path("/etc/machine-id").write_text("0123456789abcdef" * 2 + "\n")
     api.mkdir()
-    for tag in (legacy, previous, recent, current, candidate):
-        commits[tag] = (fixtures / (tag + ".commit")).read_text().strip()
-    for tag in commits:
+    for tag in tags:
+        if tag not in commits:
+            commits[tag] = (fixtures / (tag + ".commit")).read_text().strip()
         shutil.copytree(fixtures / tag, releases / tag)
         sign_fixture(tag)
     # The release-test container already runs as root. Exercise the exact
@@ -353,6 +358,9 @@ class Release(unittest.TestCase):
     def test_ordinary_operator_session(self):
         self.install()
         runpy.run_path(str(fixtures / "operator-session.py"))["run"](self, old, new)
+
+    def test_agent_reinstall_and_rediscovery(self):
+        runpy.run_path(str(fixtures / "rediscovery.py"))["run"](self)
 
     def test_work_history_and_removal_readiness(self):
         runpy.run_path(str(fixtures / "work.py"))["run"](self)
