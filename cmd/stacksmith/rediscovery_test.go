@@ -57,6 +57,13 @@ func TestReinstallNeedsFreshPermissionToContactTheExistingServer(t *testing.T) {
 					tc.check && login != "" && !strings.Contains(out.String(), "\n"+login+"\n") {
 					t.Fatal(role, width, tc, err, out.String())
 				}
+				if tc.check && role != "combined" && width >= 44 {
+					_, result, ok := strings.Cut(out.String(), "cedar - Portainer")
+					if !ok {
+						t.Fatal("missing result", out.String())
+					}
+					checkReceiptRows(t, "cedar - Portainer"+result, width)
+				}
 			}
 		}
 	}

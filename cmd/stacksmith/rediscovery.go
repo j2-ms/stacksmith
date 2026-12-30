@@ -55,7 +55,6 @@ func (g *guide) rediscover(o options) (bool, error) {
 	if err != nil {
 		return true, g.returnProblem(err)
 	}
-	g.returning = x.Role != "" || len(x.Pending) > 0
 	switch {
 	case x.Installed.Target.Host() != "":
 		return true, g.resumeManagement(x.Host, x.Role, x.Installed.Target.Host(), x.Installed.LoginURL, x.Reconnect)
@@ -176,7 +175,7 @@ func (g *guide) resumeManagement(host, role, server, login string, reconnect fun
 		if strings.HasSuffix(login, ":9443") {
 			g.p.text("For remote sign-in, verify your restricted forward to 127.0.0.1:9443 first.")
 		} else {
-			g.p.text("Use your existing account on an allowed device.")
+			g.p.text("Use your account on an allowed device.")
 		}
 		g.p.raw(login)
 		g.p.text("For first sign-in only, use admin and your temporary password. Change it under My account. Keep the private file mounted for restarts.")
@@ -195,7 +194,7 @@ func (g *guide) resumeManagement(host, role, server, login string, reconnect fun
 	}
 	g.p.verifyDockerHost(host)
 	g.p.raw("")
-	g.p.text("Sign-in and access from other devices still need checking.")
+	g.p.text("Check sign-in from another device.")
 	g.p.text("To check local health")
 	g.p.raw(sudoCLI + "doctor")
 	return nil

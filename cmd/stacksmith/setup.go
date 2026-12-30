@@ -23,7 +23,9 @@ func (g *guide) setupInputs(role string) (*base.Setup, error) {
 	if s.HasConfig() && s.HasToken() && !s.NeedsDevices() {
 		g.p.text("Both private inputs are present. Keeping them. Services have not started.")
 	} else if err := g.collectInputs(s, role == "join"); err != nil {
-		return nil, err
+		// The caller distinguishes deferring a partial setup from a
+		// refused correction. Only success may use the reviewed values.
+		return s, err
 	}
 	g.ctx = s.Reviewed(g.ctx)
 	return s, nil

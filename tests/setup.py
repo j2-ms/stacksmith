@@ -212,6 +212,7 @@ class Setup(ServerFixture):
             declined = self.prompt(term, "Replace the saved device list", "")
             self.assertIn("kite 100.64.0.30", declined)
             term.finish(1)
+            self.assertIn("No files changed.", " ".join(term.transcript[term.stdout].decode().split()))
         self.assertEqual(CONFIG.read_bytes(), original)
         with self.terminal(command=("setup",)) as term:
             self.prompt(term, "Browser devices", "fern,kite")

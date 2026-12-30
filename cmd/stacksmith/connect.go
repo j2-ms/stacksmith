@@ -139,18 +139,20 @@ func (p printer) bootstrapReceipt(x control.Receipt, o options) {
 		case next.Forwarded:
 			p.text("Tailscale forwarding was checked locally. Verify that only the reviewed Server can connect.")
 		default:
-			p.text("The Agent listens on 127.0.0.1:9001. No forwarding added. Restrict a private connection to the reviewed Server before registration.")
+			p.text("127.0.0.1:9001 only. No forwarding added.")
+			p.text("Restrict the private connection to the reviewed Server before registration.")
 			p.raw(bootstrapGuide + "register-the-agent")
 		}
 	}
 	if x.Action == "join" || x.Target == "combined" {
-		if x.Action == "join" {
-			p.text("Sign in to your reviewed Server at " + x.Target + ".")
-		}
 		p.raw("")
-		p.title("Connect the Agent")
+		if x.Action == "join" {
+			p.title("Sign in to " + x.Target + ".")
+		} else {
+			p.title("Connect the Agent")
+		}
 		p.text("Choose Add Environments, then Docker Standalone. Select Start Wizard, More options, then Agent.")
-		p.text("Skip the deployment commands. Name it " + x.Host + ".")
+		p.text("Skip deployment commands. Name it " + x.Host + ".")
 		switch {
 		case next.AgentAddress != "":
 			p.text("Environment URL")
@@ -160,7 +162,8 @@ func (p printer) bootstrapReceipt(x control.Receipt, o options) {
 		default:
 			p.text("Use the local Agent address in the approved plan.")
 		}
-		p.text("Choose Connect, then Close. On Home, open " + x.Host + ". Local checks cannot confirm registration.")
+		p.text("Connect, then Close. Open " + x.Host + " on Home.")
+		p.text("Local checks cannot confirm registration.")
 	}
 	if x.Action == "join" || x.Target == "server" || x.Target == "combined" {
 		p.verifyDockerHost(x.Host)

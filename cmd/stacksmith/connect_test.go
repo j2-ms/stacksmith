@@ -111,6 +111,9 @@ func TestBootstrapReceiptsGuideOnlyTheInstalledRole(t *testing.T) {
 			if !strings.Contains(out.String(), "\nstacksmith doctor\n") {
 				t.Fatal("missing safe check", out.String())
 			}
+			if tc.role == "join" && width >= 44 {
+				checkReceiptRows(t, out.String(), width)
+			}
 		}
 		data, err := json.Marshal(x)
 		if err != nil || strings.Contains(string(data), secret) || strings.Contains(string(data), "https://") || strings.Contains(string(data), "9001") {
@@ -149,19 +152,24 @@ func TestGuidedFirstLoginFinishesAtTheIntendedHost(t *testing.T) {
 		if strings.Contains(text, id) || strings.Contains(text, "core/admin-password") || !strings.Contains(render, "\n\nIf the environment") {
 			t.Fatal("private setup should lead to sign-in and a separate stop condition", render)
 		}
-		// Count physical rows including wrapping of the copyable guide
-		// URL. Leave a row for the returning shell prompt.
-		rows := 0
-		for _, line := range strings.Split(strings.TrimRight(render, "\n"), "\n") {
-			rows += max(1, (len(line)+width-1)/width)
-		}
-		if rows > 23 {
-			t.Fatalf("%d rows hide sign-in in a %dx24 window: %s", rows, width, render)
-		}
+		checkReceiptRows(t, render, width)
 		data, err := json.Marshal(rec)
 		if err != nil || strings.Contains(string(data), "fern") || strings.Contains(string(data), "PasswordEntered") {
 			t.Fatal("local follow-up escaped into the machine receipt")
 		}
+	}
+}
+
+// Count physical rows including wrapping of the copyable guide URL.
+// Leave a row for the returning shell prompt.
+func checkReceiptRows(t *testing.T, render string, width int) {
+	t.Helper()
+	rows := 0
+	for _, line := range strings.Split(strings.TrimRight(render, "\n"), "\n") {
+		rows += max(1, (len(line)+width-1)/width)
+	}
+	if rows > 23 {
+		t.Fatalf("%d rows hide follow-up in a %dx24 window: %s", rows, width, render)
 	}
 }
 

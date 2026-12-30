@@ -29,7 +29,6 @@ type guide struct {
 	fresh                     func() error
 	direct                    bool
 	local, child, workstation bool
-	returning                 bool
 	binding                   string
 	recheck                   func(context.Context, string, string) (plan.Plan, error)
 	backup                    *backupStep
@@ -226,15 +225,16 @@ func (g *guide) perform(o options) error {
 	}
 	guidedSetup := o.setup
 	if o.setup {
-		if _, err := g.setupInputs(o.args[1]); err != nil {
+		if s, err := g.setupInputs(o.args[1]); err != nil {
 			if errors.Is(err, changeGoal) {
 				return err
 			}
 			if errors.Is(err, quit) || errors.Is(err, back) {
 				g.p.text("Setup cancelled. No files changed.")
-				// Declining to finish existing work is a normal exit.
-				// Keep the direct init --setup cancellation status.
-				if g.direct && !g.returning {
+				// Postponing missing inputs is a normal return. A stale
+				// grant still needs attention, even after a refusal.
+				partial := g.defaults.firstHost && s != nil && !s.NeedsDevices() && (s.HasConfig() || s.HasToken())
+				if g.direct && !partial {
 					return applyFailed
 				}
 				return err
