@@ -54,7 +54,12 @@ func (g *guide) serverSetup() error {
 		}
 		g.reviewServer(s)
 		g.p.text("To edit one answer, type " + strings.Join(fields, ", ") + ".")
-		choice, err := g.ask(question{"Type save to write inputs and plan [Enter cancels]", "", oneOf(append(fields, "save", "")...)})
+		choice, err := g.ask(question{"Type save to write inputs and plan [Enter cancels]", "", func(v string) error {
+			if v == "" || v == "save" || slices.Contains(fields, v) {
+				return nil
+			}
+			return errors.New("type save, a listed field name or Enter to cancel")
+		}})
 		if errors.Is(err, back) {
 			i, editing = len(fields)-1, true
 			continue

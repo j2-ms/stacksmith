@@ -407,7 +407,7 @@ To return, check compatibility with retained `/etc/stacksmith`, `/var/lib/stacks
 
 Describe the intended release or build, OS, architecture, account type, task, last confirmed step, expectation and outcome in your own words. Include the exit code if known. Use fictional names even in the title. Raw commands, screenshots, JSON, logs, private URLs, operation journals and real IDs can identify people, infrastructure or approvals. Even `brief --fleet` includes inventory names. Skip uploads, elevated diagnostics and attempts to rerun a change for a missing receipt.
 
-> For example, “v0.3.0 on Linux AMD64, ordinary account. I inspected two hosts. I expected both inventories. One replied but its Docker inventory was unavailable. The check exited 2.”
+> For example, “v0.4.0 on Linux AMD64, ordinary account. I inspected two hosts. I expected both inventories. One replied but its Docker inventory was unavailable. The check exited 2.”
 
 ## Operator verification
 

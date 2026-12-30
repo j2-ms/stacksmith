@@ -101,7 +101,9 @@ In `status --json`, v1 retains `maintenance.timerKnown`, `enabled`, `active`, `s
 | `serviceState`, `serviceResult` | Current service state and last observed result. A oneshot can be running while `activating`. An absent result does not establish success. |
 | `history` | Component names with completed records. These records alone leave `installed` false. Check `pending` and `issues` separately. |
 
-Treat missing fields from older installations as unknown. Check observations even on exit 0. An observed service failure or pending transaction is a failed `doctor` check (exit 2). Missing evidence such as `maintenance.journal-unreadable` also makes `status` partial (exit 2). A refused plan or unverified apply exits 1. Timer predictions are excluded from approval fingerprints and adoption baselines.
+Treat missing fields from older installations as unknown. Check observations even on exit 0. An observed service failure or pending transaction is a failed `doctor` check (exit 2). Missing evidence such as `maintenance.journal-unreadable` also makes `status` partial (exit 2). A refused plan or unverified apply exits 1.
+
+Approval distinguishes a scheduled run, no next run and unknown scheduling. A change between these states requires a fresh plan. The exact timestamp can move with randomized delay and is excluded from approval fingerprints and adoption baselines.
 
 A host plan includes `id`, `host`, `request`, `created`, `expires`, `fingerprint` and `impact`. Review changes, preserved resources, restarts, downtime, backup requirements and recovery. A plan ID is a consistency check. Whoever has unrestricted root can produce and apply a plan. Keep authorization outside the agent.
 

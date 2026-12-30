@@ -21,13 +21,13 @@ import unittest
 class Terminal:
     """Separate PTYs let the test distinguish prompts/results from progress."""
 
-    def __init__(self, argv, env, width):
+    def __init__(self, argv, env, width, *, umask=-1):
         self.stdout, out = os.openpty()
         self.stderr, err = os.openpty()
         for fd in (out, err):
             fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 24, width, 0, 0))
         try:
-            self.process = subprocess.Popen(argv, stdin=out, stdout=out, stderr=err, env=env)
+            self.process = subprocess.Popen(argv, stdin=out, stdout=out, stderr=err, env=env, umask=umask)
         finally:
             os.close(out)
             os.close(err)

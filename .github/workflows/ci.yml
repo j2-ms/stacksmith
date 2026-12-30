@@ -46,6 +46,7 @@ jobs:
           go-version: '1.27.5'
           cache: false
       - name: Exercise the signed CLI lifecycle without a checkout
+        id: native
         env:
           CGO_ENABLED: '0'
           GOTOOLCHAIN: local
@@ -81,6 +82,23 @@ jobs:
             --mount "type=bind,src=$fixture,dst=/fixture,readonly" \
             python:3.13-slim@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f \
             python3 -IS /fixture/cli-release.py
+          echo "candidate=$fixture/v0.4.0/stacksmith-linux-$(dpkg --print-architecture)" >> "$GITHUB_OUTPUT"
+      - name: Exercise Server readiness and guided setup without a network
+        env:
+          CANDIDATE: ${{ steps.native.outputs.candidate }}
+        run: |
+          set -euo pipefail
+          fixture=$(mktemp -d "$RUNNER_TEMP/server.XXXXXXXX")
+          cp "$CANDIDATE" "$fixture/stacksmith"
+          cp tests/{readiness,setup,terminal}.py "$fixture/"
+          # Only this network namespace may bind the simulated Tailscale address.
+          for script in readiness setup; do
+            docker run --rm --network none --security-opt no-new-privileges \
+              --sysctl net.ipv4.ip_nonlocal_bind=1 \
+              --mount "type=bind,src=$fixture,dst=/fixture,readonly" \
+              python:3.13-slim@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f \
+              python3 -IS "/fixture/$script.py"
+          done
       - name: Install the signed v0.3.0 release using the new launcher and real temporary Cosign
         run: |
           set -euo pipefail
@@ -145,22 +163,10 @@ jobs:
           go test -c -o "$RUNNER_TEMP/catalog.test" ./internal/catalog
           sudo "$RUNNER_TEMP/catalog.test" -test.v -test.run '^TestDirectories$'
       - name: Build both architectures
+        id: binaries
         run: |
           CGO_ENABLED=0 GOARCH=amd64 go build -trimpath -o stacksmith ./cmd/stacksmith
           CGO_ENABLED=0 GOARCH=arm64 go build -trimpath -o stacksmith-arm64 ./cmd/stacksmith
-      - name: Exercise Server readiness and guided setup without a network
-        run: |
-          set -euo pipefail
-          fixture=$(mktemp -d "$RUNNER_TEMP/server.XXXXXXXX")
-          cp stacksmith tests/{readiness,setup,terminal}.py "$fixture/"
-          # Only this network namespace may bind the simulated Tailscale address.
-          for script in readiness setup; do
-            docker run --rm --network none --security-opt no-new-privileges \
-              --sysctl net.ipv4.ip_nonlocal_bind=1 \
-              --mount "type=bind,src=$fixture,dst=/fixture,readonly" \
-              python:3.13-slim@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f \
-              python3 -IS "/fixture/$script.py"
-          done
       - name: Confirm adoption, refusal on drift, replay protection and secret handling
         run: bash tests/adoption.sh
       - name: Verify encrypted backup and isolated recovery
@@ -171,7 +177,8 @@ jobs:
         run: bash tests/live-adoption.sh
       - name: Pause Core and legacy timers and check the next boot transaction
         run: bash tests/live-maintenance.sh
-      - name: Check the paused timer across two isolated systemd boots
-        run: bash tests/boot-maintenance.sh
       - name: Confirm observer access without Docker permissions
         run: bash tests/observer.sh
+      - name: Check the paused timer across two isolated systemd boots
+        if: ${{ !cancelled() && steps.binaries.outcome == 'success' }}
+        run: bash tests/boot-maintenance.sh

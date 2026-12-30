@@ -24,10 +24,10 @@ APPLY = "sudo /usr/local/bin/stacksmith apply --plan "
 
 class Setup(ServerFixture):
     @contextmanager
-    def terminal(self, *, menu=False, width=44):
+    def terminal(self, *, menu=False, width=44, umask=-1):
         args = [CLI] if menu else [CLI, *SETUP]
         env = {"PATH": "/usr/bin:/bin", "TERM": "xterm", "NO_COLOR": "1", "LANG": "C.UTF-8"}
-        with Terminal(args, env, width) as term:
+        with Terminal(args, env, width, umask=umask) as term:
             yield term
             for channel in term.transcript.values():
                 self.assertNotIn(SECRET.encode(), channel)
@@ -80,6 +80,10 @@ class Setup(ServerFixture):
                 self.assertIn(item, review)
             self.assertTrue(termios.tcgetattr(term.stdout)[3] & termios.ECHO)
             self.assertFalse(ROOT.exists() or STATE.exists())
+            term.send("yes\n")
+            term.expect("listed field", error=True)
+            self.prompt(term, "Type save to write")
+            self.assertFalse(ROOT.exists() or STATE.exists())
             term.send("email\n")
             self.prompt(term, "ACME contact email", "ops@mydomain.test")
             self.prompt(term, "ops@mydomain.test", "save")
@@ -129,12 +133,13 @@ class Setup(ServerFixture):
         self.assertIn("approval does not match", failed.stdout)
 
     def test_cancellation_and_disconnect_leave_no_inputs(self):
-        for answer in ("", "q", "eof", "signal"):
+        for answer in ("", "q", "eof", signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGTSTP):
             with self.subTest(answer=answer), self.terminal() as term:
                 self.config(term)
                 self.prompt(term, ASK_TOKEN)
-                if answer == "signal":
-                    term.process.send_signal(signal.SIGINT)
+                if isinstance(answer, signal.Signals):
+                    term.send(SECRET)
+                    term.process.send_signal(answer)
                 elif answer == "eof":
                     term.send("\x04")
                 else:
@@ -143,6 +148,17 @@ class Setup(ServerFixture):
                 term.finish(1)
                 self.assertFalse(ROOT.exists() or STATE.exists())
                 self.assertTrue(termios.tcgetattr(term.stdout)[3] & termios.ECHO)
+
+    def test_restrictive_umask_only_changes_new_files(self):
+        with self.terminal(umask=0o777) as term:
+            self.config(term)
+            self.prompt(term, ASK_TOKEN, SECRET)
+            self.prompt(term, "Type save", "save")
+            self.expect_plan(term)
+            term.finish()
+        for path, mode in [(ROOT, 0o700), (CONFIG, 0o600), (TOKEN, 0o600),
+                           (STATE, 0o700), (STATE / "lock", 0o600)]:
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), mode)
 
     def test_paste_cannot_approve_the_review(self):
         with self.terminal() as term:

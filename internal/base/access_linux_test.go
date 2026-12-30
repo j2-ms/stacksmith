@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"io"
 	"net"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -25,6 +26,12 @@ func TestManagementRoutes(t *testing.T) {
 		network != "ss-filter-"+os.Getenv("GITHUB_RUN_ID")+"-"+os.Getenv("GITHUB_RUN_ATTEMPT") ||
 		os.Getenv("DOCKER_HOST") != "unix:///var/run/docker.sock" {
 		t.Fatal("requires a disposable GitHub-hosted filter test")
+	}
+	for _, address := range []string{"127.0.0.2:80", "127.0.0.2:443", "127.0.0.2:8082", "127.0.0.5:80", "127.0.0.5:443", "127.0.0.5:9443", adminListener} {
+		endpoint := netip.MustParseAddrPort(address)
+		if err := probeTCP(endpoint.Addr(), int(endpoint.Port())); err != nil {
+			t.Fatalf("fixture needs free TCP %s: %v", address, err)
+		}
 	}
 	dir := t.TempDir()
 	cmd := exec.CommandContext(t.Context(), "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
@@ -110,24 +117,29 @@ func TestManagementRoutes(t *testing.T) {
 				}
 				startContainer(t, args...)
 			}
-			probe := func(client, name, port, method, path string) string {
+			probe := func(client, name, port, method, path string) (string, error) {
 				host := name + ".mydomain.test"
-				b, _ := exec.CommandContext(t.Context(), "curl", "-q", "--silent", "--noproxy", "*", "--max-time", "3",
+				b, err := exec.CommandContext(t.Context(), "curl", "-q", "--silent", "--noproxy", "*", "--max-time", "3",
 					"--cacert", dir+"/cert.pem", "--interface", "127.0.0."+client,
 					"--resolve", host+":"+port+":127.0.0.5", "-X", method, "-o", "/dev/null", "-w", "%{http_code}",
 					"-H", "X-Forwarded-For: 127.0.0.2", "https://"+host+":"+port+path).Output()
-				return string(b)
+				return string(b), err
 			}
 			check := func(want, client, name, port, method, path string) {
 				t.Helper()
-				if got := probe(client, name, port, method, path); got != want {
-					t.Fatalf("client %s %s %s:%s%s got %s, want %s", client, method, name, port, path, got, want)
+				if got, err := probe(client, name, port, method, path); got != want || (err != nil) != (want == "000") {
+					t.Fatalf("client %s %s %s:%s%s got %s (%v), want %s", client, method, name, port, path, got, err, want)
 				}
 			}
 			deadline := time.Now().Add(45 * time.Second)
-			for probe("3", "admin", "443", "GET", "/api/status") != "200" {
+			for {
+				status, err := probe("3", "admin", "443", "GET", "/api/status")
+				if status == "200" && err == nil {
+					break
+				}
 				if time.Now().After(deadline) {
-					t.Fatal("Portainer status did not become available")
+					app, appErr := probe("4", "app", "443", "GET", "/")
+					t.Fatalf("status route HTTP %s (%v), app HTTP %s (%v)", status, err, app, appErr)
 				}
 				time.Sleep(time.Second)
 			}
@@ -166,8 +178,21 @@ func startContainer(t *testing.T, args ...string) {
 	if err != nil {
 		t.Fatal("could not start test container", err)
 	}
+	container := strings.TrimSpace(string(id))
 	t.Cleanup(func() {
-		if err := exec.Command("docker", "rm", "-fv", strings.TrimSpace(string(id))).Run(); err != nil {
+		if t.Failed() {
+			// Keep raw provider logs, response bodies, environment and secrets private.
+			state, _ := exec.Command("docker", "inspect", "--format", "{{.Config.Image}} {{.State.Status}} {{.State.ExitCode}}", container).Output()
+			t.Logf("test container: %s", strings.TrimSpace(string(state)))
+			logs, _ := exec.Command("docker", "logs", "--tail", "80", container).CombinedOutput()
+			output := strings.ToLower(string(logs))
+			for _, reason := range []string{"address already in use", "permission denied", "connection refused", "certificate", "does not exist", "provider error", "timeout"} {
+				if strings.Contains(output, reason) {
+					t.Logf("test container reported %q", reason)
+				}
+			}
+		}
+		if err := exec.Command("docker", "rm", "-fv", container).Run(); err != nil {
 			t.Error("could not remove test container", err)
 		}
 	})
