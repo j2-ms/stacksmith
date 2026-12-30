@@ -98,7 +98,7 @@ jobs:
           (cd "$fixture/v0.2.0" && sha256sum --strict -c "$GITHUB_WORKSPACE/tests/v0.2.0.sha256")
           (cd "$fixture/v0.3.0" && sha256sum --strict -c "$GITHUB_WORKSPACE/tests/v0.3.0.sha256")
           (cd "$fixture/v0.4.0" && sha256sum --strict -c "$GITHUB_WORKSPACE/tests/v0.4.0.sha256")
-          cp README.md docs/release.md scripts/start tests/cli-release.py tests/terminal.py tests/work.py tests/operator-session.py "$fixture/"
+          cp README.md docs/release.md scripts/start tests/cli-release.py tests/terminal.py tests/work.py tests/operator-session.py tests/rediscovery.py "$fixture/"
           docker run --rm --network none --security-opt no-new-privileges \
             --mount "type=bind,src=$fixture,dst=/fixture,readonly" \
             python:3.13-slim@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f \

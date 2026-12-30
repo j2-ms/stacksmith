@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/j2-ms/stacksmith/internal/plan"
 )
@@ -18,6 +19,15 @@ const binary = "/usr/local/bin/stacksmith"
 
 // InstalledPath is the one path allowed for a protected local task.
 const InstalledPath = binary
+
+// A trial verifies two releases and may fetch temporary Cosign twice.
+// Both the preview and the apply must fit in the original plan lifetime.
+func verificationLimit(candidate bool) time.Duration {
+	if candidate {
+		return 7 * time.Minute
+	}
+	return 5 * time.Minute
+}
 
 // Installation distinguishes a reinstall from the original copy even when
 // the bytes match. Local tasks, trials and removal bind to this inode.
@@ -167,6 +177,7 @@ func (c Change) Impact() plan.Impact {
 		Verification: []string{"Re-verify both binaries and the exact signed checksum list", "Confirm " + c.Tag + " at the installed path and review fresh plans for pending work"},
 	}
 	if c.Trial != nil {
+		impact.Downtime = "Running processes keep their version. If the candidate cannot start, new CLI calls fail."
 		impact.Recovery = "Keep this plan ID and both CLI hashes privately. If the candidate cannot start, use the offline rollback guide to restore " + c.Current + " from " + c.Previous()
 		impact.Verification = []string{
 			"Verified the signed stable copy and all six candidate files with their bundles.",
@@ -175,6 +186,7 @@ func (c Change) Impact() plan.Impact {
 			"Before approval, save the recovery tool and this guide offline.",
 			"https://github.com/j2-ms/stacksmith/blob/" + c.Trial.StableCommit + "/docs/release.md#interruption-and-rollback",
 			"After promotion the installed version stays in place. A newer stable version needs a fresh decision.",
+			"The Docker filter, observer and other jobs use the candidate on their next CLI call. Check those callers again after rollback.",
 		}
 	}
 	return impact

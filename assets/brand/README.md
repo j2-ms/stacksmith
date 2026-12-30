@@ -64,6 +64,12 @@ All three are open source (SIL OFL) and on Google Fonts. Scale: display 64/68, h
 - Radius: `sm` 3 (inputs, tags), `md` 6 (buttons, code), `lg` 10 (cards, panels), `pill` (status only).
 - Depth comes from 1 px borders and the Iron ramp, not shadows. Controls are 44 px tall.
 
+## Portainer
+
+New Server and combined installations use [one SVG](../../brand.go) for both views. The sidebar supplies the clear space around the transparent lockup. At sign-in the original dark tile keeps the artwork legible in either theme.
+
+Adoption and CLI updates leave the mounted `/etc/stacksmith/core/stacksmith.svg` in place. Replacing that file changes the service configuration checksum. Review any pending service upgrade again after such a change.
+
 ## Using it
 
 Logo in a Markdown file, switching with the reader's theme:

@@ -132,6 +132,33 @@ evidence() {
 echo "Checking discovery against the local Linux Docker Engine"
 docker version --format 'Engine API {{.Server.APIVersion}}'
 evidence >"$tmp/before"
+
+# Exercise the same offline install/remove/reinstall path while this real
+# Server runs. Only the runner sees Docker and the disposable data volume.
+(
+  fixture=$(mktemp -d "$RUNNER_TEMP/retention.XXXXXXXX")
+  trap 'rm -rf -- "$fixture"' EXIT
+  tag=v1.2.3
+  mkdir "$fixture/$tag"
+  cp LICENSE NOTICE "$fixture/$tag/"
+  cp scripts/start "$fixture/$tag/install.sh"
+  cp README.md docs/release.md scripts/start tests/{cli-release,terminal,rediscovery}.py "$fixture/"
+  for arch in amd64 arm64; do
+    CGO_ENABLED=0 GOARCH="$arch" GOTOOLCHAIN=local GOPROXY=off go build -mod=readonly -trimpath \
+      -buildvcs=false -ldflags "-buildid= -X main.version=$tag" \
+      -o "$fixture/$tag/stacksmith-linux-$arch" ./cmd/stacksmith
+  done
+  printf 'disposable application data\n' >"$fixture/sample"
+  docker cp "$fixture/sample" "$server:/data/.retention-test"
+  docker run --rm --pull=never --network "container:$server" --security-opt no-new-privileges \
+    --mount "type=bind,src=$fixture,dst=/fixture,readonly" \
+    python:3.13-slim@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f \
+    python3 -IS /fixture/rediscovery.py
+  docker cp "$server:/data/.retention-test" "$fixture/retained"
+  cmp -s "$fixture/sample" "$fixture/retained" || { echo "Portainer volume data changed" >&2; exit 1; }
+)
+echo "Portainer kept serving the same instance and retained its data across CLI removal and reinstall"
+
 observe discover "$tmp/inventory"
 sha=$(sha256sum "$assets/maintain.py" | cut -d' ' -f1)
 jq -e --arg sha "$sha" --arg id "$server" --arg volume "$volume" '
@@ -171,6 +198,6 @@ if ss maintenance disable --plan >/dev/null 2>&1; then
   exit 1
 fi
 evidence >"$tmp/after"
-diff "$tmp/before" "$tmp/after"
+cmp -s "$tmp/before" "$tmp/after" || { echo "Fixture identity, startup or timer state changed" >&2; exit 1; }
 sudo test ! -e "$journal"
 echo "Portainer identity, startup time, volume, legacy files and inactive timer preserved"

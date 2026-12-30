@@ -29,24 +29,35 @@ var serverVersion = regexp.MustCompile(`^(0|[1-9][0-9]{0,7})\.(0|[1-9][0-9]{0,7}
 
 func (s Server) StatusURL() string { return "https://" + s.Host + "/api/status" }
 
-// ObserveServer uses the installed status destination, never a bootstrap
-// file left behind after installation. A joined Agent may only check a
-// different Tailscale node. Recovery never sends a key to that node.
-func ObserveServer(ctx context.Context, s discovery.Snapshot) (Server, error) {
-	var endpoint Server
+// StatusTarget is local evidence, safe to present before a network decision.
+// Keep the reviewed name separate from a successful HTTPS observation.
+type StatusTarget struct {
+	host, local string
+	remote      bool
+}
+
+func (t StatusTarget) Host() string { return t.host }
+
+// ReadStatusTarget uses the installed status destination, never a bootstrap
+// file left behind after installation. It performs no DNS lookup or request.
+func ReadStatusTarget(s discovery.Snapshot) (StatusTarget, error) {
+	var target StatusTarget
 	if !s.Docker || !s.Tailscale.Known || !s.Tailscale.Connected ||
 		(s.Role != "agent" && s.Role != "server" && s.Role != "combined") {
-		return endpoint, errors.New("Check Docker, Tailscale and the local Portainer role before continuing.")
+		return target, errors.New("Check Docker, Tailscale and the local Portainer role before continuing.")
 	}
 	var local string
 	for _, ip := range s.Tailscale.IPs {
 		a, err := netip.ParseAddr(ip)
 		if err == nil && a.Is4() {
 			if local != "" {
-				return endpoint, errors.New("The host needs one Tailscale IPv4 address.")
+				return target, errors.New("The host needs one Tailscale IPv4 address.")
 			}
 			local = ip
 		}
+	}
+	if local == "" {
+		return target, errors.New("The host needs one Tailscale IPv4 address.")
 	}
 	data, err := state.Read("/etc/stacksmith/status-url")
 	status := strings.TrimSpace(string(data))
@@ -54,18 +65,37 @@ func ObserveServer(ctx context.Context, s discovery.Snapshot) (Server, error) {
 		// Older installations can have just the protected updater settings.
 		status = s.Maintenance.StatusURL
 	} else if err != nil {
-		return endpoint, errors.New("Check the private Portainer endpoint in /etc/stacksmith/status-url.")
+		return target, errors.New("Check the private Portainer endpoint in /etc/stacksmith/status-url.")
 	}
-	endpoint.Host = strings.TrimSuffix(strings.TrimPrefix(status, "https://"), "/api/status")
+	endpoint := Server{Host: strings.TrimSuffix(strings.TrimPrefix(status, "https://"), "/api/status")}
 	if !base.ValidServer(endpoint.Host) || status != endpoint.StatusURL() ||
 		s.Maintenance.Installed && (!s.Maintenance.ConfigKnown || s.Maintenance.StatusURL != status) {
-		return endpoint, errors.New("Check the installed Portainer status URL and maintenance settings. Both must identify the same Server.")
+		return target, errors.New("Check the installed Portainer status URL and maintenance settings. Both must identify the same Server.")
 	}
-	endpoint.Address, err = base.ResolveServer(ctx, endpoint.Host, local, s.Role == "agent")
+	return StatusTarget{host: endpoint.Host, local: local, remote: s.Role == "agent"}, nil
+}
+
+func ObserveServer(ctx context.Context, s discovery.Snapshot) (Server, error) {
+	target, err := ReadStatusTarget(s)
 	if err != nil {
 		return Server{}, err
 	}
-	client := routeClient(net.JoinHostPort(endpoint.Address, "443"))
+	return target.Observe(ctx)
+}
+
+// Observe checks only the selected name without credentials. A joined
+// Agent may only check a different Tailscale node.
+func (t StatusTarget) Observe(ctx context.Context) (Server, error) {
+	return t.observe(ctx, base.ResolveServer, routeClient)
+}
+
+func (t StatusTarget) observe(ctx context.Context, resolve func(context.Context, string, string, bool) (string, error), clientFor func(string) *http.Client) (Server, error) {
+	address, err := resolve(ctx, t.host, t.local, t.remote)
+	if err != nil {
+		return Server{}, err
+	}
+	endpoint := Server{Host: t.host, Address: address}
+	client := clientFor(net.JoinHostPort(endpoint.Address, "443"))
 	reply, err := readStatus(ctx, client, endpoint.StatusURL())
 	if err != nil {
 		return Server{}, errors.New("Could not verify the Server over HTTPS. Check DNS, the status route, the certificate and the Portainer version.")
@@ -143,28 +173,56 @@ func (a administration) verify(ctx context.Context, client *http.Client) error {
 
 // Read only the management fields in Core's generated .env. Never eval,
 // expand, copy to a child or include the file's credentials in messages.
-func (a administration) matchesAccess(env []byte) bool {
+func managementFields(env []byte) map[string]string {
 	fields := map[string]string{}
 	for line := range strings.SplitSeq(string(env), "\n") {
 		key, value, ok := strings.Cut(line, "=")
 		switch key {
 		case "TRAEFIK_TAILSCALE_IP", "PORTAINER_HOSTNAME", "PORTAINER_ADMIN_ENTRYPOINT", "PORTAINER_ADMIN_AUTHORITY", "PORTAINER_ADMIN_RANGES":
 			if _, found := fields[key]; !ok || found || value == "" {
-				return false
+				return nil
 			}
 			fields[key] = value
 		}
 	}
-	if fields["TRAEFIK_TAILSCALE_IP"] != a.Server.Address || fields["PORTAINER_HOSTNAME"] != a.Server.Host {
-		return false
+	return fields
+}
+
+// An Agent's status endpoint tells us nothing about its Server's login
+// port. For a local Server use the installed project, never bootstrap.yml.
+func (t StatusTarget) browserRoute(env []byte) (origin string, devices []string) {
+	fields := managementFields(env)
+	if t.remote || t.host == "" || fields["TRAEFIK_TAILSCALE_IP"] != t.local || fields["PORTAINER_HOSTNAME"] != t.host {
+		return "", nil
 	}
 	entry, authority, ranges := fields["PORTAINER_ADMIN_ENTRYPOINT"], fields["PORTAINER_ADMIN_AUTHORITY"], fields["PORTAINER_ADMIN_RANGES"]
-	if a.Listener == base.AdminListener {
-		return entry == "portainer-local" && "https://"+authority == a.Origin && ranges == "127.0.0.1"
+	if entry == "portainer-local" && authority == t.host+":9443" && ranges == "127.0.0.1" {
+		return "https://" + authority, nil
 	}
 	// Core through v0.3 had a fixed device route and no authority override.
-	return (entry == "websecure-tailscale" && authority == a.Server.Host || entry == "" && authority == "") &&
-		slices.Contains(strings.Split(ranges, ","), a.Server.Address)
+	cfg := base.Config{AdminIPs: strings.Split(ranges, ",")}
+	if (entry == "websecure-tailscale" && authority == t.host || entry == "" && authority == "") && cfg.CheckAccess() == nil {
+		return "https://" + t.host, cfg.AdminIPs
+	}
+	return "", nil
+}
+
+// LoginURL identifies a browser route. It does not establish access.
+func (t StatusTarget) LoginURL(env []byte) string {
+	origin, _ := t.browserRoute(env)
+	return origin
+}
+
+func (a administration) matchesAccess(env []byte) bool {
+	target := StatusTarget{host: a.Server.Host, local: a.Server.Address}
+	origin, devices := target.browserRoute(env)
+	if origin == "" || origin != a.Origin {
+		return false
+	}
+	if a.Listener == base.AdminListener {
+		return devices == nil
+	}
+	return slices.Contains(devices, a.Server.Address)
 }
 
 func localAdministration(ctx context.Context, s discovery.Snapshot, endpoint Server, origin string) (administration, error) {

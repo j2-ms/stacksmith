@@ -178,7 +178,7 @@ func Plan(ctx context.Context, r plan.Request, version string) (Change, error) {
 	}
 	defer os.RemoveAll(work)
 	dir := filepath.Join(work, "assets")
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	ctx, cancel := context.WithTimeout(ctx, verificationLimit(r.Candidate))
 	defer cancel()
 	if r.PublishedStable {
 		c.Before = before

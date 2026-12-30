@@ -18,7 +18,7 @@ func TestFirstHostSetupOnlyUsesLocalServerTask(t *testing.T) {
 		t.Fatal(o, err)
 	}
 	args, err := o.operatorArgs(false)
-	if err != nil || !slices.Equal(args, []string{"init", "server", "--setup", "--ascii"}) {
+	if err != nil || !slices.Equal(args, []string{"setup", "--ascii"}) {
 		t.Fatal(args, err)
 	}
 	for _, flags := range []string{"", "--json", "--config /tmp/settings", "--host remote", "--fleet", "--inventory hosts.yml",
