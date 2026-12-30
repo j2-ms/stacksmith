@@ -225,15 +225,13 @@ jobs:
           sha256sum stacksmith-linux-amd64 stacksmith-linux-arm64 | cmp - SHA256SUMS
           source="https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA"
           guide="$source/docs/release.md"
+          updating=
           if [[ "$GITHUB_REF_NAME" == v0.6.0 ]]; then
-            highlights="**New in v0.6.0** — From your usual Linux login, run \`stacksmith setup\`. [Run Portainer here]($source/docs/bootstrap.md#guided-server-setup) or [connect to an existing Server]($source/docs/bootstrap.md#join-an-agent). Pick browser devices by Tailscale name or individual IPv4. Access stays with those addresses. Revoke it before replacing a device.
-
-          **First sign-in** — Saving settings and installing services are separate decisions. Both default to no. For a new Server, set a temporary password privately after approving installation. Sign in as \`admin\`, change it under **My account** and verify the Docker hostname before deploying. Explicit apply and automation still generate the initial password.
-
-          **Returning** — After a disconnect or [CLI reinstall]($guide#verify-removal-and-reinstall), run \`stacksmith setup\` again. Check retained services before resuming management. Keep private files and volumes in place. Existing IP lists still work. Older versions cannot read the new \`browserDevices\` and \`accessHost\` fields. Preserve the reviewed configuration if you roll the CLI back.
+            updating="
 
           **Updating** — [Save the recovery tool]($guide#save-the-recovery-tool) first. On v0.5.0, use \`stacksmith update\` for a stable CLI update. For earlier versions, [check the migration instructions]($guide#before-upgrading). This stable release adds support for a later [one-time CLI trial]($guide#try-one-cli-candidate) on an existing installation. Ordinary updates skip prereleases. No trial or service upgrade starts automatically."
-          elif [[ "$GITHUB_REF_NAME" == v0.5.0 ]]; then
+          fi
+          if [[ "$GITHUB_REF_NAME" == v0.5.0 ]]; then
             highlights="**New in v0.5.0** — Run \`stacksmith\` for the version and common tasks. Use \`stacksmith setup\` to prepare a Linux host for Portainer over HTTPS. Run \`stacksmith update\` to review a signed stable CLI update. For services on that host, use \`stacksmith upgrade\`. A one-time upgrade checks managed images and can offer a separately approved [Portainer backup]($source/internal/recovery/README.md#operation-and-verification) before Server replacement. Applications and schedules stay in place.
 
           **Scripts** — Use \`stacksmith status\` for a host check. With no arguments, \`stacksmith\` now prints version and help even in a pipe. In v0.4.0, bare \`update\` meant routine service maintenance. Use \`sudo stacksmith plan update\` to keep that scope, or \`sudo stacksmith update cli --plan\` for a CLI preview. Ambiguous scripted requests stop. Review the [migration table]($guide#migrate-service-commands-from-v040) before switching versions. Allow for component results. Before replacing a Server, make a backup with v0.5.0 to record its instance ID. Keep a compatible reader for those receipts.
@@ -251,7 +249,7 @@ jobs:
 
           From your workstation, try an existing Tailscale SSH login such as \`stacksmith inspect operator@compute\`. A result like **12 containers seen** can still exit 2 because credentials and journals are unchecked.
 
-          $highlights
+          ${highlights}${updating}
 
           **Compatibility** — Signed builds for Linux AMD64 and ARM64. Build from source for Windows and macOS inspection. Host changes require authorized Linux root access. Finish outstanding work first and review fresh plans after replacing the executable. The CLI update leaves services and stored data in place.
 

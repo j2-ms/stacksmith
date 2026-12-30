@@ -96,27 +96,17 @@ time without naming a command.
 | Goal for the participant | What to watch for |
 | --- | --- |
 | Sign in to Portainer on this host over HTTPS. | Can they distinguish installing the CLI, saving settings and starting services? Can they find the sign-in address and identify the right Docker host? |
-| Manage this Docker host from the Portainer Server you already use. | Can they keep the existing Server, check private access, register this host and recognize its workloads? |
 | Keep a record of what’s running without changing who manages it. | Can they see which components were detected and correct a choice? |
 | Find out which services would restart. Leave them running. | Can they stop after review and confirm the schedule stayed in place? |
 | Update only the tool. Pause at the decision and return later. | Can they find the original plan, tell whether it is still usable and verify the active version? |
 
 Start each goal from a known state. Supply test-only DNS, credentials
-and devices for sign-in. For the second goal, provide a separate test
-Server and authorization for a restricted private connection. Give the
-two setup goals to different newcomers. Stop at a missing prerequisite
-or uncertain result. Pause observation during private input.
-
-Keep the goal, first hesitation, counts of lookups, repeated decisions
-and interruptions, and whether the person finished, stopped safely or
-needed help. Exclude names, commands containing private data, IDs and
-recordings. Fix the first confusing step and repeat with someone new.
-
-Record returning operators separately. After a disconnect or an eligible
-CLI reinstall, can they recognize their saved work, decline management
-and confirm the same services and settings remain? A CLI trial on an
-existing installation also counts as returning use. Keep scripted
-checks separate from both kinds of operator experience.
+and devices for the sign-in exercise. Stop at any missing prerequisite
+or uncertain result. Pause observation during private input. Keep only
+the goal, first wrong turn, and whether the person finished, stopped
+safely or needed help. Exclude names, commands containing private data,
+IDs and recordings. Fix the first confusing step and repeat with someone
+new. Keep these observations separate from automated test results.
 
 ## Submit a pull request
 
