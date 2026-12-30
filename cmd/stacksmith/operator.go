@@ -287,7 +287,7 @@ func (g *guide) requestAccess(o options) error {
 		return errors.New("The system sudo program is missing or unsafe. No task started. Ask an administrator on this host to run it.")
 	}
 	cmd, target := o.localCommand()
-	reason := "save the " + strings.TrimSpace(cmd+" "+target) + " plan for review"
+	reason := "prepare a plan for " + taskName(cmd, target)
 	switch {
 	case cmd == "work" && target == "removal":
 		reason = "check removal dependencies and private work before saving any plan"

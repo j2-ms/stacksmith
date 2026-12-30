@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-func TestFirstMenuTitle(t *testing.T) {
+func TestTaskTitle(t *testing.T) {
 	saved := version
 	t.Cleanup(func() { version = saved })
 	version = "v0.4.0"

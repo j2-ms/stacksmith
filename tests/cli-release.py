@@ -428,6 +428,32 @@ class Release(unittest.TestCase):
     def launcher(self, *, save=False):
         return self.terminal(["/bin/bash", "-p", "-c", self.save if save else self.bootstrap])
 
+    def test_same_readme_command_follows_stable_across_the_release(self):
+        # Change only the published records, as on two fresh hosts on either
+        # side of publication. A v0.4.0 CLI does not have a setup command.
+        for tag in (current, candidate):
+            with self.subTest(tag=tag):
+                self.publish(tag)
+                with self.launcher() as term:
+                    self.assertIn(commits[tag], term.expect("Type install to continue. Enter cancels."))
+                    term.send("install\n")
+                    term.finish()
+                    out = term.transcript[term.stdout].decode().replace("\r", "")
+                self.assertIn(f"Installed Stacksmith {tag}\n{live}\n", out)
+                self.assertIn("\nhash -r\ntype -a stacksmith\n", out)
+                self.check_live(tag)
+                if tag == current:
+                    self.assertIn("\nstacksmith --version\nstacksmith status\n", out)
+                    self.assertNotIn("stacksmith setup", out)
+                else:
+                    self.assertIn("\nstacksmith setup\n", out)
+                    self.assertIn("\nstacksmith\n", out)
+                    help_text = subprocess.check_output([live], text=True, timeout=10)
+                    self.assertIn("stacksmith setup\n", help_text)
+                    self.assertIn("stacksmith --help --verbose\n", help_text)
+                self.assertFalse(state.exists())
+                live.unlink()
+
     def test_readme_install_update_and_offline_recovery_without_system_cosign(self):
         self.without_system_cosign()
         self.publish(old)
@@ -1164,6 +1190,9 @@ exec /usr/bin/sync "$@"
             term.finish()
             self.assertIn("\nstacksmith --version\n", term.transcript[term.stdout].decode().replace("\r", ""))
         self.check_live(new)
+        with self.terminal(["stacksmith", "--version"]) as term:
+            term.finish()
+            self.assertEqual(term.transcript[term.stdout].decode().strip(), "Stacksmith " + new)
         self.assertEqual([p.stem for p in state.glob("plans/*.used")], [plan])
         records = [json.loads(line) for line in (state / "operations.jsonl").read_bytes().splitlines()]
         self.assertEqual([(r["id"], r["status"]) for r in records], [(plan, "started"), (plan, "applied")])

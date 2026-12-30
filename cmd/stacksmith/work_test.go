@@ -102,7 +102,8 @@ func TestResumeUsesListedIDAndCannotApplyBySelection(t *testing.T) {
 				t.Fatalf("%q: exit %d calls %v, wanted %v, %s", tc.input, code, calls, tc.want, out.String())
 			}
 			text := out.String()
-			if strings.Count(text, "compute - Saved work") != 1 || !strings.Contains(text, "Enter a record number") {
+			if strings.Count(text, "compute - Saved work") != 1 || !strings.Contains(text, "Enter a record number") ||
+				!strings.Contains(strings.Join(strings.Fields(text), " "), "recheck an eligible plan") || strings.Contains(text, "Saved work (read only)") {
 				t.Fatal("resume must identify the host and explain how to open a record", text)
 			}
 			if !strings.Contains(text, "\n"+id+"\n") || strings.Contains(text, "apply --plan") || strings.Contains(text, "Decision") ||

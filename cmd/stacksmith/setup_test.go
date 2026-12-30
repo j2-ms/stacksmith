@@ -116,3 +116,28 @@ func TestDeviceCorrectionRetainsOtherAnswers(t *testing.T) {
 		t.Fatal("keeping the Server in the administrator list must be explicit")
 	}
 }
+
+func TestServerReviewExplainsOptionalAgentAccess(t *testing.T) {
+	for _, mode := range []string{"", base.Loopback} {
+		s := &base.ServerSetup{Address: "100.64.0.1", Config: base.Config{Server: "admin.mydomain.test", AdminAccess: mode}}
+		if mode == "" {
+			s.Config.AdminIPs = []string{"100.64.0.2"}
+		}
+		admins := slices.Clone(s.Config.AdminIPs)
+		var out bytes.Buffer
+		p := printer{out: &out, width: 44}
+		p.reviewServer(s)
+		if !strings.Contains(strings.Join(strings.Fields(out.String()), " "), "Type peers") || len(s.Config.AgentIPs) != 0 {
+			t.Fatal(out.String())
+		}
+		out.Reset()
+		g := newGuide(t.Context(), strings.NewReader("100.64.0.3\n"), p, p, options{})
+		if err := g.serverField(s, "peers"); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(strings.Join(strings.Fields(out.String()), " "), "joining Agent needs GET /api/status") ||
+			!slices.Equal(s.Config.AgentIPs, []string{"100.64.0.3"}) || s.Config.AdminAccess != mode || !slices.Equal(s.Config.AdminIPs, admins) {
+			t.Fatal(out.String(), s.Config)
+		}
+	}
+}

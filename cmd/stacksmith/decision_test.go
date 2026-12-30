@@ -189,3 +189,21 @@ func TestHelpNeverRunsTheExample(t *testing.T) {
 		}
 	}
 }
+
+func TestTaskNamesIdentifyEffectsAndKeepOldServiceHistoryDistinct(t *testing.T) {
+	for _, tc := range []struct{ action, target, want string }{
+		{"init", "server", "setup for Portainer Server and Traefik"},
+		{"init", "combined", "setup for Portainer Server, Agent and Traefik"},
+		{"adopt", "all", "baselines for all recognized components"},
+		{"adopt", "maintenance", "maintenance baseline"},
+		{"upgrade", "", "service upgrade"},
+		{"update", "", "routine service update"},
+		{"update", "cli", "Stacksmith update"},
+		{"uninstall", "cli", "Stacksmith removal"},
+		{"prepare", "notes", "file preparation for notes"},
+	} {
+		if got := taskName(tc.action, tc.target); got != tc.want {
+			t.Errorf("%s %s: %q, want %q", tc.action, tc.target, got, tc.want)
+		}
+	}
+}

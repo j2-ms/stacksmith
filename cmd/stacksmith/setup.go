@@ -60,9 +60,6 @@ func (g *guide) serverSetup(role string) error {
 		p.out = &view
 		p.reviewServer(s)
 		p.text("To edit one answer, type " + strings.Join(fields, ", ") + ".")
-		if !s.HasConfig() {
-			p.text("To let other hosts check the Portainer version, type peers.")
-		}
 		p.title("Type save to write inputs and plan [Enter cancels]")
 		choice, err := g.readDecision(&view)
 		if errors.Is(err, back) {
@@ -157,7 +154,7 @@ func (g *guide) serverField(s *base.ServerSetup, field string) error {
 		}})
 		return err
 	case "peers":
-		g.p.text("The Server can read its version. Optional peers can only GET /api/status without signing in. Enter their individual Tailscale IPv4 addresses or none.")
+		g.p.text("Each joining Agent needs GET /api/status. This grants no sign-in access. Enter individual Tailscale IPv4 addresses or none.")
 		initial := strings.Join(cfg.AgentIPs, ", ")
 		if initial == "" {
 			initial = "none"
@@ -231,4 +228,7 @@ func (p printer) reviewServer(s *base.ServerSetup) {
 		p.raw(file.path)
 	}
 	p.text("After you save these files, you can review the installation and decide whether to start services.")
+	if !s.HasConfig() {
+		p.text("Connecting other hosts later? Type peers to give those Agents status access only.")
+	}
 }

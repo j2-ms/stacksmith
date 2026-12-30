@@ -67,7 +67,7 @@ func TestFocusedHelp(t *testing.T) {
 	for _, width := range []int{44, 80} {
 		for _, args := range [][]string{nil, {"inspect"}, {"doctor"}} {
 			var out bytes.Buffer
-			if err := (printer{out: &out, width: width}).help(args); err != nil {
+			if err := (printer{out: &out, width: width}).help(args, false); err != nil {
 				t.Fatal(err)
 			}
 			for _, line := range strings.Split(out.String(), "\n") {
@@ -83,7 +83,7 @@ func TestLinuxHelpKeepsWorkstationExecutableOutOfPrivilegedCommands(t *testing.T
 	for name, topic := range topics {
 		var out bytes.Buffer
 		p := printer{out: &out, width: 44, executable: func() string { return "./workstation" }}
-		if err := p.help(strings.Fields(name)); err != nil {
+		if err := p.help(strings.Fields(name), false); err != nil {
 			t.Fatal(err)
 		}
 		s := out.String()
@@ -458,6 +458,35 @@ func TestPartialFleetExport(t *testing.T) {
 	for _, want := range []string{"Export incomplete", "other - Failed", "compute - agent", "\napp\n", "stacksmith status --fleet --inventory work.yml"} {
 		if !strings.Contains(out.String(), want) {
 			t.Fatal(want, out.String())
+		}
+	}
+}
+
+func TestFirstSignInHelpExplainsDnsAccessAndScriptAlternatives(t *testing.T) {
+	for _, flags := range []string{"setup --help", "setup --help --verbose", "setup --verbose -h"} {
+		var out, diag bytes.Buffer
+		if code := execute(t.Context(), strings.Fields(flags), &out, &diag); code != 0 || diag.Len() != 0 {
+			t.Fatal(flags, code, diag.String())
+		}
+		got := strings.Join(strings.Fields(out.String()), " ")
+		for _, part := range []string{"Docker with Compose", "systemd", "Tailscale", "Cloudflare DNS token", "sudo stacksmith init server --plan --json"} {
+			if !strings.Contains(got, part) {
+				t.Errorf("%s missing %s", flags, part)
+			}
+		}
+		if strings.Contains(got, "setup --json") || strings.Contains(got, "setup --plan") {
+			t.Fatal(got)
+		}
+		if !strings.Contains(flags, "--verbose") {
+			if !strings.Contains(out.String(), "\nstacksmith setup --help --verbose\n") {
+				t.Fatal(got)
+			}
+			continue
+		}
+		for _, part := range []string{"DNS-only A", "Zone / DNS / Edit", "hidden prompt", "stacksmith init server --check --verbose", "Sign in as admin", "/etc/stacksmith/core/admin-password", "Change the password"} {
+			if !strings.Contains(got, part) {
+				t.Errorf("%s missing %s", flags, part)
+			}
 		}
 	}
 }

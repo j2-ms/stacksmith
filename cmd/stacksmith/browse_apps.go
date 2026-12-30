@@ -16,26 +16,15 @@ import (
 // Keep the checkout and digest from the chosen row. A new search reads
 // the sources again. Inspecting an entry never redirects to another source.
 func (g *guide) browseApps(entries []catalog.Entry, o options) error {
-	query := ""
+	query, showList := "", true
 	for {
 		filtered := catalog.Filter(entries, query)
-		label := fmt.Sprintf("%d apps", len(filtered))
-		if query != "" {
-			label += g.p.sep() + query
+		if showList {
+			g.p.appChoices(filtered, query, o)
+		} else {
+			g.p.text("Same list. Type * for all apps.")
 		}
-		g.p.title(label)
-		for i, e := range filtered {
-			g.p.text(fmt.Sprintf("%d  %s", i+1, e.ID) + g.p.sep() + e.Name + g.p.sep() + e.Access)
-			if len(o.roots) > 1 || o.verbose {
-				g.p.raw(e.Root)
-			}
-		}
-		if len(filtered) == 0 {
-			g.p.text("No matching apps. Check the source or search again.")
-		}
-		if query != "" {
-			g.p.text("Type * for all apps.")
-		}
+		showList = true
 		answer, err := g.readLine("App number or search term. Enter finishes.")
 		if err != nil || answer == "" {
 			return err
@@ -66,17 +55,42 @@ func (g *guide) browseApps(entries []catalog.Entry, o options) error {
 			g.diag.warn("Check the selected application ID and catalogue path.")
 			continue
 		}
-		if err := g.appInputs(e); err != nil && !errors.Is(err, back) {
-			if errors.Is(err, catalog.ErrChanged) {
-				g.diag.warn(err.Error())
-				continue
-			}
+		switch err := g.appInputs(e, index); {
+		case err == nil:
+			// Leave the input names in view. Another number still refers to
+			// the same rows. Only a new search reloads the catalogue.
+			showList = false
+		case errors.Is(err, back):
+			continue
+		case errors.Is(err, catalog.ErrChanged):
+			g.diag.warn(err.Error())
+		default:
 			return err
 		}
 	}
 }
 
-func (g *guide) appInputs(selected catalog.Entry) error {
+func (p printer) appChoices(filtered []catalog.Entry, query string, o options) {
+	label := fmt.Sprintf("%d apps", len(filtered))
+	if query != "" {
+		label += p.sep() + query
+	}
+	p.title(label)
+	for i, e := range filtered {
+		p.text(fmt.Sprintf("%d  %s", i+1, e.ID) + p.sep() + e.Name + p.sep() + e.Access)
+		if len(o.roots) > 1 || o.verbose {
+			p.raw(e.Root)
+		}
+	}
+	if len(filtered) == 0 {
+		p.text("No matching apps. Check the source or search again.")
+	}
+	if query != "" {
+		p.text("Type * for all apps.")
+	}
+}
+
+func (g *guide) appInputs(selected catalog.Entry, index int) error {
 	o := options{args: []string{"secrets", "list", selected.ID}, roots: []string{selected.Root}}
 	x, _, err := g.run(g.ctx, o)
 	if g.ctx.Err() != nil {
@@ -87,6 +101,7 @@ func (g *guide) appInputs(selected catalog.Entry) error {
 		return catalog.ErrChanged
 	}
 	canPrepare := !g.workstation && runtime.GOOS == "linux" && info.FileStatus == catalog.FilesProposed
+	g.p.title(fmt.Sprintf("%d  %s", index, selected.ID))
 	g.p.preparation(info)
 	if !canPrepare {
 		return nil
@@ -103,7 +118,7 @@ func (g *guide) appInputs(selected catalog.Entry) error {
 		}
 		switch strings.ToLower(answer) {
 		case "", "n", "no":
-			return nil
+			return back
 		case "y", "yes":
 		default:
 			g.diag.warn("Type y to review or press Enter to keep browsing.")

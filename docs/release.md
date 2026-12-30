@@ -152,6 +152,8 @@ Read the proposed version's compatibility notes. [Save the recovery tool](#save-
 
 ### Migrate service commands from v0.4.0
 
+Running `stacksmith` by itself now prints the version and common tasks, even when you redirect its output. If a script relied on the old implicit host check, name it explicitly with `stacksmith status`. For structured results, use `stacksmith status --json`. Existing `stacksmith --json` calls still return status.
+
 In **v0.5.0**, bare `stacksmith update` means the installed CLI in a local Linux terminal. An ambiguous local `update --plan`, redirected `update` or `update --json` stops with migration help. Update scripts before changing the executable.
 
 | Intended change | Preview as an administrator |

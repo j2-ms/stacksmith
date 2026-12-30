@@ -133,7 +133,7 @@ Replacing Portainer Server requires a verified backup under 24 hours old for the
 
 ## Agent contract
 
-Use explicit arguments and `--json`. The CLI returns one JSON value and never prompts in this mode. Use `--json --version` to identify the build. Host documents and errors carry `schemaVersion: 1`. Lists of catalogue entries and per-host results are arrays. Treat unknown shapes or IDs conservatively.
+Use explicit arguments and `--json`. For host checks, run `stacksmith status --json`. The shorthand `stacksmith --json` still returns status. Without arguments, `stacksmith` prints the version and help, including when piped. The CLI returns one JSON value and never prompts in this mode. Use `--json --version` to identify the build. Host documents and errors carry `schemaVersion: 1`. Lists of catalogue entries and per-host results are arrays. Treat unknown shapes or IDs conservatively.
 
 | Exit | Interpretation |
 | --- | --- |

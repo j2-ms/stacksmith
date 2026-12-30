@@ -206,10 +206,19 @@ func (p printer) snapshot(s discovery.Snapshot, o options, code int) {
 		p.text("Tailscale connected")
 	}
 	remote := len(o.args) > 0 && o.args[0] == "inspect"
+	narrow := remote && !o.verbose && p.width < 44
 	if remote {
 		p.warn("Credentials and journals unchecked")
-		p.text("Check journals directly on " + host)
+		if narrow {
+			p.text("Check journals on " + host)
+		} else {
+			p.text("Check journals directly on " + host)
+		}
 	}
+	// Combine only equivalent gaps. An installed timer or service has
+	// separate evidence below, and verbose output keeps both check IDs.
+	unknownUnits := narrow && !m.Installed && slices.Contains(s.Issues, "maintenance.service-unknown") &&
+		slices.Contains(s.Issues, "maintenance.timer-unknown")
 	seen := map[string]bool{}
 	for _, issue := range s.Issues {
 		switch issue {
@@ -226,6 +235,9 @@ func (p printer) snapshot(s discovery.Snapshot, o options, code int) {
 			}
 		}
 		msg := coverageGap(issue)
+		if unknownUnits && (issue == "maintenance.timer-unknown" || issue == "maintenance.service-unknown") {
+			msg = "Maintenance service and timer unknown."
+		}
 		if msg == "" {
 			msg = "Unchecked" + p.sep() + issue
 		}
@@ -235,7 +247,11 @@ func (p printer) snapshot(s discovery.Snapshot, o options, code int) {
 		}
 	}
 	if s.Role != "" && s.Role != "unknown" {
-		p.text("Observed role" + p.sep() + s.Role)
+		label := "Observed role"
+		if narrow {
+			label = "Role"
+		}
+		p.text(label + p.sep() + s.Role)
 	}
 	p.maintenance(s, o)
 	if o.verbose {

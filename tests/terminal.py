@@ -281,13 +281,18 @@ sys.exit(2)
                     if ascii_only:
                         self.assertTrue(raw.isascii())
                     separator = " - " if ascii_only else " · "
-                    self.assertIn("operator@alias2" + separator, " ".join(plain.split()))
                     visible = Terminal.last_rows(plain, width)
-                    for part in ("Reported hostname server", "web - unhealthy", "1 container seen",
+                    for part in ("operator@alias2" + separator + "Partial inspection (exit 2)",
+                                 "Reported hostname server", "web - unhealthy", "1 container seen",
                                  "Tailscale status unknown", "Credentials and journals unchecked",
-                                 "new SSH connection"):
+                                 "new SSH connection", "stacksmith doctor operator@alias2"):
                         self.assertIn(part, visible)
-                    self.assertIn("Partial inspection", " ".join(plain.split()))
+                    if width == 20:
+                        self.assertIn("Maintenance service and timer unknown.", visible)
+                        self.assertIn("Role - server", visible)
+                    else:
+                        self.assertIn("Maintenance service status unknown.", visible)
+                        self.assertIn("Maintenance timer status unknown.", visible)
                     self.assertIn("\nstacksmith doctor operator@alias2\n", plain)
                     self.assertNotIn("Inventory details", plain)
                     self.assertNotIn("container.health", plain)
@@ -623,10 +628,15 @@ hosts:
                     term.send("2\n")
                     detail = term.question()
                     for part in (str(root), "queue/docker-compose.yml", "QUEUE_USER", "DB_PASSWORD",
-                                 "Catalogue only. Host files unchecked.", "1 notes", "2 queue"):
+                                 "Catalogue only. Host files unchecked.", "Same list.", "2 queue"):
                         self.assertIn(part, detail)
-                    for hidden in ("Review file preparation", "NOTES_USER", "archive"):
+                    for hidden in ("Review file preparation", "NOTES_USER", "archive", "1 notes"):
                         self.assertNotIn(hidden, detail)
+                    term.send("1\n")
+                    detail = term.question()
+                    self.assertIn("1 notes", detail)
+                    self.assertIn("NOTES_USER", detail)
+                    self.assertNotIn("QUEUE_USER", detail)
                     term.send("q\n")
                     self.assertIn("1 queue", term.question())
                     term.send("b\n")
@@ -635,6 +645,28 @@ hosts:
                     self.assertIn("No matching apps", term.question())
                     term.send("*\n")
                     self.assertIn("1 archive", term.question())
+                    term.send("\n")
+                    term.finish()
+                    self.check_catalogue_read_only(term, root, before)
+
+    def test_large_catalogue_leaves_selected_inputs_visible(self):
+        env = {**self.env, "TERM": "dumb"}
+        for width in (20, 44, 80):
+            with self.subTest(width=width), tempfile.TemporaryDirectory() as work:
+                root = Path(work)
+                for index in range(30):
+                    self.catalogue_app(root, f"demo{index:02}", f"USER_{index:02}")
+                before = self.catalogue_state(root)
+                with Terminal([self.cli, "catalog", "--catalog", root], env, width) as term:
+                    self.assertIn("30 demo29", term.question())
+                    term.send("2\n")
+                    detail = term.expect("> ")
+                    self.assertNotIn("30 demo29", detail)
+                    visible = Terminal.last_rows(detail, width)
+                    for part in ("USER_01", "Deployment and runtime health unchecked.", "App number or search term", "Enter finishes."):
+                        self.assertIn(part, visible)
+                    term.send("30\n")
+                    self.assertIn("USER_29", term.question())
                     term.send("\n")
                     term.finish()
                     self.check_catalogue_read_only(term, root, before)
@@ -902,7 +934,7 @@ hosts:
         with Terminal(args, env, 44) as term:
             term.expect("Running plan", error=True)
             review = term.expect(command)
-            self.assertIn("Review adopt maintenance", review)
+            self.assertIn("Review maintenance baseline", " ".join(review.split()))
             self.assertIn(f"\n{saved['id']}\n", review)
             term.finish()
         plain = subprocess.run(args, env=env, text=True, capture_output=True, check=True, timeout=15)

@@ -156,7 +156,7 @@ func (g *guide) review(x plan.Plan) error {
 		answer := strings.ToLower(s)
 		if err != nil || answer == "" || answer == "n" || answer == "no" {
 			g.p.text("Plan saved. The change has not started.")
-			g.p.text(x.Host + g.p.sep() + strings.TrimSpace(x.Request.Action+" "+x.Request.Target))
+			g.p.text(x.Host + g.p.sep() + taskName(x.Request.Action, x.Request.Target))
 			g.p.expiry(x.Expires)
 			g.p.text("To review this plan later on the same host")
 			g.p.shell("stacksmith resume")

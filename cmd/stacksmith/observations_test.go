@@ -147,15 +147,16 @@ func TestObservationUrgencyAndOmittedChecks(t *testing.T) {
 }
 
 func TestInspectionUsesOneSnapshotAndKeepsDestination(t *testing.T) {
-	const destination = "operator@alias"
+	const destination = "operator@alias2"
 	for _, width := range []int{20, 44, 80} {
-		for _, unhealthy := range []bool{false, true} {
+		for _, unhealthy := range []bool{true, false} {
 			s := discovery.Snapshot{
-				SchemaVersion: 1, Host: "compute", Arch: "amd64", OS: "linux", Docker: true, Role: "unknown",
+				SchemaVersion: 1, Host: "server", Arch: "amd64", OS: "linux", Docker: true, Role: "unknown",
 				Issues: []string{"maintenance.service-unknown", "maintenance.timer-unknown", "remote.credentials-unverified", "remote.journals-unverified", "tailscale.status-unknown"},
 			}
 			count := "0 containers seen"
 			if unhealthy {
+				s.Role = "server"
 				s.Containers = []discovery.Container{{ID: strings.Repeat("a", 64), Name: "web", State: "running", Health: "unhealthy"}}
 				count = "1 container seen"
 			}
@@ -165,13 +166,20 @@ func TestInspectionUsesOneSnapshotAndKeepsDestination(t *testing.T) {
 				o := options{args: []string{"inspect", destination}, verbose: verbose}
 				(printer{out: &out, width: width, ascii: true}).render(s, o, 2)
 				screen := strings.Join(strings.Fields(out.String()), " ")
-				for _, want := range []string{destination + " - Partial inspection (exit 2)", "Reported hostname compute",
-					"Credentials and journals unchecked", "Check journals directly on " + destination, "Tailscale status unknown", count} {
+				journals := "Check journals directly on "
+				if width < 44 && !verbose {
+					journals = "Check journals on "
+				}
+				if !verbose && rowsUsed(out.String(), width) > 23 {
+					t.Fatalf("%d columns: first row lost above the 24-row viewport\n%s", width, out.String())
+				}
+				for _, want := range []string{destination + " - Partial inspection (exit 2)", "Reported hostname server",
+					"Credentials and journals unchecked", journals + destination, "Tailscale status unknown", count} {
 					if strings.Count(screen, want) != 1 {
 						t.Fatalf("%d columns, expected %q once in %s", width, want, out.String())
 					}
 				}
-				if strings.Contains(screen, "web") != unhealthy || strings.Contains(screen, "stacksmith doctor compute") ||
+				if strings.Contains(screen, "web") != unhealthy || strings.Contains(screen, "stacksmith doctor server") ||
 					strings.Contains(screen, "stacksmith inspect") || strings.Contains(screen, "Enter ") || strings.Contains(screen, "omitted") {
 					t.Fatal(out.String())
 				}
@@ -197,6 +205,29 @@ func TestInspectionUsesOneSnapshotAndKeepsDestination(t *testing.T) {
 					t.Fatal("printing inspection changed the JSON snapshot")
 				}
 			}
+		}
+	}
+}
+
+func TestNarrowInspectionPreservesMaintenanceCoverage(t *testing.T) {
+	const service, timer = "maintenance.service-unknown", "maintenance.timer-unknown"
+	for _, tc := range []struct {
+		issues  []string
+		verbose bool
+		want    string
+	}{
+		{[]string{service}, false, "Maintenance service status unknown."},
+		{[]string{timer}, false, "Maintenance timer status unknown."},
+		{[]string{service, timer}, false, "Maintenance service and timer unknown."},
+		{[]string{service, timer}, true, "Maintenance service status unknown. Maintenance timer status unknown."},
+	} {
+		s := discovery.Snapshot{Host: "server", OS: "linux", Docker: true, Issues: tc.issues}
+		var out bytes.Buffer
+		p := printer{out: &out, width: 20, ascii: true}
+		p.render(s, options{args: []string{"inspect", "server"}, verbose: tc.verbose}, 2)
+		screen := strings.Join(strings.Fields(out.String()), " ")
+		if strings.Count(screen, tc.want) != 1 || strings.Contains(screen, "and timer unknown") != (len(tc.issues) == 2 && !tc.verbose) {
+			t.Fatal(screen)
 		}
 	}
 }

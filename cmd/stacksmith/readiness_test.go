@@ -52,11 +52,11 @@ func TestRoleSelectionStartsWithOneReadOnlyHostCheck(t *testing.T) {
 	}{
 		{"Server after typo", "", "mistake\nserver\n", false, []string{"init", "server", "--setup"}},
 		{"combined", "", "combined\n", false, []string{"init", "combined", "--setup"}},
-		{"filter", "", "f\n", false, []string{"init", "filter"}},
+		{"filter", "", "Filter\n", false, []string{"init", "filter"}},
+		{"filter shortcut", "", "f\n", false, []string{"init", "filter"}},
 		{"file based", path, "filter\nserver\n", false, []string{"init", "server", "--config", path}},
 		{"file based combined", path, "c\n", false, []string{"init", "combined", "--config", path}},
 		{"blocked", "", "s\n\n", true, nil},
-		{"blocked with settings", path, "c\nfilter\n\n", true, nil},
 		{"leave", "", "\n", false, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -82,11 +82,80 @@ func TestRoleSelectionStartsWithOneReadOnlyHostCheck(t *testing.T) {
 			}
 			text := strings.Join(strings.Fields(out.String()), " ")
 			if !strings.Contains(text, "Server readiness") || !strings.Contains(text, "No plan saved") ||
-				tc.config != "" && strings.Contains(text, "Filter only") ||
-				tc.blocked && (!strings.Contains(text, "Keep this deployment") || strings.Contains(text, "Server and Traefik")) {
+				!strings.Contains(text, "Type a role name") || strings.Contains(text, "Filter (f)") != (tc.config == "") ||
+				tc.blocked && (!strings.Contains(text, "Keep this deployment") || strings.Contains(text, "Server (s)")) {
 				t.Fatal(text)
 			}
 		})
+	}
+}
+
+func TestBlockedSetupWithoutAnyRoleStopsBeforePrompt(t *testing.T) {
+	for _, tc := range []struct{ id, path string }{
+		{"docker.inventory", filepath.Join(t.TempDir(), "settings.yml")},
+		{"docker.config", ""},
+	} {
+		var out, diag bytes.Buffer
+		g := newGuide(t.Context(), strings.NewReader("server\n"), printer{out: &out, width: 44}, printer{out: &diag, width: 44}, options{})
+		checks := 0
+		g.run = func(_ context.Context, o options) (any, int, error) {
+			checks++
+			if !o.check || o.config != "" || o.setup {
+				t.Fatal("unexpected operation", o)
+			}
+			return base.Readiness{Host: "lab", Checks: []base.ReadinessCheck{
+				{ID: tc.id, Status: "blocked", Resource: "Docker", Message: "Keep this deployment."},
+			}}, 2, nil
+		}
+		code := g.startTask(options{args: []string{"init"}, config: tc.path}, false)
+		if code != 1 || checks != 1 || strings.Contains(out.String(), "> ") || strings.Contains(out.String(), "role name") ||
+			!strings.Contains(diag.String(), "Keep this deployment.") || !strings.Contains(diag.String(), "\nstacksmith status\n") {
+			t.Fatal(code, checks, out.String(), diag.String())
+		}
+	}
+}
+
+func TestFirstHostReadinessShowsUncheckedResourcesAndVerboseEvidence(t *testing.T) {
+	r := base.Readiness{Checks: []base.ReadinessCheck{
+		{ID: "docker.inventory", Status: "unchecked", Resource: "Docker inventory"},
+		{ID: "docker.volume.data", Status: "unchecked", Resource: "volume data"},
+		{ID: "host.secondary.80", Status: "unchecked", Resource: "TCP 80"},
+		{ID: "host.secondary.443", Status: "unchecked", Resource: "TCP 443"},
+		{ID: "tailscale", Status: "clear", Resource: "Tailscale"},
+		{ID: "core", Status: "unchecked", Resource: "/etc/stacksmith/core"},
+	}}
+	if got := uncheckedResources(r); got != "Docker resources, host ports, reserved paths" {
+		t.Fatal(got)
+	}
+	for _, verbose := range []bool{false, true} {
+		for _, unchecked := range []bool{false, true} {
+			var out bytes.Buffer
+			p := printer{out: &out, width: 44, ascii: true}
+			g := newGuide(t.Context(), strings.NewReader(""), p, p, options{verbose: verbose})
+			g.run = func(_ context.Context, o options) (any, int, error) {
+				r := base.Readiness{Host: "compute", Address: "100.64.0.1", Checks: []base.ReadinessCheck{
+					{Status: "clear", Resource: "Management network"},
+				}}
+				if unchecked {
+					r.Checks = append(r.Checks,
+						base.ReadinessCheck{Status: "unchecked", Resource: "Docker inventory", Message: "Check local access."},
+						base.ReadinessCheck{Status: "unchecked", Resource: "Tailscale Serve", Message: "Check local access."})
+					return r, 2, nil
+				}
+				return r, 0, nil
+			}
+			err := g.firstHostCheck()
+			text := strings.Join(strings.Fields(out.String()), " ")
+			stop := unchecked && os.Geteuid() == 0
+			if stop && !errors.Is(err, applyFailed) || !stop && err != nil ||
+				strings.Contains(text, "Clear - Management network") != verbose ||
+				strings.Contains(text, "Docker inventory") != unchecked || strings.Contains(text, "Tailscale Serve") != unchecked ||
+				strings.Contains(text, "Check local access") != (unchecked && (verbose || stop)) ||
+				strings.Contains(text, "recheck with administrator access") != (unchecked && !stop) ||
+				strings.Contains(text, "stacksmith init") || strings.Contains(text, "> ") {
+				t.Fatal(verbose, unchecked, err, out.String())
+			}
+		}
 	}
 }
 

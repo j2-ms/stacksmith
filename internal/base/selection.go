@@ -10,7 +10,7 @@ import (
 	"github.com/j2-ms/stacksmith/internal/progress"
 )
 
-// The menu confirms a destination or saves settings before the planner takes
+// The operator confirms a destination or saves settings before the planner takes
 // the host lock. Carry only their identity across that gap. This constraint
 // can refuse a request, never authorize it or replace the saved plan checks.
 type selectedInputs struct {
@@ -71,7 +71,7 @@ func (c Change) checkJoin(ctx context.Context, requested string) error {
 		return err
 	}
 	if !ValidServer(requested) {
-		return errors.New("Use the full Server name from the selected bootstrap settings, or choose Connect this host to Portainer in the Linux menu.")
+		return errors.New("Use the full Server name from the selected bootstrap settings or run stacksmith join in a private Linux terminal.")
 	}
 	if requested != c.ServerConfig.Server {
 		return errors.New("The requested Server and the selected bootstrap settings differ. No Server contacted. Check the name and settings file before continuing.")

@@ -49,6 +49,11 @@ func (p printer) work(x control.WorkReport, detail bool) {
 func (p printer) workReport(x control.WorkReport, detail, verbose bool) {
 	if detail {
 		p.title(x.Host + p.sep() + "Saved record (read only)")
+	} else if p.guided {
+		p.title(x.Host + p.sep() + "Saved work")
+		if len(x.Items) > 0 {
+			p.text("Open a record first. You can recheck an eligible plan before you decide.")
+		}
 	} else {
 		p.title(x.Host + p.sep() + "Saved work (read only)")
 	}
@@ -72,11 +77,7 @@ func (p printer) workReport(x control.WorkReport, detail, verbose bool) {
 			label += p.sep() + item.Host
 		}
 		if item.Action != "" {
-			task := strings.TrimSpace(item.Action + " " + item.Target)
-			if item.Action == "update" && item.Target == "" {
-				task = "routine service update"
-			}
-			label += p.sep() + task
+			label += p.sep() + taskName(item.Action, item.Target)
 		}
 		p.title(label)
 		p.raw(item.ID)

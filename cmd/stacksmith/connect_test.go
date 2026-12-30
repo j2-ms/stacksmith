@@ -12,6 +12,7 @@ import (
 
 	"github.com/j2-ms/stacksmith/internal/base"
 	"github.com/j2-ms/stacksmith/internal/control"
+	"github.com/j2-ms/stacksmith/internal/fleet"
 )
 
 func TestAgentContactNeedsFreshAnswer(t *testing.T) {
@@ -120,6 +121,55 @@ func TestBootstrapReceiptsGuideOnlyTheInstalledRole(t *testing.T) {
 		(printer{width: 80, out: &out}).receipt(x, options{})
 		if !strings.Contains(out.String(), "unconfirmed") || strings.Contains(out.String(), "Sign in") {
 			t.Fatal(out.String())
+		}
+	}
+}
+
+func TestRemoteBootstrapReceiptDoesNotGuessAccess(t *testing.T) {
+	const host, server = "compute", "admin.mydomain.test"
+	id := strings.Repeat("b", 64)
+	for _, tc := range []struct {
+		role, mode string
+		forward    bool
+	}{
+		{"server", "", false}, {"server", base.Loopback, false},
+		{"combined", "", false}, {"combined", base.Loopback, false},
+		{"join", "", false}, {"join", "", true}, {"filter", "", false},
+	} {
+		c := base.Change{Target: tc.role, Address: "100.64.0.3",
+			ServerConfig: base.Config{Server: server, AdminAccess: tc.mode, Forward: tc.forward}}
+		x := control.Receipt{SchemaVersion: 1, ID: id, Status: "applied", Host: host, Action: "init", Target: tc.role, Bootstrap: c.FollowUp()}
+		if tc.role == "join" {
+			x.Action, x.Target = "join", server
+		}
+		raw, err := json.Marshal(x)
+		if err != nil {
+			t.Fatal(err)
+		}
+		row := fleet.Result{Name: host, Output: raw}
+		o := options{args: []string{"apply"}, id: id, host: host, inventory: "selected hosts.yml"}
+		var out bytes.Buffer
+		(printer{width: 44, out: &out, ascii: true}).render([]fleet.Result{row}, o, 0)
+		text := strings.Join(strings.Fields(out.String()), " ")
+		for _, forbidden := range []string{"No forwarding added", "forwarding was checked", "administrator device", "Login is local",
+			"100.64.0.3", "https://", "Check local health"} {
+			if strings.Contains(text, forbidden) {
+				t.Fatalf("%v inferred %q from a public receipt: %s", tc, forbidden, text)
+			}
+		}
+		serverSetup := tc.role == "server" || tc.role == "combined"
+		register := tc.role == "combined" || tc.role == "join"
+		if strings.Contains(text, "access method in the approved Server plan") != serverSetup ||
+			strings.Contains(text, "core/admin-password") != serverSetup ||
+			strings.Contains(text, "Check forwarding on compute") != (tc.role == "join") ||
+			strings.Contains(text, "port 9001") != (tc.role == "join") ||
+			strings.Contains(text, "local Agent address in the approved plan") != (tc.role == "combined") ||
+			strings.Contains(text, "Docker Standalone Agent environment") != register ||
+			strings.Contains(text, "expected containers on compute") != register ||
+			strings.Contains(text, "/run/stacksmith/docker.sock") != (tc.role == "filter") ||
+			!strings.Contains(text, "new SSH connection") ||
+			!strings.Contains(out.String(), "\nstacksmith doctor --host compute --inventory 'selected hosts.yml'\n") {
+			t.Fatal(tc, out.String())
 		}
 	}
 }

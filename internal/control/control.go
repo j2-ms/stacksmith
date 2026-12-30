@@ -198,7 +198,7 @@ func machineIdentity() ([]byte, error) {
 	return machine, nil
 }
 
-// A long-lived menu may outlast an update. On Linux os.Executable can
+// A running task may outlast an update. On Linux os.Executable can
 // still name the live path after its original inode has been unlinked.
 func runningDigest() ([]byte, error) {
 	name, err := os.Executable()

@@ -174,6 +174,7 @@ class Docs(unittest.TestCase):
         current = self.render_introduction("v0.5.0")
         for expected in ("New in v0.5.0", "temporary Cosign", "Upgrading from v0.3.0",
                          "full plan ID", "save-the-recovery-tool", "Scripts", "guided-server-setup",
+                         "`stacksmith setup`", "`stacksmith status`", "`stacksmith resume`", "`--verbose`",
                          "`stacksmith update`", "`stacksmith upgrade`", "`sudo stacksmith plan update`",
                          "`sudo stacksmith update cli --plan`", "migrate-service-commands-from-v040", "separate-management-access", "init server --check",
                          "check-the-installed-file", "docs/work.md", "CONTRIBUTING.md#build-and-test"):

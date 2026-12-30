@@ -57,7 +57,8 @@ class Setup(ServerFixture):
     def expect_plan(self, term, *, defer=True, role="server"):
         review, label, decision = term.expect("> ").partition("Single-use plan ID\n")
         output = " ".join(review.split())
-        self.assertIn(f"Review init {role}", output)
+        services = {"server": "Portainer Server and Traefik", "combined": "Portainer Server, Agent and Traefik"}
+        self.assertIn(f"Review setup for {services[role]}", output)
         self.assertIn("Services have not started.", output)
         self.assertNotIn("No change applied", output)
         self.assertTrue(label, "missing plan ID")
@@ -414,7 +415,7 @@ class Setup(ServerFixture):
         before = settings.read_bytes(), settings.stat().st_ino
         with self.terminal(command=("init",), config=settings) as term:
             choices = self.prompt(term, str(settings), "filter")
-            self.assertNotIn("Filter only", choices)
+            self.assertNotIn("Filter (f)", choices)
             self.prompt(term, "Combined", "combined")
             plan = self.expect_plan(term, role="combined")
             self.assertEqual(plan["request"]["config"], str(settings))

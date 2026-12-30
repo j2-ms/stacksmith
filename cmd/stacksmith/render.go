@@ -321,18 +321,59 @@ func (p printer) impact(r plan.Request, i plan.Impact) {
 	section("Verification", i.Verification)
 }
 
-func (p printer) review(x plan.Plan, o options) {
-	task := strings.TrimSpace(x.Request.Action + " " + x.Request.Target)
-	if x.Request.Action == "upgrade" {
-		task = "service upgrade"
-	}
-	if x.Request.ChangesCLI() {
-		task = "Stacksmith update"
-		if x.Request.Action == "uninstall" {
-			task = "Stacksmith removal"
+// Use the same task name when the operator reviews, defers, resumes or
+// finishes a change. Saved requests and JSON keep their original action.
+func taskName(action, target string) string {
+	switch action {
+	case "init":
+		switch target {
+		case "server":
+			return "setup for Portainer Server and Traefik"
+		case "combined":
+			return "setup for Portainer Server, Agent and Traefik"
+		case "filter":
+			return "Docker socket filter installation"
 		}
+	case "adopt":
+		if target == "" || target == "all" {
+			return "baselines for all recognized components"
+		}
+		return target + " baseline"
+	case "join":
+		return "Agent connection to " + target
+	case "prepare":
+		return "file preparation for " + target
+	case "upgrade":
+		return "service upgrade"
+	case "update", "maintenance":
+		switch target {
+		case "cli":
+			return "Stacksmith update"
+		case "", "update":
+			return "routine service update"
+		case "server", "update-server":
+			return "Portainer Server update"
+		case "install":
+			return "updater installation"
+		case "enable":
+			return "scheduled maintenance activation"
+		case "disable":
+			return "scheduled maintenance pause"
+		}
+	case "uninstall":
+		if target == "cli" {
+			return "Stacksmith removal"
+		}
+	case "backup":
+		return "backup of " + target
+	case "restore", "recover":
+		return "recovery staging for " + target
 	}
-	p.title(x.Host + p.sep() + "Review " + task)
+	return strings.TrimSpace(action + " " + target)
+}
+
+func (p printer) review(x plan.Plan, o options) {
+	p.title(x.Host + p.sep() + "Review " + taskName(x.Request.Action, x.Request.Target))
 	if x.Request.ChangesCLI() && o.host == "" {
 		p.text("Current CLI " + version)
 		if x.Request.Action == "update" {
@@ -385,7 +426,7 @@ func (p printer) componentResults(items []maintenance.Result) {
 }
 
 func (p printer) receipt(x control.Receipt, o options) {
-	p.title(x.Host + p.sep() + strings.TrimSpace(x.Action+" "+x.Target) + " " + x.Status)
+	p.title(x.Host + p.sep() + taskName(x.Action, x.Target) + " " + x.Status)
 	p.raw(x.ID)
 	if x.Status != "applied" {
 		p.componentResults(x.Components)

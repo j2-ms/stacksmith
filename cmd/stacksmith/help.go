@@ -2,6 +2,8 @@ package main
 
 import (
 	"errors"
+	"fmt"
+	"runtime"
 	"strings"
 )
 
@@ -42,6 +44,10 @@ var topics = map[string]topic{
 		"catalog [list | search TERM] [--catalog PATH]",
 		"Run catalog to choose an app and see its inputs. Portainer deploys apps. For scripts, use catalog list or catalog search. No hooks run. Repeat --catalog with absolute paths to compare sources. The default is the current directory.",
 		"stacksmith catalog list --catalog /srv/catalogue"},
+	"catalog list": {
+		"catalog list [--catalog PATH]",
+		"List apps in local catalogues without running hooks. Repeat --catalog with absolute paths to compare sources. Use catalog in a terminal to choose an app and see its inputs.",
+		"stacksmith catalog list --catalog /srv/catalogue"},
 	"catalog search": {
 		"catalog search TERM [--catalog PATH]",
 		"Search local app names, IDs and requirements without running hooks. Repeat --catalog to search more checkouts.",
@@ -60,7 +66,7 @@ var topics = map[string]topic{
 		"stacksmith adopt --component maintenance --plan"},
 	"setup": {
 		"setup",
-		"Set up Portainer and Traefik on this Linux host. Start from your usual login in a private terminal. Check Docker and Tailscale first. Review the private settings before saving them, then decide whether to start services. Finish by signing in to Portainer over HTTPS.",
+		"Sign in to Portainer over HTTPS on your own Linux host. Have Docker with Compose, systemd and Tailscale ready. This setup uses a hostname and a Cloudflare DNS token for Traefik. Run it from your usual login in a private terminal. Stacksmith checks the host before asking for credentials. Review the settings before saving them, then decide whether to start services.",
 		"stacksmith setup"},
 	"init": {
 		"init [server | combined | filter]",
@@ -87,9 +93,13 @@ var topics = map[string]topic{
 		"For a new deployment, select a reviewed absolute catalogue path. Apply creates only declared directories and a private handoff when needed. Portainer deploys the app. For migration, preserve existing credentials and volumes. Adoption records a baseline only.",
 		sudoCLI + "prepare paperless --catalog /srv/catalogue --plan"},
 	"maintenance": {
-		"maintenance [install | enable | disable]",
+		"maintenance [install | enable | disable | update]",
 		"Run maintenance to check the schedule, pause it or resume it. Install plans an updater and disabled timer. Enable separately to start scheduling. Disable pauses a recognized Core or legacy timer. Review status and any recovery first.",
 		"stacksmith maintenance install --plan"},
+	"maintenance install": {
+		"maintenance install",
+		"Install the updater and a disabled timer on this Linux host. Use maintenance enable separately to start scheduling. A one-time upgrade needs no timer.",
+		sudoCLI + "maintenance install --plan"},
 	"maintenance disable": {
 		"maintenance disable",
 		"Apply stops and disables only the verified Core or legacy stacksmith-maintenance.timer. A running service continues. Workloads, recovery journals and failure evidence stay in place. Review status before resuming. A missed run may start immediately.",
@@ -137,6 +147,10 @@ var topics = map[string]topic{
 	"egress": {
 		"egress init | verify",
 		"Plan private Iron Proxy resources or policy checks. Apply can create a CA and policy or run connection probes. Deployment and client trust are separate.",
+		sudoCLI + "egress init --plan"},
+	"egress init": {
+		"egress init",
+		"Prepare the private Iron Proxy policy and certificate authority. Review deployment and client trust separately.",
 		sudoCLI + "egress init --plan"},
 	"egress verify": {
 		"egress verify",
@@ -211,27 +225,50 @@ func helpTopic(args []string) string {
 
 // The first screen is a task index. Keep each example usable on its own
 // and put subcommands and script options one request away.
-func (p printer) gettingStarted() {
+func (p printer) gettingStarted(workstation bool) {
 	narrow := p.width < 44
-	if narrow {
-		p.title("Portainer over HTTPS")
-	} else {
-		p.title("Set up Portainer with HTTPS on Linux")
-	}
-	p.shell("stacksmith setup")
-	p.title("Check this host")
-	p.shell("stacksmith status")
-	p.raw("")
-	p.title("Update Stacksmith")
-	p.shell("stacksmith update")
-	p.title("Upgrade services")
-	p.shell("stacksmith upgrade")
-	p.title("Resume saved work")
-	p.shell("stacksmith resume")
-	p.raw("")
-	if !narrow {
-		p.title("Inspect a host from your workstation")
+	if workstation {
+		// Keep the selected workstation executable for checks. Setup runs
+		// on the Linux host using its own installation.
+		p.title("Inspect a Linux host over Tailscale SSH")
 		p.shell("stacksmith inspect operator@compute")
+		p.title("Check its health")
+		p.shell("stacksmith doctor operator@compute")
+		if !narrow {
+			p.title("Inspect hosts listed in " + defaultInventory)
+			p.shell("stacksmith inspect --fleet")
+			p.title("Find an app in a local catalogue")
+			p.shell("stacksmith catalog")
+		}
+		p.raw("")
+		p.title("On the Linux host, set up Portainer over HTTPS")
+		p.raw("stacksmith setup")
+	} else {
+		if narrow {
+			p.title("Portainer over HTTPS")
+		} else {
+			p.title("Set up Portainer with HTTPS on Linux")
+		}
+		p.shell("stacksmith setup")
+		p.title("Check this host")
+		p.shell("stacksmith status")
+		p.title("Record a baseline")
+		p.shell("stacksmith adopt")
+		p.raw("")
+		p.title("Update Stacksmith")
+		p.shell("stacksmith update")
+		p.title("Upgrade services")
+		p.shell("stacksmith upgrade")
+		if !narrow {
+			p.title("Check or change the schedule")
+			p.shell("stacksmith maintenance")
+		}
+		p.title("Resume saved work")
+		p.shell("stacksmith resume")
+		if !narrow {
+			p.title("Inspect another host over Tailscale SSH")
+			p.shell("stacksmith inspect operator@compute")
+		}
 	}
 	p.title("All commands")
 	p.shell("stacksmith --help --verbose")
@@ -248,31 +285,83 @@ func (p printer) gettingStarted() {
 
 func (p printer) commandIndex(verbose bool) {
 	if !verbose {
-		p.gettingStarted()
+		p.gettingStarted(runtime.GOOS != "linux")
 		return
 	}
-	p.title("Stacksmith commands")
+	p.title("Usage")
+	p.shell("stacksmith COMMAND [OPTIONS]")
 	p.text("For instructions and examples, add --help to a command.")
 	p.shell("stacksmith setup --help")
-	for _, group := range []struct{ title, commands string }{
-		{"Set up a Linux host", "setup, init, join, adopt"},
-		{"Check a host or fleet", "status, doctor, inspect, discover, brief, export, verify"},
-		{"Prepare apps for Portainer", "catalog, secrets list, prepare"},
-		{"Maintain services", "upgrade, maintenance, rollout, egress"},
-		{"Back up and recover", "backup, restore, recover"},
-		{"Review and continue work", "work, resume, plan, apply"},
-		{"Manage the CLI", "update, update cli, uninstall cli, licenses"},
-	} {
+
+	section := func(title string) {
 		p.raw("")
-		p.title(group.title)
-		p.text(group.commands)
+		p.title(title)
 	}
-	p.raw("")
-	p.title("Options")
-	p.text("--host NAME or --fleet uses --inventory FILE (default " + defaultInventory + ").")
-	p.text("--catalog PATH selects a local app catalogue.")
-	p.text("--json returns one value without prompts for scriptable commands.")
-	p.text("--verbose shows details. --ascii uses plain labels.")
+	entry := func(name, effect string) {
+		line := fmt.Sprintf("  %-19s %s", name, effect)
+		if len(line) <= p.width {
+			p.raw(line)
+		} else {
+			p.title(name)
+			p.text(effect)
+		}
+	}
+	section("Set up a Linux host")
+	entry("setup", "Set up Portainer and Traefik for HTTPS sign-in.")
+	entry("init", "Choose a Server, a combined host or a socket filter.")
+	entry("join", "Connect this host to an existing Portainer Server.")
+	entry("adopt", "Record a baseline without changing ownership.")
+
+	section("Check a host or fleet")
+	entry("status", "Check Docker, Tailscale and scheduled maintenance.")
+	entry("doctor", "Find health and access problems.")
+	entry("inspect", "Read a Linux host over Tailscale SSH without installing.")
+	entry("discover", "Identify services and who manages them.")
+	entry("brief", "Count findings without printing resource names.")
+	entry("export", "Propose an inventory for review.")
+
+	section("Prepare apps for Portainer")
+	entry("catalog", "Choose an app or use list or search to find one.")
+	entry("secrets list", "Show required inputs and secret names.")
+	entry("prepare", "Prepare files for an app you deploy in Portainer.")
+	entry("verify", "Check prepared files or host health.")
+
+	section("Maintain services")
+	entry("upgrade", "Upgrade managed services on this host once.")
+	entry("maintenance", "Check, pause or resume scheduled maintenance.")
+	entry("maintenance update", "Run routine Traefik or Agent maintenance once.")
+	entry("update server", "Update Portainer Server alone.")
+	entry("rollout", "Review and upgrade Agents in batches.")
+	entry("egress", "Prepare or check Iron Proxy.")
+
+	section("Back up and recover")
+	entry("backup", "Create and verify an encrypted snapshot.")
+	entry("restore", "Stage a local copy for a recovery rehearsal.")
+	entry("recover", "Stage a specific snapshot on a replacement host.")
+
+	section("Review and continue work")
+	entry("work", "Read saved plans, receipts or removal checks.")
+	entry("resume", "Recheck a saved plan before deciding.")
+	entry("plan", "Save a proposed change for 15 minutes.")
+	entry("apply", "Start a reviewed change without another prompt.")
+
+	section("Manage the CLI")
+	entry("update", "Check for a signed Stacksmith update on this host.")
+	entry("update cli", "Review a CLI update or select a specific release.")
+	entry("uninstall cli", "Check dependencies before removing the CLI.")
+	entry("licenses", "Read the license and third-party notices.")
+
+	section("Options for supported commands")
+	entry("--inventory FILE", "Use this inventory instead of "+defaultInventory+".")
+	entry("--host NAME", "Select one host in the inventory.")
+	entry("--fleet", "Select all hosts in the inventory.")
+	entry("--catalog PATH", "Select a local app catalogue.")
+	entry("--plan", "Save a preview. With apply, --plan ID starts it.")
+	entry("--json", "Return one JSON value without prompts.")
+	entry("--verbose", "Show full details.")
+	entry("--ascii", "Use plain labels without color.")
+	entry("-h, --help", "Show help for a command.")
+	entry("-v, --version", "Show the version of this copy of Stacksmith.")
 }
 
 func (p printer) commandHelp(o options) error {
@@ -280,13 +369,13 @@ func (p printer) commandHelp(o options) error {
 		p.commandIndex(o.verbose)
 		return nil
 	}
-	return p.help(o.args[1:])
+	return p.help(o.args[1:], o.verbose)
 }
 
-func (p printer) help(args []string) error {
+func (p printer) help(args []string, verbose bool) error {
 	name := helpTopic(args)
 	if name == "" || name == "help" {
-		p.gettingStarted()
+		p.gettingStarted(runtime.GOOS != "linux")
 		return nil
 	}
 	t, ok := topics[name]
@@ -301,7 +390,16 @@ func (p printer) help(args []string) error {
 			t.usage = "plan " + name + " [--config PATH]"
 			t.effect = "Check the selected private files and review the services that would start. This preview never collects or writes setup answers."
 		}
-		if name == "update" {
+		switch name {
+		case "init":
+			t.usage = "plan init ROLE [--config PATH]"
+			t.effect = "Choose server, combined or filter. For either Server role, supply the private settings in advance. The filter takes no settings file."
+		case "maintenance":
+			t.usage = "plan maintenance ACTION"
+			t.effect = "Choose install, enable, disable or update. Only update proposes a one-time run of routine maintenance."
+		case "uninstall":
+			t.effect = "Check dependencies and save a proposal to remove only the installed CLI. To check blockers without saving a plan, use work removal."
+		case "update":
 			t.effect = topics["maintenance update"].effect
 		}
 		if name == "upgrade" {
@@ -316,10 +414,12 @@ func (p printer) help(args []string) error {
 	} else {
 		p.title("Stacksmith" + p.sep() + name)
 	}
+	if runtime.GOOS != "linux" && (isChange(command) || command == "setup" || command == "resume" || command == "work" || command == "rollout") {
+		p.text("Run these examples on the Linux host.")
+		p.executable = nil
+	}
 	switch {
-	case !preview && (name == "adopt" || name == "maintenance" || name == "uninstall" || name == "init" || name == "update" || name == "update cli" || name == "upgrade" || name == "join" || name == "init server" || name == "init combined"):
-		p.shell("stacksmith " + t.usage)
-	case command == "work" || command == "rollout" || isChange(command) && command != "plan":
+	case preview || strings.HasPrefix(t.example, sudoCLI) && command != "verify":
 		p.raw(sudoCLI + t.usage)
 	case command == "socket-filter":
 		p.raw(installedCLI + " " + t.usage)
@@ -336,10 +436,17 @@ func (p printer) help(args []string) error {
 		p.text("Allow individual admin devices or restrict login to this host. Saving private settings does not start services. Review the installation before deciding whether to start them. For scripts, use private files and --plan.")
 	} else if isChange(args[0]) && args[0] != "plan" {
 		p.text("In a Linux terminal, sudo may ask you to sign in. Review the change before deciding. Enter saves the plan for later. It expires after 15 minutes.")
-		if name == "update" {
+		switch name {
+		case "update":
 			p.text("Preview the CLI update without installing it")
 			p.shell("stacksmith update cli --plan")
-		} else {
+		case "init":
+			p.text("For a preview, name the role and use --plan with existing settings.")
+		case "maintenance":
+			p.text("For a preview, name the action and add --plan.")
+		case "join":
+			p.text("For a preview, name the configured Server and add --plan.")
+		default:
 			p.text("Use --plan to save a preview and stop.")
 		}
 	}
@@ -352,10 +459,33 @@ func (p printer) help(args []string) error {
 	} else if name == "update" && !preview {
 		p.text("For scripts, run with administrator access and name the target.")
 		p.raw(sudoCLI + "update cli --plan --json")
+	} else if !preview && (name == "init" || name == "maintenance" || name == "join") {
+		p.text("For scripts, run the explicit preview as an administrator.")
+		p.raw(sudoCLI + strings.TrimPrefix(t.example, "stacksmith ") + " --json")
 	} else if name == "resume" {
-		p.text("For scripts, read saved evidence with work --json.")
+		p.text("For scripts, read saved evidence as an administrator.")
+		p.raw(sudoCLI + "work --json")
 	} else if name == "setup" {
-		p.text("For scripts, supply private settings and use init server --plan. For other roles, see init --help.")
+		if verbose {
+			p.title("Before you start")
+			p.text("Use a DNS-only A record for the Tailscale IPv4 shown by setup. Have a certificate contact email and the Tailscale IPv4 of your browser device ready.")
+			p.text("Restrict the Cloudflare token to your zone with Zone / Zone / Read and Zone / DNS / Edit. Enter it only at the hidden prompt.")
+			p.text("To check the host before entering any settings")
+			p.shell("stacksmith init server --check --verbose")
+			p.raw("")
+			p.title("First sign-in")
+			p.text("Open the HTTPS address printed after installation on an allowed device. Sign in as admin. Read the initial password privately on the Server from")
+			p.raw("/etc/stacksmith/core/admin-password")
+			p.text("Change the password and check that Portainer shows the right Docker host.")
+			p.raw("")
+		} else {
+			p.text("For DNS, token permissions and first sign-in")
+			p.shell("stacksmith setup --help --verbose")
+			p.raw("")
+		}
+		p.text("For scripts, supply private settings and preview the services as an administrator.")
+		p.raw(sudoCLI + "init server --plan --json")
+		p.text("For other roles, see init --help.")
 	} else if name == "catalog" {
 		p.text("For scripts, use catalog list --json or catalog search TERM --json.")
 	} else if name != "socket-filter" {
