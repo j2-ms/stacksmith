@@ -40,7 +40,7 @@ func isChange(s string) bool {
 type options struct {
 	args, remote, roots, reconciled      []string
 	asJSON, all, preview, verbose, ascii bool
-	check, setup, firstHost              bool
+	check, setup, firstHost, candidate   bool
 	id, config, inventory, host          string
 	tag, commit                          string
 }
@@ -65,9 +65,12 @@ func parse(args []string) (options, error) {
 			o.setup = true
 		case "--fleet":
 			o.all = true
-		case "--inventory", "--host", "--config", "--catalog", "--component", "--tag", "--commit", "--reconciled":
+		case "--inventory", "--host", "--config", "--catalog", "--component", "--tag", "--commit", "--candidate", "--reconciled":
 			i++
 			if i >= len(args) || strings.HasPrefix(args[i], "-") || args[i] == "" {
+				if a == "--candidate" {
+					return o, cliupdate.ErrCandidateSyntax
+				}
 				if a == "--tag" || a == "--commit" {
 					return o, cliupdate.ErrReleaseSyntax
 				}
@@ -75,6 +78,9 @@ func parse(args []string) (options, error) {
 			}
 			v := args[i]
 			switch a {
+			case "--candidate":
+				o.candidate, o.tag = true, v
+				continue
 			case "--reconciled":
 				if !plan.ValidID.MatchString(v) || slices.Contains(o.reconciled, v) {
 					return o, errors.New("supply each reconciled full plan ID exactly once")
@@ -161,6 +167,10 @@ func parse(args []string) (options, error) {
 	if len(command) > 0 && command[0] == "plan" {
 		command = command[1:]
 	}
+	if o.candidate && (!slices.Equal(command, []string{"update", "cli"}) || seen["--tag"] || seen["--commit"] ||
+		cliupdate.ValidateCandidate(o.tag) != nil) {
+		return o, cliupdate.ErrCandidateSyntax
+	}
 	if len(command) > 0 && command[0] == "uninstall" {
 		if !slices.Equal(command, []string{"uninstall", "cli"}) || o.host != "" || o.all || len(o.roots) > 0 || o.config != "" {
 			return o, errors.New("use uninstall cli on the installed Linux host")
@@ -184,7 +194,7 @@ func parse(args []string) (options, error) {
 		if o.host != "" || o.all || o.config != "" || len(o.roots) != 0 {
 			return o, errors.New("update cli accepts only local release options")
 		}
-		if o.tag != "" || o.commit != "" {
+		if !o.candidate && (o.tag != "" || o.commit != "") {
 			if err := cliupdate.Validate(o.tag, o.commit); err != nil {
 				return o, err
 			}
@@ -528,7 +538,7 @@ func dispatch(ctx context.Context, o options) (any, int, error) {
 		if cmd == "join" && !base.ValidServer(target) {
 			return nil, 1, errors.New("Name the configured Portainer Server or run join in a private Linux terminal.")
 		}
-		r := plan.Request{Action: cmd, Target: target, Config: o.config, Tag: o.tag, Commit: o.commit, Reconciled: o.reconciled}
+		r := plan.Request{Action: cmd, Target: target, Config: o.config, Tag: o.tag, Commit: o.commit, Candidate: o.candidate, Reconciled: o.reconciled}
 		if o.config != "" && cmd != "init" && cmd != "join" {
 			return nil, 1, errors.New("bootstrap settings apply only to init and join")
 		}

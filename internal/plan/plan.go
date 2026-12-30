@@ -20,6 +20,7 @@ type Request struct {
 	Tag             string   `json:"tag,omitempty"`
 	Commit          string   `json:"commit,omitempty"`
 	PublishedStable bool     `json:"publishedStable,omitempty"`
+	Candidate       bool     `json:"candidate,omitempty"`
 	Reconciled      []string `json:"reconciled,omitempty"`
 }
 

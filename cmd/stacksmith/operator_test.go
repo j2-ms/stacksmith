@@ -84,6 +84,7 @@ func TestOperatorHandoffForwardsOnlyOneCanonicalTask(t *testing.T) {
 	for _, input := range [][]string{
 		{"plan", "update"},
 		{"update", "cli", "--tag", tag, "--commit", sha, "--plan", "--ascii", "--verbose"},
+		{"update", "cli", "--candidate", "v0.7.0", "--plan", "--ascii"},
 		{"upgrade", "--plan"},
 		{"join", "admin.mydomain.test", "--config", config},
 		{"prepare", "demo", "--catalog", roots[0]},
@@ -119,6 +120,32 @@ func TestOperatorHandoffForwardsOnlyOneCanonicalTask(t *testing.T) {
 	}
 	if _, err := (options{args: []string{"update", "cli"}, tag: tag}).operatorArgs(false); !errors.Is(err, cliupdate.ErrReleaseSyntax) {
 		t.Fatal("incomplete selection could reach sudo", err)
+	}
+}
+
+func TestCandidateOnlyNamesOneLocalCLIRelease(t *testing.T) {
+	for _, args := range []string{"update cli --candidate v0.7.0", "plan update cli --candidate v0.7.0", "update cli --candidate v0.7.0 --plan"} {
+		o, err := parse(strings.Fields(args))
+		if err != nil || !o.candidate || o.tag != "v0.7.0" || o.commit != "" || o.id != "" {
+			t.Fatal(args, o, err)
+		}
+	}
+	for _, args := range []string{
+		"update --candidate v0.7.0", "update server --candidate v0.7.0",
+		"plan upgrade --candidate v0.7.0", "status --candidate v0.7.0",
+		"update cli --candidate", "update cli --candidate latest", "update cli --candidate v0.7.0-rc.1",
+		"update cli --candidate v0.07.0", "update cli --candidate v0.7.0 --candidate v0.8.0",
+		"update cli --candidate v0.7.0 --fleet", "update cli --candidate v0.7.0 --host atlas",
+		"update cli --candidate v0.7.0 --tag v0.7.0", "update cli --candidate v0.7.0 --commit " + strings.Repeat("c", 40),
+		"update cli --tag v0.7.0 --candidate v0.7.0", "apply --plan " + strings.Repeat("c", 64) + " --candidate v0.7.0",
+	} {
+		var out, diag bytes.Buffer
+		if _, err := parse(strings.Fields(args)); err == nil {
+			t.Fatalf("accepted %s", args)
+		}
+		if code := execute(t.Context(), append(strings.Fields(args), "--json"), &out, &diag); code != 1 || diag.Len() != 0 || !json.Valid(out.Bytes()) || !strings.Contains(out.String(), "operation.failed") {
+			t.Fatal(args, code, out.String(), diag.String())
+		}
 	}
 }
 

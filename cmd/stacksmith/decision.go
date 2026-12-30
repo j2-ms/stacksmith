@@ -34,6 +34,9 @@ func decisionPrompt(x plan.Plan) (question, word string) {
 	case "update", "maintenance":
 		switch r.Target {
 		case "cli":
+			if r.Candidate {
+				return "Try CLI candidate " + r.Tag + " on " + host + "?", ""
+			}
 			return "Update Stacksmith to " + r.Tag + " on " + host + "?", ""
 		case "server", "update-server":
 			return "Update Portainer Server on " + host + "?", "update"

@@ -9,6 +9,9 @@ import (
 func TestVerifierDiagnostics(t *testing.T) {
 	for _, tc := range []struct{ last, want string }{
 		{"cannot download stacksmith-linux-amd64.sigstore.json", "Check the approved tag"},
+		{"cannot download NOTICE.sigstore.json", "Check the approved tag"},
+		{"cannot confirm signature for install.sh", "Stop and check approval"},
+		{"cannot download installXsh", "trusted Bash"},
 		{"download timed out for SHA256SUMS", "download timed out"},
 		{"cannot confirm signature for stacksmith-linux-arm64", "Stop and check approval"},
 		{"signature check timed out for SHA256SUMS", "Sigstore access"},
