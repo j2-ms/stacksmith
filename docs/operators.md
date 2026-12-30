@@ -8,6 +8,8 @@ Use a trusted operator workstation. Tailscale SSH must already work, and the rem
 
 Run `stacksmith` in a terminal for the menu. The first heading shows the build version and whether you are on a Linux host or an operator workstation. Use `stacksmith --ascii` for plain labels or set `NO_COLOR` to turn off color. Choose **Inspect a host over Tailscale** and enter your destination. On Linux, **Check local health and access** stays on your current machine.
 
+Use `stacksmith -h` or `stacksmith --help` for help, or `stacksmith inspect -h` for one command. Check the version with `stacksmith -v` or `stacksmith --version`. On v0.4.0 and earlier, use `--version`. Use `--verbose` for more detail.
+
 After inspection, press **r** to review findings for the same destination. This makes a second read-only connection, even if the host reported a different name. Enter or **b** goes back. **q** quits. To run the printed shell command, leave the menu first. It uses the executable you started, including a local build such as `./stacksmith` or `.\stacksmith.exe`. If the path cannot be displayed safely, choose your trusted copy and supply the indicated arguments.
 
 For a direct inspection, replace `operator@compute` with your Tailscale SSH destination.
