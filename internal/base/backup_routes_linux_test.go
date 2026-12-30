@@ -29,12 +29,42 @@ type testRoute struct {
 	roots     *x509.CertPool
 }
 
-func (r testRoute) request(t *testing.T, endpoint string, body []byte, token string) *http.Response {
+func routeRoots(t *testing.T, certificate string) *x509.CertPool {
+	t.Helper()
+	roots := x509.NewCertPool()
+	pem, err := os.ReadFile(certificate)
+	if err != nil || !roots.AppendCertsFromPEM(pem) {
+		t.Fatal("could not load the disposable route certificate")
+	}
+	return roots
+}
+
+// Allow the one browser login only from the approved fixture client. The
+// public authority stays unchanged even when the test remaps the HTTPS port.
+func (r testRoute) browserOrigin() string {
+	if r.source != "127.0.0.2" || r.roots == nil {
+		return ""
+	}
+	switch {
+	case r.authority == "admin.mydomain.test" && r.target.String() == "127.0.0.5:18443":
+		return "https://admin.mydomain.test"
+	case r.authority == "admin.mydomain.test:9443" && r.target.String() == "127.0.0.5:9443":
+		return "https://admin.mydomain.test:9443"
+	}
+	return ""
+}
+
+func (r testRoute) newRequest(t *testing.T, endpoint string, body []byte, token string) *http.Request {
 	t.Helper()
 	method := http.MethodGet
+	var origin string
 	if body != nil || token != "" {
-		if r.target.String() != "127.0.0.1:9443" || r.source != "127.0.0.1" || r.authority != "admin.mydomain.test:9443" {
-			t.Fatal("refusing a credentialed request outside the direct test listener")
+		if endpoint == "/api/auth" && token == "" {
+			origin = r.browserOrigin()
+		}
+		direct := r.target.String() == "127.0.0.1:9443" && r.source == "127.0.0.1" && r.authority == "admin.mydomain.test:9443"
+		if r.roots == nil || origin == "" && !direct {
+			t.Fatal("refusing credentials outside the disposable login or direct backup route")
 		}
 		method = http.MethodPost
 	}
@@ -45,9 +75,18 @@ func (r testRoute) request(t *testing.T, endpoint string, body []byte, token str
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
+	if origin != "" {
+		req.Header.Set("Origin", origin)
+	}
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
+	return req
+}
+
+func (r testRoute) request(t *testing.T, endpoint string, body []byte, token string) *http.Response {
+	t.Helper()
+	req := r.newRequest(t, endpoint, body, token)
 	dialer := net.Dialer{LocalAddr: &net.TCPAddr{IP: net.ParseIP(r.source)}, Timeout: 3 * time.Second}
 	client := http.Client{
 		Timeout:       10 * time.Second,
@@ -71,6 +110,32 @@ func (r testRoute) request(t *testing.T, endpoint string, body []byte, token str
 	return resp
 }
 
+func TestManagementLoginOrigin(t *testing.T) {
+	// Exercise only request construction. Never send a request in this test.
+	for _, tc := range []struct{ authority, listener string }{
+		{"admin.mydomain.test", "127.0.0.5:443"},
+		{"admin.mydomain.test:9443", "127.0.0.5:9443"},
+	} {
+		route := testRoute{tc.authority, "127.0.0.2", routeTestEndpoint(tc.listener), x509.NewCertPool()}
+		req := route.newRequest(t, "/api/auth", []byte("{}"), "")
+		origin := "https://" + tc.authority
+		if req.Method != http.MethodPost || req.URL.String() != origin+"/api/auth" || req.Host != tc.authority ||
+			req.Header.Get("Origin") != origin || req.Header.Get("Authorization") != "" {
+			t.Fatal("the test login must use the approved browser origin")
+		}
+		for _, other := range []testRoute{
+			{route.authority, "127.0.0.3", route.target, route.roots},
+			{route.authority, route.source, adminEndpoint, route.roots},
+			{"app.mydomain.test", route.source, route.target, route.roots},
+			{route.authority, route.source, route.target, nil},
+		} {
+			if other.browserOrigin() != "" {
+				t.Fatal("unexpected browser login route")
+			}
+		}
+	}
+}
+
 func (r testRoute) readJSON(t *testing.T, endpoint string, body []byte, result any) {
 	t.Helper()
 	resp := r.request(t, endpoint, body, "")
@@ -81,13 +146,30 @@ func (r testRoute) readJSON(t *testing.T, endpoint string, body []byte, result a
 	}
 }
 
-func checkBackupRoutes(t *testing.T, cfg Config, certificate, password string) {
+func disposableLogin(t *testing.T, password string) []byte {
 	t.Helper()
-	roots := x509.NewCertPool()
-	pem, err := os.ReadFile(certificate)
-	if err != nil || !roots.AppendCertsFromPEM(pem) {
-		t.Fatal("could not load the disposable route certificate")
+	login, err := json.Marshal(struct{ Username, Password string }{"admin", password})
+	if err != nil {
+		t.Fatal("could not prepare the disposable login")
 	}
+	return login
+}
+
+func checkFirstLogin(t *testing.T, cfg Config, roots *x509.CertPool, password string) {
+	t.Helper()
+	target := routeTestEndpoint("127.0.0.5:443")
+	if cfg.AdminAccess == Loopback {
+		target = routeTestEndpoint("127.0.0.5:9443")
+	}
+	browser := testRoute{cfg.authority(), "127.0.0.2", target, roots}
+	resp := browser.request(t, "/api/auth", disposableLogin(t, password), "")
+	// HTTP 200 over verified HTTPS is sufficient. Never retain or reuse the
+	// browser login response for the separate local backup check.
+	resp.Body.Close()
+}
+
+func checkBackupRoutes(t *testing.T, cfg Config, roots *x509.CertPool, password string) {
+	t.Helper()
 	shared := testRoute{cfg.Server, "127.0.0.3", routeTestEndpoint("127.0.0.5:443"), roots}
 	admin := testRoute{cfg.authority(), "127.0.0.2", shared.target, roots}
 	if cfg.AdminAccess == Loopback {
@@ -105,12 +187,8 @@ func checkBackupRoutes(t *testing.T, cfg Config, certificate, password string) {
 
 	// Authenticate only to this freshly initialized, Docker-less Server.
 	// No API key, cookie jar, shell command, saved session or archive file.
-	login, err := json.Marshal(struct{ Username, Password string }{"admin", password})
-	if err != nil {
-		t.Fatal("could not prepare the disposable login")
-	}
 	var session struct{ JWT string }
-	admin.readJSON(t, "/api/auth", login, &session)
+	admin.readJSON(t, "/api/auth", disposableLogin(t, password), &session)
 	if session.JWT == "" {
 		t.Fatal("the disposable Portainer login did not return a session")
 	}

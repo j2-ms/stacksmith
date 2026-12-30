@@ -102,6 +102,7 @@ func TestManagementRoutes(t *testing.T) {
 	if err := cmd.Run(); err != nil {
 		t.Fatal(err)
 	}
+	roots := routeRoots(t, dir+"/cert.pem")
 	write := func(name, content string) {
 		t.Helper()
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0600); err != nil {
@@ -248,15 +249,17 @@ func TestManagementRoutes(t *testing.T) {
 			}
 			check("200", "4", "app", "443", "GET", "/")
 			check("403", "4", "admin", "443", "GET", "/api/status")
-			// Backups must work without relying on any external forward.
-			checkBackupRoutes(t, cfg, dir+"/cert.pem", password)
 			denied, management := "403", "443"
+			var revoked *atomic.Bool
 			if mode == Loopback {
 				denied, management = "404", "9443"
 				check("404", "2", "admin", "443", "GET", "/")
 				check("000", "2", "admin", management, "GET", "/") // no forward
-				revoked := controlledForward(t, mode)
+				revoked = controlledForward(t, mode)
 				check("200", "2", "admin", management, "GET", "/")
+			}
+			checkFirstLogin(t, cfg, roots, password)
+			if revoked != nil {
 				check("000", "4", "admin", management, "GET", "/")
 				check("000", "4", "admin", management, "GET", "/api/users")
 				check("000", "3", "admin", management, "GET", "/api/system/status")
@@ -266,6 +269,10 @@ func TestManagementRoutes(t *testing.T) {
 				check("000", "2", "admin", management, "GET", "/api/users")
 				check("200", "2", "app", "443", "GET", "/")
 				check("200", "3", "admin", "443", "GET", "/api/status")
+			}
+			// The backup must work even while the external forward is revoked.
+			checkBackupRoutes(t, cfg, roots, password)
+			if revoked != nil {
 				revoked.Store(false)
 			}
 			check("200", "2", "admin", management, "GET", "/")
