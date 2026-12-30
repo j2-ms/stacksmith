@@ -68,9 +68,9 @@ func (u Upgrade) check(ctx context.Context) error {
 	case "agent":
 		return errors.New("Check the standalone Agent, private mounts, management secret and loopback health on port 9001.")
 	case "traefik":
-		return errors.New("Check the managed Traefik project, Compose service hash, local HTTPS listener and private ping endpoint.")
+		return errors.New("Check the managed Traefik project, certificate volume, read-only mounts, local HTTPS listener and private ping endpoint.")
 	case "portainer":
-		return errors.New("Check Portainer Server ownership, the protected Compose project, configuration hash and HTTPS status.")
+		return errors.New("Check Portainer Server ownership, the protected Compose project, data volume, private mounts and HTTPS status.")
 	default:
 		return errors.New("Review maintenance journals and running services before upgrading.")
 	}

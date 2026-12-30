@@ -27,7 +27,13 @@ this task. `stacksmith update` checks the CLI.
 Keep the private settings from [setup](../../docs/bootstrap.md). Stacksmith
 checks those files against running containers, Compose hashes, the Agent's
 private listener and mounts, and the active discovery filter for local
-routing. It requires a stable numeric Portainer version over verified HTTPS.
+routing. It verifies the writable `stacksmith_portainer-data` volume at
+`/data` and `stacksmith_traefik-certificates` at `/letsencrypt` where
+installed. The router's `/run/stacksmith`, `/dynamic` and `/certs` binds
+must remain read-only. If a check fails, preserve the mounts and volumes
+for review with the owner.
+
+Stacksmith requires a stable numeric Portainer version over verified HTTPS.
 The local Agent must match the verified running Server after any migration.
 An Agent host reads remote status only. Local router checks use its own
 listener on port 443 and its private Traefik ping.

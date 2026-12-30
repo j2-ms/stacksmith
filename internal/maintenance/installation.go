@@ -70,6 +70,13 @@ func managedServices(s discovery.Snapshot, routing bool) ([]upgradeService, erro
 			if x.Project != "stacksmith" || x.Service != x.Kind || !plan.ValidID.MatchString(x.ConfigHash) {
 				return nil, ownership
 			}
+			volume := "stacksmith_portainer-data"
+			if x.Kind == "traefik" {
+				volume = "stacksmith_traefik-certificates"
+			}
+			if !slices.Equal(x.Volumes, []string{volume}) {
+				return nil, errors.New("Check the managed volume " + volume + " and preserve the existing data. A missing, extra or unrecognized volume needs review before upgrading.")
+			}
 		}
 		byName[x.Kind] = x
 	}
@@ -243,6 +250,7 @@ func readInstallation(ctx context.Context, s discovery.Snapshot) (Upgrade, error
 			}
 			files = append(files, sum(data))
 			if path == coreDir+"/docker-compose.yml" && bytes.Contains(data, []byte("./stacksmith.svg")) {
+				u.Logo = true
 				logo, err := state.Read(coreDir + "/stacksmith.svg")
 				if err != nil || len(logo) == 0 {
 					return u, errors.New("Check the Portainer logo file mounted by the protected project.")

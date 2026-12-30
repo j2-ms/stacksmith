@@ -121,6 +121,7 @@ class LocalUpgrade(Updater):
             labels = c["Config"]["Labels"]
             if labels["com.docker.compose.config-hash"] != row["ConfigHash"]:
                 raise Error("Service settings changed")
+            self.check_core_settings(service, c)
             if not self.replacing and not self.rollback:
                 self.identity(row, c)
         return c
@@ -138,19 +139,59 @@ class LocalUpgrade(Updater):
             if len(keys) != 1 or hashlib.sha256(keys[0].encode()).hexdigest() != self.spec["SecretDigest"]:
                 raise Error("Agent secret differs from private settings")
 
+    def check_access(self, c, mounts, ports):
+        # Inspect both configured and effective bindings. A runtime list can
+        # conceal a second configured port that would reopen on recreation.
+        host = c["HostConfig"]
+        if (host["Privileged"] is not False or host["CapAdd"] or host["PublishAllPorts"] is not False
+                or c["Config"]["Labels"].get("io.stacksmith.managed") != "true"):
+            raise Error("Service privileges or ownership changed")
+        for bindings in (host["PortBindings"], c["NetworkSettings"]["Ports"]):
+            if bindings is None:
+                bindings = {}
+            if {key: value for key, value in bindings.items() if value is not None} != ports:
+                raise Error("Published service ports changed")
+        # Compose ownership labels do not prove that /data or /letsencrypt
+        # still points to the original writable volume. Reject extra mounts,
+        # duplicate destinations, missing flags and writable private binds.
+        for m in c["Mounts"]:
+            expected = mounts.pop(m["Destination"], None)
+            if expected is None:
+                raise Error("Unexpected service mount")
+            kind, source, writable = expected
+            field = "Name" if kind == "volume" else "Source"
+            if m["Type"] != kind or m[field] != source or m["RW"] is not writable:
+                raise Error("Managed service mount changed")
+        if mounts:
+            raise Error("Missing managed service mount")
+
+    def check_core_settings(self, service, c):
+        root = self.config["core"]["directory"]
+        if service == "portainer":
+            mounts = {
+                "/data": ("volume", "stacksmith_portainer-data", True),
+                "/run/secrets/bootstrap": ("bind", root + "/admin-password", False),
+            }
+            if self.spec["Logo"]:
+                mounts["/public/stacksmith.svg"] = ("bind", root + "/stacksmith.svg", False)
+            if self.spec["Role"] == "server":
+                mounts["/var/run/docker.sock"] = ("bind", "/var/run/docker.sock", True)
+        else:
+            mounts = {
+                "/letsencrypt": ("volume", "stacksmith_traefik-certificates", True),
+                "/run/stacksmith": ("bind", "/run/stacksmith", False),
+                "/dynamic": ("bind", root + "/dynamic", False),
+                "/certs": ("bind", root + "/certs", False),
+            }
+        self.check_access(c, mounts, {})
+
     def check_agent_settings(self, c):
         self.check_secret("agent", c)
-        paths = {"/var/run/docker.sock", "/var/lib/docker/volumes"}
-        mounts = c["Mounts"]
-        if (len(mounts) != 2 or {m["Source"] for m in mounts} != paths
-                or any(m["Type"] != "bind" or m["Destination"] != m["Source"] for m in mounts)):
-            raise Error("Agent mount ownership is unclear")
+        mounts = {path: ("bind", path, True) for path in ("/var/run/docker.sock", "/var/lib/docker/volumes")}
+        self.check_access(c, mounts, {"9001/tcp": [{"HostIp": "127.0.0.1", "HostPort": "9001"}]})
         network = "stacksmith_management" if self.spec["Role"] == "combined" else "stacksmith_agent"
-        expected = {"9001/tcp": [{"HostIp": "127.0.0.1", "HostPort": "9001"}]}
-        if (set(c["NetworkSettings"]["Networks"]) != {network}
-                or c["HostConfig"]["PortBindings"] != expected
-                or c["Config"]["Labels"].get("io.stacksmith.managed") != "true"):
-            raise Error("Agent owner, network or private listener changed")
+        if set(c["NetworkSettings"]["Networks"]) != {network}:
+            raise Error("Agent private network changed")
 
     def check_service(self, row):
         name = row["Name"]

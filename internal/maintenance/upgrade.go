@@ -79,7 +79,7 @@ func (c upgradeService) current() bool {
 
 type Upgrade struct {
 	Host, Arch, Role, Settings, RouterAddress, SecretDigest string
-	Scheduled                                               bool
+	Scheduled, Logo                                         bool
 	Services                                                []upgradeService
 	Server                                                  recovery.Server
 	Config                                                  config

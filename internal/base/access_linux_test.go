@@ -109,7 +109,6 @@ func TestManagementRoutes(t *testing.T) {
 		}
 	}
 	write("tls.yml", "tls:\n  certificates:\n    - certFile: /tls/cert.pem\n      keyFile: /tls/key.pem\n")
-	write("admin-password", fresh())
 	compose, err := serverCompose(true)
 	if err != nil {
 		t.Fatal(err)
@@ -120,6 +119,13 @@ func TestManagementRoutes(t *testing.T) {
 		"--label", "traefik.http.routers.app.tls=true", "--label", "traefik.http.services.app.loadbalancer.server.port=80", "nginx:alpine")
 	for _, mode := range []string{"devices", Loopback} {
 		t.Run(mode, func(t *testing.T) {
+			// Use a separate password per Server. Only Portainer gets the file,
+			// and the password never enters Docker arguments or the environment.
+			password := fresh()
+			passwordFile := filepath.Join(t.TempDir(), "admin-password")
+			if os.WriteFile(passwordFile, []byte(password), 0600) != nil {
+				t.Fatal("could not prepare the disposable Portainer password file")
+			}
 			cfg := Config{Server: "admin.mydomain.test", AgentIPs: []string{"100.64.0.3"}}
 			if mode == Loopback {
 				cfg.AdminAccess = Loopback
@@ -190,7 +196,7 @@ func TestManagementRoutes(t *testing.T) {
 					args = append(args, "--label", key+"="+value)
 				}
 				if name == "portainer" {
-					args = append(args, "--network", network, "--mount", "type=bind,src="+dir+"/admin-password,dst=/run/secrets/bootstrap,readonly", service.Image)
+					args = append(args, "--network", network, "--mount", "type=bind,src="+passwordFile+",dst=/run/secrets/bootstrap,readonly", service.Image)
 					args = append(args, service.Command...)
 				} else {
 					args = append(args, "--network", "host", "--mount", "type=bind,src="+dir+",dst=/tls,readonly",
@@ -242,6 +248,8 @@ func TestManagementRoutes(t *testing.T) {
 			}
 			check("200", "4", "app", "443", "GET", "/")
 			check("403", "4", "admin", "443", "GET", "/api/status")
+			// Backups must work without relying on any external forward.
+			checkBackupRoutes(t, cfg, dir+"/cert.pem", password)
 			denied, management := "403", "443"
 			if mode == Loopback {
 				denied, management = "404", "9443"
@@ -251,6 +259,8 @@ func TestManagementRoutes(t *testing.T) {
 				check("200", "2", "admin", management, "GET", "/")
 				check("000", "4", "admin", management, "GET", "/")
 				check("000", "4", "admin", management, "GET", "/api/users")
+				check("000", "3", "admin", management, "GET", "/api/system/status")
+				check("000", "3", "admin", management, "POST", "/api/backup")
 				revoked.Store(true)
 				check("000", "2", "admin", management, "GET", "/")
 				check("000", "2", "admin", management, "GET", "/api/users")
@@ -264,6 +274,8 @@ func TestManagementRoutes(t *testing.T) {
 				check(denied, client, "admin", "443", "GET", "/")
 				check(denied, client, "admin", "443", "GET", "/api/users")
 				check(denied, client, "admin", "443", "POST", "/api/status")
+				check(denied, client, "admin", "443", "GET", "/api/system/status")
+				check(denied, client, "admin", "443", "POST", "/api/backup")
 			}
 		})
 	}

@@ -1,5 +1,6 @@
 """Exercise the exact embedded replacement policy with synthetic Docker."""
 import contextlib
+import copy
 import hashlib
 import json
 from pathlib import Path
@@ -22,6 +23,14 @@ STATUS = "https://" + SERVER + "/api/status"
 OLD, NEW = "2.45.2", "2.45.3"
 
 
+def bind(source, dest, writable=False):
+    return {"Type": "bind", "Source": source, "Destination": dest, "RW": writable}
+
+
+def volume(name, dest):
+    return {"Type": "volume", "Name": name, "Destination": dest, "RW": True, "Driver": "local"}
+
+
 class Docker(FakeDocker):
     pull = p.PinnedDocker.pull
     damage = None
@@ -34,6 +43,7 @@ class Docker(FakeDocker):
         ident = super().create(name, payload)
         self.containers[name]["Image"] = self.expected
         self.containers[name]["Mounts"] = self.inspect(p.BACKUP)["Mounts"]
+        self.containers[name]["NetworkSettings"]["Ports"] = self.inspect(p.BACKUP)["NetworkSettings"]["Ports"]
         if self.damage:
             self.damage(self.containers[name])
         return ident
@@ -50,14 +60,15 @@ class LocalUpgradeTests(unittest.TestCase):
         patch.object(p.Updater, "compose", side_effect=self.compose).start()
         self.docker = Docker()
         old = self.docker.containers[p.AGENT]
-        old["Mounts"].append({"Type": "bind", "Source": "/var/lib/docker/volumes",
-                              "Destination": "/var/lib/docker/volumes"})
+        old["HostConfig"].update(CapAdd=None, Privileged=False, PublishAllPorts=False)
+        old["Mounts"] = [bind(path, path, True) for path in ("/var/lib/docker/volumes", "/var/run/docker.sock")]
+        old["NetworkSettings"]["Ports"] = copy.deepcopy(old["HostConfig"]["PortBindings"])
         old["Config"]["Labels"]["io.stacksmith.managed"] = "true"
         old["Config"]["Env"].append("AGENT_SECRET=" + SECRET)
         self.events = []
         self.fault = ""
 
-    def setup_role(self, role, routing=True, loopback=False):
+    def setup_role(self, role, routing=True, loopback=False, logo=True):
         self.version = NEW if role == "agent" else OLD
         config = {"status_url": STATUS}
         if routing:
@@ -92,8 +103,27 @@ class LocalUpgradeTests(unittest.TestCase):
                     "com.docker.compose.project.config_files": ",".join(config["core"]["files"]),
                     "com.docker.compose.config-hash": name + "-hash",
                 }
+                root = config["core"]["directory"]
+                current["HostConfig"].update(PortBindings={}, CapAdd=None, Privileged=False, PublishAllPorts=False)
+                current["NetworkSettings"]["Ports"] = {}
                 if name == "portainer":
                     current["Config"]["Env"].append("AGENT_SECRET=" + SECRET)
+                    current["NetworkSettings"]["Ports"] = {"9000/tcp": None, "9443/tcp": None}
+                    current["Mounts"] = [
+                        volume("stacksmith_portainer-data", "/data"),
+                        bind(root + "/admin-password", "/run/secrets/bootstrap"),
+                    ]
+                    if logo:
+                        current["Mounts"].append(bind(root + "/stacksmith.svg", "/public/stacksmith.svg"))
+                    if role == "server":
+                        current["Mounts"].append(bind("/var/run/docker.sock", "/var/run/docker.sock", True))
+                else:
+                    current["Mounts"] = [
+                        volume("stacksmith_traefik-certificates", "/letsencrypt"),
+                        bind("/run/stacksmith", "/run/stacksmith"),
+                        bind(root + "/dynamic", "/dynamic"),
+                        bind(root + "/certs", "/certs"),
+                    ]
                 self.docker.images[current["Image"]] = {"Id": current["Image"]}
                 self.docker.images[repository + ":latest"] = self.docker.images[current["Image"]]
             row = {"Name": name, "ImageID": current["Image"], "Reference": current["Config"]["Image"],
@@ -105,9 +135,9 @@ class LocalUpgradeTests(unittest.TestCase):
             self.docker.images[pinned] = {"Id": row["Proposed"]["Config"], "Config": {}}
             self.docker.images[row["Proposed"]["Config"]] = self.docker.images[pinned]
         self.spec = {
-            "Config": config, "Services": list(self.rows.values()), "Role": role, "Downloads": services,
+            "Config": config, "Services": list(self.rows.values()), "Role": role, "Downloads": services, "Logo": logo,
             "Server": {"Host": SERVER, "Address": "100.64.0.9", "InstanceID": "server", "Version": self.version},
-            "RouterAddress": "100.64.0.8" if role == "agent" else "100.64.0.9",
+            "RouterAddress": ("100.64.0.8" if role == "agent" else "100.64.0.9") if routing else "",
             "Backup": {"Digest": "proof" if role != "agent" else "",
                        "Listener": "127.0.0.1:9443" if loopback else "100.64.0.9:443"},
             "Expires": 2**40, "SecretDigest": hashlib.sha256(SECRET.encode()).hexdigest(),
@@ -139,6 +169,8 @@ class LocalUpgradeTests(unittest.TestCase):
         self.events.append(("up", name))
         current["Id"] = "replacement-" + name
         current["Image"] = self.docker.image(current["Config"]["Image"])["Id"]
+        if self.docker.damage and current["Image"].startswith("sha256:new-"):
+            self.docker.damage(current)
         if name == "portainer":
             self.version = NEW
             if self.fault == "interrupted":
@@ -164,8 +196,8 @@ class LocalUpgradeTests(unittest.TestCase):
         if self.fault == "old-router":
             raise p.Error("old router is down")
 
-    def complete(self, role, routing=True, loopback=False):
-        self.setup_role(role, routing, loopback)
+    def complete(self, role, routing=True, loopback=False, logo=True):
+        self.setup_role(role, routing, loopback, logo)
         self.assertEqual(self.invoke("check"), "ready")
         self.assertEqual(self.invoke("prepared"), "ready")
         self.assertFalse(self.docker.events)
@@ -196,6 +228,9 @@ class LocalUpgradeTests(unittest.TestCase):
 
     def test_server(self):
         self.complete("server")
+
+    def test_earlier_server_without_logo(self):
+        self.complete("server", logo=False)
 
     def test_combined_loopback(self):
         self.complete("combined", loopback=True)
@@ -240,6 +275,59 @@ class LocalUpgradeTests(unittest.TestCase):
         self.assertEqual(self.invoke("check"), "traefik")
         self.assertFalse(self.docker.events)
         self.assertFalse(list(self.root.iterdir()))
+
+    def test_volume_mount_and_access_drift_block_review(self):
+        self.setup_role("combined")
+        exposed = {"9443/tcp": [{"HostIp": "0.0.0.0", "HostPort": "9443"}]}
+        for name, fault, damage in (
+            ("portainer", "wrong data volume", lambda c: c["Mounts"][0].update(Name="other")),
+            ("portainer", "read-only data", lambda c: c["Mounts"][0].update(RW=False)),
+            ("portainer", "missing data", lambda c: c["Mounts"].pop(0)),
+            ("portainer", "duplicate data", lambda c: c["Mounts"].append(c["Mounts"][0])),
+            ("portainer", "writable bootstrap", lambda c: c["Mounts"][1].update(RW=True)),
+            ("portainer", "other logo", lambda c: c["Mounts"][2].update(Source="/tmp/other")),
+            ("portainer", "extra bind", lambda c: c["Mounts"].append(bind("/other", "/other"))),
+            ("portainer", "configured port", lambda c: c["HostConfig"].update(PortBindings=exposed)),
+            ("traefik", "wrong certificate volume", lambda c: c["Mounts"][0].update(Name="other")),
+            ("traefik", "wrong certificate destination", lambda c: c["Mounts"][0].update(Destination="/other")),
+            ("traefik", "missing provider", lambda c: c["Mounts"].pop(1)),
+            ("traefik", "writable provider", lambda c: c["Mounts"][1].update(RW=True)),
+            ("traefik", "other provider", lambda c: c["Mounts"][1].update(Source="/run/other")),
+            ("traefik", "writable dynamic files", lambda c: c["Mounts"][2].update(RW=True)),
+            ("traefik", "missing certs mode", lambda c: c["Mounts"][3].pop("RW")),
+            ("traefik", "published port", lambda c: c["NetworkSettings"].update(Ports=exposed)),
+            ("traefik", "added capability", lambda c: c["HostConfig"].update(CapAdd=["SYS_ADMIN"])),
+            ("agent", "privileged", lambda c: c["HostConfig"].update(Privileged=True)),
+            ("agent", "publish all", lambda c: c["HostConfig"].update(PublishAllPorts=True)),
+            ("agent", "additional runtime port", lambda c: c["NetworkSettings"]["Ports"].update(exposed)),
+            ("agent", "additional declared port", lambda c: c["HostConfig"]["PortBindings"].update(exposed)),
+        ):
+            with self.subTest(name=name, fault=fault):
+                key = p.AGENT if name == "agent" else "stacksmith_" + name
+                current = self.docker.inspect(key)
+                damage(self.docker.containers[key])
+                self.assertEqual(self.invoke("check"), name)
+                self.assertEqual(self.invoke("prepared"), name)
+                self.assertEqual(self.invoke(name), "unconfirmed")
+                self.docker.containers[key] = current
+        self.assertFalse(self.docker.events)
+        self.assertFalse(any(e[0] in ("up", "tag") for e in self.events))
+        self.assertFalse(list(self.root.iterdir()))
+
+    def test_unrecognized_server_data_after_replacement_preserves_journal(self):
+        self.setup_role("combined")
+        self.docker.damage = lambda c: c["Mounts"][0].update(Name="anonymous-volume")
+        self.assertEqual(self.invoke("portainer"), "unconfirmed")
+        self.assertEqual(self.events.count(("up", "portainer")), 1)
+        self.assertEqual(self.invoke("agent"), "blocked")
+        self.assertIn("pending", json.loads((self.root / "portainer.json").read_text()))
+
+    def test_router_with_unrecognized_provider_after_replacement_stays_pending(self):
+        self.setup_role("agent")
+        self.docker.damage = lambda c: c["Mounts"].pop(1)
+        self.assertEqual(self.invoke("traefik"), "unconfirmed")
+        self.assertEqual(self.events.count(("up", "traefik")), 1)
+        self.assertIn("pending", json.loads((self.root / "traefik.json").read_text()))
 
     def test_config_hash_and_secret_must_match(self):
         self.setup_role("combined")
@@ -304,7 +392,10 @@ class LocalUpgradeTests(unittest.TestCase):
         for damage in (
             lambda c: c["Config"].update(Env=[]),
             lambda c: c["HostConfig"].update(PortBindings={}),
+            lambda c: c["HostConfig"].update(CapAdd=["SYS_ADMIN"]),
+            lambda c: c["NetworkSettings"].update(Ports={}),
             lambda c: c["NetworkSettings"].update(Networks={"bridge": {}}),
+            lambda c: c["Mounts"][0].update(RW=False),
             lambda c: c.update(Mounts=[]),
         ):
             with self.subTest(damage=damage):

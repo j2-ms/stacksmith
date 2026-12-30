@@ -37,6 +37,7 @@ func upgradeInstallation(t *testing.T, role string, routing, scheduled bool) dis
 		}
 		switch c.Kind {
 		case "portainer":
+			c.Volumes = []string{"stacksmith_portainer-data"}
 			c.DockerSocket = role == "server"
 			c.Networks = []string{"stacksmith_management"}
 			c.AgentSecret = true
@@ -47,6 +48,7 @@ func upgradeInstallation(t *testing.T, role string, routing, scheduled bool) dis
 				c.Networks = []string{"stacksmith_management"}
 			}
 		case "traefik":
+			c.Volumes = []string{"stacksmith_traefik-certificates"}
 			c.HostNetwork = true
 		}
 	}
@@ -64,7 +66,11 @@ func upgradeFixture(t *testing.T, role string, routing, scheduled bool) (discove
 		t.Fatal("could not identify managed services", err)
 	}
 	u := Upgrade{Host: s.Host, Arch: s.Arch, Role: s.Role, Services: components, Scheduled: scheduled, Settings: "private digest", Server: recovery.Server{Host: "admin.mydomain.test", Address: "100.64.0.9", Version: "2.99.1", InstanceID: "instance"}}
+	if routing {
+		u.RouterAddress = s.Tailscale.IPs[0]
+	}
 	if role == "agent" {
+		u.Server.Address = "100.64.0.8"
 		u.Server.Version = "2.99.2"
 	}
 	for i := range u.Services {
@@ -300,6 +306,12 @@ func TestUncertainOwnershipAndCompetingMaintenanceStopReview(t *testing.T) {
 			s.Containers = append(s.Containers, discovery.Container{Kind: "other", Project: "stacksmith"})
 		}},
 		{"unsafe mount", func(s *discovery.Snapshot) { s.Containers[1].DockerSocket = true }},
+		{"missing data", func(s *discovery.Snapshot) { s.Containers[0].Volumes = nil }},
+		{"other certificate volume", func(s *discovery.Snapshot) { s.Containers[1].Volumes = []string{"other"} }},
+		{"extra volume", func(s *discovery.Snapshot) { s.Containers[0].Volumes = append(s.Containers[0].Volumes, "other") }},
+		{"capability", func(s *discovery.Snapshot) { s.Containers[1].Capabilities = []string{"SYS_ADMIN"} }},
+		{"privileged Agent", func(s *discovery.Snapshot) { s.Containers[2].Privileged = true }},
+		{"unexpected port", func(s *discovery.Snapshot) { s.Containers[0].Ports = []discovery.Port{{HostPort: 9443}} }},
 		{"wrong interface", func(s *discovery.Snapshot) { s.Containers[2].Ports[0].HostIP = "0.0.0.0" }},
 		{"competing work", func(s *discovery.Snapshot) { s.Maintenance.ServiceState = "activating" }},
 		{"pending recovery", func(s *discovery.Snapshot) { s.Maintenance.Pending = []string{"portainer"} }},
