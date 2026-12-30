@@ -105,7 +105,7 @@ func readStatus(ctx context.Context, client *http.Client, url string) (statusRep
 	var data statusReply
 	b, err := io.ReadAll(io.LimitReader(response.Body, 65537))
 	if response.StatusCode != http.StatusOK || err != nil || len(b) > 65536 ||
-		json.Unmarshal(b, &data) != nil || !serverVersion.MatchString(data.Version) || !version.MatchString(data.InstanceID) {
+		!uniqueFields(b, false) || json.Unmarshal(b, &data) != nil || !serverVersion.MatchString(data.Version) || !version.MatchString(data.InstanceID) {
 		return statusReply{}, errors.New("Incomplete Portainer identity.")
 	}
 	return data, nil

@@ -128,8 +128,8 @@ func checkRollout(checks *cliupdate.RemovalChecks) {
 	var r rollout.Progress
 	switch {
 	case err != nil || json.Unmarshal(data, &r) != nil || !r.ValidSaved():
-		checks.Unavailable = append(checks.Unavailable, "cannot read rollout progress. Check rollout status before removal")
+		checks.Unavailable = append(checks.Unavailable, "Cannot read rollout progress. Check rollout status before continuing")
 	case r.Status != "complete" || r.Pending != "" || len(r.Batch) > 0 || r.Approval != "":
-		checks.Blockers = append(checks.Blockers, "unfinished rollout. Check rollout status and finish recovery before removal")
+		checks.Blockers = append(checks.Blockers, "Unfinished rollout. Check rollout status and finish recovery before continuing")
 	}
 }

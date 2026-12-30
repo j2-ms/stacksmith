@@ -32,21 +32,36 @@ func latest() (receipt, error) {
 			return receipt{}, errReceipt
 		}
 	}
+	files, err := os.ReadDir(dir)
+	if err != nil {
+		return receipt{}, errReceipt
+	}
+	var names []string
+	for _, f := range files {
+		names = append(names, f.Name())
+	}
 	r, err := pendingReceipt(server)
-	if errors.Is(err, os.ErrNotExist) {
-		files, err := os.ReadDir(dir)
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
+	return confirmReceipt(r, err, names, func(name string) (receipt, error) {
+		var saved receipt
+		err := readJSON(dir+"/"+name, &saved)
+		return saved, err
+	})
+}
+
+func confirmReceipt(r receipt, readErr error, files []string, read func(string) (receipt, error)) (receipt, error) {
+	for _, name := range files {
+		if strings.HasPrefix(name, ".") || readErr != nil && strings.HasSuffix(name, ".json") {
 			return receipt{}, errReceipt
 		}
-		for _, f := range files {
-			if strings.HasSuffix(f.Name(), ".json") || strings.HasPrefix(f.Name(), ".") {
-				return receipt{}, errReceipt
-			}
-		}
+	}
+	if errors.Is(readErr, os.ErrNotExist) {
 		return receipt{}, nil
 	}
-	var saved receipt
-	if err != nil || readJSON(dir+"/"+r.Snapshot+".json", &saved) != nil || saved != r {
+	if readErr != nil {
+		return receipt{}, errReceipt
+	}
+	saved, err := read(r.Snapshot + ".json")
+	if err != nil || saved != r {
 		return receipt{}, errReceipt
 	}
 	return r, nil

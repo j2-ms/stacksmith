@@ -134,26 +134,44 @@ func upgradeOwner(s discovery.Snapshot, cfg config, data, implementation []byte)
 func inspectRunning(ctx context.Context, c *upgradeService, arch string) error {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
+	raw, err := command(ctx, nil, "docker", "container", "inspect", "--format", "{{json .}}", c.ContainerID)
+	if err != nil {
+		return errors.New("The local container is unavailable. Check status and review the upgrade again.")
+	}
+	meta, err := command(ctx, nil, "docker", "image", "inspect", "--format", "{{json .}}", c.ImageID)
+	if err != nil {
+		return errors.New("The running image is unavailable. Check Docker and keep the original images for recovery.")
+	}
+	return c.runningImage(raw, meta, arch)
+}
+
+func (c *upgradeService) runningImage(raw, meta, arch string) error {
 	// Keep all Docker output private. Older classic stores omit the
 	// ImageManifestDescriptor and report the config ID directly.
 	var record struct {
 		ID, Image               string
 		ImageManifestDescriptor *imageDescriptor
 	}
-	data, err := command(ctx, nil, "docker", "container", "inspect", "--format", "{{json .}}", c.ContainerID)
-	if err != nil || len(data) > discovery.MaxProbeBytes || json.Unmarshal([]byte(data), &record) != nil || record.ID != c.ContainerID || record.Image != c.ImageID {
+	if len(raw) > discovery.MaxProbeBytes || json.Unmarshal([]byte(raw), &record) != nil || record.ID != c.ContainerID || record.Image != c.ImageID {
 		return errors.New("The local container changed or is unavailable. Check status and review the upgrade again.")
 	}
+	var image localImage
+	if len(meta) > discovery.MaxProbeBytes || json.Unmarshal([]byte(meta), &image) != nil ||
+		image.ID != c.ImageID || image.Config == nil || !image.matches(arch) || !image.fromRepository(c.Reference) {
+		return errors.New("Check the running image's repository digest and Linux architecture. Preserve unrecognized images for review.")
+	}
 	if d := record.ImageManifestDescriptor; d != nil {
-		if !d.Platform.matches(arch) || !digest.MatchString(d.Digest) {
+		// A direct digest pull can omit descriptor.platform. In that case
+		// require the exact manifest ID and the platform from image inspect.
+		direct := d.Platform == (platform{}) && d.Digest == image.ID
+		if !digest.MatchString(d.Digest) || !direct && !d.Platform.matches(arch) {
 			return errors.New("Cannot verify the running image for this platform. Check Docker and the selected architecture.")
 		}
 		c.Manifest = d.Digest
 	}
 	if c.Name == "traefik" {
-		v, err := command(ctx, nil, "docker", "image", "inspect", "--format", `{{index .Config.Labels "org.opencontainers.image.version"}}`, c.ImageID)
-		c.Current = strings.TrimPrefix(v, "v")
-		if err != nil || !numericVersion.MatchString(c.Current) {
+		c.Current = strings.TrimPrefix(image.Config.Labels["org.opencontainers.image.version"], "v")
+		if !numericVersion.MatchString(c.Current) {
 			return errors.New("Cannot establish the running Traefik version. Check the image and version label before replacing it.")
 		}
 	}

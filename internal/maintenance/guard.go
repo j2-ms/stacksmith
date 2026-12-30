@@ -84,6 +84,13 @@ func lockUpgrade(installed bool) (*os.File, error) {
 		}
 	} else if !errors.Is(err, os.ErrExist) || state.CheckPrivateDir(journalDir) != nil {
 		return nil, errBusy
+	} else if !installed {
+		// An existing directory must already be ours, including its lock.
+		data, err := state.Read(oneTime)
+		if err != nil || string(data) != ownerRecord {
+			return nil, errBusy
+		}
+		return openMaintenanceLock(false)
 	}
 	return openMaintenanceLock(true)
 }

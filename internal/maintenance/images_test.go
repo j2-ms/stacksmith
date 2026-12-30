@@ -168,3 +168,50 @@ func TestDownloadedImageIdentityAndDeclaredVolumes(t *testing.T) {
 		}
 	}
 }
+
+func TestRunningDockerImageEvidence(t *testing.T) {
+	containerID := strings.Repeat("8", 64)
+	configID, manifestID, indexID := shaID("1"), shaID("2"), shaID("3")
+	for _, tc := range []struct{ name, repo, tag, full string }{
+		{"portainer", "portainer/portainer-ce", "latest", "docker.io/portainer/portainer-ce"},
+		{"agent", "portainer/agent", "2.33.1", "docker.io/portainer/agent"},
+		{"traefik", "traefik", "latest", "docker.io/library/traefik"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, store := range []struct{ name, id, descriptor, expected string }{
+				{"classic", configID, "null", ""},
+				{"index", indexID, `{"digest":"` + manifestID + `","platform":{"os":"linux","architecture":"amd64"}}`, manifestID},
+				{"direct", manifestID, `{"digest":"` + manifestID + `"}`, manifestID},
+			} {
+				t.Run(store.name, func(t *testing.T) {
+					raw := fmt.Sprintf(`{"Id":%q,"Image":%q,"ImageManifestDescriptor":%s}`, containerID, store.id, store.descriptor)
+					local := fmt.Sprintf(`{"Id":%q,"RepoDigests":[%q],"Os":"linux","Architecture":"amd64","Config":{"Labels":{"org.opencontainers.image.version":"v3.5.0"}}}`, store.id, tc.repo+"@"+indexID)
+					c := upgradeService{Name: tc.name, Reference: tc.repo + ":" + tc.tag, ContainerID: containerID, ImageID: store.id}
+					for _, data := range []string{local, strings.Replace(local, tc.repo+"@", tc.full+"@", 1)} {
+						if err := c.runningImage(raw, data, "amd64"); err != nil || c.Manifest != store.expected ||
+							tc.name == "traefik" && c.Current != "3.5.0" {
+							t.Fatal("could not identify running managed image", err)
+						}
+					}
+					for _, pair := range [][2]string{
+						{strings.Replace(raw, containerID, "different", 1), local},
+						{strings.Replace(raw, store.id, shaID("5"), 1), local},
+						{raw, strings.Replace(local, store.id, shaID("9"), 1)},
+						{raw, strings.Replace(local, tc.repo+"@", "other/image@", 1)},
+						{raw, strings.Replace(local, "amd64", "arm64", 1)},
+					} {
+						if c.runningImage(pair[0], pair[1], "amd64") == nil {
+							t.Fatal("accepted ambiguous or mismatched running image")
+						}
+					}
+					if store.name == "index" && c.runningImage(strings.Replace(raw, "amd64", "arm64", 1), local, "amd64") == nil {
+						t.Fatal("accepted foreign platform manifest")
+					}
+					if tc.name == "traefik" && c.runningImage(raw, strings.Replace(local, "v3.5.0", "unknown", 1), "amd64") == nil {
+						t.Fatal("accepted missing Traefik version")
+					}
+				})
+			}
+		})
+	}
+}

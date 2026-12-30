@@ -68,6 +68,15 @@ func composeTrust(cfg []byte) error {
 	return nil
 }
 
+type commandOutput struct{ buf bytes.Buffer }
+
+func (out *commandOutput) Write(b []byte) (int, error) {
+	if out.buf.Len()+len(b) > 8<<20 {
+		return 0, errors.New("maintenance command output too large")
+	}
+	return out.buf.Write(b)
+}
+
 func command(ctx context.Context, stdin []byte, exe string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "/usr/bin/"+exe, args...)
 	cmd.Dir = "/"
@@ -84,12 +93,13 @@ func command(ctx context.Context, stdin []byte, exe string, args ...string) (str
 			cmd.ExtraFiles = []*os.File{lock}
 		}
 	}
-	b, err := cmd.Output()
+	var output commandOutput
+	cmd.Stdout = &output
 	// Never forward raw child diagnostics, Docker inspect output or environment.
-	if err != nil {
+	if err := cmd.Run(); err != nil {
 		return "", progress.Failure(exe + " maintenance command failed. Review local configuration and pending journals")
 	}
-	return strings.TrimSpace(string(b)), nil
+	return strings.TrimSpace(output.buf.String()), nil
 }
 
 func units() map[string][]byte {

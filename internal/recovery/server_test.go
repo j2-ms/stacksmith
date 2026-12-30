@@ -1,6 +1,7 @@
 package recovery
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -9,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -122,16 +124,61 @@ func TestNativeBackupVerifiesBothRoutesBeforeSendingKey(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer body.Close()
-			if _, err := checkArchive(body, io.Discard, true); err != nil || calls.Load() != 3 || posts.Load() != 1 {
+			var archive bytes.Buffer
+			sum, err := checkArchive(body, &archive, true)
+			if err != nil || calls.Load() != 3 || posts.Load() != 1 {
 				t.Fatal("backup verification failed", err)
 			}
+			t.Run("encrypted readback before upgrade", func(t *testing.T) {
+				ctx, repo := fixtureRepository(t)
+				image := "sha256:" + strings.Repeat("a", 64)
+				id := strings.Repeat("b", 64)
+				s := discovery.Snapshot{Docker: true, Host: "atlas", Role: "server",
+					Containers: []discovery.Container{{Name: "stacksmith_portainer", Kind: server, ID: id, ImageID: image, State: "running"}}}
+				r, err := repo.save(ctx, receipt{
+					Host: s.Host, Target: server, Source: a.Origin, Created: time.Now().UTC(),
+					ContainerID: id, ImageID: image, RepoDigest: image, InstanceID: info.InstanceID, Version: info.Version,
+				}, &archive)
+				if err != nil || r.Checksum != sum {
+					t.Fatal("encrypted backup failed", err)
+				}
+				if err := a.verify(ctx, fixtureClient(admin)); err != nil {
+					t.Fatal(err)
+				}
+				proof, err := checkBackup(r, s, a, image, time.Now, func() (string, error) {
+					return repo.verify(ctx, r.Snapshot, io.Discard)
+				})
+				if err != nil || proof.Snapshot != r.Snapshot || proof.Listener != a.Listener || posts.Load() != 1 {
+					t.Fatal("upgrade did not reuse the verified backup", err)
+				}
+			})
 		})
+	}
+}
+
+func TestNativeBackupNeverForwardsKeyOnRedirect(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		switch r.URL.Path {
+		case "/api/system/status":
+			io.WriteString(w, `{"Version":"2.33.1","InstanceID":"local"}`)
+		case "/api/backup":
+			http.Redirect(w, r, "/redirected", http.StatusTemporaryRedirect)
+		default:
+			t.Error("followed a redirect with the backup credential")
+		}
+	}))
+	defer srv.Close()
+	a := administration{Origin: "https://example.com", Server: Server{Version: "2.33.1", InstanceID: "local"}}
+	if _, err := a.requestArchive(t.Context(), fixtureClient(srv), "fixture"); err == nil || calls.Load() != 2 {
+		t.Error("accepted redirected backup")
 	}
 }
 
 func TestNoAdministrativeRequestToAnUnverifiedServer(t *testing.T) {
 	const secret = "should-never-be-displayed"
-	for _, fault := range []string{"wrong-server", "wrong-version", "missing-instance", "invalid-body", "oversized", "forbidden", "redirect", "tls", "cancelled"} {
+	for _, fault := range []string{"wrong-server", "wrong-version", "missing-instance", "ambiguous", "invalid-body", "oversized", "forbidden", "redirect", "tls", "cancelled"} {
 		t.Run(fault, func(t *testing.T) {
 			var calls atomic.Int32
 			admin := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -146,6 +193,8 @@ func TestNoAdministrativeRequestToAnUnverifiedServer(t *testing.T) {
 					io.WriteString(w, `{"Version":"2.33.2","InstanceID":"expected"}`)
 				case "missing-instance":
 					io.WriteString(w, `{"Version":"2.33.1"}`)
+				case "ambiguous":
+					io.WriteString(w, `{"Version":"2.33.1","InstanceID":"other","instanceID":"expected"}`)
 				case "invalid-body":
 					io.WriteString(w, secret)
 				case "oversized":
@@ -246,5 +295,58 @@ func TestLocalRouteStaysBoundToReviewedAddress(t *testing.T) {
 	if conn, err := transport.DialContext(ctx, "tcp", net.JoinHostPort("invalid.test", "443")); err == nil {
 		conn.Close()
 		t.Fatal("cancelled route opened")
+	}
+}
+
+func TestPrivateEvidenceIsUnambiguousAndComplete(t *testing.T) {
+	for _, invalid := range []string{
+		`{"Snapshot":"a","snapshot":"b"}`, `{"Created":null}`, `{"unexpected":true}`,
+		`{} {}`, `{"Version":"2.3.4"`, `["snapshot"]`, `null`,
+	} {
+		if decodePrivate([]byte(invalid), &receipt{}) == nil {
+			t.Fatal("ambiguous or unsupported backup receipt")
+		}
+	}
+	r := receipt{Snapshot: strings.Repeat("c", 64), Checksum: strings.Repeat("a", 64)}
+	for _, tc := range []struct {
+		name       string
+		files      []string
+		err, saved error
+	}{
+		{"missing", nil, os.ErrNotExist, nil},
+		{"intact", []string{"latest.json", r.Snapshot + ".json"}, nil, nil},
+		{"unreadable", nil, os.ErrPermission, nil},
+		{"partial publication", []string{".latest-" + r.Snapshot}, nil, nil},
+		{"orphaned snapshot", []string{r.Snapshot + ".json"}, os.ErrNotExist, nil},
+		{"missing archive receipt", []string{"latest.json"}, nil, os.ErrNotExist},
+		{"unreadable archive receipt", []string{"latest.json"}, nil, os.ErrPermission},
+		{"mismatch", []string{"latest.json", r.Snapshot + ".json"}, nil, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := confirmReceipt(r, tc.err, tc.files, func(name string) (receipt, error) {
+				if tc.err != nil || name != r.Snapshot+".json" {
+					t.Fatal("tried reading an unverified snapshot receipt")
+				}
+				other := r
+				if tc.name == "mismatch" {
+					other.Checksum = strings.Repeat("b", 64)
+				}
+				return other, tc.saved
+			})
+			switch tc.name {
+			case "missing":
+				if err != nil || got != (receipt{}) {
+					t.Fatal(err)
+				}
+			case "intact":
+				if err != nil || got != r {
+					t.Fatal(err)
+				}
+			default:
+				if !errors.Is(err, errReceipt) || errors.Is(err, ErrBackupRequired) {
+					t.Fatal("questionable evidence could be replaced", err)
+				}
+			}
+		})
 	}
 }

@@ -37,14 +37,7 @@ func (c upgradeService) fetch(ctx context.Context, arch string) error {
 }
 
 func (c upgradeService) matchesDownload(meta, arch string) bool {
-	var record struct {
-		platform
-		ID     string
-		Config *struct {
-			Labels  map[string]string
-			Volumes map[string]json.RawMessage
-		}
-	}
+	var record localImage
 	if len(meta) > discovery.MaxProbeBytes || json.Unmarshal([]byte(meta), &record) != nil ||
 		!record.matches(arch) || record.Config == nil || record.ID != c.Proposed.Manifest && record.ID != c.Proposed.Config ||
 		c.Name == "traefik" && strings.TrimPrefix(record.Config.Labels["org.opencontainers.image.version"], "v") != c.Target {

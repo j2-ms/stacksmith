@@ -72,6 +72,13 @@ class LocalUpgrade(Updater):
             conn.close()
 
     def agent_health(self, version):
+        # The original updater removes the saved container only after this
+        # check. Confirm the replacement retained the private setup first.
+        current = self.docker.inspect(AGENT)
+        self.check_agent_settings(current)
+        return current["State"]["Running"] and self.probe_agent(version)
+
+    def probe_agent(self, version):
         # The self-signed Agent probe is confined to this one loopback
         # address. Never follow redirects or send management credentials.
         context = ssl._create_unverified_context()
@@ -131,16 +138,25 @@ class LocalUpgrade(Updater):
             if len(keys) != 1 or hashlib.sha256(keys[0].encode()).hexdigest() != self.spec["SecretDigest"]:
                 raise Error("Agent secret differs from private settings")
 
+    def check_agent_settings(self, c):
+        self.check_secret("agent", c)
+        paths = {"/var/run/docker.sock", "/var/lib/docker/volumes"}
+        mounts = c["Mounts"]
+        if (len(mounts) != 2 or {m["Source"] for m in mounts} != paths
+                or any(m["Type"] != "bind" or m["Destination"] != m["Source"] for m in mounts)):
+            raise Error("Agent mount ownership is unclear")
+        network = "stacksmith_management" if self.spec["Role"] == "combined" else "stacksmith_agent"
+        expected = {"9001/tcp": [{"HostIp": "127.0.0.1", "HostPort": "9001"}]}
+        if (set(c["NetworkSettings"]["Networks"]) != {network}
+                or c["HostConfig"]["PortBindings"] != expected
+                or c["Config"]["Labels"].get("io.stacksmith.managed") != "true"):
+            raise Error("Agent owner, network or private listener changed")
+
     def check_service(self, row):
         name = row["Name"]
         if name == "agent":
             old = self.docker.inspect(AGENT)
             self.identity(row, old)
-            paths = {"/var/run/docker.sock", "/var/lib/docker/volumes"}
-            mounts = old["Mounts"]
-            if (len(mounts) != 2 or {m["Source"] for m in mounts} != paths
-                    or any(m["Type"] != "bind" or m["Destination"] != m["Source"] for m in mounts)):
-                raise Error("Agent mount ownership is unclear")
             self.agent(check=True)
         else:
             self.core_container(name)

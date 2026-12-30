@@ -213,7 +213,7 @@ func inspectItem(id string, entry journalRecord, journalKnown bool, now time.Tim
 	if !errors.Is(err, os.ErrNotExist) {
 		item.Marker = "invalid"
 		if err == nil && json.Unmarshal(raw, &marker) == nil && marker.SchemaVersion == 1 &&
-			marker.Status == "started" && marker.StoppedBefore == "" && marker.ID == id && !marker.Time.IsZero() {
+			marker.Status == "started" && marker.validComponents() && marker.StoppedBefore == "" && marker.ID == id && !marker.Time.IsZero() {
 			item.Marker = "present"
 			item.Started = marker.Time
 		}

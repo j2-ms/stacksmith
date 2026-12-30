@@ -109,12 +109,13 @@ func TestBackupGate(t *testing.T) {
 	}
 }
 
-func TestRestic(t *testing.T) {
+func fixtureRepository(t *testing.T) (context.Context, repository) {
+	t.Helper()
 	if _, err := os.Stat("/usr/bin/restic"); err != nil {
 		t.Skip("install restic for encrypted repository smoke test")
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
-	defer cancel()
+	t.Cleanup(cancel)
 	dir := t.TempDir()
 	repo := repository{root: filepath.Join(dir, "repository"), target: server, password: filepath.Join(dir, "password")}
 	random := make([]byte, 32)
@@ -125,6 +126,11 @@ func TestRestic(t *testing.T) {
 	if out, err := repo.restic(ctx, "init").CombinedOutput(); err != nil {
 		t.Fatalf("init %s: %v", out, err)
 	}
+	return ctx, repo
+}
+
+func TestRestic(t *testing.T) {
+	ctx, repo := fixtureRepository(t)
 	data := archiveFixture(t, "portainer.db")
 	r, err := repo.save(ctx, receipt{Target: server, Version: "2.33.1", RepoDigest: "sha256:" + strings.Repeat("a", 64)}, bytes.NewReader(data))
 	if err != nil {

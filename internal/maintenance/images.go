@@ -36,6 +36,31 @@ type imageDescriptor struct {
 	Platform platform
 }
 
+type localImage struct {
+	platform
+	ID          string
+	RepoDigests []string
+	Config      *struct {
+		Labels  map[string]string
+		Volumes map[string]json.RawMessage
+	}
+}
+
+func (img localImage) fromRepository(ref string) bool {
+	repo, _, _ := strings.Cut(ref, ":")
+	full := "docker.io/" + repo
+	if !strings.Contains(repo, "/") {
+		full = "docker.io/library/" + repo
+	}
+	for _, item := range img.RepoDigests {
+		name, id, found := strings.Cut(item, "@")
+		if found && (name == repo || name == full) && digest.MatchString(id) {
+			return true
+		}
+	}
+	return false
+}
+
 type manifestBody struct {
 	SchemaVersion int
 	Config        struct{ Digest string }
@@ -172,7 +197,7 @@ func inspectManifest(ctx context.Context, ref, arch string) (candidate, error) {
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 	data, err := command(ctx, nil, "docker", "manifest", "inspect", "--verbose", ref)
-	if err != nil || len(data) > 8<<20 {
+	if err != nil {
 		return candidate{}, errors.New("Could not inspect " + ref + ". Check Docker manifest support and registry access.")
 	}
 	return selectManifest([]byte(data), arch)

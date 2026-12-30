@@ -69,10 +69,14 @@ func readJSON(path string, into any) error {
 	if err != nil {
 		return err
 	}
-	// encoding/json otherwise accepts duplicate keys and case variants.
+	return decodePrivate(b, into)
+}
+
+// encoding/json otherwise accepts duplicate keys and case variants.
+func uniqueFields(b []byte, rejectNull bool) bool {
 	keys := json.NewDecoder(bytes.NewReader(b))
 	if token, err := keys.Token(); err != nil || token != json.Delim('{') {
-		return errors.New("invalid recovery settings or receipt")
+		return false
 	}
 	seen := make(map[string]bool)
 	for keys.More() {
@@ -80,14 +84,18 @@ func readJSON(path string, into any) error {
 		key, ok := token.(string)
 		key = strings.ToLower(key)
 		var value json.RawMessage
-		if err != nil || !ok || seen[key] || keys.Decode(&value) != nil || bytes.Equal(value, []byte("null")) {
-			return errors.New("invalid recovery settings or receipt")
+		if err != nil || !ok || seen[key] || keys.Decode(&value) != nil || rejectNull && bytes.Equal(value, []byte("null")) {
+			return false
 		}
 		seen[key] = true
 	}
+	return true // The caller decodes and validates the complete document.
+}
+
+func decodePrivate(b []byte, into any) error {
 	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.DisallowUnknownFields()
-	if dec.Decode(into) != nil || dec.Decode(&struct{}{}) != io.EOF {
+	if !uniqueFields(b, true) || dec.Decode(into) != nil || dec.Decode(&struct{}{}) != io.EOF {
 		return errors.New("invalid recovery settings or receipt")
 	}
 	return nil

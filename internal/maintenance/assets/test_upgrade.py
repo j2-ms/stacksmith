@@ -24,6 +24,7 @@ OLD, NEW = "2.45.2", "2.45.3"
 
 class Docker(FakeDocker):
     pull = p.PinnedDocker.pull
+    damage = None
 
     def image(self, image):
         return self.images.get(image)
@@ -33,6 +34,8 @@ class Docker(FakeDocker):
         ident = super().create(name, payload)
         self.containers[name]["Image"] = self.expected
         self.containers[name]["Mounts"] = self.inspect(p.BACKUP)["Mounts"]
+        if self.damage:
+            self.damage(self.containers[name])
         return ident
 
 
@@ -73,6 +76,8 @@ class LocalUpgradeTests(unittest.TestCase):
         self.rows = {}
         for name in services:
             if name == "agent":
+                network = "stacksmith_management" if role == "combined" else "stacksmith_agent"
+                self.docker.containers[p.AGENT]["NetworkSettings"]["Networks"] = {network: {}}
                 current = self.docker.inspect(p.AGENT)
                 repository = "portainer/agent"
             else:
@@ -111,7 +116,7 @@ class LocalUpgradeTests(unittest.TestCase):
     def invoke(self, step):
         u = p.LocalUpgrade(self.spec, self.root, docker=self.docker)
         u.probe = self.probe
-        u.agent_health = self.agent_health
+        u.probe_agent = self.agent_health
         u.router_health = self.router_health
         return u.execute(step)
 
@@ -293,6 +298,20 @@ class LocalUpgradeTests(unittest.TestCase):
         self.assertEqual(self.invoke("agent"), "restored")
         self.assertEqual(self.docker.inspect(p.AGENT)["Id"], "old")
         self.assertNotIn(("up", "traefik"), self.events)
+
+    def test_agent_settings_verified_before_removing_saved_container(self):
+        self.setup_role("agent")
+        for damage in (
+            lambda c: c["Config"].update(Env=[]),
+            lambda c: c["HostConfig"].update(PortBindings={}),
+            lambda c: c["NetworkSettings"].update(Networks={"bridge": {}}),
+            lambda c: c.update(Mounts=[]),
+        ):
+            with self.subTest(damage=damage):
+                self.docker.damage = damage
+                self.assertEqual(self.invoke("agent"), "restored")
+                self.assertEqual(self.docker.inspect(p.AGENT)["Id"], "old")
+                self.assertNotIn(("remove", "old"), self.docker.events)
 
     def test_remote_server_health_cannot_pass_a_failed_local_router(self):
         self.setup_role("agent")
