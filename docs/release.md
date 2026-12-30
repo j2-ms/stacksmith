@@ -173,6 +173,8 @@ Start from an existing installation of the **latest signed stable CLI** with tri
 
 [Finish pending work and save the recovery tool](#before-upgrading). Keep this guide available offline. Check that the proposed release explicitly preserves compatibility with your stable version, including settings, plans and journals. If that is uncertain, skip the trial.
 
+**On a slow connection**, a trusted [system Cosign](#system-cosign-for-v030) saves two large downloads per check. Otherwise the updater can download temporary Cosign once for stable and once for the candidate, then repeat both at apply. Each trial check allows up to seven minutes. The 15-minute plan lifetime includes the initial check, your review and the final check. If time runs out, start a fresh review.
+
 In your usual local terminal, replace this fictional version with the exact prerelease tag you want to try.
 
 ```sh

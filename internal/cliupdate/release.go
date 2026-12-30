@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/j2-ms/stacksmith/internal/plan"
 )
@@ -18,6 +19,15 @@ const binary = "/usr/local/bin/stacksmith"
 
 // InstalledPath is the one path allowed for a protected local task.
 const InstalledPath = binary
+
+// A trial verifies two releases and may fetch temporary Cosign twice.
+// Both the preview and the apply must fit in the original plan lifetime.
+func verificationLimit(candidate bool) time.Duration {
+	if candidate {
+		return 7 * time.Minute
+	}
+	return 5 * time.Minute
+}
 
 // Installation distinguishes a reinstall from the original copy even when
 // the bytes match. Local tasks, trials and removal bind to this inode.

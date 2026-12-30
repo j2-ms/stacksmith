@@ -4,9 +4,17 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/j2-ms/stacksmith/internal/plan"
 )
+
+func TestTrialVerificationLeavesTimeForTheDecision(t *testing.T) {
+	ordinary, trial := verificationLimit(false), verificationLimit(true)
+	if ordinary != 5*time.Minute || trial <= ordinary || 2*trial+time.Minute > plan.Lifetime {
+		t.Fatalf("verification budgets %s (stable) and %s (trial) with %s lifetime", ordinary, trial, plan.Lifetime)
+	}
+}
 
 func TestInstallationKeepsRemovalFingerprint(t *testing.T) {
 	// Existing removal plans hash these exact JSON fields in order.
