@@ -39,13 +39,33 @@ func decisionWord(r plan.Request) string {
 	return "apply"
 }
 
+// Show the complete review, then discard anything typed before the prompt.
+// Do this on every attempt, including a retry after a typing mistake.
+func (g *guide) readDecision(view *bytes.Buffer) (string, error) {
+	if _, err := view.WriteTo(g.p.out); err != nil {
+		return "", err
+	}
+	if g.fresh == nil || g.fresh() != nil {
+		return "", errors.New("could not confirm fresh terminal input")
+	}
+	return g.read("")
+}
+
 func (g *guide) review(x plan.Plan) error {
 	if now := time.Now(); !x.Matches(x.ID) || now.Before(x.Created) || !now.Before(x.Expires) {
 		g.diag.warn("This plan is invalid or expired. Review a new plan before continuing.")
 		return applyFailed
 	}
-	// Check the write of the entire review before accepting a decision.
-	// Never consume an answer queued at an earlier question or on a typo.
+	if x.Request.Config != "" && !validArgument(x.Request.Config) {
+		g.diag.warn("Cannot display the settings path safely. The change has not started.")
+		return applyFailed
+	}
+	for _, path := range x.Request.Catalogs {
+		if !validArgument(path) {
+			g.diag.warn("Cannot display the catalogue path safely. The change has not started.")
+			return applyFailed
+		}
+	}
 	var buf bytes.Buffer
 	p := g.p
 	p.guided, p.out = true, &buf
@@ -65,21 +85,11 @@ func (g *guide) review(x plan.Plan) error {
 	for {
 		p.text("Type " + word + " to continue.")
 		p.text("Press Enter to decide later.")
-		if _, err := buf.WriteTo(g.p.out); err != nil {
-			return err
-		}
-		if g.fresh == nil || g.fresh() != nil {
-			g.diag.warn("Could not confirm fresh terminal input. The change has not started.")
-			return applyFailed
-		}
-		s, err := g.read("")
+		s, err := g.readDecision(&buf)
 		if err != nil || s == "" {
 			g.p.text("Plan saved. The change has not started.")
 			g.p.text("Choose 13 in the menu to review saved work.")
-			if err != nil {
-				return err
-			}
-			return g.done()
+			return err
 		}
 		if s != word {
 			g.diag.warn("That answer did not start the change.")
@@ -96,7 +106,14 @@ func (g *guide) review(x plan.Plan) error {
 }
 
 func (g *guide) afterChange(x control.Receipt, o options) error {
-	g.p.receipt(x, o)
+	var buf bytes.Buffer
+	p := g.p
+	p.out = &buf
+	p.receipt(x, o)
+	if _, err := buf.WriteTo(g.p.out); err != nil {
+		g.diag.warn("Could not display the result. Check the host and operation journal. Do not repeat the change.")
+		return applyFailed
+	}
 	if x.Status != "applied" {
 		return applyFailed
 	}

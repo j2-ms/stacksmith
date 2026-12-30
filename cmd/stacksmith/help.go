@@ -197,11 +197,9 @@ func (p printer) help(args []string) error {
 	name := helpTopic(args)
 	if name == "" || name == "help" {
 		p.title("Stacksmith" + p.sep() + "Portainer host toolkit")
-		if !p.guided {
-			p.text("Read a host without installing there")
-			p.shell("stacksmith inspect operator@compute")
-			p.raw("")
-		}
+		p.text("Read a host without installing there")
+		p.shell("stacksmith inspect operator@compute")
+		p.raw("")
 		p.title("Workstation")
 		p.text("inspect, doctor, catalog, secrets list")
 		p.title("Linux host")
@@ -212,10 +210,6 @@ func (p printer) help(args []string) error {
 		p.title("CLI")
 		p.text("update cli, uninstall cli, licenses, --version")
 		p.raw("")
-		if p.guided {
-			p.text("For example, type update cli. Reading help runs no commands.")
-			return nil
-		}
 		p.text("Use --help after a command for details.")
 		p.shell("stacksmith update cli --help")
 		p.text("--host NAME or --fleet with --inventory FILE (default fleet.yml)")
@@ -229,8 +223,18 @@ func (p printer) help(args []string) error {
 	if !ok {
 		return errors.New("unknown command")
 	}
-	p.title("Stacksmith" + p.sep() + name)
 	command, _, _ := strings.Cut(name, " ")
+	preview := args[0] == "plan" && command != "plan" && isChange(command)
+	if preview {
+		t.usage = "plan " + t.usage
+		if name == "init server" {
+			t.usage = "plan init server [--config PATH]"
+		}
+		t.example = strings.Replace(strings.TrimSuffix(t.example, " --plan"), sudoCLI, sudoCLI+"plan ", 1)
+		p.title("Stacksmith" + p.sep() + "plan " + name)
+	} else {
+		p.title("Stacksmith" + p.sep() + name)
+	}
 	switch {
 	case command == "work" || command == "rollout" || isChange(command) && command != "plan":
 		p.raw(sudoCLI + t.usage)
@@ -241,7 +245,9 @@ func (p printer) help(args []string) error {
 	}
 	p.raw("")
 	p.text(t.effect)
-	if name == "init server" {
+	if preview {
+		p.text("This saves a private plan for 15 minutes and stops. Review it before you decide. Running the apply command starts the change.")
+	} else if name == "init server" {
 		p.shell(sudoCLI + "init server --check")
 		p.shell(sudoCLI + "init server --setup")
 		p.text("Allow individual admin devices or restrict login to this host. Saving private settings does not start services. Review the installation before deciding whether to start them. For scripts, use private files and --plan.")

@@ -214,7 +214,7 @@ func authorized() error {
 		return errors.New("Run this change on the Linux host you want to manage.")
 	}
 	if os.Geteuid() != 0 {
-		return errors.New("Stacksmith needs administrator access for this change. If you have permission, run it again with sudo.")
+		return errors.New("Stacksmith needs administrator access for this change. If you have permission, use sudo with the verified installation.")
 	}
 	return nil
 }

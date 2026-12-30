@@ -58,7 +58,7 @@ Give each router its own [Cloudflare API token](https://go-acme.github.io/lego/d
 
 ## Guided Server setup
 
-On the intended Linux Server, open a private terminal. Choose **6** and then **check** where available to inspect the host first. Once you have the management name, certificate contact email and token, choose **setup** or run this directly.
+On the intended Linux Server, open a private terminal. Choose **6** and then **check** where available to inspect the host first. When the checks pass and the name points to the right address, press **s** to continue. Have your certificate contact email and token ready. You can also choose **setup** under **6** or run this directly.
 
 ```sh
 sudo stacksmith init server --setup

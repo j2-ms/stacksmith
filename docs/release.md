@@ -53,13 +53,14 @@ Enter the tag and commit, review the exact target and type `install`. This path 
 
 ## Find the active copy
 
-On Linux, these examples assume `stacksmith` runs the verified, root-owned file at `/usr/local/bin/stacksmith`. If you are unsure which copy Bash will run, check the search order first.
+On Linux, these examples assume `stacksmith` runs the verified, root-owned file at `/usr/local/bin/stacksmith`. If you are unsure which copy Bash will run, clear its cached paths and check the search order.
 
 ```bash
+hash -r
 type -a stacksmith
 ```
 
-The installed file should appear first. If Bash cannot find it or shows another copy, clear cached paths with `hash -r` and check again. Resolve unexpected aliases, functions or PATH entries before running the CLI. Once you recognize the file, expect `stacksmith --version` to show the approved tag. Never overwrite an unexplained installation.
+The installed file should appear first. Resolve unexpected aliases, functions or PATH entries before running the CLI. Once you recognize the file, expect `stacksmith --version` to show the approved tag. Never overwrite an unexplained installation.
 
 **Sudo can use a different search path.** Use `sudo stacksmith` only if sudo searches trusted directories and selects the same file. If in doubt, ask the host administrator to check before continuing. Check scheduled jobs separately.
 

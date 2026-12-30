@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"slices"
 	"strconv"
@@ -328,9 +329,10 @@ func (g *guide) done() error {
 
 // The command reference is a reader. Input here never reaches dispatch.
 func (g *guide) reference() error {
-	if err := g.p.help(nil); err != nil {
-		return err
-	}
+	g.p.title("Command reference")
+	g.p.text(strings.Join(slices.Sorted(maps.Keys(topics)), ", "))
+	g.p.raw("")
+	g.p.text("For example, type update cli. Reading help runs no commands.")
 	for {
 		s, err := g.read("Type a command name for help. Enter goes back. q quits.")
 		if err != nil || s == "" {
@@ -359,7 +361,11 @@ func (g *guide) taskError(o options, cause error) error {
 	if topics[name].usage == "" {
 		return g.done()
 	}
+	setup := errors.Is(cause, base.ErrServerInputs) && name == "init server" && !o.setup && o.config == ""
 	for {
+		if setup {
+			g.p.text("s  Review missing Server settings")
+		}
 		g.p.text("h  Help with " + name)
 		s, err := g.read("Press Enter for the menu. q quits.")
 		if err != nil || s == "" {
@@ -371,7 +377,10 @@ func (g *guide) taskError(o options, cause error) error {
 			}
 			return g.done()
 		}
-		g.diag.warn("Choose h for help, Enter for the menu or q to quit.")
+		if s == "s" && setup {
+			return g.task([]string{"init", "server", "--setup"})
+		}
+		g.diag.warn("Choose a listed option, Enter for the menu or q to quit.")
 	}
 }
 
@@ -421,6 +430,22 @@ func (g *guide) task(args []string) error {
 		return g.browse(result, o, code)
 	case control.Receipt:
 		return g.afterChange(x, o)
+	case base.Readiness:
+		g.p.readiness(x, o.verbose)
+		if x.Err() != nil || g.defaults.config != "" {
+			return g.done()
+		}
+		g.p.text("s  Start guided setup once the name points to " + x.Address)
+		for {
+			s, err := g.read("Enter goes back. q quits.")
+			if err != nil || s == "" {
+				return err
+			}
+			if s == "s" {
+				return g.task([]string{"init", "server", "--setup"})
+			}
+			g.diag.warn("Choose s for setup, Enter for the menu or q to quit.")
+		}
 	}
 	g.p.render(result, o, code)
 	if x, ok := result.(control.WorkReport); ok && len(o.args) == 1 {

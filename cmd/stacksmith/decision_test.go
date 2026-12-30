@@ -42,6 +42,9 @@ func TestReviewStopsBeforeApproval(t *testing.T) {
 	changed := valid
 	changed.Host = "elsewhere"
 	expired := plan.New(time.Now().Add(-2*plan.Lifetime), valid.Request, discovery.Snapshot{Host: valid.Host}, nil, valid.Impact)
+	unsafe := func(request plan.Request) plan.Plan {
+		return plan.New(time.Now(), request, discovery.Snapshot{Host: valid.Host}, nil, valid.Impact)
+	}
 	for _, tc := range []struct {
 		name string
 		x    plan.Plan
@@ -49,6 +52,8 @@ func TestReviewStopsBeforeApproval(t *testing.T) {
 	}{
 		{"expired", expired, io.Discard},
 		{"wrong host", changed, io.Discard},
+		{"hidden config", unsafe(plan.Request{Action: "init", Config: "/settings\tfile"}), io.Discard},
+		{"hidden catalogue", unsafe(plan.Request{Action: "prepare", Catalogs: []string{"/a\u202eb"}}), io.Discard},
 		{"unreadable terminal", valid, io.Discard},
 		{"disconnected display", valid, disconnectedDisplay{}},
 	} {
@@ -68,6 +73,34 @@ func TestReviewStopsBeforeApproval(t *testing.T) {
 				t.Fatal("expected the review to stop")
 			}
 		})
+	}
+}
+
+func TestExplicitPlanHelpKeepsPreviewScope(t *testing.T) {
+	for _, action := range []string{"update cli", "uninstall cli", "init server", "maintenance disable"} {
+		var out, diag bytes.Buffer
+		args := strings.Fields("plan " + action + " --help")
+		if code := execute(t.Context(), args, &out, &diag); code != 0 || diag.Len() != 0 {
+			t.Fatal(code, diag.String())
+		}
+		if strings.Count(out.String(), "\nsudo stacksmith plan "+action) != 2 ||
+			strings.Contains(out.String(), "\nsudo stacksmith "+action) ||
+			!strings.Contains(out.String(), "and stops.") {
+			t.Fatal(out.String())
+		}
+	}
+}
+
+func TestLostReceiptStopsWithoutOfferingAnotherAction(t *testing.T) {
+	var diag bytes.Buffer
+	g := newGuide(t.Context(), strings.NewReader("c\n"), printer{out: disconnectedDisplay{}, width: 44}, printer{out: &diag, width: 80}, options{})
+	g.run = func(context.Context, options) (any, int, error) {
+		t.Fatal("a display failure must stop the session")
+		return nil, 1, nil
+	}
+	if err := g.afterChange(control.Receipt{Status: "applied"}, options{}); !errors.Is(err, applyFailed) ||
+		!strings.Contains(diag.String(), "operation journal") {
+		t.Fatal(err, diag.String())
 	}
 }
 

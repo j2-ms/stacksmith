@@ -94,7 +94,8 @@ class Setup(ServerFixture):
                 self.assertIn(item, review)
             self.assertTrue(termios.tcgetattr(term.stdout)[3] & termios.ECHO)
             self.assertFalse(ROOT.exists() or STATE.exists())
-            term.send("yes\n")
+            # A pasted second line must not save settings after a typo.
+            term.send("yes\nsave\n")
             term.expect("listed field", error=True)
             self.prompt(term, "Type save to write")
             self.assertFalse(ROOT.exists() or STATE.exists())
@@ -133,9 +134,8 @@ class Setup(ServerFixture):
             changes = " ".join(plan["impact"]["changes"])
             for item in ("127.0.0.1:9443", HOST + ":9443", "GET /api/status", "100.64.0.3"):
                 self.assertIn(item, changes)
-            deferred = self.prompt(term, "Plan saved.", "")
-            self.assertNotIn("Choose [1]", deferred)
-            self.prompt(term, "Choose [1]", "q")
+            deferred = self.prompt(term, "Plan saved.", "q")
+            self.assertIn("Choose [1]", deferred)
             term.finish()
         self.assertIn("adminAccess: loopback", CONFIG.read_text())
         self.assertNotIn("adminIPs", CONFIG.read_text())

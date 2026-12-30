@@ -95,7 +95,7 @@ func (p printer) failure(o options, err error) {
 		return
 	}
 	if errors.Is(err, base.ErrServerInputs) && helpTopic(o.args) == "init server" {
-		p.text("Server inputs are missing. Keep using protected files for automation.")
+		p.text("Some Server settings are missing. Use protected files for automation.")
 		p.next("Review and save missing inputs on this host", "sudo", installedCLI, "init", "server", "--setup")
 		return
 	}
@@ -309,13 +309,18 @@ func (p printer) receipt(x control.Receipt, o options) {
 	switch {
 	case x.Action == "uninstall":
 		p.text("Removed the CLI only. No services stopped. Retained state and backups are still on this host.")
-		p.next("Check for other copies", "type", "-a", "stacksmith")
+		if p.guided {
+			p.text("Check whether your shell still finds another copy of Stacksmith.")
+		} else {
+			p.next("Check for other copies", "type", "-a", "stacksmith")
+		}
 	case x.Action == "update" && x.Target == "cli":
 		p.text("Previous executable")
 		p.raw(x.Previous)
 		p.text("Review fresh plans for outstanding work.")
 		// The current process belongs to the replaced executable.
 		p.title("Installed Stacksmith " + x.Tag)
+		p.text("Check that your shell finds the new copy before using it.")
 		if !p.guided {
 			p.raw("stacksmith --version")
 		}
@@ -328,6 +333,7 @@ func (p printer) receipt(x control.Receipt, o options) {
 			p.next("Check the service and private journals", o.command("status")...)
 		}
 	case x.Action == "prepare":
+		p.text("Files prepared. Deployment and runtime health are still unchecked.")
 		if len(x.Catalogs) == 0 {
 			p.text("Use the reviewed catalogue to check any managed files on that host.")
 		} else {

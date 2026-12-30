@@ -10,7 +10,7 @@ Run `stacksmith` in a terminal for the menu. The first heading shows the build v
 
 In the menu, press **r** to review findings from the inspection on screen. This uses the same observation, even if the host reports a different name. To get fresh data, inspect again. On v0.4.0, **r** makes a second connection. For a local check, Stacksmith also compares saved adoption records when available.
 
-Press **d** where offered to see details. In **Browse applications**, choose a number to see the inputs for that app and source. Reading the inputs creates no files. Press Enter or **b** to return, or **q** to quit.
+Press **d** where offered to see details. In **Browse applications**, choose a number to see the inputs for that app and source. Reading the inputs creates no files. In **Command reference**, type a name such as `update cli` to read about it. Press **h** when offered to see help after a problem. Enter or **b** takes you back. **q** quits.
 
 On Linux, when a local change asks for a word such as **update**, review the host and effects first. Typing that word starts the change. Press Enter to save the decision for later. For a preview that stops before this question, use `--plan`. A command that starts with `stacksmith apply` or `sudo stacksmith apply` runs the reviewed change without another prompt.
 

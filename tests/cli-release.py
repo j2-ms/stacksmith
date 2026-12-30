@@ -1193,7 +1193,7 @@ exec /usr/bin/sync "$@"
             self.assertIn("Type update to continue.", term.expect("> "))
             term.send("\n")
             term.expect("Plan saved.")
-            self.assertIn("Press Enter for the menu.", term.expect("> "))
+            self.assertIn("Choose [1]", term.expect("> "))
             term.send("q\n")
             term.finish()
         self.check_live(old)

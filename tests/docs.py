@@ -116,7 +116,7 @@ class Docs(unittest.TestCase):
         self.assertIn("`stacksmith apply --plan <id>`", update)
         self.assertIn("full 64-character ID", update)
         plan, apply = [script for lang, script in BLOCK.findall(update) if lang == "bash"]
-        self.assertIn('sudo stacksmith update cli --tag "$tag" --commit "$commit"', plan)
+        self.assertIn('sudo stacksmith update cli --tag "$tag" --commit "$commit" --plan', plan)
         self.assertNotIn("apply --plan", plan)
         self.assertIn('sudo stacksmith apply --plan "$id"', apply)
 
