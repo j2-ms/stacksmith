@@ -22,10 +22,10 @@ Docker, Traefik and Portainer. It shows me which private settings it will
 save and asks separately before starting services. I can correct one answer
 without starting over.
 
-I open the address Stacksmith gives me, sign in, change the initial
-password and see the right Docker host in Portainer. That’s the first
-useful result. A running container alone can’t tell me whether I can
-sign in from my device.
+I set a temporary password privately and open the address Stacksmith
+gives me. I sign in, change the password and verify the Docker hostname
+and workloads in Portainer. That’s the first useful result. A running
+container alone can’t tell me whether I can sign in from my device.
 
 ## Who does what
 

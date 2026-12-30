@@ -42,7 +42,7 @@ var (
 
 // A line is an answer only after Enter. A signal must also cancel a blocked
 // read (including while the operator is reviewing a saved plan).
-func (g *guide) readLine(label string) (string, error) {
+func (g *guide) exactLine(label string) (string, error) {
 	if g.ctx.Err() != nil {
 		return "", g.ctx.Err()
 	}
@@ -77,12 +77,20 @@ func (g *guide) readLine(label string) (string, error) {
 		if s != clean(s) {
 			return "", errors.New("unexpected control character")
 		}
-		return strings.TrimSpace(s), nil
+		return s, nil
 	}
 }
 
+func (g *guide) readLine(label string) (string, error) {
+	answer, err := g.exactLine(label)
+	return strings.TrimSpace(answer), err
+}
+
 func (g *guide) read(label string) (string, error) {
-	answer, err := g.readLine(label)
+	return navigation(g.readLine(label))
+}
+
+func navigation(answer string, err error) (string, error) {
 	switch answer {
 	case "b", "back":
 		return "", back

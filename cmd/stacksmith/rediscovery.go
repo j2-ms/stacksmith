@@ -176,8 +176,14 @@ func (g *guide) resumeManagement(host, role, server, login string, reconnect fun
 			g.p.text("Use your existing account on an allowed device.")
 		}
 		g.p.raw(login)
+		g.p.text("If this is your first sign-in, use admin and the initial password. Change it under My account. Keep the private file mounted for restarts.")
+		if role == "server" {
+			g.p.text("If the wizard opens, wait for Docker and choose Get Started.")
+		}
 	}
-	g.p.text("In Portainer, open the existing environment and check the containers on " + host + ".")
+	g.p.text("On Home, open the existing environment.")
+	g.p.verifyDockerHost(host)
+	g.p.raw("")
 	g.p.text("Sign-in and access from other devices still need checking.")
 	g.p.text("To check local health")
 	g.p.raw(sudoCLI + "doctor")

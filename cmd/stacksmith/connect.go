@@ -102,23 +102,34 @@ func (p printer) bootstrapReceipt(x control.Receipt, o options) {
 		p.text("Before switching Traefik, review the separate handoff and remove raw Docker socket access. Use the filter socket")
 		p.raw("/run/stacksmith/docker.sock")
 	case x.Action == "init" && (x.Target == "server" || x.Target == "combined"):
-		p.title("Sign in to Portainer")
+		p.title(x.Host + p.sep() + "Portainer answered over HTTPS")
 		switch {
 		case next.LoginURL == "":
 			p.text("Use the HTTPS address and access method in the approved Server plan. Check any required private forward and your access policy first.")
 		case next.Loopback:
-			p.text("Login is local to " + base.AdminListener + ". For remote sign-in, verify your restricted TCP forward first. Stacksmith did not check your access policy.")
+			p.text("Login is local to " + base.AdminListener + ". For remote sign-in, verify your restricted TCP forward first.")
+		case len(next.Browsers) > 0 && len(next.Browsers) <= 3:
+			p.text("Open on " + strings.Join(next.Browsers, " or "))
 		default:
-			p.text("Use an administrator device from the reviewed access list.")
+			p.text("Open on an allowed administrator device")
 		}
 		if next.LoginURL != "" {
 			p.raw(next.LoginURL)
 		}
-		p.text("Sign in as admin. Read the initial password privately with administrator access on " + x.Host)
-		p.raw("/etc/stacksmith/core/admin-password")
-		p.text("Change the password at first login. Keep the private file for restarts. Test allowed, denied and revoked access independently.")
+		if next.PasswordEntered {
+			p.text("Sign in as admin with your temporary password.")
+		} else {
+			p.text("Sign in as admin. Read the initial password privately with administrator access on " + x.Host)
+			p.raw("/etc/stacksmith/core/admin-password")
+		}
 		if x.Target == "server" {
-			p.text("Check that the local environment lists the intended Docker host.")
+			p.text("In the wizard, wait for Docker and choose Get Started.")
+		}
+		p.text("Change the password at first login under My account. Sign in again.")
+		p.text("Keep the file mounted. Portainer reads it on restart. After the change it holds the old password.")
+		if x.Target == "server" {
+			p.raw("")
+			p.text("On Home, open local.")
 		}
 	case x.Action == "join":
 		p.title("Agent installed on " + x.Host)
@@ -128,20 +139,31 @@ func (p printer) bootstrapReceipt(x control.Receipt, o options) {
 		case next.Forwarded:
 			p.text("Tailscale forwarding was checked locally. Verify that only the reviewed Server can connect.")
 		default:
-			p.text("The Agent listens on 127.0.0.1:9001. No forwarding added. Arrange a private connection restricted to the reviewed Server before registration.")
+			p.text("The Agent listens on 127.0.0.1:9001. No forwarding added. Restrict a private connection to the reviewed Server before registration.")
+			p.raw(bootstrapGuide + "register-the-agent")
 		}
 	}
 	if x.Action == "join" || x.Target == "combined" {
+		if x.Action == "join" {
+			p.text("Sign in to your reviewed Server at " + x.Target + ".")
+		}
+		p.raw("")
+		p.title("Connect the Agent")
+		p.text("Choose Add Environments > Docker Standalone > Start Wizard > More options > Agent.")
+		p.text("Skip the deployment commands. Name it " + x.Host + ".")
 		switch {
 		case next.AgentAddress != "":
-			p.text("In Portainer, add a Docker Standalone Agent environment at")
+			p.text("Environment URL")
 			p.raw(next.AgentAddress)
 		case x.Action == "join":
-			p.text("In Portainer, add a Docker Standalone Agent environment using the private Tailscale IPv4 address of " + x.Host + " on port 9001.")
+			p.text("Use the private Tailscale IPv4 address of " + x.Host + " on port 9001.")
 		default:
-			p.text("In Portainer, add a Docker Standalone Agent environment using the local Agent address in the approved plan.")
+			p.text("Use the local Agent address in the approved plan.")
 		}
-		p.text("Local checks cannot confirm registration. Sign in and verify that the environment connects and lists the expected containers on " + x.Host + ".")
+		p.text("Choose Connect, then Close. On Home, open " + x.Host + ". Local checks cannot confirm registration.")
+	}
+	if x.Action == "join" || x.Target == "server" || x.Target == "combined" {
+		p.verifyDockerHost(x.Host)
 	}
 	if o.host != "" {
 		if safeInventoryPath(o.inventory) {
@@ -149,5 +171,19 @@ func (p printer) bootstrapReceipt(x control.Receipt, o options) {
 		}
 		return
 	}
-	p.next("Check local health and access", o.command("doctor")...)
+	p.next("Check local health", o.command("doctor")...)
+	if x.Action == "init" && x.Target != "filter" {
+		p.raw("")
+		p.text("Test allowed, denied and revoked access from other devices")
+		p.raw(accessGuide)
+	}
+}
+
+const bootstrapGuide = "https://github.com/j2-ms/stacksmith/blob/main/docs/bootstrap.md#"
+const accessGuide = bootstrapGuide + "check-access-from-another-device"
+
+func (p printer) verifyDockerHost(host string) {
+	p.text("Under Host > Details, compare Hostname with " + host + ". Check Containers for the expected workloads.")
+	p.raw("")
+	p.warn("If the environment is missing or the hostname differs, stop before deploying.")
 }

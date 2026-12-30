@@ -21,6 +21,8 @@ SETUP = ("init", "server", "--setup")
 ASK_TOKEN = "Cloudflare token or protected file path (hidden)"
 AGENT_SECRET = ROOT / "agent-secret"
 SAVE = "Save private settings on"
+FIRST_PASSWORD = "Temporary password for admin (hidden)"
+PASSWORD = "Disposable_Test.Value-Only_1234"
 
 
 class Setup(ServerFixture):
@@ -34,9 +36,11 @@ class Setup(ServerFixture):
             yield term
             for channel in term.transcript.values():
                 self.assertNotIn(SECRET.encode(), channel)
+                self.assertNotIn(PASSWORD.encode(), channel)
                 self.assertNotIn(b"apply --plan", channel)
         for path in (STATE / "plans").glob("*"):
             self.assertNotIn(SECRET.encode(), path.read_bytes())
+            self.assertNotIn(PASSWORD.encode(), path.read_bytes())
 
     def prompt(self, term, expected, answer=None):
         text = " ".join(term.expect("> ").split())
@@ -459,6 +463,52 @@ class Setup(ServerFixture):
                     self.assertIn(HOST, CONFIG.read_text())
                     self.assertEqual(TOKEN.read_text(), SECRET + "\n")
                     self.assertTrue((STATE / "plans" / (plan["id"] + ".json")).is_file())
+
+    def test_first_password_is_private_and_cancellable_before_consuming_a_plan(self):
+        with self.terminal(command=("setup",)) as term:
+            self.prompt(term, "Choose 1 or 2", "1")
+            self.config(term)
+            self.prompt(term, ASK_TOKEN, SECRET)
+            self.prompt(term, SAVE, "y")
+            original = self.expect_plan(term)
+            term.finish()
+            self.assertNotIn(FIRST_PASSWORD.encode(), term.transcript[term.stdout])
+        settings = CONFIG.read_bytes(), TOKEN.read_bytes()
+        for answer in ("", "q", "eof", signal.SIGINT, "same", "changed"):
+            with self.subTest(answer=answer), self.terminal(command=("setup",)) as term:
+                plan = self.expect_plan(term, defer=False)
+                self.assertEqual(plan["id"], original["id"])
+                term.send("y\n")
+                self.prompt(term, FIRST_PASSWORD)
+                self.assertFalse(termios.tcgetattr(term.stdout)[3] & termios.ECHO)
+                term.send(" " + PASSWORD + "\n")
+                term.expect("unique password", error=True)
+                self.prompt(term, FIRST_PASSWORD)
+                self.assertFalse(termios.tcgetattr(term.stdout)[3] & termios.ECHO)
+                code = 1
+                if answer == "eof":
+                    term.send("\x04")
+                elif answer == signal.SIGINT:
+                    term.process.send_signal(answer)
+                elif answer == "same":
+                    term.send(SECRET + "\n")
+                    term.expect("separate temporary", error=True)
+                elif answer == "changed":
+                    # Use a real occupied port in this offline fixture. Even
+                    # after y, another check under the lock must precede use.
+                    with listening("127.0.0.2", 8082):
+                        term.send(PASSWORD + "\n")
+                        term.finish(1)
+                    code = None
+                else:
+                    term.send(answer + "\n")
+                    code = 0
+                if code is not None:
+                    term.finish(code)
+                self.assertTrue(termios.tcgetattr(term.stdout)[3] & termios.ECHO)
+                self.assertFalse((ROOT / "core").exists() or any((STATE / "plans").glob("*.used")))
+                self.assertEqual((CONFIG.read_bytes(), TOKEN.read_bytes()), settings)
+                self.assertNotIn(PASSWORD.encode(), self.run_cli("work", "--json").stdout.encode())
 
     def test_reuse_interrupted_inputs_and_import_protected_token(self):
         self.write_inputs()
