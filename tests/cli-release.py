@@ -1,5 +1,6 @@
 """Run only in the disposable, network-disabled CI container, without a checkout."""
 
+import base64
 import fcntl
 import hashlib
 import json
@@ -20,9 +21,9 @@ releases = Path("/releases")
 live = Path("/usr/local/bin/stacksmith")
 state = Path("/var/lib/stacksmith")
 legacy, previous, recent, current, candidate = "v0.1.0", "v0.2.0", "v0.3.0", "v0.4.0", "v0.5.0"
-# A separate pair built from current source exercises feature and failure cases.
-old, new = "v1.2.3", "v1.2.4"
-commits = {old: "1" * 40, new: "2" * 40}
+# Synthetic releases built from current source exercise feature and failure cases.
+old, new, successor = "v1.2.3", "v1.2.4", "v1.2.5"
+commits = {old: "1" * 40, new: "2" * 40, successor: "3" * 40}
 names = ["stacksmith-linux-amd64", "stacksmith-linux-arm64"]
 native, other = names if platform.machine() == "x86_64" else names[::-1]
 api = Path("/api")
@@ -96,10 +97,14 @@ if [[ ${!#} == https://api.github.com/repos/j2-ms/stacksmith/* ]]; then
   while [[ -f /api/hold-check ]]; do sleep 0.05; done
   case ${!#} in
     */releases/latest) cat /api/latest ;;
+    */releases/tags/*) url=${!#}; cat "/api/release-${url##*/}" ;;
     *'/releases?per_page=100&page=1') cat /api/list ;;
     */git/matching-refs/heads/*) cat /api/heads ;;
+    */git/ref/tags/v1.2.4) if [[ -f /api/trial-ref ]]; then cat /api/trial-ref; else cat /api/ref; fi ;;
     */git/ref/tags/*) cat /api/ref ;;
     */git/tags/*) cat /api/annotation ;;
+    */branches/main) cat /api/main ;;
+    */contents/.github/trial-base?ref=*) cat /api/base ;;
     *) exit 22 ;;
   esac
   printf '\n200'
@@ -184,6 +189,7 @@ class Release(unittest.TestCase):
 
         record = dict(tag_name=tag, id=release_id, target_commitish="main",
                       draft=False, prerelease=False, published_at="2026-12-30T00:00:00Z")
+        save("release-" + tag, record)
         save("latest", record)
         save("list", [record, dict(record, tag_name="v2.0.0-rc.1", id=99, prerelease=True)])
         save("heads", [{"ref": "refs/heads/" + tag + "0"}])
@@ -193,10 +199,29 @@ class Release(unittest.TestCase):
             obj = dict(type="tag", sha=ref_sha)
         save("ref", dict(ref="refs/tags/" + tag, object=obj))
 
+    def publish_trial(self):
+        self.publish(old)
+        stable = json.loads((api / "latest").read_bytes())
+        stable["immutable"] = True
+        (api / "latest").write_text(json.dumps(stable))
+        files = [dict(id=i, name=p.name, digest="sha256:" + digest(p), size=p.stat().st_size,
+                      state="uploaded") for i, p in enumerate(sorted((releases / new).iterdir()), 1)]
+        trial = dict(stable, tag_name=new, id=77, prerelease=True, immutable=True, assets=files)
+        (api / ("release-" + new)).write_text(json.dumps(trial))
+        (api / "list").write_text(json.dumps([stable, trial]))
+        (api / "trial-ref").write_text(json.dumps(dict(ref="refs/tags/" + new,
+                                                    object=dict(type="commit", sha=commits[new]))))
+        (api / "main").write_text(json.dumps(dict(commit=dict(sha=commits[new]))))
+        (api / "base").write_text(json.dumps(dict(path=".github/trial-base", type="file", encoding="base64",
+                                                  content=base64.b64encode((old + "\n").encode()).decode())))
+        self.addCleanup((api / "trial-ref").unlink, missing_ok=True)
+        return stable, trial
+
     def setUp(self):
         downloads.unlink(missing_ok=True)
         Path("/temporary-verifications").unlink(missing_ok=True)
         (api / "requests").unlink(missing_ok=True)
+        self.publish(old, release_id=41)
         self.publish(new)
         # Exercise the actual operator instructions including installer verification.
         readme = (fixtures / "README.md").read_text()
@@ -725,6 +750,174 @@ exec /usr/bin/sync "$@"
         self.assertEqual(failure["stoppedBefore"], "rename")
         self.assertEqual(self.prev.read_bytes(), b"keep")
         self.check_live(old)
+
+    def test_published_clients_and_first_install_ignore_numeric_prerelease(self):
+        self.publish_trial()
+        with self.launcher() as term:
+            review = term.expect("Type install to continue")
+            self.assertIn(f"Stacksmith {old} for Linux", review)
+            self.assertNotIn(new, review)
+            term.send("\n")
+            term.finish(1)
+        previous_clients = (current,)
+        for tag in previous_clients:
+            with self.subTest(tag=tag):
+                self.assertEqual(self.run_installer(tag, commits[tag]).returncode, 0)
+                self.check_live(tag)
+                request = self.cli("update", "cli", "--plan")["request"]
+                self.assertTrue(request["publishedStable"])
+                self.assertEqual(request["tag"], old)
+                self.cli("update", "cli", "--candidate", new, ok=False)
+                self.check_live(tag)
+                live.unlink()
+
+    def test_trial_review_defers_and_rechecks_the_same_publication(self):
+        self.install()
+        stable, trial = self.publish_trial()
+        with self.terminal([live, "update", "cli", "--candidate", new], width=80) as term:
+            review = term.expect("> ")
+            plan = review.split("Single-use plan ID\n")[1].splitlines()[0]
+            for value in (commits[new], digest(live), digest(fixtures / new / native), str(self.prev)):
+                self.assertIn("\n" + value + "\n", review)
+            prompt = " ".join(review.split())
+            self.assertIn(f"Try CLI candidate {new} on {socket.gethostname()}? [y/N]", prompt)
+            self.assertIn("One-time prerelease", prompt)
+            self.assertIn("Candidate inventory SHA-256", prompt)
+            self.assertIn("offline rollback", prompt)
+            term.send("\n")
+            term.expect("Plan saved.")
+            term.finish()
+        self.check_live(old)
+        self.assertFalse(self.prev.exists())
+        marker = state / "plans" / (plan + ".used")
+        revised = [dict(row) for row in trial["assets"]]
+        revised[-1]["id"] += 100
+        for replacement in ([], [dict(trial, id=78)], [dict(trial, assets=revised)],
+                            [dict(trial, prerelease=False)], [dict(trial, immutable=False)]):
+            (api / "list").write_text(json.dumps([stable, *replacement]))
+            self.cli("apply", "--plan", plan, ok=False)
+            self.check_live(old)
+            self.assertFalse(marker.exists() or self.prev.exists())
+        (api / "list").write_text(json.dumps([stable, trial]))
+        # A byte-identical reinstall is a different installation.
+        live.unlink()
+        self.install()
+        self.cli("apply", "--plan", plan, ok=False)
+        self.assertFalse(marker.exists() or self.prev.exists())
+        self.check_live(old)
+
+    def test_trial_requires_safe_recovery_and_every_signature(self):
+        self.install()
+        self.publish_trial()
+        args = ("update", "cli", "--candidate", new)
+        self.assertIn("Use --candidate", self.cli(*self.args, ok=False)["error"]["message"])
+        self.cli("update", "cli", "--candidate", successor, ok=False)
+        self.prev.write_bytes(b"conflict")
+        self.assertIn("offline recovery", self.cli(*args, ok=False)["error"]["message"])
+        self.assertEqual(self.prev.read_bytes(), b"conflict")
+        self.prev.unlink()
+        for tag, name in ((new, "NOTICE.sigstore.json"), (old, native + ".sigstore.json")):
+            signature = releases / tag / name
+            original = signature.read_bytes()
+            try:
+                signature.write_bytes(b"invalid")
+                self.cli(*args, ok=False)
+            finally:
+                signature.write_bytes(original)
+        stable = releases / old / native
+        try:
+            shutil.copyfile(fixtures / new / native, stable)
+            sign_fixture(old)
+            self.assertIn("signed stable recovery", self.cli(*args, ok=False)["error"]["message"])
+        finally:
+            shutil.copyfile(fixtures / old / native, stable)
+            sign_fixture(old)
+        self.assertFalse(list(state.glob("plans/*.json")))
+        pending = self.cli("uninstall", "cli")["id"]
+        self.assertIn("unfinished work", self.cli(*args, ok=False)["error"]["message"])
+        self.assertEqual(self.cli("work", pending)["items"][0]["status"], "unused")
+        self.check_live(old)
+
+    def test_trial_cannot_launch_at_staging(self):
+        self.install()
+        binary = releases / new / native
+        try:
+            binary.write_text("#!/bin/sh\nexit 1\n")
+            sign_fixture(new)
+            self.publish_trial()
+            plan = self.cli("update", "cli", "--candidate", new)["id"]
+            self.assertIn("version check", self.check_stopped(plan, "rename", digest(binary)))
+            self.assertFalse(self.prev.exists())
+            self.check_live(old)
+        finally:
+            shutil.copyfile(fixtures / new / native, binary)
+            sign_fixture(new)
+
+    def test_trial_lost_reply_withdrawal_and_recovery_when_candidate_will_not_start(self):
+        self.install()
+        stable, _ = self.publish_trial()
+        tool = self.save_tool()
+        setting = state / "services" / "trial" / "settings"
+        setting.parent.mkdir(mode=0o700, parents=True)
+        state.chmod(0o700)
+        setting.write_text("synthetic setting")
+        setting.chmod(0o600)
+        retained = (setting.stat().st_ino, digest(setting))
+        plan = self.cli("update", "cli", "--candidate", new)["id"]
+        # Lose the response. Recovery cannot rely on another download or on
+        # invoking any command from the installed candidate.
+        subprocess.run([live, "--json", "apply", "--plan", plan], stdout=subprocess.DEVNULL,
+                       check=True, timeout=30)
+        (api / "list").write_text(json.dumps([stable]))
+        live.chmod(0o644)
+        with self.assertRaises(PermissionError):
+            subprocess.run([live, "--version"], timeout=10)
+        journal = state / "operations.jsonl"
+        start, final = journal.read_bytes().splitlines(keepends=True)
+        before, after = digest(self.prev), digest(live)
+        journal.write_bytes(start)
+        self.check_evidence(tool, plan, before, after, 2)
+        self.guide_step(self.rollback, self.rollback_inputs(plan), ok=False)
+        self.assertEqual(digest(live), after)
+        # Return to the confirmed applied fixture. A real missing receipt
+        # requires independent reconciliation, never a fabricated record.
+        journal.write_bytes(start + final)
+        self.check_evidence(tool, plan, before, after)
+        self.guide_step(self.rollback, self.rollback_inputs(plan))
+        self.check_live(old)
+        self.assertEqual((setting.stat().st_ino, digest(setting)), retained)
+        self.assertEqual(self.cli("work", plan)["items"][0]["status"], "applied")
+        self.cli("apply", "--plan", plan, ok=False)
+        self.assertEqual(journal.read_bytes(), start + final)
+
+    def test_trial_promotion_and_next_stable_without_a_subscription(self):
+        self.install()
+        stable, trial = self.publish_trial()
+        preview = self.cli("update", "cli", "--candidate", new)
+        self.assertEqual(preview["request"], dict(action="update", target="cli", candidate=True,
+                                                  tag=new, commit=commits[new]))
+        self.cli("apply", "--plan", preview["id"])
+        self.check_live(new)
+        inode = live.stat().st_ino
+        for records in ([stable, trial], [stable]):
+            (api / "list").write_text(json.dumps(records))
+            self.assertIn("Refusing a downgrade", self.cli("update", "cli", ok=False)["error"]["message"])
+        promoted = dict(trial, prerelease=False)
+        (api / "list").write_text(json.dumps([stable, promoted]))
+        (api / "latest").write_text(json.dumps(promoted))
+        with self.terminal([live, "update"]) as term:
+            term.expect("latest stable version")
+            term.finish()
+        self.assertEqual(live.stat().st_ino, inode)
+        self.publish(successor, release_id=78)
+        followup = self.cli("update", "cli")
+        self.assertTrue(followup["request"]["publishedStable"])
+        self.assertNotIn("candidate", followup["request"])
+        self.assertEqual(followup["request"]["tag"], successor)
+        result = self.cli("apply", "--plan", followup["id"])
+        self.addCleanup(Path(result["previous"]).unlink)
+        self.check_live(successor)
+        self.assertEqual(self.cli("work", preview["id"])["items"][0]["status"], "applied")
 
     def test_successful_update_then_documented_rollback(self):
         self.install()

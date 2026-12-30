@@ -4,7 +4,7 @@
 | --- | --- |
 | Inspect from a workstation | [Windows, macOS or Linux](../README.md#inspect-from-your-workstation) · [What remote checks miss](operators.md#first-look-before-installation) |
 | Install a Linux build | [First install](#first-install) · [Find the active copy](#find-the-active-copy) · [First check](#first-check) |
-| Replace an installed CLI | [Before upgrading](#before-upgrading) · [Update the CLI](#update-the-cli) |
+| Replace an installed CLI | [Before upgrading](#before-upgrading) · [Update the CLI](#update-the-cli) · [Try one candidate](#try-one-cli-candidate) |
 | Connection lost or new CLI broken | [Save checks in advance](#save-the-recovery-tool) · [Check the files](#check-the-installed-file) · [Interruption and rollback](#interruption-and-rollback) |
 | Retire or return | [Uninstall the CLI](#uninstall-the-cli) · [Interrupted work](#reconcile-interrupted-work-before-removal) · [Verify removal and reinstall](#verify-removal-and-reinstall) |
 | Review assets or ask for help | [Operator verification](#operator-verification) · [Troubleshooting](#troubleshooting) · [Report a problem](#report-a-problem) |
@@ -164,6 +164,29 @@ In **v0.5.0**, bare `stacksmith update` means the installed CLI in a local Linux
 | Installed CLI only | `sudo stacksmith update cli --plan` |
 
 Named-host routine previews retain their service target. A one-time [service upgrade](../internal/maintenance/README.md#actions) accepts no remote or fleet selection. Leave rollout coordination on its coordinator. A Server upgrade requires a [backup receipt with the matching Portainer instance ID](../internal/recovery/README.md#operation-and-verification). Keep v0.4.0 receipts for recovery and make a separately reviewed backup with v0.5.0 before replacing that Server. Newer service and backup records may contain evidence older CLIs cannot interpret. Keep compatible tools and the original receipts for recovery. Replacing the CLI never rolls back service images or a database.
+
+## Try one CLI candidate
+
+Start from an existing installation of the **latest signed stable CLI** with trial support (v0.6.0 or later). Both the stable release and the candidate must be immutable. Use the [ordinary update](#update-the-cli) to get that support first. A trial needs its own authorization for this host. It replaces only the CLI. No subscription, extra host or source checkout is needed.
+
+[Finish pending work and save the recovery tool](#before-upgrading). Keep this guide available offline. Check that the proposed release explicitly preserves compatibility with your stable version, including settings, plans and journals. If that is uncertain, skip the trial.
+
+In your usual local terminal, replace this fictional version with the exact prerelease tag you want to try.
+
+```sh
+stacksmith update cli --candidate v0.7.0
+```
+
+1. Review the host, versions, commit, release ID, both executable hashes and candidate inventory SHA-256. Keep them and the full plan ID privately. Enter defers the change. Use [resume](work.md) to check it again. Answer **y** only when ready. For a separate preview use `--plan`. The saved request includes `candidate: true`.
+2. After success, [check the active copy](#find-the-active-copy), run `stacksmith status` and `sudo stacksmith work`, and confirm the same services, settings and receipts are usable. Record any problem privately. This checks a returning operator's experience. First use needs [a separate trial](../CONTRIBUTING.md#try-it-with-a-new-operator).
+
+The installed verifier checks the stable binary against the signed release, then all six candidate files and their bundles. The [candidate check](../scripts/candidate.py) requires the newest published version, a [GitHub immutable prerelease](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases) on the current main commit, and a compatibility declaration in that exact revision. The declaration is the publisher's promise that the stable CLI can still read the data. It cannot prove how new code behaves. No candidate runs during review. Approval rechecks the installation, publication and inventory under the host lock. Before replacement the updater syncs the recovery copy and checks that it starts.
+
+**If the connection drops, the release is withdrawn or the CLI won't start**, [check the files and receipts offline](#check-the-installed-file). For a confirmed applied update use the [approved shell rollback](#interruption-and-rollback) to restore the verified stable binary without starting the candidate or using the network. A missing receipt calls for investigation. Never replay the plan.
+
+Ordinary installs and updates ignore prereleases. While the installed candidate is ahead of stable, `stacksmith update` refuses a downgrade, even after withdrawal. Promotion keeps the same files and numeric version, so the next check reports a match. A later, newer stable version gets the usual review. A correction needs a new version. The version string alone cannot tell you publication status.
+
+**Strict pins and older clients.** From v0.6.0 the installed updater also checks GitHub's published status for a pinned target **newer than v0.6.0**. Missing metadata or a prerelease blocks that update. The tag and commit still come from your independent approval. Earlier targets keep the original checks. v0.4.0 and v0.5.0 skip prereleases during automatic selection and lack the trial checks. Older clients and the fixed first-install launcher can take numeric prereleases through [strict selection](#strict-selection). Never use those paths to start a trial.
 
 ## Update the CLI
 

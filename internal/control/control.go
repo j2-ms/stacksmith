@@ -116,6 +116,10 @@ func build(ctx context.Context, now time.Time, r plan.Request, current, version 
 	if len(r.Reconciled) > 0 && (r.Action != "uninstall" || r.Target != "cli") {
 		return p, op, errors.New("reconciliation is only available for CLI removal")
 	}
+	if r.Candidate && (r.Action != "update" || r.Target != "cli" || r.PublishedStable ||
+		cliupdate.ValidateCandidate(r.Tag) != nil || current == "" && r.Commit != "") {
+		return p, op, cliupdate.ErrCandidateSyntax
+	}
 	if r.ChangesCLI() {
 		if r.Config != "" || len(r.Catalogs) != 0 {
 			return p, op, errors.New("unexpected CLI management inputs")
@@ -151,6 +155,16 @@ func build(ctx context.Context, now time.Time, r plan.Request, current, version 
 				r.PublishedStable = r.Tag == "" && r.Commit == ""
 			} else if err := cliupdate.Validate(r.Tag, r.Commit); err != nil {
 				return p, op, err
+			}
+			if r.Candidate {
+				// The stable CLI will need a complete journal to establish
+				// what happened if the candidate cannot start.
+				h := inspectHistory(ctx, host, "")
+				checks := h.blockers(current, nil)
+				checkRollout(&checks)
+				if h.State != "present" || !checks.Clear() {
+					return p, op, errors.New("Resolve unfinished work before a CLI trial. Check stacksmith work and rollout status. Use stacksmith resume to revisit an existing plan.")
+				}
 			}
 			c, err := cliupdate.Plan(ctx, r, version)
 			if err != nil {

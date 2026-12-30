@@ -23,7 +23,8 @@ import (
 
 // Only accept the verifier's known failure classes and fixed asset names.
 // Even apparently printable stderr from a tool can contain a private URL.
-var diagnosis = regexp.MustCompile(`(?:^|\n)Verification failed: (cannot download|download timed out for|cannot confirm signature for|signature check timed out for|missing or unsafe file) ((?:SHA256SUMS|stacksmith-linux-(?:amd64|arm64))(?:\.sigstore\.json)?)\n$`)
+var diagnosis = regexp.MustCompile(`(?:^|\n)Verification failed: (cannot download|download timed out for|cannot confirm signature for|signature check timed out for|missing or unsafe file) ((?:SHA256SUMS|LICENSE|NOTICE|install\.sh|stacksmith-linux-(?:amd64|arm64))(?:\.sigstore\.json)?)\n$`)
+var releaseID = regexp.MustCompile(`^[1-9][0-9]{0,19}\n$`)
 
 func verificationFailure(tag string, stderr []byte) error {
 	reason := "check trusted Bash, curl, executable temporary storage and Sigstore access"
@@ -139,7 +140,11 @@ func (c *Change) resolve(ctx context.Context) error {
 // Run the installed policy with no inherited shell or tool configuration.
 // A canceled request also terminates downloads and verifier subprocesses.
 func verifier(ctx context.Context, work string, args ...string) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, "/bin/bash", append([]string{"-p", "-c", scripts.VerifyRelease, "start"}, args...)...)
+	return policy(ctx, work, scripts.VerifyRelease, args...)
+}
+
+func policy(ctx context.Context, work, script string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, "/bin/bash", append([]string{"-p", "-c", script, "start"}, args...)...)
 	cmd.Dir = work
 	cmd.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=" + work, "TMPDIR=" + work}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -150,7 +155,11 @@ func verifier(ctx context.Context, work string, args ...string) *exec.Cmd {
 
 func Plan(ctx context.Context, r plan.Request, version string) (Change, error) {
 	c := Change{Tag: r.Tag, Commit: r.Commit, Current: version}
-	if !r.PublishedStable {
+	if r.Candidate {
+		if r.PublishedStable || ValidateCandidate(c.Tag) != nil || c.Commit != "" && Validate(c.Tag, c.Commit) != nil {
+			return c, ErrCandidateSyntax
+		}
+	} else if !r.PublishedStable {
 		if err := Validate(c.Tag, c.Commit); err != nil {
 			return c, err
 		}
@@ -158,10 +167,11 @@ func Plan(ctx context.Context, r plan.Request, version string) (Change, error) {
 	if runtime.GOARCH != "amd64" && runtime.GOARCH != "arm64" {
 		return c, errors.New("CLI replacement requires Linux amd64 or arm64")
 	}
-	before, err := installed()
+	installation, err := InstalledIdentity()
 	if err != nil {
 		return c, err
 	}
+	before := installation.Digest
 	work, err := os.MkdirTemp(state.Home, ".release-*")
 	if err != nil {
 		return c, err
@@ -179,20 +189,13 @@ func Plan(ctx context.Context, r plan.Request, version string) (Change, error) {
 			return c, err
 		}
 	}
-	cmd := verifier(ctx, work, "--download", c.Tag, c.Commit, dir)
-	progress.Report(ctx, "Downloading and verifying "+c.Tag+" and signed checksums with system or pinned temporary Cosign")
-	if _, err = cmd.Output(); err != nil {
-		if ctx.Err() == context.DeadlineExceeded {
-			return c, fmt.Errorf("%w %s: release verification timed out. Check network and Sigstore access", ErrVerification, c.Tag)
-		}
-		if ctx.Err() != nil {
-			return c, ctx.Err()
-		}
-		// Output retains a bounded prefix and suffix of stderr on failure.
-		if exit, ok := err.(*exec.ExitError); ok {
-			return c, verificationFailure(c.Tag, exit.Stderr)
-		}
-		return c, fmt.Errorf("%w %s: local verifier could not start. Check /bin/bash and the private staging directory", ErrVerification, c.Tag)
+	if r.Candidate {
+		err = c.verifyTrial(ctx, work, dir, installation)
+	} else {
+		err = download(ctx, work, "--download", c.Tag, c.Commit, dir)
+	}
+	if err != nil {
+		return c, err
 	}
 	if r.PublishedStable {
 		// Fetches and signatures can take minutes. A reissued release or
@@ -204,8 +207,17 @@ func Plan(ctx context.Context, r plan.Request, version string) (Change, error) {
 		if c.ReleaseID != release || c.TagObject != object {
 			return c, errors.New("The published release changed during verification. Review a new plan.")
 		}
+	} else if !r.Candidate && compareVersions(c.Tag, "v0.6.0") > 0 {
+		// Earlier tags predate candidate publication. Preserve their
+		// independent pins without a new GitHub API dependency.
+		progress.Report(ctx, "Checking that the pinned version is a published stable release")
+		record, err := policy(ctx, "/", `exec python3 -ISB -c "$@"`, scripts.ResolveCandidate, "--published", c.Tag, c.Commit).Output()
+		if err != nil || !releaseID.Match(record) {
+			return c, fmt.Errorf("%w %s as a published stable release. Check the GitHub API and approval. Use --candidate for trials", ErrVerification, c.Tag)
+		}
+		c.PinnedReleaseID = string(bytes.TrimSpace(record))
 	}
-	if current, err := installed(); err != nil || current != before {
+	if current, err := InstalledIdentity(); err != nil || current.Digest != before || r.Candidate && current != installation {
 		return c, errors.New("The installed Stacksmith changed during verification. Check the active copy.")
 	}
 	manifest, err := os.ReadFile(filepath.Join(dir, "SHA256SUMS"))
@@ -222,6 +234,36 @@ func Plan(ctx context.Context, r plan.Request, version string) (Change, error) {
 	}
 	c.Before, c.After, c.Manifest, c.payload = before, after, fmt.Sprintf("%x", sha256.Sum256(manifest)), data
 	return c, nil
+}
+
+func download(ctx context.Context, work, mode, tag, commit, dir string) error {
+	cmd := verifier(ctx, work, mode, tag, commit, dir)
+	progress.Report(ctx, "Downloading and verifying "+tag+" and signed checksums with system or pinned temporary Cosign")
+	if _, err := cmd.Output(); err != nil {
+		if ctx.Err() == context.DeadlineExceeded {
+			return fmt.Errorf("%w %s: release verification timed out. Check network and Sigstore access", ErrVerification, tag)
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		// Output retains a bounded prefix and suffix of stderr on failure.
+		if exit, ok := err.(*exec.ExitError); ok {
+			return verificationFailure(tag, exit.Stderr)
+		}
+		return fmt.Errorf("%w %s: local verifier could not start. Check /bin/bash and the private staging directory", ErrVerification, tag)
+	}
+	return nil
+}
+
+func starts(ctx context.Context, path, version string) bool {
+	probe, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(probe, path, "--json", "--version")
+	cmd.Dir = "/"
+	cmd.Env = []string{"PATH=/usr/bin:/bin"}
+	cmd.WaitDelay = 2 * time.Second
+	out, err := cmd.Output()
+	return err == nil && string(out) == fmt.Sprintf("{\"schemaVersion\":1,\"version\":%q}\n", version)
 }
 
 // A retry may find the very same inode. Returning to a previously installed
@@ -276,24 +318,11 @@ func (c Change) Apply(ctx context.Context) error {
 	}
 	// Probe only the verified candidate, before touching the live name.
 	progress.Report(ctx, "Checking the staged CLI version")
-	probe, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(probe, stage.Name(), "--json", "--version")
-	cmd.Dir = "/"
-	cmd.Env = []string{"PATH=/usr/bin:/bin"}
-	out, err := cmd.Output()
-	if err != nil || string(out) != fmt.Sprintf("{\"schemaVersion\":1,\"version\":%q}\n", c.Tag) {
+	if !starts(ctx, stage.Name(), c.Tag) {
 		return beforeChange(progress.Failure("Verified CLI failed the version check before replacement"))
 	}
-	fi, err := os.Lstat(stage.Name())
-	if err != nil || !trustedExecutable(fi) || fi.Size() != int64(len(c.payload)) {
-		return beforeChange(progress.Failure("Unsafe staged CLI"))
-	}
-	if digest, err := fileDigest(stage.Name()); err != nil || digest != c.After {
-		return beforeChange(progress.Failure("Staged CLI differs from the verified release"))
-	}
-	before, err := installed()
-	if err != nil || before != c.Before {
+	before, err := InstalledIdentity()
+	if err != nil || before.Digest != c.Before || c.Trial != nil && before != c.Trial.Installation {
 		return beforeChange(progress.Failure("Installed CLI changed since verification"))
 	}
 	progress.Report(ctx, "Saving the recovery copy before replacement")
@@ -302,6 +331,24 @@ func (c Change) Apply(ctx context.Context) error {
 	}
 	if err = dir.Sync(); err != nil {
 		return beforeChange(progress.Failure("Cannot confirm the recovery copy is durable. Replacement stopped"))
+	}
+	if c.Trial != nil {
+		progress.Report(ctx, "Checking that the stable recovery copy starts")
+		if !c.recoveryReady(ctx, true) {
+			return beforeChange(progress.Failure("Cannot confirm that the verified stable copy can start. Replacement stopped"))
+		}
+		// Taking the backup link can change ctime. The live name must
+		// still refer to this running process and the verified bytes.
+		if digest, err := installed(); err != nil || digest != c.Before {
+			return beforeChange(progress.Failure("Installed CLI changed during the recovery check"))
+		}
+	}
+	fi, err := os.Lstat(stage.Name())
+	if err != nil || !trustedExecutable(fi) || fi.Size() != int64(len(c.payload)) {
+		return beforeChange(progress.Failure("Unsafe staged CLI"))
+	}
+	if digest, err := fileDigest(stage.Name()); err != nil || digest != c.After {
+		return beforeChange(progress.Failure("Staged CLI differs from the verified release"))
 	}
 	// The rename is the commit point. The live path never goes missing.
 	if err = ctx.Err(); err != nil {

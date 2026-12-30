@@ -55,6 +55,38 @@ func TestPublishedSelectionBindsEveryIdentity(t *testing.T) {
 	}
 }
 
+func TestTrialBindsInstallationAndInventoryAndKeepsOfflineEvidence(t *testing.T) {
+	c := Change{Current: "v0.6.0", Tag: "v0.7.0", Commit: strings.Repeat("c", 40), ReleaseID: "42",
+		Before: strings.Repeat("a", 64), After: strings.Repeat("b", 64)}
+	if data, err := json.Marshal(c); err != nil || strings.Contains(string(data), "Trial") {
+		t.Fatalf("changed ordinary plan fingerprint: %s (%v)", data, err)
+	}
+	c.Trial = &Trial{Installation: Installation{Digest: c.Before, Inode: 14},
+		StableCommit: strings.Repeat("f", 40), Inventory: strings.Repeat("d", 64)}
+	review := c.Impact()
+	summary := strings.Join(review.Changes, " ") + " " + review.Recovery + " " + strings.Join(review.Verification, " ")
+	for _, expected := range []string{"One-time prerelease", c.Current, c.Tag, c.Commit, c.Before, c.After, c.Trial.Inventory,
+		"Release 42", "offline rollback", "stable", "refuse a downgrade", c.Trial.StableCommit + "/docs/release.md#interruption-and-rollback"} {
+		if !strings.Contains(summary, expected) {
+			t.Error("missing", expected)
+		}
+	}
+	if !strings.HasSuffix(review.Recovery, " "+c.Previous()) ||
+		!strings.HasSuffix(strings.Join(review.Changes, " "), "Current SHA-256 "+c.Before+" Proposed SHA-256 "+c.After) {
+		t.Fatal("offline rollback can no longer read the plan")
+	}
+	first := plan.Digest(c)
+	c.Trial.Installation.Inode++
+	if plan.Digest(c) == first {
+		t.Fatal("reinstall reused the trial approval")
+	}
+	c.Trial.Installation.Inode--
+	c.Trial.Inventory = strings.Repeat("e", 64)
+	if plan.Digest(c) == first {
+		t.Fatal("changed inventory reused the trial approval")
+	}
+}
+
 func TestPublishedUpdatesOnlyMoveForward(t *testing.T) {
 	const suffix = " 0123456789012345678901234567890123456789 1 0123456789012345678901234567890123456789\n"
 	for _, tc := range []struct {
