@@ -144,6 +144,11 @@ func (p printer) failure(o options, err error) {
 		p.text(explanation(err.Error()))
 		return
 	}
+	if errors.Is(err, base.ErrDevicesChanged) && o.id != "" && o.host == "" {
+		p.text(explanation(err.Error()))
+		p.next("To recheck the saved plan on this host", "stacksmith", "resume")
+		return
+	}
 	if errors.Is(err, base.ErrServerInputs) && (topic == "init server" || topic == "init combined") {
 		if o.config != "" {
 			p.text("Some Server settings are missing. Check the selected private file and its required inputs. No default settings were substituted.")

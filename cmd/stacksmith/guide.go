@@ -118,6 +118,9 @@ func (g *guide) ask(q question) (string, error) {
 		if s == "" {
 			s = q.initial
 		}
+		if q.validate == nil {
+			return s, nil
+		}
 		if err = q.validate(s); err != nil {
 			g.diag.warn("Try again" + g.p.sep() + err.Error())
 			continue
@@ -249,8 +252,8 @@ func (g *guide) perform(o options) error {
 	result, code, err := g.run(g.ctx, o)
 	if err != nil {
 		if guidedSetup && errors.Is(err, base.ErrDevicesChanged) {
-			// Peer state changed between the save and the initial plan.
-			// Require a fresh choice even if the peer comes back immediately.
+			// Recheck the saved identities. A device that came back
+			// unchanged can keep its place in the list.
 			yes, askErr := g.confirmReturn([]string{err.Error()}, "Check the saved devices again?")
 			if askErr != nil || !yes {
 				return askErr
@@ -261,8 +264,8 @@ func (g *guide) perform(o options) error {
 		// including when the old executable may already have been replaced.
 		if o.id != "" {
 			if errors.Is(err, base.ErrDevicesChanged) {
-				// Only the pre-dispatch check returns this sentinel. The
-				// caller still holds the exact previously reviewed request.
+				// A guided decision can offer a correction before dispatch.
+				// Explicit apply goes through dispatch and failure directly.
 				return err
 			}
 			if r, ok := result.(control.Receipt); ok {

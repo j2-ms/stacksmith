@@ -66,7 +66,7 @@ class Setup(ServerFixture):
         # The first view keeps the decision and effect together. Ask for
         # the audit trail without losing the plan, then defer that exact ID.
         review = self.prompt(term, "Enter keeps the settings for later.", "details")
-        self.assertIn("Review setup for Portainer Server", review)
+        self.assertIn("Review installation", review)
         self.assertIn("Install Portainer", review)
         self.assertIn("now? [y/N]", review)
         self.assertNotIn("Single-use plan ID", review)
@@ -152,6 +152,24 @@ class Setup(ServerFixture):
             term.finish()
         self.assertEqual(CONFIG.stat().st_ino, original)
 
+    def test_agent_secret_alone_only_needs_the_missing_hostname(self):
+        ROOT.mkdir(mode=0o700)
+        AGENT_SECRET.write_text(SECRET + "\n")
+        AGENT_SECRET.chmod(0o600)
+        original = AGENT_SECRET.stat().st_ino
+        with self.terminal(command=("setup",)) as term:
+            first = self.prompt(term, "Portainer hostname", "remote.mydomain.test")
+            self.assertIn("The Server settings file is missing.", first)
+            self.prompt(term, SAVE, "y")
+            self.prompt(term, "Check remote.mydomain.test? [y/N]", "")
+            term.expect("No Server contacted.")
+            term.finish()
+            self.assertNotIn(b"(hidden)", term.transcript[term.stdout])
+        self.assertEqual(AGENT_SECRET.stat().st_ino, original)
+        self.assertEqual(AGENT_SECRET.read_text(), SECRET + "\n")
+        self.assertEqual(CONFIG.read_text().strip(), "server: remote.mydomain.test")
+        self.assertFalse(any((STATE / "plans").glob("*.json")))
+
     def test_agent_never_needs_a_free_server_port(self):
         with listening("127.0.0.2", 443), self.terminal(command=("setup",)) as term:
             self.prompt(term, "Choose 1 or 2", "2")
@@ -159,7 +177,16 @@ class Setup(ServerFixture):
             term.finish()
         self.assertFalse(ROOT.exists() or STATE.exists())
 
-    def tailnet(self, *, second="kite", address="100.64.0.3", identity="private-kite", extra=0):
+    def test_back_from_direct_setup_cancels_without_saving(self):
+        for role in ("server", "combined"):
+            with self.subTest(role=role), self.terminal(command=("init", role, "--setup")) as term:
+                self.prompt(term, "Portainer hostname", "b")
+                term.expect("Setup cancelled.")
+                term.finish(1)
+                self.assertNotIn(b"Choose 1 or 2", term.transcript[term.stdout])
+                self.assertFalse(ROOT.exists() or STATE.exists())
+
+    def tailnet(self, *, second="kite", address="100.64.0.3", identity="private-kite", extra=0, online=True):
         def device(name, stable, ip, **flags):
             return dict(ID=stable, DNSName=name + ".orchard.ts.net.", TailscaleIPs=[ip],
                         Online=True, InNetworkMap=True, **flags)
@@ -167,11 +194,46 @@ class Setup(ServerFixture):
                      two=device(second, identity, address),
                      other=device("studio", "private-studio", "100.64.0.4"),
                      stale=device("retired", "private-retired", "100.64.0.5", Expired=True))
+        peers["two"]["Online"] = online
         for n in range(extra):
             peers[str(n)] = device(f"workstation-{n:02d}", f"fixture-{n}", f"100.64.0.{n+10}")
         status = dict(BackendState="Running", CurrentTailnet=dict(MagicDNSSuffix="orchard.ts.net"),
                       Self=device("cedar", "private-self", IP), Peer=peers)
         (MOCK / "peers").write_text(json.dumps(status))
+
+    def test_direct_apply_reports_a_sleeping_device_and_keeps_the_plan(self):
+        self.tailnet()
+        with self.terminal() as term:
+            self.config(term, "fern,kite")
+            self.prompt(term, ASK_TOKEN, SECRET)
+            review = self.prompt(term, SAVE, "y")
+            self.assertIn("GET /api/status needs no sign-in.", review)
+            # The ordinary two-device review should fit a 44 x 24 terminal.
+            visible = Terminal.last_rows(term.expect("> "), term.width)
+            for text in ("Review installation", "Sign-in and API access by IP (fixed list)",
+                         "fern 100.64.0.2", "kite 100.64.0.3", "Revoke IP access",
+                         "GET /api/status needs no sign-in.", "Administration requires authentication.",
+                         "No automatic cleanup", "Install Portainer", "now? [y/N]"):
+                self.assertIn(text, visible)
+            term.send("\n")
+            term.finish()
+        plan_path, = (STATE / "plans").glob("*.json")
+        saved = CONFIG.read_bytes(), TOKEN.read_bytes()
+        self.tailnet(online=False)
+        with self.terminal(command=("apply", "--plan", plan_path.stem)) as term:
+            term.finish(1)
+            error = " ".join(term.transcript[term.stderr].decode().split())
+            for expected in ("Apply stopped before dispatch.", "Wake sleeping devices", "stacksmith resume"):
+                self.assertIn(expected, error)
+            self.assertNotIn("review was interrupted", error)
+            self.assertNotIn(b"> ", term.transcript[term.stdout])
+        self.tailnet()
+        with self.terminal(command=("setup",)) as term:
+            self.assertEqual(self.expect_plan(term)["id"], plan_path.stem)
+            term.finish()
+            self.assertNotIn(b"(hidden)", term.transcript[term.stdout])
+        self.assertEqual((CONFIG.read_bytes(), TOKEN.read_bytes()), saved)
+        self.assertFalse(any((STATE / "plans").glob("*.used")))
 
     def test_device_selection_is_bound_to_what_the_operator_reviewed(self):
         self.tailnet()
@@ -252,7 +314,12 @@ class Setup(ServerFixture):
             with self.subTest(width=width), self.terminal(width=width) as term:
                 if not CONFIG.exists():
                     devices = ",".join(f"workstation-{n:02d}" for n in range(25))
-                    self.config(term, devices)
+                    self.prompt(term, "Portainer hostname", HOST)
+                    self.prompt(term, "Certificate contact email", "ops@mydomain.test")
+                    self.prompt(term, "Browser devices", devices.replace("workstation-24", "out-of-range"))
+                    term.expect("Choice 25 of 25.", error=True)
+                    self.prompt(term, "Replacement device", "workstation-24")
+                    self.prompt(term, "local processes", "")
                     self.prompt(term, ASK_TOKEN, SECRET)
                     before = term.expect("> ")
                     self.assertLess(before.index("workstation-00"), before.index("workstation-24"))
@@ -264,7 +331,8 @@ class Setup(ServerFixture):
                 for ip in ["100.64.0.2", *(f"100.64.0.{n+10}" for n in range(25))]:
                     self.assertEqual(review.split().count(ip), 1, ip)
                 last = Terminal.last_rows(review, width)
-                for text in ("No automatic cleanup", "Enter keeps the settings", "Install Portainer", "now? [y/N]"):
+                for text in ("GET /api/status needs no sign-in.", "No automatic cleanup", "Enter keeps the settings",
+                             "Install Portainer", "now? [y/N]"):
                     self.assertIn(text, last)
                 self.assertNotIn("Single-use plan ID", review)
                 term.send("details\n")

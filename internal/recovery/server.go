@@ -86,12 +86,16 @@ func ObserveServer(ctx context.Context, s discovery.Snapshot) (Server, error) {
 // Observe checks only the selected name without credentials. A joined
 // Agent may only check a different Tailscale node.
 func (t StatusTarget) Observe(ctx context.Context) (Server, error) {
-	address, err := base.ResolveServer(ctx, t.host, t.local, t.remote)
+	return t.observe(ctx, base.ResolveServer, routeClient)
+}
+
+func (t StatusTarget) observe(ctx context.Context, resolve func(context.Context, string, string, bool) (string, error), clientFor func(string) *http.Client) (Server, error) {
+	address, err := resolve(ctx, t.host, t.local, t.remote)
 	if err != nil {
 		return Server{}, err
 	}
 	endpoint := Server{Host: t.host, Address: address}
-	client := routeClient(net.JoinHostPort(endpoint.Address, "443"))
+	client := clientFor(net.JoinHostPort(endpoint.Address, "443"))
 	reply, err := readStatus(ctx, client, endpoint.StatusURL())
 	if err != nil {
 		return Server{}, errors.New("Could not verify the Server over HTTPS. Check DNS, the status route, the certificate and the Portainer version.")

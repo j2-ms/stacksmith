@@ -130,7 +130,10 @@ func TestServerReviewExplainsOptionalAgentAccess(t *testing.T) {
 		var out bytes.Buffer
 		p := printer{out: &out, width: 44}
 		p.reviewServer(s)
-		if !strings.Contains(strings.Join(strings.Fields(out.String()), " "), "Type peers") || len(s.Config.AgentIPs) != 0 {
+		review := strings.Join(strings.Fields(out.String()), " ")
+		if !strings.Contains(review, "GET /api/status needs no sign-in.") ||
+			!strings.Contains(review, "Administration requires authentication.") ||
+			!strings.Contains(review, "Type peers") || len(s.Config.AgentIPs) != 0 {
 			t.Fatal(out.String())
 		}
 		out.Reset()
@@ -142,5 +145,22 @@ func TestServerReviewExplainsOptionalAgentAccess(t *testing.T) {
 			!slices.Equal(s.Config.AgentIPs, []string{"100.64.0.3"}) || s.Config.AdminAccess != mode || !slices.Equal(s.Config.AdminIPs, admins) {
 			t.Fatal(out.String(), s.Config)
 		}
+	}
+}
+
+func TestHiddenInputFailureOffersOnlyTheProtectedCredentialPath(t *testing.T) {
+	var out bytes.Buffer
+	p := printer{out: &out, width: 44}
+	g := newGuide(t.Context(), strings.NewReader("private-input\n"), p, p, options{})
+	// Buffered input must stop the prompt before any terminal access.
+	if _, err := g.input.Peek(1); err != nil {
+		t.Fatal(err)
+	}
+	err := g.setupField(&base.Setup{}, "token")
+	text := strings.Join(strings.Fields(out.String()), " ")
+	if !errors.Is(err, applyFailed) || strings.Contains(text, "private-input") || strings.Contains(text, "(hidden)") ||
+		!strings.Contains(text, "private Linux terminal") || !strings.Contains(text, "root-owned file with mode 0600") ||
+		!strings.Contains(out.String(), "\n"+base.TokenFile+"\n") {
+		t.Fatal(err, out.String())
 	}
 }

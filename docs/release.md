@@ -150,6 +150,8 @@ Repeat the path check. Expect `/usr/local/bin/cosign`, a regular file owned by U
 
 Read the proposed version's compatibility notes. [Save the recovery tool](#save-the-recovery-tool). On v0.3.0 and newer, `sudo stacksmith work` shows [recent and unfinished work](work.md). Finish approved work, check outstanding plans, the private operation journal, maintenance transactions and any [rollout](../internal/rollout/README.md#recovery). Pause competing operators and reconcile missing receipts first. Keep an independent record of the **host**, active version, approved release, full plan ID, both hashes and recovery path. Confirm space and hard-link support on the installation filesystem. Keep the last known-good executable through your rollback window and until the replacement has passed a meaningful check.
 
+**Before rolling back from v0.6.0.** Guided setup can save `browserDevices` and `accessHost` in `bootstrap.yml`. Earlier CLIs cannot read a file containing these fields. Preserve the file and use a compatible CLI. Never discard device checks to make an older version read the file. Replacing the executable leaves installed access rules in place.
+
 ### Migrate service commands from v0.4.0
 
 Running `stacksmith` by itself now prints the version and common tasks, even when you redirect its output. If a script relied on the old implicit host check, name it explicitly with `stacksmith status`. For structured results, use `stacksmith status --json`. Existing `stacksmith --json` calls still return status.
@@ -447,6 +449,9 @@ on the saved records and the state of this host.
   the installation decision. Check the Server name before allowing an
   Agent plan to contact it. Choose a plan if more than one is available.
   After expiry, review a new plan using the retained settings.
+- **Maintenance only.** Stacksmith may have a `status-url` file for
+  maintenance without a setup record. Keep the file and inspect the
+  existing deployment with `stacksmith status`.
 - **Unconfirmed work or incompatible files.** Preserve the services,
   files and journal. Use [`sudo stacksmith work`](work.md) for unfinished
   changes and `sudo stacksmith doctor` for local health. Resolve missing

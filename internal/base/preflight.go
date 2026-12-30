@@ -96,7 +96,7 @@ func planFilter(ctx context.Context, c *Change) error {
 		}
 		c.Impact.Preserves = append(c.Impact.Preserves, "existing filter units")
 	} else {
-		c.Impact.Changes = append(c.Impact.Changes, "Install the Docker socket filter with systemd.")
+		c.Impact.Changes = append(c.Impact.Changes, "Install the systemd Docker socket filter.")
 	}
 	c.Impact.Verification = append(c.Impact.Verification, "Confirm Docker negotiation through the filtered Unix socket")
 	return nil

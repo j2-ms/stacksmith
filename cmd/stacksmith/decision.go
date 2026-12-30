@@ -261,13 +261,15 @@ func canReselect(r plan.Request) bool {
 // probes, timing and audit ID remain available in place through details.
 func (p printer) installReview(x plan.Plan) {
 	p.raw("")
-	p.title(x.Host + p.sep() + "Review " + taskName(x.Request.Action, x.Request.Target))
+	title := "Review installation"
+	if x.Request.Action == "join" {
+		title = "Connect to " + x.Request.Target
+	}
+	p.title(x.Host + p.sep() + title)
 	if x.Request.Config != "" {
 		p.raw(x.Request.Config)
 	}
-	for _, change := range x.Impact.Changes {
-		p.text(change)
-	}
+	p.setupLines(x.Impact.Changes)
 	if len(x.Impact.Preserves) > 0 {
 		p.text("Unchanged" + p.sep() + strings.Join(x.Impact.Preserves, ", ") + ".")
 	}

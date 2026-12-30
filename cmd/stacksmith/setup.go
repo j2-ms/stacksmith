@@ -10,6 +10,8 @@ import (
 	"github.com/j2-ms/stacksmith/internal/discovery"
 )
 
+var errHiddenUnavailable = errors.New("cannot confirm hidden terminal input. Use a private Linux terminal")
+
 func (g *guide) setupInputs(role string) (*base.Setup, error) {
 	s, err := base.ReadSetup(g.ctx, role)
 	if err != nil {
@@ -41,9 +43,7 @@ func (g *guide) collectInputs(s *base.Setup, agent bool) error {
 		if previous != "" && previous != s.Address {
 			g.p.text("Server address changed from " + previous + " to " + s.Address + ".")
 		}
-		for _, line := range s.Config.AccessSummary(previous) {
-			g.p.text(line)
-		}
+		g.p.setupLines(s.Config.AccessSummary(previous))
 		fields = append(fields, "access")
 	} else if s.HasConfig() {
 		g.p.text("Keeping the saved settings for " + s.Config.Server + ".")
@@ -268,6 +268,12 @@ func (g *guide) setupField(s *base.Setup, field string) error {
 		}
 		for {
 			value, err := g.hiddenInput(label + " or protected file path")
+			if errors.Is(err, errHiddenUnavailable) {
+				g.diag.warn(explanation(err.Error()))
+				g.diag.text("Or have an administrator save the credential privately in this root-owned file with mode 0600, then try again.")
+				g.diag.raw(s.CredentialPath())
+				return applyFailed
+			}
 			value, err = navigation(strings.TrimSpace(value), err)
 			if err != nil {
 				return err
@@ -304,9 +310,7 @@ func (p printer) reviewServer(s *base.Setup) {
 	p.raw("")
 	p.title(s.Host + p.sep() + "Server settings")
 	p.text("Certificate contact " + s.Config.Email)
-	for _, line := range s.Config.AccessSummary(s.Address) {
-		p.text(line)
-	}
+	p.setupLines(s.Config.AccessSummary(s.Address))
 	p.text("Cloudflare token hidden. Scope unchecked.")
 	if !s.HasConfig() {
 		p.text("Type peers to grant Agents status access.")

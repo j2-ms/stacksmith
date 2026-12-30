@@ -217,6 +217,9 @@ func (c *Change) loadBootstrap(path string) error {
 	}
 	b, err := state.Read(path)
 	if err != nil {
+		if c.Target == "join" && path == bootstrapPath && errors.Is(err, os.ErrNotExist) {
+			return errors.New("Missing /etc/stacksmith/bootstrap.yml. Set server to the Portainer hostname in this root-owned file with mode 0600.")
+		}
 		if (c.Target == "server" || c.Target == "combined") && path == bootstrapPath && errors.Is(err, os.ErrNotExist) {
 			return ErrServerInputs
 		}
@@ -232,7 +235,7 @@ func (c *Change) loadBootstrap(path string) error {
 }
 
 func Plan(ctx context.Context, s discovery.Snapshot, target, path, requested string) (Change, error) {
-	c := Change{Target: target, Impact: plan.Impact{Changes: []string{}, Preserves: []string{"existing apps", "volumes", "schedules"}, Restarts: []string{}, Downtime: "None expected for new resources", Recovery: "No automatic cleanup. Check partial work before retrying.", Verification: []string{}}}
+	c := Change{Target: target, Impact: plan.Impact{Changes: []string{}, Preserves: []string{"existing apps", "volumes", "schedules"}, Restarts: []string{}, Downtime: "None expected for new resources", Recovery: "No automatic cleanup. Inspect partial work.", Verification: []string{}}}
 	if ctx.Err() != nil {
 		return c, ctx.Err()
 	}
@@ -334,7 +337,7 @@ func Plan(ctx context.Context, s discovery.Snapshot, target, path, requested str
 			c.Impact.Changes = append(c.Impact.Changes, "Forward Tailscale TCP 9001. Confirm tailnet policy restricts this to the management host before approval.")
 		}
 	} else {
-		c.Impact.Changes = append(c.Impact.Changes, "Create a private network and initial credentials.")
+		c.Impact.Changes = append(c.Impact.Changes, "Create a private network and credentials.")
 		c.Impact.Preserves = append(c.Impact.Preserves, "Tailscale policy and forwarding")
 		if target == "combined" {
 			c.Impact.Changes = append(c.Impact.Changes, "Grant local Docker administration to the version-matched standalone Agent via stacksmith_management and loopback only. Register portainer_agent:9001 in Portainer.")
