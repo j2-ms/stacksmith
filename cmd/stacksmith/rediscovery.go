@@ -39,11 +39,14 @@ func (g *guide) rediscover(o options) (bool, error) {
 			return true, err
 		}
 		err = g.requestAccess(o)
-		if err != nil && !errors.Is(err, applyFailed) && !errors.Is(err, quit) {
+		if err != nil && !errors.Is(err, applyFailed) && !errors.Is(err, quit) && !errors.Is(err, changeGoal) {
 			g.diag.warn("I couldn't confirm the result on " + host + ".")
 			g.diag.text(explanation(err.Error()))
 			g.diag.shell("stacksmith setup")
 			return true, applyFailed
+		}
+		if errors.Is(err, changeGoal) {
+			return false, nil
 		}
 		return true, err
 	}
@@ -57,23 +60,36 @@ func (g *guide) rediscover(o options) (bool, error) {
 		return true, g.resumeManagement(x.Host, x.Role, x.Installed.Target.Host(), x.Installed.LoginURL, x.Reconnect)
 	case len(x.Pending) > 1:
 		g.p.text("I found several setup plans. Open the one you want to check.")
-		return true, g.chooseWork(control.WorkReport{Host: x.Host, Items: x.Pending})
+		return true, g.savedResult(g.chooseWork(control.WorkReport{Host: x.Host, Items: x.Pending}))
 	case len(x.Pending) == 1:
-		return true, g.resumeSetup(x.Pending[0])
+		return true, g.savedResult(g.resumeSetup(x.Pending[0]))
 	case x.Role == "agent":
 		if x.SecretOnly {
 			g.p.text("Found an Agent secret. I'll keep it. The Server settings file is missing.")
 		} else {
 			g.p.text("Found private Agent settings. I'll keep them.")
 		}
-		return true, g.task([]string{"join"})
+		return true, g.savedResult(g.task([]string{"join"}))
 	case x.Role == "server" || x.Role == "combined":
 		g.p.text("Found private Server settings. I'll keep them.")
-		return true, g.task([]string{"init", x.Role, "--setup"})
+		return true, g.savedResult(g.task([]string{"init", x.Role, "--setup"}))
 	default:
 		g.p.text("No prior Portainer setup in the saved work.")
+		if g.child {
+			return true, changeGoal
+		}
 		return false, nil
 	}
+}
+
+// A partial setup has already selected the role. Backing out at its first
+// missing field leaves those settings in place, even across a sudo boundary.
+func (g *guide) savedResult(err error) error {
+	if errors.Is(err, changeGoal) {
+		g.p.text("Kept the saved settings. No services started.")
+		return quit
+	}
+	return err
 }
 
 func (g *guide) returnContext() context.Context {
@@ -84,7 +100,9 @@ func (g *guide) returnContext() context.Context {
 }
 
 func (g *guide) returnProblem(err error) error {
-	g.diag.warn(explanation(err.Error()))
+	// Joined errors separate their messages with a newline. Keep a word
+	// boundary when the terminal strips control characters.
+	g.diag.warn(explanation(strings.ReplaceAll(err.Error(), "\n", " ")))
 	g.diag.text("Keep the current services and settings in place.")
 	switch {
 	case errors.Is(err, control.ErrStatusOnly):
@@ -164,12 +182,26 @@ func (g *guide) resumeManagement(host, role, server, login string, reconnect fun
 		if strings.HasSuffix(login, ":9443") {
 			g.p.text("For remote sign-in, verify your restricted forward to 127.0.0.1:9443 first.")
 		} else {
-			g.p.text("Use your existing account on an allowed device.")
+			g.p.text("Use your account on an allowed device.")
 		}
 		g.p.raw(login)
+		g.p.text("For first sign-in, use admin and the temporary password you set or the one Stacksmith generated. Change it under My account. Keep the file mounted.")
+		g.p.raw(bootstrapGuide + "complete-sign-in")
+		if role == "server" {
+			g.p.text("If the wizard opens, wait for Docker and choose Get Started.")
+		}
 	}
-	g.p.text("In Portainer, open the existing environment and check the containers on " + host + ".")
-	g.p.text("Sign-in and access from other devices still need checking.")
+	g.p.raw("")
+	if role == "server" {
+		g.p.text("On Home, open the local Docker environment.")
+	} else {
+		g.p.text("Check Home for the existing environment first. Never add it twice.")
+		g.p.text("If registration never started, check the private connection and register the running Agent.")
+		g.p.raw(bootstrapGuide + "register-the-agent")
+	}
+	g.p.verifyDockerHost(host)
+	g.p.raw("")
+	g.p.text("Check sign-in from another device.")
 	g.p.text("To check local health")
 	g.p.raw(sudoCLI + "doctor")
 	return nil

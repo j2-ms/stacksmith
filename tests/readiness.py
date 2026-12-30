@@ -5,10 +5,12 @@ command-line parsing, private plans and pre-dispatch approval checks are real.
 """
 
 from contextlib import contextmanager
+import hashlib
 from http.server import BaseHTTPRequestHandler
 import json
 import os
 from pathlib import Path
+import runpy
 import shutil
 import socket
 from socketserver import UnixStreamServer
@@ -75,6 +77,7 @@ case "$0 $*" in
   "/usr/bin/systemctl show "*)
     printf 'LoadState=not-found\nActiveState=inactive\n' ;;
   "/usr/bin/tailscale status --json --peers=false") cat status ;;
+  "/usr/bin/tailscale status --json") if [ -f peers ]; then cat peers; else cat status; fi ;;
   "/usr/bin/tailscale serve status --json") cat serve ;;
   "/usr/bin/docker compose version") echo "Docker Compose version v2.40.0" ;;
   "/usr/bin/docker ps -aq --filter label=traefik.enable") cat labels ;;
@@ -82,7 +85,7 @@ case "$0 $*" in
   "/usr/bin/docker network ls --format {{.Name}}") cat networks ;;
   "/usr/bin/docker version --format {{.Server.Version}}") echo 28.0.0 ;;
   "/usr/bin/docker info --format {{.DockerRootDir}}") echo /var/lib/docker ;;
-  *) touch unexpected; exit 1 ;;
+  *) touch unexpected || echo unexpected >> unexpected-user; exit 1 ;;
 esac
 """)
             path.chmod(0o755)
@@ -153,6 +156,99 @@ def listening(ip, port, *, v6only=None):
 
 
 class Readiness(ServerFixture):
+    def test_setup_checks_before_access_and_keeps_the_selected_role(self):
+        sudo = Path("/usr/bin/sudo")
+        status = Path("/proc/self/status").read_text().splitlines()
+        if sudo.exists() or sudo.is_symlink() or not any(line.split() == ["NoNewPrivs:", "1"] for line in status):
+            raise RuntimeError("requires the isolated fixture without sudo or new privileges")
+        terminal = runpy.run_path("/fixture/terminal.py")["Terminal"]
+        env = {"TERM": "dumb", "PATH": "/usr/local/bin:/usr/bin:/bin"}
+        uid = 65534
+        sock = Path("/var/run/docker.sock")
+        self.addCleanup(sock.chmod, sock.stat().st_mode & 0o777)
+        sock.chmod(0o600)
+        calls, unexpected = MOCK / "sudo-calls", MOCK / "unexpected-user"
+        # The ordinary account cannot create files in the fixture directory.
+        # Give it only these two logs, including a way to report unexpected probes.
+        for log in (calls, unexpected):
+            log.touch(mode=0o600)
+            os.chown(log, uid, uid)
+        sudo.write_text(r'''#!/usr/local/bin/python3 -IS
+import json, os, sys
+assert os.geteuid() == 65534 and all(os.isatty(fd) for fd in (0, 1, 2))
+with open("/run/fixture/sudo-calls", "a") as log:
+    print(json.dumps(sys.argv[1:]), file=log)
+sys.exit(1)
+''')
+        self.addCleanup(sudo.unlink)
+        sudo.chmod(0o755)
+
+        def choose_server(term):
+            menu = term.question()
+            self.assertIn(socket.gethostname(), menu)
+            self.assertRegex(menu, r"1\..*Portainer.*2\..*Agent")
+            self.assertNotIn("sudo", menu)
+            self.assertFalse((MOCK / "inventory-called").exists())
+            term.send("1\n")
+
+        def finish(term, code, prompts, dns):
+            term.finish(code)
+            stdout = term.transcript[term.stdout].decode()
+            transcript = " ".join((stdout + " " + term.transcript[term.stderr].decode()).split())
+            self.assertEqual(stdout.count("> "), prompts)
+            self.assertEqual(transcript.count(IP), dns)
+            self.assertNotRegex(transcript, r"(?i)server readiness|checks passed|\d+ clear|\bunchecked\b|checking reserved")
+            self.assertNotIn(PRIVATE, transcript)
+            self.assertNotIn("Cloudflare token", transcript)
+            self.assertFalse(unexpected.read_bytes() or ROOT.exists() or STATE.exists())
+            return transcript
+
+        # An actual listener blocks setup before requesting any private access,
+        # even when the ordinary account cannot read the Docker socket.
+        with listening("127.0.0.2", 8082), terminal([CLI, "setup"], env, 80, uid=uid) as term:
+            choose_server(term)
+            failure = finish(term, 1, 1, 0)
+            self.assertIn("127.0.0.2:8082", failure)
+            self.assertNotIn("sudo", failure)
+        self.assertFalse(calls.read_bytes())
+
+        with terminal([CLI, "setup"], env, 80, uid=uid) as term:
+            choose_server(term)
+            failure = finish(term, 1, 1, 0)
+            self.assertIn(b"sudo", term.transcript[term.stdout])
+            self.assertIn("administrator", failure)
+        self.assertFalse((MOCK / "inventory-called").exists())
+
+        # The stand-in always denies access. Independently construct the fixed
+        # Server task from this fixture's installed file. Never execute logged argv.
+        info = CLI.stat()
+        installation = dict(Digest=hashlib.sha256(CLI.read_bytes()).hexdigest(),
+                            Device=info.st_dev, Inode=info.st_ino, Changed=info.st_ctime_ns)
+        args = ["init", "server", "--setup", "--ascii"]
+        binding = [socket.gethostname(), installation, "direct", "-", args]
+        identity = hashlib.sha256(json.dumps(binding, separators=(",", ":")).encode()).hexdigest()
+        protected = [str(CLI), "--local-task", "direct", identity, "-", *args]
+        self.assertEqual([json.loads(line) for line in calls.read_text().splitlines()], [["--", *protected]])
+
+        for already_root in (False, True):
+            (MOCK / "inventory-called").unlink(missing_ok=True)
+            with terminal([CLI, "setup"] if already_root else protected, env, 80) as term:
+                if already_root:
+                    choose_server(term)
+                hostname = term.question()
+                self.assertIn(IP, hostname)
+                self.assertIn("CNAME", hostname)
+                self.assertIn("hostname", hostname)
+                self.assertTrue((MOCK / "inventory-called").exists())
+                term.send("b\n")
+                if already_root:
+                    self.assertIn("Agent", term.question())
+                    term.send("\n")
+                # The protected task returns to its caller for a change of goal.
+                text = finish(term, 0 if already_root else 72, 3 if already_root else 1, 1)
+                self.assertNotIn("sudo", text)
+        self.assertEqual(len(calls.read_text().splitlines()), 1)
+
     def check(self, code=0):
         result = self.run_cli("init", "server", "--check", "--json", code=code)
         report = json.loads(result.stdout)

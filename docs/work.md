@@ -18,8 +18,8 @@ Keep this output private. The list and details can identify hosts, projects, loc
 
 ## Resume an unused plan
 
-1. Confirm the host, task and original impact. Answer **y** when asked whether to recheck it. This can contact a service or download signed files. It cannot apply the change, create a replacement plan or extend the 15-minute window.
-2. Check the fresh review and time left. If you have authorization and the effect is still wanted, answer the question on screen. That answer starts the operation after a final check under the host lock. Stacksmith keeps the full ID you selected.
+1. Confirm the host, task and original impact. Answer **y** when asked whether to recheck it. This can contact a service or download signed files. Rechecking alone never applies the change or extends the 15-minute window. If the host or devices changed, [guided setup](bootstrap.md#guided-server-setup) can offer a separate review of corrected settings and a new plan.
+2. Review the current effect. Type `details` where offered to check the full ID and expiry. If authorized, answer the question on screen. A local Server or combined installation then asks for a temporary password in private. Enter without a password cancels. Stacksmith checks the reviewed plan again under the host lock before starting.
 3. Enter leaves it for later. If another session acted first, the executable changed, evidence is missing or the time ran out, stop and [check the evidence](#read-the-evidence). Only a new review can authorize a different change. An Agent rollout belongs to its [coordinator](../internal/rollout/README.md#recovery).
 
 The direct `work` commands stay read-only. For an approved script or a direct preview, use the full ID and [separate apply command](operators.md#agent-contract). It starts the change without a confirmation prompt.

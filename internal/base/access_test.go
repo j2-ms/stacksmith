@@ -57,7 +57,7 @@ func TestManagementAccess(t *testing.T) {
 					t.Errorf("missing %s from %v", item, env)
 				}
 			}
-			for _, item := range []string{"https://" + authority, "authentication", "GET /api/status", "100.64.0.3"} {
+			for _, item := range []string{"https://" + authority, "authentication", "status-only peers", "100.64.0.3"} {
 				if !strings.Contains(summary, item) {
 					t.Errorf("missing %q from %q", item, summary)
 				}
@@ -70,7 +70,7 @@ func TestManagementAccess(t *testing.T) {
 }
 
 func TestSetupAnswersStayPrivateAndRoundTrip(t *testing.T) {
-	s := ServerSetup{Config: Config{Server: "admin.mydomain.test", Email: "ops@mydomain.test", AdminAccess: Loopback}}
+	s := Setup{Config: Config{Server: "admin.mydomain.test", Email: "ops@mydomain.test", AdminAccess: Loopback}}
 	key := fresh()
 	for _, bad := range []string{key + "!", key + "\nline", "/private/" + key} {
 		if err := s.SetToken(bad); err == nil || strings.Contains(err.Error(), key) {

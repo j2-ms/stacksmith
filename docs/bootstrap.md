@@ -1,6 +1,6 @@
 # Bring up a new host
 
-For a new Server, [run `stacksmith setup`](#guided-server-setup) on the Linux host. It checks the host and shows the address to use for [DNS](#management-dns-and-credentials). You can review the installation without writing YAML or starting services. To check the host separately, use the [readiness check](#check-server-readiness). To connect a host to an existing Server, [join an Agent](#join-an-agent).
+Start with [`stacksmith setup`](#guided-server-setup). Choose to run Portainer here or [connect this host](#join-an-agent) to an existing Server. After a disconnect or CLI reinstall, run the same command to [find earlier work](release.md#verify-removal-and-reinstall). To inspect prerequisites separately, use the [readiness check](#check-server-readiness).
 
 [Confirm that sudo selects the verified CLI](release.md#find-the-active-copy). Inspect existing installations with `sudo stacksmith status` and `sudo stacksmith doctor`. To keep managing one, [review adoption](operators.md#baseline-a-host). To repurpose a former Agent, [retire its legacy updater](../internal/maintenance/README.md#retire-a-legacy-updater) separately. Pausing or adopting it leaves the installation in place. Bootstrap never replaces it.
 
@@ -17,7 +17,7 @@ Use Linux with systemd, a [verified root-owned CLI](release.md#first-install) at
 
 ### Check Server readiness
 
-Before setting up DNS or credentials, run this on the intended Server with your usual account.
+Setup checks the host for you. To see a separate report before choosing a role, run this from your usual login.
 
 ```sh
 stacksmith init server --check
@@ -37,20 +37,20 @@ Apply checks again before making changes. No port stays reserved. If another lis
 
 ### Management DNS and credentials
 
-Choose the full hostname you will use in the browser. A **DNS-only A** record at that name is the simplest option. A **DNS-only CNAME** pointing to a DNS-only host A works too. For example, with a Server at `100.64.0.1`, choose **one** of these configurations. Replace the example domain and addresses with your own.
+Choose the **Portainer hostname**, the full DNS name you will enter at setup. Use an A record pointing to the Server’s Tailscale IPv4 or a CNAME pointing to a hostname that resolves to it. A working alias can stay in place. Set the Cloudflare proxy status to **DNS only** for each record. For a Server at `100.64.0.1`, choose one of the following. Replace the example domain and addresses with your own.
 
-| Choice | Management name | Host record |
+| Choice | Portainer hostname | Host record |
 | --- | --- | --- |
 | Direct | `admin.example.net A 100.64.0.1` | No second record needed |
 | Alias | `admin.example.net CNAME host.example.net` | `host.example.net A 100.64.0.1` |
 
-Check from the Server, browser device and joining Agents. On Linux, run the following with the real management name.
+Check from the Server, browser device and joining Agents. On Linux, run the following with the real Portainer hostname.
 
 ```sh
 getent ahostsv4 admin.example.net
 ```
 
-The same address may appear on multiple lines. Expect just one distinct IPv4, here `100.64.0.1`. The planner checks the final IPv4 result. It must match this host for Server or Combined and a different host for join. Keep the [entire chain DNS-only](https://developers.cloudflare.com/dns/proxy-status/#cname-records). Check clients for conflicting IPv6 or split DNS answers separately.
+The same address may appear on multiple lines. Expect just one distinct IPv4, here `100.64.0.1`. The planner checks the final IPv4 result. It must match this host for Server or Combined and a different host for join. Disable proxying for the [entire chain](https://developers.cloudflare.com/dns/proxy-status/#cname-records). Check clients for conflicting IPv6 or split DNS answers separately.
 
 In both cases enter **`admin.example.net`** for `server`, joining Agents, HTTPS and the certificate. Traefik requests that name via ACME DNS-01. The host record just supplies the address. Check whether publishing the hostname and address in DNS and the name in certificate transparency logs is appropriate for your environment.
 
@@ -64,25 +64,33 @@ For your first host, run this from your usual login in a private Linux terminal.
 stacksmith setup
 ```
 
-This sets up Portainer Server with direct access to Docker and uses Traefik for HTTPS. The current installer supports Cloudflare DNS validation. Have a [hostname, a Cloudflare token](#management-dns-and-credentials) and a certificate contact email ready. Other Traefik certificate methods are outside this release.
+Choose **1** to run Portainer here. Portainer controls this Docker host through its socket. Traefik handles HTTPS with Cloudflare DNS validation. Choose **2** to [connect to a Server elsewhere](#join-an-agent). Enter quits. Use **b** to go back or **q** to leave before saving.
 
-Stacksmith checks the host before asking for private settings. It can request administrator access through sudo if needed. Signing in with sudo never approves a change. If you see a conflict, preserve the existing resources. To see every check separately, run `stacksmith init server --check --verbose`.
+Setup can ask for sudo to finish checking the host. Signing in with sudo never approves a change. Preserve any conflicting resources. The separate `stacksmith init server --check --verbose` report lists all checks.
 
-1. Check the displayed host and Tailscale IPv4. Setup checks local readiness, the installed filter prerequisites and any local Agent requirements. Use the management hostname without a scheme, path or port. The email is for the ACME account.
-2. Enter the individual Tailscale IPv4 addresses of your **browser devices**, separated by commas. The Server already has status access. For [local Portainer backups](../internal/recovery/README.md#operation-and-verification), you can also explicitly authorize processes on the Server to reach login and the API. Add `local` to the list, for example `100.64.0.2, local`. Portainer still requires authentication. If you operate a restricted forward, read [separate management access](#separate-management-access) before choosing `loopback`.
-3. Wait for **(hidden)**. Enter the token or the absolute path of a protected root-owned file containing it. Neither is shown as you type. Existing valid inputs at the default paths are reused. Use **b** to go back or **q** to leave.
-4. Review the access list, certificate contact and each **Create** or **Keep** path. When creating new settings, type `peers` to give [joining Agents](#join-an-agent) status access only. Other devices have no status access by default. Type a field name to correct just that answer. Enter cancels. Type **save** to write the missing files. Services stay stopped. If both files already exist, setup checks them and skips this write decision.
-5. Review the proposed installation. If you see **Type install to continue**, press Enter to decide later or type **install** to start the installation now. Use **install** only when you are authorized. Saving settings and starting services are two decisions.
+1. Verify the host and [Portainer hostname](#management-dns-and-credentials). Omit the scheme, path and port. If DNS is still changing, press Enter at the retry prompt. The email is the contact for certificate issuance.
+2. Choose browser devices by Tailscale name or number, separated by commas. For example, enter `fern,kite`. In a list of several devices, replace a rejected entry or type `-` to remove it. For a device missing from the list, independently verify and enter its individual Tailscale IPv4. A manual IP has no identity check. If you operate a restricted forward, read [separate management access](#separate-management-access) before entering `loopback`.
+3. In device mode, decide separately whether local processes can reach sign-in and the API for [backups and Server upgrades](../internal/recovery/README.md#operation-and-verification). Enter keeps access limited to status. Portainer requires authentication for administration.
+4. Wait for **(hidden)**. Enter a [Cloudflare token](#management-dns-and-credentials) or the absolute path of a protected root-owned file containing it. Existing valid inputs at the default paths are reused.
+5. Review the access list and certificate contact. Type a listed field to correct one answer. When creating new settings, type `peers` to grant joining Agents status access only. At either review, `details` shows the files or the full plan in place. At the first review, **y** saves private settings. Enter cancels. If all settings are present and current, setup skips this decision.
+6. Check the installation and access list. **y** approves installation. Enter keeps the plan for later.
+7. Generate a unique temporary password in your password manager. Use 20 to 64 printable ASCII characters without spaces, with at least eight different characters. Wait for **Temporary password for admin (hidden)**. Submitting it starts the final checks and installation. Enter with no password cancels before the plan is consumed.
 
-Setup uses a root-owned `/etc/stacksmith` (0700) and root-owned `bootstrap.yml` and `cloudflare-token` (0600). It refuses unsafe ownership, links or modes and never overwrites an input. Before **save** nothing is written. A failed or interrupted save can leave complete files on disk. Check them privately and preserve anything unexpected for administrator review. If no installation started, run guided setup again to keep valid files and supply only missing answers. If you deferred an installation, run `stacksmith resume` on this host. After possible service changes, [check the journal and local resources](#filter-only-and-partial-failures) first.
+After a pause, run `stacksmith setup` on the same host. Setup rechecks the latest plan for the same role and default settings. If it no longer matches, review a new plan. To choose a saved plan, run `stacksmith resume`. Add `--verbose` for older records. If installation succeeded before you disconnected, [complete sign-in](#complete-sign-in) with the password you saved.
+
+**How device names work.** Setup asks the local Tailscale client for online peers. It requires one unambiguous name, stable device identity and Tailscale IPv4 per selection. No extra Tailscale credentials are required. It saves the selected devices in `browserDevices` and the Server address in `accessHost`. It rechecks both before installation. If a device went to sleep, wake it and run `stacksmith setup` again to keep its identity check. A changed device requires a fresh review. Existing `adminIPs` lists remain valid. After installation, Traefik allows the **saved IPs**. Names, tags and device replacements do not update this list. [Revoke access before replacing a device](#change-or-revoke-device-access).
+
+**Private files.** Setup uses a root-owned `/etc/stacksmith` (0700) and root-owned `bootstrap.yml` and `cloudflare-token` (0600). It rejects unsafe owners, links or modes. It never replaces a saved credential. If a named device changed before installation, you may explicitly replace the device list in a generated settings file. Preserve and review custom YAML separately. An interrupted save can leave complete files on disk. Check them privately and run setup again for missing answers. After possible service changes, [inspect the journal and local resources](#filter-only-and-partial-failures) first.
 
 Redirected input or output, `--json`, remote targets and custom paths cannot start guided setup. Use [private files](#server-or-combined) for automation.
 
 ### Other roles
 
-Run `stacksmith init` for a host check and a choice of roles. **Server** is the same role as `stacksmith setup`. **Combined** adds a separate local Agent for Docker access. **Filter** installs just the [Traefik socket filter](#filter-only-and-partial-failures). The filter does not take a settings file. You can also go straight to `stacksmith init combined --setup`. The explicit `stacksmith init server --setup` form remains available.
+Run `stacksmith init` for a host check and a choice of roles. **Server** is the first option in `stacksmith setup`. **Combined** adds a separate local Agent for Docker access. **Filter** installs just the [Traefik socket filter](#filter-only-and-partial-failures). The filter does not take a settings file. You can also go straight to `stacksmith init combined --setup`. The explicit `stacksmith init server --setup` form remains available.
 
 ### Earlier versions
+
+On v0.5.0, `setup` is Server-only. It expects IPs, then the words `save` and `install` at separate reviews. It generates the initial password. [Read it privately and complete sign-in](#complete-sign-in). Use `stacksmith join` for an existing Server.
 
 If `stacksmith setup` is missing, check `stacksmith --version`. On v0.4.0, [check sudo’s search path](release.md#find-the-active-copy) and run `sudo stacksmith init server --setup`. That version stops after saving the plan. Review it and use the printed command to start the installation. For other versions, follow the guide linked from the [installed release](https://github.com/j2-ms/stacksmith/releases).
 
@@ -92,7 +100,7 @@ For file-based setup, use a secret manager or trusted editor. Create the root-ow
 
 By default, Traefik restricts Portainer's login page and API at `https://admin.example.net` to individual Tailscale IPv4 addresses in `adminIPs`. The list is required unless you explicitly isolate the management listener. Networks are refused. Existing explicit lists still work. Reaching login permits a sign-in attempt. Portainer still requires authentication to administer Docker.
 
-Save the following as `/etc/stacksmith/bootstrap.yml`. Optional `agentIPs` adds peers to the Server's version check. On the management hostname at TCP 443 they can only **GET** `/api/status` without authentication. Administrators on the default list can also make this request.
+Save the following as `/etc/stacksmith/bootstrap.yml`. Optional `agentIPs` adds peers to the Server's version check. On the Portainer hostname at TCP 443 they can only **GET** `/api/status` without authentication. Administrators on the default list can also make this request.
 
 ```yaml
 server: admin.example.net
@@ -133,7 +141,17 @@ sudo stacksmith init server --plan
 
 Use the displayed apply command only after approval on this host. It starts the systemd socket filter, Traefik and Portainer. It verifies Docker discovery, Traefik's private ping and HTTPS listener, container metadata and the Server version through trusted HTTPS.
 
-Test access with fresh connections before relying on the installation. Avoid printing response bodies, tokens, headers or private policy. Record only the test role and pass or fail.
+### Check access from another device
+
+The CLI checks Portainer’s HTTPS status from the Server. It cannot tell whether another device can sign in. Before deploying, test from the devices below. Close existing connections and open a private browser window on each. Replace the hostname in these read-only checks. Use the actual sign-in port for the first two paths if you [chose loopback](#separate-management-access). Status stays on 443.
+
+```sh
+curl -q --noproxy '*' -sS -o /dev/null -w '%{http_code}\n' https://admin.example.net/
+curl -q --noproxy '*' -sS -o /dev/null -w '%{http_code}\n' https://admin.example.net/api/users/me
+curl -q --noproxy '*' -sS -o /dev/null -w '%{http_code}\n' https://admin.example.net/api/status
+```
+
+In device mode, expect HTTP 200 for the allowed sign-in page and status, and an authentication error for the protected API without a login. Expect 403 from Traefik for denied routes. A separate network policy can block the connection earlier. A failed lookup or invalid certificate proves nothing about access. Keep TLS verification on. Record only the test role and result.
 
 | Test client | Expected result |
 | --- | --- |
@@ -142,17 +160,47 @@ Test access with fresh connections before relying on the installation. Avoid pri
 | Status-only peer | GET `https://admin.example.net/api/status` works. The login page, other API paths and POST to the status path stay denied. |
 | Revoked administrator | After withdrawing access in your policy and closing existing connections, try again. Login and management API access must fail. Verify unrelated app access again. No Core list changes are needed in loopback mode. |
 
+### Change or revoke device access
+
+**For an isolated management listener**, revoke the device in the policy controlling the private forward. Test again with a new connection. Keep local access restricted separately.
+
+**For the default IP list**, contain access in your tailnet policy first, especially before releasing an IP to another device. A rule on a shared port can affect other apps too. Keep another administrator route available. Changing `bootstrap.yml` or reinstalling the CLI leaves existing routes in place.
+
+On a managed installation, changing the active list is a separate maintenance operation. Plan a brief Portainer interruption, verify a restorable backup and suspend concurrent maintenance. With the installation owner, use the following procedure.
+
+1. Confirm the active project, mounted data volume and running image digest. Keep the current image pinned for recreation. If the local tag now points to different bytes, resolve that first.
+2. Edit `/etc/stacksmith/core/.env` privately. Set `PORTAINER_ADMIN_RANGES` to the remaining comma-separated individual IPv4s. In `PORTAINER_STATUS_RANGES`, keep this Server, the approved administrators and any approved status-only peers. Remove a revoked device from both lists. Preserve the other fields, root ownership and mode 0600. Keep the credential-bearing file out of logs.
+3. Validate the installed project with [Compose](https://docs.docker.com/reference/cli/docker/compose/up/) using `config --quiet`. Recreate only the `portainer` service from the reviewed configuration and existing image, retaining its data volume and bootstrap mount. A restart alone leaves the old labels. Never run `down -v`.
+4. Confirm the same Server identity, data and access for the remaining devices. Repeat [the connection checks](#check-access-from-another-device) from the removed device. If the result is uncertain, keep the independent restriction in place. Rotate exposed credentials and revoke sessions separately if necessary.
+
+### Complete sign-in
+
 New Server and combined installations display the [Stacksmith logo](../assets/brand/README.md) on Portainer's login screen and sidebar. Portainer serves it from the same private HTTPS address using [its custom logo setting](https://docs.portainer.io/advanced/cli#using-your-own-logo). Keep the read-only source file `/etc/stacksmith/core/stacksmith.svg` with the Compose configuration. Adoption and CLI updates leave existing branding alone.
 
-Keep [Portainer's initial password file](https://docs.portainer.io/advanced/cli) at `/etc/stacksmith/core/admin-password` private. Log in from an authorized device, rotate the password and require MFA through your identity provider. Keep the bootstrap file in place for container restarts. Protect the generated `core/.env` and backups as credentials. Transfer just its `AGENT_SECRET` value to each approved Agent through a secret manager. Docker administrators can inspect container environment variables.
+**The CLI checked HTTPS from the Server.** Sign-in and [access from other devices](#check-access-from-another-device) still need testing. The labels below follow Portainer CE 2.45.6. They can vary with the installed version.
 
-Combined hosts also start a loopback-only Agent and check its version. To complete setup, add a Docker Standalone Agent environment at `portainer_agent:9001` in Portainer. Confirm the environment is connected and lists the intended host before deploying apps.
+1. Open the printed HTTPS address from an allowed device. Check the hostname and certificate. Sign in as `admin` with the temporary password. This [file-based initialization](https://github.com/portainer/portainer/blob/1036679ff41d5899c7ea7bbb86ec2c2fbbb901a9/api/cmd/portainer/main.go#L516-L566) fixes the first username. If Portainer instead asks you to create the first administrator, stop and check the installation.
+2. For the usual Server, let the [Environment Wizard](https://github.com/portainer/portainer/blob/1036679ff41d5899c7ea7bbb86ec2c2fbbb901a9/app/react/portainer/environments/wizard/HomeView/HomeView.tsx) connect Docker and choose **Get Started**. For a combined installation, [register its local Agent](#register-the-agent) at `portainer_agent:9001`. A combined Server has no Docker socket.
+3. Open **My account → Change user password**. Enter the temporary password as the current one. Generate a different permanent password, confirm it and choose **Update password**. Sign in again. Act even if there is no reminder. The temporary password remains usable until changed.
+4. On **Home**, open **local** or the Agent environment you registered. In **Host → Details**, compare [Hostname](https://github.com/portainer/portainer/blob/1036679ff41d5899c7ea7bbb86ec2c2fbbb901a9/app/react/docker/host/HostDetailsPanel/HostDetailsPanel.tsx#L47-L53) with the intended Docker host. Check **Containers** for the expected workloads. A display name alone cannot establish identity. For Swarm, check the intended node under **Swarm**.
+
+**If the environment is missing or the hostname differs, stop before deploying.** Check `stacksmith doctor`, the selected Server and the Docker connection with the host owner. Preserve the existing data.
+
+**Why keep the file?** Portainer reads [the bootstrap mount](https://docs.portainer.io/advanced/cli) on each start. Stacksmith creates `/etc/stacksmith/core/admin-password` privately before starting Portainer. Keep that file in place with mode 0600. Rotation changes the account in Portainer's data volume. The file now contains the old password. A restart with the same data leaves the changed password intact. Never put the permanent password in the file or delete the data volume to start over.
+
+With explicit `apply --plan`, automation or v0.5.0, Stacksmith generates the initial password. If needed before rotation, read the file through an approved private administrator session with recording disabled. Never copy it into a command, report or shared terminal. After rotation, use the existing account. An interrupted installation with an uncertain outcome needs [inspection](#filter-only-and-partial-failures) first.
+
+Protect the generated `core/.env` and backups as credentials. Transfer just the `AGENT_SECRET` value to each approved Agent through a secret manager. Docker administrators can inspect container environment variables. Require MFA through your identity provider.
 
 ## Join an Agent
 
 Before sharing a secret, check that the joining host can read `GET https://admin.example.net/api/status` over trusted HTTPS without credentials. Use the reviewed Server name on TCP 443, even with a separate management listener. A new Server can allow the joining host's Tailscale IPv4 through `peers` in setup or `agentIPs` in [private settings](#server-or-combined). This grants only the status request. Keep the Agent out of `adminIPs`. If an existing Server denies the check, review the live status route with its administrator. Editing bootstrap settings alone leaves installed routes unchanged.
 
-The Server must already use `AGENT_SECRET`. Adding or rotating one on existing infrastructure requires a coordinated change across the Server and all Agents. Leave live credentials untouched during discovery. Save the shared raw value in `/etc/stacksmith/agent-secret` on the joining host. Accepted tokens contain 32 to 256 letters, digits, underscores or hyphens. Prefer the generated random value.
+Choose **2** in `stacksmith setup` or run `stacksmith join` directly. The Server must already use `AGENT_SECRET`. Obtain that value privately from its administrator. Adding or rotating a secret on existing infrastructure requires a coordinated change across the Server and all Agents.
+
+If the default files are missing, enter the Portainer hostname and wait for the hidden prompt before entering the shared secret or a protected file path. Review and save the missing settings. This step contacts no Server. A standalone Agent needs no Cloudflare token.
+
+For file-based setup, save the shared raw value in `/etc/stacksmith/agent-secret`. Accepted tokens contain 32 to 256 letters, digits, underscores or hyphens. Prefer the generated random value.
 
 In `/etc/stacksmith/bootstrap.yml`, only `server` is required. Use a lowercase, fully qualified name without a scheme or port. Both files should be owned by root with mode 0600 and protected parent directories. Replace the example name with the real one.
 
@@ -160,16 +208,16 @@ In `/etc/stacksmith/bootstrap.yml`, only `server` is required. Use a lowercase, 
 server: admin.example.net
 ```
 
-Run the following in a private terminal on the host you want to connect.
+If you prepared those files yourself, run the following in a private terminal on the host you want to connect. Guided setup goes directly to the review below.
 
 ```sh
 stacksmith join
 ```
 
-1. Check the displayed settings path and Server name. Stacksmith reads the selected protected settings locally. Press Enter to leave the Server untouched or **y** to check its name and request its HTTPS status without credentials. This can save a plan. It grants no Docker access.
+1. Check the Portainer hostname and any explicitly selected settings path. Stacksmith reads the selected protected settings locally. Press Enter to leave the Server untouched or **y** to check its name and request its HTTPS status without credentials. This can save a plan. It grants no Docker access.
 2. Review the Agent version, host and permissions. The Agent lets the selected Server administer Docker. Press Enter to defer or type **join** to install. The name, selected settings, credentials and Server version must still match. A different destination needs a new review.
 3. The Agent listens on `127.0.0.1:9001`. Arrange a private connection restricted to this Server before registration. Test that unrelated peers cannot connect. Keep Funnel off.
-4. Sign in to the reviewed Server and add a Docker Standalone Agent environment at the joining host's private Tailscale address on port 9001. Verify that the environment connects and lists the expected containers. Local health and status checks cannot confirm authenticated access.
+4. [Register the Agent](#register-the-agent) on the reviewed Server. Local health and status checks cannot confirm authenticated access.
 
 For local HTTPS apps, set `routing: true`, provide `email` and the Cloudflare token as above and point app DNS at this host's Tailscale address. Omit routing and email to run only the Agent. Use `stacksmith upgrade` for a one-time review of the managed Agent and any local router.
 
@@ -182,6 +230,23 @@ sudo stacksmith join admin.example.net --plan
 ```
 
 Review the proposed access and any forwarding. When authorized and ready, use the printed apply command. It starts the installation immediately. The Agent image matches the Server version reported over trusted HTTPS. A credential-free loopback probe checks the Agent's self-signed HTTPS endpoint for its version. It cannot authenticate the peer. Finish registration and the independent access checks above.
+
+### Register the Agent
+
+If you disconnected, first check the existing environments on the reviewed Server. Open the matching entry if present. If an expected environment is missing or ambiguous, stop and investigate. Continue only if you know this Agent was never registered. Leave the running Agent in place.
+
+**Remote Server only.** The Agent accepts local connections on `127.0.0.1:9001`. If you use [Tailscale Serve](https://tailscale.com/docs/reference/tailscale-cli/serve), first confirm with the tailnet administrator that only the approved Server can reach this host on TCP 9001. Check for conflicting Serve or Funnel rules. Without that restriction, leave forwarding off.
+
+For a new standalone Agent without an existing forward, the separate, authorized change on the Agent host is a raw TCP forward. It keeps the Agent's HTTPS connection intact.
+
+```sh
+sudo tailscale serve --bg --tcp=9001 tcp://127.0.0.1:9001
+tailscale serve status
+```
+
+Verify that other devices cannot connect on 9001. For a combined installation on one host, skip forwarding entirely.
+
+In Portainer, choose **Add Environments → Docker Standalone → Start Wizard → More options → Agent**. Skip the deployment commands. Stacksmith has already started the Agent. Set **Name** to the Docker hostname. Use the printed [Environment URL](https://docs.portainer.io/admin/environments/add/docker/agent), such as `100.64.0.8:9001` for a remote host or `portainer_agent:9001` for a combined installation. Omit the scheme. Choose **Connect**, then **Close**. Open the environment on Home and [verify the hostname and workloads](#complete-sign-in).
 
 ## Filter only and partial failures
 

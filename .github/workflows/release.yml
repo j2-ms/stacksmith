@@ -241,6 +241,12 @@ jobs:
           **Upgrading from v0.3.0** — The installed verifier still needs system Cosign, a separately approved tag and full commit. Use menu 11 or a [strict preview]($guide#update-the-cli). Through v0.4.0, approval still requires the full plan ID. A [first install]($guide#first-install) can use a pinned temporary Cosign.
 
           **New Servers and Agents** — [Check readiness]($source/docs/bootstrap.md#check-server-readiness) with \`stacksmith init server --check\`, then use [guided Server setup]($source/docs/bootstrap.md#guided-server-setup). Review [management access]($source/docs/bootstrap.md#separate-management-access) and confirm the configured Server before connecting an Agent."
+          elif [[ "$GITHUB_REF_NAME" == v0.6.0 ]]; then
+            highlights="**New in v0.6.0** — From your usual Linux login, run \`stacksmith setup\`. [Run Portainer here]($source/docs/bootstrap.md#guided-server-setup) or [connect to an existing Server]($source/docs/bootstrap.md#join-an-agent). Pick browser devices by Tailscale name or individual IPv4. Access stays with those addresses. Revoke it before replacing a device.
+
+          **First sign-in** — Saving settings and installing services are separate decisions. Both default to no. For a new Server, set a temporary password privately after approving installation. Sign in as \`admin\`, change it under **My account** and verify the Docker hostname before deploying. Explicit apply and automation still generate the initial password.
+
+          **Returning** — After a disconnect or [CLI reinstall]($guide#verify-removal-and-reinstall), run \`stacksmith setup\` again. Check retained services before resuming management. Keep private files and volumes in place. Existing IP lists still work. Earlier CLIs cannot read a file containing the new \`browserDevices\` and \`accessHost\` fields. Preserve the reviewed configuration if you roll the CLI back."
           else
             highlights="Run \`stacksmith\` in a terminal for the version and common tasks or \`stacksmith inspect --help\` for one task. On an installed Linux host you can preview a signed CLI update or check what would block removal."
           fi

@@ -66,7 +66,7 @@ var topics = map[string]topic{
 		"stacksmith adopt --component maintenance --plan"},
 	"setup": {
 		"setup",
-		"Sign in to Portainer over HTTPS on your own Linux host. Run setup from your usual login in a private terminal. After a disconnect or CLI reinstall, setup checks for saved work and asks before resuming management. For a new Server, have Docker with Compose, systemd and Tailscale ready. Traefik needs a hostname and a Cloudflare DNS token. Stacksmith checks the host before asking for credentials. Review the settings before saving them, then decide whether to start services.",
+		"Run Portainer here over HTTPS or connect this Docker host to an existing Portainer Server. Return after a disconnect or CLI reinstall to find saved work and choose whether to resume. Use a private Linux terminal with Tailscale and sudo. A new Server needs Docker with Compose, systemd, a hostname and a Cloudflare DNS token. An Agent needs the Server name and shared secret. Save settings and start services separately.",
 		"stacksmith setup"},
 	"init": {
 		"init [server | combined | filter]",
@@ -74,7 +74,7 @@ var topics = map[string]topic{
 		"stacksmith init combined --plan"},
 	"init server": {
 		"init server [--check | --setup | --config PATH]",
-		"Use --check locally before DNS or credentials to check reserved Docker names and Traefik ports. This saves no plan. Exit 2 means blocked or unchecked resources. In a terminal, --setup reviews and saves only missing private inputs before planning. Planning repeats the checks. Apply starts Traefik and Portainer Server with Docker socket access.",
+		"Use --check locally before DNS or credentials to check reserved Docker names and Traefik ports. This saves no plan. Exit 2 means blocked or unchecked resources. In a terminal, --setup asks before saving missing inputs or replacing a stale device list. Planning repeats the checks. Apply starts Traefik and Portainer Server with Docker socket access.",
 		sudoCLI + "init server --plan"},
 	"init combined": {
 		"init combined [--setup | --config PATH]",
@@ -86,7 +86,7 @@ var topics = map[string]topic{
 		sudoCLI + "init filter --plan"},
 	"join": {
 		"join [SERVER] [--config PATH]",
-		"Without a name, confirm the configured Server in a local terminal before contact. For a preview, script or Tailscale forwarding, supply the full Server name from the private settings. Installation grants the Server Docker administration through the Agent. Register the Agent in Portainer and check authenticated access separately.",
+		"Without a name, fill missing Agent settings and confirm the configured Server in a local terminal before contact. For a preview, script or Tailscale forwarding, supply the full Server name from the private settings. Installation grants the Server Docker administration through the Agent. Register the Agent in Portainer and check authenticated access separately.",
 		"stacksmith join admin.example.net --plan"},
 	"prepare": {
 		"prepare APP [--catalog PATH]",
@@ -307,7 +307,7 @@ func (p printer) commandIndex(verbose bool) {
 		}
 	}
 	section("Set up a Linux host")
-	entry("setup", "Set up Portainer or find an existing installation.")
+	entry("setup", "Run Portainer, connect a host or resume setup.")
 	entry("init", "Choose a Server, a combined host or a socket filter.")
 	entry("join", "Connect this host to an existing Portainer Server.")
 	entry("adopt", "Record a baseline without changing ownership.")
@@ -467,16 +467,23 @@ func (p printer) help(args []string, verbose bool) error {
 		p.raw(sudoCLI + "work --json")
 	} else if name == "setup" {
 		if verbose {
-			p.title("Before you start")
-			p.text("Use a DNS-only A record for the Tailscale IPv4 shown by setup. Have a certificate contact email and the Tailscale IPv4 of your browser device ready.")
+			p.title("Run Portainer here")
+			p.text("The Portainer hostname must resolve to the Tailscale IPv4 shown by setup. Use an A record or a CNAME. Set the Cloudflare proxy status to DNS only. Have a certificate contact email ready.")
 			p.text("Restrict the Cloudflare token to your zone with Zone / Zone / Read and Zone / DNS / Edit. Enter it only at the hidden prompt.")
+			p.text("For device access, revocation and browser checks")
+			p.raw(accessGuide)
 			p.text("To check the host before entering any settings")
 			p.shell("stacksmith init server --check --verbose")
 			p.raw("")
-			p.title("First sign-in")
-			p.text("Open the HTTPS address printed after installation on an allowed device. Sign in as admin. Read the initial password privately on the Server from")
+			p.title("First Server sign-in")
+			p.text("Set a temporary password at the hidden prompt. Sign in as admin from an allowed device at the printed HTTPS address.")
+			p.text("Change the password under My account. Sign in again and open local on Home. Compare Host > Details > Hostname with this Docker host.")
+			p.text("For an automated installation, the initial password is in the private file on the Server. Portainer still reads this mount at startup. After rotation it contains the old password.")
 			p.raw("/etc/stacksmith/core/admin-password")
-			p.text("Change the password and check that Portainer shows the right Docker host.")
+			p.raw("")
+			p.title("Connect this host to an existing Server")
+			p.text("Use the Portainer hostname and the Server's AGENT_SECRET. Enter the secret only at the hidden prompt. Check the destination before allowing contact. Install only the Agent here, then restrict the private connection and register it once.")
+			p.raw(bootstrapGuide + "join-an-agent")
 			p.raw("")
 		} else {
 			p.text("For DNS, token permissions and first sign-in")

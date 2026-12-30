@@ -12,7 +12,7 @@ import (
 	"github.com/j2-ms/stacksmith/internal/base"
 )
 
-func TestFirstHostSetupOnlyUsesLocalServerTask(t *testing.T) {
+func TestFirstHostAsksBeforeAnyServerChecks(t *testing.T) {
 	o, err := parse([]string{"setup", "--ascii"})
 	if err != nil || !o.firstHost || !o.setup || !o.offerDecision() || !slices.Equal(o.args, []string{"init", "server"}) {
 		t.Fatal(o, err)
@@ -33,8 +33,9 @@ func TestFirstHostSetupOnlyUsesLocalServerTask(t *testing.T) {
 	}
 	for _, width := range []int{20, 44, 80} {
 		var out, diag bytes.Buffer
-		g := newGuide(t.Context(), strings.NewReader(""), printer{out: &out, width: width}, printer{out: &diag, width: width}, o)
-		g.direct = true
+		g := simulatedTask(t, &out, "2\n", freshAnswer{"Enter", "1\n"})
+		g.defaults, g.direct, g.p.width = o, true, width
+		g.diag = printer{out: &diag, width: width}
 		checked := false
 		g.run = func(_ context.Context, op options) (any, int, error) {
 			if checked || !op.check || op.setup || !slices.Equal(op.args, []string{"init", "server"}) {
@@ -47,7 +48,7 @@ func TestFirstHostSetupOnlyUsesLocalServerTask(t *testing.T) {
 		}
 		err := g.perform(o)
 		if !errors.Is(err, applyFailed) || !checked || !strings.Contains(strings.Join(strings.Fields(diag.String()), " "), "Keep the existing volume.") ||
-			!strings.Contains(diag.String(), "\nstacksmith status\n") || strings.Contains(out.String(), "> ") {
+			!strings.Contains(diag.String(), "\nstacksmith status\n") || !strings.Contains(out.String(), "> ") {
 			t.Fatal(err, out.String(), diag.String())
 		}
 	}
@@ -90,36 +91,38 @@ func TestGuidedSetupRequiresExplicitLocalTerminal(t *testing.T) {
 }
 
 func TestDeviceCorrectionRetainsOtherAnswers(t *testing.T) {
-	s := &base.ServerSetup{Address: "100.64.0.1"}
-	if err := setDevices(s, "100.64.0.2, 100.64.0.3", true); err != nil {
+	s := &base.Setup{Address: "100.64.0.1"}
+	if err := chooseDevices(s, nil, "100.64.0.2, 100.64.0.3"); err != nil {
 		t.Fatal(err)
 	}
-	if err := setDevices(s, "100.64.0.4", false); err != nil {
+	if err := setStatusPeers(s, "100.64.0.4"); err != nil {
 		t.Fatal(err)
 	}
 	for _, value := range []string{"100.64.0.1", "100.64.0.4", "100.64.0.0/10", "100.64.0.5,", "none"} {
-		if err := setDevices(s, value, true); err == nil || !slices.Equal(s.Config.AdminIPs, []string{"100.64.0.2", "100.64.0.3"}) {
+		if err := chooseDevices(s, nil, value); err == nil || !slices.Equal(s.Config.AdminIPs, []string{"100.64.0.2", "100.64.0.3"}) {
 			t.Fatal("unsafe correction or lost answers", value)
 		}
 	}
-	if err := setDevices(s, "none", false); err != nil || len(s.Config.AgentIPs) != 0 {
+	if err := setStatusPeers(s, "none"); err != nil || len(s.Config.AgentIPs) != 0 {
 		t.Fatal(err, s.Config.AgentIPs)
 	}
-	if setDevices(s, "local", true) == nil || setDevices(s, "local", false) == nil {
-		t.Fatal("local needs an explicit browser device and administrator scope")
+	if chooseDevices(s, nil, "local") == nil || setStatusPeers(s, "local") == nil {
+		t.Fatal("Local access requires a separate choice")
 	}
-	if err := setDevices(s, "100.64.0.2, local", true); err != nil ||
-		!slices.Equal(s.Config.AdminIPs, []string{"100.64.0.2", s.Address}) {
-		t.Fatal(err, s.Config.AdminIPs)
+	var out bytes.Buffer
+	g := newGuide(t.Context(), strings.NewReader("y\nn\n"), printer{out: &out, width: 44}, printer{}, options{})
+	g.fresh = func() error { return nil }
+	if err := g.backupAccess(s); err != nil || !slices.Contains(s.Config.AdminIPs, s.Address) {
+		t.Fatal(err, s.Config)
 	}
-	if err := setDevices(s, "100.64.0.2", true); err != nil || slices.Contains(s.Config.AdminIPs, s.Address) {
-		t.Fatal("keeping the Server in the administrator list must be explicit")
+	if err := g.backupAccess(s); err != nil || slices.Contains(s.Config.AdminIPs, s.Address) {
+		t.Fatal(err, s.Config)
 	}
 }
 
 func TestServerReviewExplainsOptionalAgentAccess(t *testing.T) {
 	for _, mode := range []string{"", base.Loopback} {
-		s := &base.ServerSetup{Address: "100.64.0.1", Config: base.Config{Server: "admin.mydomain.test", AdminAccess: mode}}
+		s := &base.Setup{Address: "100.64.0.1", Config: base.Config{Server: "admin.mydomain.test", AdminAccess: mode}}
 		if mode == "" {
 			s.Config.AdminIPs = []string{"100.64.0.2"}
 		}
@@ -127,17 +130,37 @@ func TestServerReviewExplainsOptionalAgentAccess(t *testing.T) {
 		var out bytes.Buffer
 		p := printer{out: &out, width: 44}
 		p.reviewServer(s)
-		if !strings.Contains(strings.Join(strings.Fields(out.String()), " "), "Type peers") || len(s.Config.AgentIPs) != 0 {
+		review := strings.Join(strings.Fields(out.String()), " ")
+		if !strings.Contains(review, "GET /api/status needs no sign-in.") ||
+			!strings.Contains(review, "Administration requires authentication.") ||
+			!strings.Contains(review, "Type peers") || len(s.Config.AgentIPs) != 0 {
 			t.Fatal(out.String())
 		}
 		out.Reset()
 		g := newGuide(t.Context(), strings.NewReader("100.64.0.3\n"), p, p, options{})
-		if err := g.serverField(s, "peers"); err != nil {
+		if err := g.setupField(s, "peers"); err != nil {
 			t.Fatal(err)
 		}
 		if !strings.Contains(strings.Join(strings.Fields(out.String()), " "), "joining Agent needs GET /api/status") ||
 			!slices.Equal(s.Config.AgentIPs, []string{"100.64.0.3"}) || s.Config.AdminAccess != mode || !slices.Equal(s.Config.AdminIPs, admins) {
 			t.Fatal(out.String(), s.Config)
 		}
+	}
+}
+
+func TestHiddenInputFailureOffersOnlyTheProtectedCredentialPath(t *testing.T) {
+	var out bytes.Buffer
+	p := printer{out: &out, width: 44}
+	g := newGuide(t.Context(), strings.NewReader("private-input\n"), p, p, options{})
+	// Buffered input must stop the prompt before any terminal access.
+	if _, err := g.input.Peek(1); err != nil {
+		t.Fatal(err)
+	}
+	err := g.setupField(&base.Setup{}, "token")
+	text := strings.Join(strings.Fields(out.String()), " ")
+	if !errors.Is(err, applyFailed) || strings.Contains(text, "private-input") || strings.Contains(text, "(hidden)") ||
+		!strings.Contains(text, "private Linux terminal") || !strings.Contains(text, "root-owned file with mode 0600") ||
+		!strings.Contains(out.String(), "\n"+base.TokenFile+"\n") {
+		t.Fatal(err, out.String())
 	}
 }

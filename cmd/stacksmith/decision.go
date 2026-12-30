@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/j2-ms/stacksmith/internal/base"
 	"github.com/j2-ms/stacksmith/internal/control"
 	"github.com/j2-ms/stacksmith/internal/plan"
 )
@@ -17,8 +18,8 @@ func (o options) offerDecision() bool {
 		!o.preview && !o.asJSON && !o.all && o.host == "" && !o.check
 }
 
-// Routine changes use a default-no question. Keep a deliberate action word
-// for removal, Docker access and a possible Portainer database migration.
+// Keep a deliberate action word for removal, granting a remote Server
+// Docker access, the standalone filter and possible database migrations.
 func decisionPrompt(x plan.Plan) (question, word string) {
 	r, host := x.Request, x.Host
 	switch r.Action {
@@ -65,9 +66,9 @@ func decisionPrompt(x plan.Plan) (question, word string) {
 	case "init":
 		switch r.Target {
 		case "server":
-			return "Install Portainer Server and Traefik on " + host + "?", "install"
+			return "Install Portainer and Traefik on " + host + " now?", ""
 		case "combined":
-			return "Install Portainer Server, Agent and Traefik on " + host + "?", "install"
+			return "Install Portainer, Agent and Traefik on " + host + " now?", ""
 		case "filter":
 			return "Install the Docker socket filter on " + host + "?", "install"
 		}
@@ -145,10 +146,23 @@ func (g *guide) review(x plan.Plan) error {
 	var buf bytes.Buffer
 	p := g.p
 	p.guided, p.out = true, &buf
-	p.review(x, options{})
-	p.raw("")
-	p.text("Press Enter to decide later.")
+	install := x.Request.Action == "init" && (x.Request.Target == "server" || x.Request.Target == "combined") || x.Request.Action == "join"
+	if install && !g.defaults.verbose {
+		p.installReview(x)
+	} else {
+		p.review(x, options{})
+	}
 	for {
+		p.raw("")
+		if install {
+			if x.Request.Action == "init" && g.local {
+				p.text("After yes, set a temporary admin password.")
+			}
+			p.text("Type details for the full plan.")
+			p.text("Enter keeps the settings for later.")
+		} else {
+			p.text("Press Enter to decide later.")
+		}
 		if word == "" {
 			p.title(question + " [y/N]")
 		} else {
@@ -157,12 +171,15 @@ func (g *guide) review(x plan.Plan) error {
 		}
 		s, err := g.readDecision(&buf)
 		answer := strings.ToLower(s)
+		if err == nil && install && answer == "details" {
+			p.review(x, options{})
+			continue
+		}
 		if err != nil || answer == "" || answer == "n" || answer == "no" {
 			g.p.text("Plan saved. The change has not started.")
 			g.p.text(x.Host + g.p.sep() + taskName(x.Request.Action, x.Request.Target))
 			g.p.expiry(x.Expires)
-			g.p.text("To review this plan later on the same host")
-			g.p.shell("stacksmith resume")
+			g.continueLater(x.Request)
 			if err == nil || errors.Is(err, back) {
 				return nil
 			}
@@ -182,8 +199,84 @@ func (g *guide) review(x plan.Plan) error {
 		}
 		// The answer never supplies the target or ID. Apply reloads and
 		// revalidates this exact plan under the host lock before dispatch.
-		return g.task([]string{"apply", "--plan", x.ID})
+		err = g.applyReviewed(x)
+		if errors.Is(err, base.ErrDevicesChanged) {
+			if canReselect(x.Request) {
+				return g.task([]string{"init", x.Request.Target, "--setup"})
+			}
+			g.diag.warn(err.Error())
+			return applyFailed
+		}
+		return err
 	}
+}
+
+func (g *guide) continueLater(r plan.Request) {
+	if g.local && (canReselect(r) || r.Action == "join" && r.Config == "") {
+		g.p.text("To continue setup on this host")
+		g.p.shell("stacksmith setup")
+		return
+	}
+	g.p.text("To review this plan later on the same host")
+	g.p.shell("stacksmith resume")
+}
+
+func (g *guide) applyReviewed(x plan.Plan) error {
+	args := []string{"apply", "--plan", x.ID}
+	if !g.local || x.Request.Action != "init" || x.Request.Target != "server" && x.Request.Target != "combined" {
+		return g.task(args)
+	}
+	g.p.raw("")
+	g.p.title("First sign-in as admin")
+	g.p.text("Generate a temporary password in your password manager. Use 20 to 64 printable ASCII characters without spaces.")
+	g.p.text("Portainer reads it from a private file at startup. Change it after signing in.")
+	g.p.text("Enter cancels installation and keeps the settings.")
+	for {
+		// Never normalize the password. A pasted space must be rejected
+		// here rather than silently changing what the operator will type.
+		value, err := navigation(g.hiddenInput("Temporary password for admin"))
+		if err != nil || value == "" {
+			g.p.text("Installation has not started. Settings saved.")
+			g.continueLater(x.Request)
+			return err
+		}
+		password := []byte(value)
+		ctx, err := base.WithFirstPassword(g.ctx, x.ID, password)
+		if err != nil {
+			clear(password)
+			g.diag.warn(err.Error())
+			continue
+		}
+		defer clear(password)
+		// Do not carry a private answer into a correction, a later review
+		// or another action in a longer session.
+		selected := *g
+		selected.ctx = ctx
+		return selected.task(args)
+	}
+}
+
+func canReselect(r plan.Request) bool {
+	return r.Action == "init" && (r.Target == "server" || r.Target == "combined") && r.Config == ""
+}
+
+// Use the exact changes from the saved plan. File metadata, individual
+// probes, timing and audit ID remain available in place through details.
+func (p printer) installReview(x plan.Plan) {
+	p.raw("")
+	title := "Review installation"
+	if x.Request.Action == "join" {
+		title = "Connect to " + x.Request.Target
+	}
+	p.title(x.Host + p.sep() + title)
+	if x.Request.Config != "" {
+		p.raw(x.Request.Config)
+	}
+	p.setupLines(x.Impact.Changes)
+	if len(x.Impact.Preserves) > 0 {
+		p.text("Unchanged" + p.sep() + strings.Join(x.Impact.Preserves, ", ") + ".")
+	}
+	p.text(x.Impact.Recovery)
 }
 
 func (g *guide) afterChange(x control.Receipt, o options) error {
@@ -197,7 +290,12 @@ func (g *guide) afterChange(x control.Receipt, o options) error {
 	p.out = &buf
 	// Each receipt includes the follow-up command before returning to the shell.
 	p.guided = false
-	p.receipt(x, o)
+	if x.Status == "applied" && !o.verbose && (x.Action == "join" ||
+		x.Action == "init" && (x.Target == "server" || x.Target == "combined")) {
+		p.bootstrapReceipt(x, o)
+	} else {
+		p.receipt(x, o)
+	}
 	if _, err := buf.WriteTo(g.p.out); err != nil {
 		g.diag.warn("Could not display the result. Check the host and operation journal. Do not repeat the change.")
 		return applyFailed
@@ -219,7 +317,7 @@ func (g *guide) directReview(x plan.Plan) int {
 
 func directExit(err error, diag printer) int {
 	switch {
-	case err == nil, errors.Is(err, quit), errors.Is(err, back):
+	case err == nil, errors.Is(err, quit), errors.Is(err, back), errors.Is(err, changeGoal):
 		return 0
 	case !errors.Is(err, applyFailed):
 		diag.warn("The review was interrupted. No further action requested.")
