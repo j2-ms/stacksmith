@@ -111,14 +111,21 @@ jobs:
                   if env.GITHUB_JOB == "verify" or env.GITHUB_JOB == "promote" then
                     length == 1 and .[0].draft == false and .[0].prerelease == true and .[0].immutable == true
                   else length == 0 end) and
-                ($stable == "" or
-                  (([.[] | select(.tag_name == $stable and .draft == false and .prerelease == false and .immutable == true)] | length == 1) and
+                if env.OPERATION == "stable" then
+                   # A maintenance release may follow a higher prerelease,
+                   # but must advance past every published stable version.
+                   all(.[] | select(.draft != true);
+                     .draft == false and (.prerelease == true or
+                       (.prerelease == false and (.tag_name | version) < (env.GITHUB_REF_NAME | version))))
+                else
+                   ([.[] | select(.tag_name == $stable and .draft == false and .prerelease == false and .immutable == true)] | length == 1) and
                    ($stable | version) >= ("v0.6.0" | version) and
                    ($stable | version) < (env.GITHUB_REF_NAME | version) and
                    all(.[] | select(.draft != true and .tag_name != env.GITHUB_REF_NAME);
                      .draft == false and (.prerelease | type == "boolean") and
                      (.tag_name | version) < (env.GITHUB_REF_NAME | version) and
-                     (.prerelease == true or (.tag_name | version) <= ($stable | version))))))' ||
+                     (.prerelease == true or (.tag_name | version) <= ($stable | version)))
+                end)' ||
             fail "Release already exists, is missing, has been superseded or cannot be verified"
           gh api "$api/branches/main" | jq -e '.commit.sha == env.GITHUB_SHA' ||
             fail "Cannot confirm the approved commit is still the tip of main"

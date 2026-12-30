@@ -196,9 +196,23 @@ curl() {
 			}
 		})
 	}
-	check("lightweight", "build", commit, `BRANCHES=[{"ref":"refs/heads/v0.1.01"}]`, `RELEASES=[{"tag_name":"v0.1.01"}]`)
+	check("lightweight", "build", commit, `BRANCHES=[{"ref":"refs/heads/v0.1.01"}]`, `RELEASES=[{"tag_name":"v0.1.01","draft":true}]`)
 	check("signed", "build", annotation, "REF="+annotated)
-	check("existing release on later page", "build", "", `RELEASES=[{"tag_name":"v0.2.0"}] [{"tag_name":"v0.1.0"}]`)
+	check("existing release on later page", "build", "", `RELEASES=[] [{"tag_name":"v0.1.0","draft":false,"prerelease":true}]`)
+	check("missing release channel", "build", "", `RELEASES=[{"tag_name":"v0.0.9","draft":false}]`)
+	check("invalid stable version", "build", "", `RELEASES=[{"tag_name":"v0.1.01","draft":false,"prerelease":false}]`)
+	// Stable publication must advance past every full release, including
+	// releases on later pages. A preview does not reserve a maintenance line.
+	for _, job := range []string{"build", "sign", "publish"} {
+		checkStable := func(name, want, releases string) {
+			check(job+"/"+name, job, want, "GITHUB_REF_NAME=v0.6.10", "GITHUB_REF=refs/tags/v0.6.10",
+				"CONSENT=publish v0.6.10 with public Sigstore metadata", "PINNED_TAG_SHA="+commit,
+				"REF="+strings.ReplaceAll(ref, "v0.1.0", "v0.6.10"), "RELEASES="+releases)
+		}
+		const previous = `[{"tag_name":"v0.6.9","draft":false,"prerelease":false}] `
+		checkStable("maintenance below preview", commit, previous+`[{"tag_name":"v0.7.0","draft":false,"prerelease":true}]`)
+		checkStable("newer stable on later page", "", previous+`[{"tag_name":"v0.7.0","draft":false,"prerelease":false}]`)
+	}
 	check("missing release list", "build", "", "RELEASES=")
 	check("invalid release list", "build", "", "RELEASES=null")
 	check("release without a tag name", "build", "", `RELEASES=[{"draft":true}]`)
