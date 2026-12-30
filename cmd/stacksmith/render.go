@@ -269,11 +269,18 @@ func (p printer) impact(r plan.Request, i plan.Impact) {
 }
 
 func (p printer) review(x plan.Plan, o options) {
-	p.title(x.Host + p.sep() + "Review " + x.Request.Action + " " + x.Request.Target)
+	task := x.Request.Action + " " + x.Request.Target
+	if x.Request.ChangesCLI() {
+		task = "Stacksmith update"
+		if x.Request.Action == "uninstall" {
+			task = "Stacksmith removal"
+		}
+	}
+	p.title(x.Host + p.sep() + "Review " + task)
 	if x.Request.ChangesCLI() && o.host == "" {
 		p.text("Current CLI " + version)
 		if x.Request.Action == "update" {
-			p.text("Resolve pending operations before approval. Other plans bound to this executable need fresh review after replacement.")
+			p.text("Finish any work in progress first. After this update, you will need new plans for other changes saved with this version.")
 		}
 	}
 	if x.Request.Action == "init" && x.Request.Target == "server" {
@@ -292,11 +299,15 @@ func (p printer) review(x plan.Plan, o options) {
 	p.raw("")
 	p.title("Single-use plan ID")
 	p.raw(x.ID)
-	p.text("Expires " + x.Expires.Format(time.RFC3339))
+	remaining := time.Until(x.Expires)
+	p.text("Expires " + x.Expires.UTC().Format("2 Jan 2006 at 15:04:05 UTC"))
+	if remaining > 0 {
+		p.text(fmt.Sprintf("Time left to decide%s%d min %d sec", p.sep(), int(remaining/time.Minute), int(remaining/time.Second)%60))
+	}
 	if p.guided {
 		return
 	}
-	if plan.ValidID.MatchString(x.ID) && time.Now().Before(x.Expires) {
+	if plan.ValidID.MatchString(x.ID) && remaining > 0 {
 		p.next("Review the changes above. If you are authorized and ready, run this command to start the change on "+x.Host+". Stacksmith will not ask again.", o.command("apply", "--plan", x.ID)...)
 	} else {
 		p.warn("Plan invalid or expired. Review a fresh plan.")
@@ -317,7 +328,7 @@ func (p printer) receipt(x control.Receipt, o options) {
 	case x.Action == "update" && x.Target == "cli":
 		p.text("Previous executable")
 		p.raw(x.Previous)
-		p.text("Review fresh plans for outstanding work.")
+		p.text("Make new plans for any changes saved with the old version.")
 		// The current process belongs to the replaced executable.
 		p.title("Installed Stacksmith " + x.Tag)
 		p.text("Check that your shell finds the new copy before using it.")

@@ -211,9 +211,10 @@ func (g *guide) application(task string) ([]string, error) {
 }
 
 func (g *guide) release() ([]string, error) {
-	g.p.text("Finish pending work. Stable trusts the publisher's choice. Strict requires an independently approved tag and commit. Both preview a signed update.")
+	g.p.text("Finish any work in progress first. Press Enter for the latest signed stable release.")
+	g.p.text("To choose a specific version, type strict. You will need the approved tag and commit.")
 	for {
-		channel, err := g.ask(question{"Release selection (stable, strict)", "stable", oneOf("stable", "strict")})
+		channel, err := g.ask(question{"Release", "stable", oneOf("stable", "strict")})
 		if err != nil || channel == "stable" {
 			return []string{"update", "cli"}, err
 		}

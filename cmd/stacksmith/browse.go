@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/j2-ms/stacksmith/internal/adopt"
 	"github.com/j2-ms/stacksmith/internal/catalog"
@@ -14,6 +15,7 @@ import (
 // Review the observation on screen. A second connection could return
 // different evidence, and a remote hostname is not a selected destination.
 func (g *guide) browse(result any, o options, code int) error {
+	received := time.Now().UTC()
 	for {
 		var details string
 		switch x := result.(type) {
@@ -26,6 +28,9 @@ func (g *guide) browse(result any, o options, code int) error {
 				details = "Show inventory details"
 			}
 		case report:
+			if o.args[0] == "inspect" {
+				g.p.text("Using the inspection received at " + received.Format("15:04:05 UTC") + ".")
+			}
 			if g.p.findings(x, o) {
 				details = "Show all checks"
 			}
