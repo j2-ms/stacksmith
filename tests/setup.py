@@ -147,6 +147,24 @@ class Setup(ServerFixture):
             term.finish()
         self.assertEqual(CONFIG.stat().st_ino, original)
 
+    def test_agent_secret_alone_only_needs_the_missing_hostname(self):
+        ROOT.mkdir(mode=0o700)
+        AGENT_SECRET.write_text(SECRET + "\n")
+        AGENT_SECRET.chmod(0o600)
+        original = AGENT_SECRET.stat().st_ino
+        with self.terminal(command=("setup",)) as term:
+            first = self.prompt(term, "Portainer hostname", "remote.mydomain.test")
+            self.assertIn("The Server settings file is missing.", first)
+            self.prompt(term, SAVE, "y")
+            self.prompt(term, "Check remote.mydomain.test? [y/N]", "")
+            term.expect("No Server contacted.")
+            term.finish()
+            self.assertNotIn(b"(hidden)", term.transcript[term.stdout])
+        self.assertEqual(AGENT_SECRET.stat().st_ino, original)
+        self.assertEqual(AGENT_SECRET.read_text(), SECRET + "\n")
+        self.assertEqual(CONFIG.read_text().strip(), "server: remote.mydomain.test")
+        self.assertFalse(any((STATE / "plans").glob("*.json")))
+
     def test_agent_never_needs_a_free_server_port(self):
         with listening("127.0.0.2", 443), self.terminal(command=("setup",)) as term:
             self.prompt(term, "Choose 1 or 2", "2")
