@@ -125,8 +125,8 @@ var topics = map[string]topic{
 		"Apply can replace Portainer Server and migrate its database. First verify a matching backup and rehearse recovery. This leaves the CLI alone.",
 		sudoCLI + "update server --plan"},
 	"update cli": {
-		"update cli [--tag TAG --commit SHA]",
-		"Check for a signed stable CLI update. Finish pending work first. Installation saves the previous executable and leaves services running. To choose a specific version, supply its stable tag and independently approved 40-character commit SHA together.",
+		"update cli [--tag TAG --commit SHA | --candidate TAG]",
+		"Check for a signed stable CLI update. Finish pending work first. Installation saves the previous executable and leaves services running. To choose a specific version, supply its stable tag and independently approved 40-character commit SHA together. To try one verified prerelease on this installation use --candidate vX.Y.Z from the current stable CLI. Ordinary updates stay on stable.",
 		"stacksmith update cli --plan"},
 	"uninstall": {
 		"uninstall cli [--reconciled ID ...]",

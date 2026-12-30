@@ -125,7 +125,12 @@ func (o options) operatorArgs(guided bool) ([]string, error) {
 		}
 		args = withRoots(args, o.roots)
 	}
-	if o.tag != "" || o.commit != "" {
+	if o.candidate {
+		if cmd != "update" || target != "cli" || o.commit != "" || cliupdate.ValidateCandidate(o.tag) != nil {
+			return nil, cliupdate.ErrCandidateSyntax
+		}
+		args = append(args, "--candidate", o.tag)
+	} else if o.tag != "" || o.commit != "" {
 		if cmd != "update" || target != "cli" || cliupdate.Validate(o.tag, o.commit) != nil {
 			return nil, cliupdate.ErrReleaseSyntax
 		}

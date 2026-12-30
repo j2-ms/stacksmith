@@ -4,9 +4,17 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/j2-ms/stacksmith/internal/plan"
 )
+
+func TestTrialVerificationLeavesTimeForTheDecision(t *testing.T) {
+	ordinary, trial := verificationLimit(false), verificationLimit(true)
+	if ordinary != 5*time.Minute || trial <= ordinary || 2*trial+time.Minute > plan.Lifetime {
+		t.Fatalf("verification budgets %s (stable) and %s (trial) with %s lifetime", ordinary, trial, plan.Lifetime)
+	}
+}
 
 func TestInstallationKeepsRemovalFingerprint(t *testing.T) {
 	// Existing removal plans hash these exact JSON fields in order.
@@ -52,6 +60,46 @@ func TestPublishedSelectionBindsEveryIdentity(t *testing.T) {
 		if err := again.selectStable([]byte(invalid)); err == nil || strings.Contains(err.Error(), "private-data") {
 			t.Errorf("accepted or disclosed changed selection %q: %v", invalid, err)
 		}
+	}
+}
+
+func TestTrialBindsInstallationAndInventoryAndKeepsOfflineEvidence(t *testing.T) {
+	c := Change{Current: "v0.6.0", Tag: "v0.7.0", Commit: strings.Repeat("c", 40), ReleaseID: "42",
+		Before: strings.Repeat("a", 64), After: strings.Repeat("b", 64)}
+	if data, err := json.Marshal(c); err != nil || strings.Contains(string(data), "Trial") {
+		t.Fatalf("changed ordinary plan fingerprint: %s (%v)", data, err)
+	}
+	if ordinary := c.Impact(); ordinary.Downtime != "None. Running processes keep their original executable." ||
+		strings.Contains(strings.Join(ordinary.Verification, " "), "candidate") {
+		t.Fatal("trial warning changed the ordinary stable review", ordinary)
+	}
+	c.Trial = &Trial{Installation: Installation{Digest: c.Before, Inode: 14},
+		StableCommit: strings.Repeat("f", 40), Inventory: strings.Repeat("d", 64)}
+	review := c.Impact()
+	if !strings.Contains(review.Downtime, "new CLI calls fail") || len(review.Restarts) != 0 {
+		t.Fatal("missing trial availability risk or unexpected restart", review)
+	}
+	summary := strings.Join(review.Changes, " ") + " " + review.Recovery + " " + strings.Join(review.Verification, " ")
+	for _, expected := range []string{"One-time prerelease", c.Current, c.Tag, c.Commit, c.Before, c.After, c.Trial.Inventory,
+		"Docker filter, observer and other jobs", "next CLI call", "after rollback",
+		"Release 42", "offline rollback", "save the recovery tool", "stable", "refuse a downgrade", c.Trial.StableCommit + "/docs/release.md#interruption-and-rollback"} {
+		if !strings.Contains(summary, expected) {
+			t.Error("missing", expected)
+		}
+	}
+	if !strings.HasSuffix(review.Recovery, " "+c.Previous()) ||
+		!strings.HasSuffix(strings.Join(review.Changes, " "), "Current SHA-256 "+c.Before+" Proposed SHA-256 "+c.After) {
+		t.Fatal("offline rollback can no longer read the plan")
+	}
+	first := plan.Digest(c)
+	c.Trial.Installation.Inode++
+	if plan.Digest(c) == first {
+		t.Fatal("reinstall reused the trial approval")
+	}
+	c.Trial.Installation.Inode--
+	c.Trial.Inventory = strings.Repeat("e", 64)
+	if plan.Digest(c) == first {
+		t.Fatal("changed inventory reused the trial approval")
 	}
 }
 

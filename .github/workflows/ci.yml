@@ -64,8 +64,8 @@ jobs:
           fixture=$(mktemp -d "$RUNNER_TEMP/stacksmith.XXXXXXXX")
           sha256sum LICENSE NOTICE > "$fixture/licenses.sha256"
           # Rebuild all four published versions before exercising upgrades.
-          # Retain the synthetic pair for destructive and failure-path tests.
-          for tag in v0.1.0 v0.2.0 v0.3.0 v0.4.0 v0.5.0 v1.2.3 v1.2.4; do
+          # A synthetic stable, candidate and successor cover CLI trials.
+          for tag in v0.1.0 v0.2.0 v0.3.0 v0.4.0 v0.5.0 v1.2.3 v1.2.4 v1.2.5; do
             src=.
             installer=scripts/start
             if [[ "$tag" == v0.4.0 ]]; then
@@ -168,6 +168,7 @@ jobs:
           command -v jq
           go vet ./...
           bash tests/verify-release.sh
+          python3 -ISB scripts/test_candidate.py
           python3 tests/docs.py
           python3 tests/terminal.py
           STACKSMITH_TEST_SYSTEMD=1 go test -race -count=1 -v ./...

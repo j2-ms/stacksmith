@@ -5,3 +5,6 @@ import _ "embed"
 
 //go:embed start
 var VerifyRelease string
+
+//go:embed candidate.py
+var ResolveCandidate string
