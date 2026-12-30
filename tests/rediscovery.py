@@ -2,9 +2,11 @@
 
 Use the real launcher and CLI. Docker's read-only API, the prior Agent
 installation and tailnet are synthetic. A loopback workload stays up.
+The Linux adoption check also observes a real, independent Portainer.
 """
 
 import hashlib
+from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
@@ -14,10 +16,41 @@ import shutil
 import socket
 from socketserver import UnixStreamServer
 import threading
+import unittest
 from urllib.request import urlopen
 
 
-def run(case):
+def require_fixture():
+    if (Path(__file__) != Path("/fixture/rediscovery.py") or not Path("/.dockerenv").is_file()
+            or set(os.listdir("/sys/class/net")) != {"lo"} or os.geteuid() != 0):
+        raise RuntimeError("needs an isolated release fixture")
+
+
+def portainer_identity():
+    # The release fixture shares only this disposable Server's isolated
+    # loopback. Never follow links, use a proxy or print instance details.
+    def get(path):
+        client = HTTPConnection("127.0.0.1", 9000, timeout=3)
+        try:
+            client.request("GET", path)
+            response = client.getresponse()
+            data = response.read(1_048_577)
+            if response.status != 200 or not data or len(data) > 1_048_576:
+                raise AssertionError("the isolated Portainer workload is unavailable")
+            return data
+        finally:
+            client.close()
+
+    status = json.loads(get("/api/status"))
+    public = json.loads(get("/api/settings/public"))
+    fields = (status.get("InstanceID"), status.get("Version"), public.get("LogoURL"))
+    if not all(isinstance(value, str) and value for value in fields):
+        raise AssertionError("the isolated Portainer identity is incomplete")
+    return fields, hashlib.sha256(get("/stacksmith.svg")).digest()
+
+
+def run(case, *, with_portainer=False):
+    require_fixture()
     settings = Path("/etc/stacksmith")
     state = Path("/var/lib/stacksmith")
     sock = Path("/var/run/docker.sock")
@@ -25,10 +58,9 @@ def run(case):
     systemctl = Path("/usr/bin/systemctl")
     tailscale = Path("/usr/bin/tailscale")
     unit = Path("/etc/systemd/system/stacksmith-filter.socket")
-    if (Path(__file__) != Path("/fixture/rediscovery.py") or not Path("/.dockerenv").is_file()
-            or set(os.listdir("/sys/class/net")) != {"lo"} or os.geteuid() != 0
-            or any(p.exists() or p.is_symlink() for p in (settings, state, sock, live, systemctl, tailscale, unit))):
+    if any(p.exists() or p.is_symlink() for p in (settings, state, sock, live, systemctl, tailscale, unit)):
         raise RuntimeError("needs an empty, isolated release fixture")
+    original_server = portainer_identity() if with_portainer else None
 
     host, name = socket.gethostname(), "admin.mydomain.test"
     secret = "private-fixture-never-print-this-value"
@@ -73,6 +105,8 @@ def run(case):
     def check_workload():
         with urlopen(f"http://127.0.0.1:{service.server_port}/workload", timeout=3) as r:
             case.assertEqual(json.load(r), "running")
+        if with_portainer:
+            case.assertTrue(portainer_identity() == original_server, "Portainer identity or served data changed")
 
     for path, command in (
         (systemctl, r'''[ "$1" = show ] || exit 1
@@ -142,6 +176,7 @@ esac
     case.assertFalse(live.exists())
     check_workload()
     case.install()
+    check_workload()
     for command in ([], ["setup", "--help"], ["--version"]):
         with case.terminal([live, *command]) as term:
             term.finish()
@@ -212,3 +247,16 @@ esac
     blocked("sudo stacksmith work")
     case.assertEqual(snapshot(), before)
     check_workload()
+
+
+if __name__ == "__main__":
+    require_fixture()
+    launcher = runpy.run_path("/fixture/cli-release.py")
+    launcher["prepare_releases"]((launcher["old"],))
+
+    class Portainer(launcher["Release"]):
+        def test_portainer_through_cli_reinstall(self):
+            run(self, with_portainer=True)
+
+    result = unittest.TextTestRunner(verbosity=2).run(Portainer("test_portainer_through_cli_reinstall"))
+    raise SystemExit(0 if result.wasSuccessful() else 1)
