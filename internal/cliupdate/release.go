@@ -20,7 +20,7 @@ const binary = "/usr/local/bin/stacksmith"
 const InstalledPath = binary
 
 // Installation distinguishes a reinstall from the original copy even when
-// the bytes match. Only a local handoff or removal binds to this inode.
+// the bytes match. Local tasks, trials and removal bind to this inode.
 type Installation struct {
 	Digest        string
 	Device, Inode uint64
@@ -172,7 +172,7 @@ func (c Change) Impact() plan.Impact {
 			"Verified the signed stable copy and all six candidate files with their bundles.",
 			"Release " + c.ReleaseID + " declares compatibility with " + c.Current + ". The CLI update leaves service data in place.",
 			"Candidate inventory SHA-256", c.Trial.Inventory,
-			"Save these instructions before approval",
+			"Before approval, save the recovery tool and this guide offline.",
 			"https://github.com/j2-ms/stacksmith/blob/" + c.Trial.StableCommit + "/docs/release.md#interruption-and-rollback",
 			"After promotion the installed version stays in place. A newer stable version needs a fresh decision.",
 		}

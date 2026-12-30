@@ -182,7 +182,9 @@ stacksmith update cli --candidate v0.7.0
 
 The installed verifier checks the stable binary against the signed release, then all six candidate files and their bundles. The [candidate check](../scripts/candidate.py) requires the newest published version, a [GitHub immutable prerelease](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases) on the current main commit, and a compatibility declaration in that exact revision. The declaration is the publisher's promise that the stable CLI can still read the data. It cannot prove how new code behaves. No candidate runs during review. Approval rechecks the installation, publication and inventory under the host lock. Before replacement the updater syncs the recovery copy and checks that it starts.
 
-**If the connection drops, the release is withdrawn or the CLI won't start**, [check the files and receipts offline](#check-the-installed-file). For a confirmed applied update use the [approved shell rollback](#interruption-and-rollback) to restore the verified stable binary without starting the candidate or using the network. A missing receipt calls for investigation. Never replay the plan.
+**If the connection drops, the release is withdrawn or the CLI won't start**, [check the files and receipts offline](#check-the-installed-file). A lost SSH reply may still leave a confirmed applied receipt. In that case the [approved shell rollback](#interruption-and-rollback) restores the verified stable binary without starting the candidate or using the network. If the final receipt is missing, preserve both files and the journal for investigation, even if the candidate is live. Never replay the plan.
+
+GitHub [limits anonymous API requests by source IP](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api). Saving the recovery tool, previewing, resuming and applying used 52 requests in the [single-page fixture with lightweight tags](../tests/cli-release.py). Annotated tags and longer release lists cost more. Other users can share that quota. If a lookup fails, the update stops before replacement. Wait for the limit to reset and review a fresh plan if the previous one expired.
 
 Ordinary installs and updates ignore prereleases. While the installed candidate is ahead of stable, `stacksmith update` refuses a downgrade, even after withdrawal. Promotion keeps the same files and numeric version, so the next check reports a match. A later, newer stable version gets the usual review. A correction needs a new version. The version string alone cannot tell you publication status.
 
@@ -279,7 +281,9 @@ The offline check takes a shared, nonblocking host lock and compares the live fi
 
 ## Interruption and rollback
 
-**Stop competing work and identify the host.** Start with the [read-only file checks](#check-the-installed-file). You can do the following without a working CLI. Apply probes the candidate, saves the old executable as a hard link at `/usr/local/bin/stacksmith.previous-<old-sha256>`, syncs the directory and atomically renames the candidate. A lost receipt or a sync failure can leave the new CLI active.
+**Before approval**, [save the recovery tool](#save-the-recovery-tool) and keep this guide offline.
+
+**After an interruption**, stop competing work and identify the host. Start with the [read-only file checks](#check-the-installed-file). You can do the following without a working CLI. Apply probes the candidate, saves the old executable as a hard link at `/usr/local/bin/stacksmith.previous-<old-sha256>`, syncs the directory and atomically renames the candidate. A lost receipt or a sync failure can leave the new CLI active.
 
 1. In a trusted root Bash session on the target, compare `sha256sum /usr/local/bin/stacksmith` with the two hashes retained at review. Check `/var/lib/stacksmith/operations.jsonl` privately for your full plan ID. Compare the saved file's SHA-256 with the **old** digest. A `started` entry alone leaves the outcome uncertain. Never replay.
 2. If the old digest is live, inspect the failure and resolve any pending work before reviewing a new plan. If the new digest is live and healthy, verify the version and repeat the read-only check. If it will not start, the shell procedure below can restore the old copy without running the new one.

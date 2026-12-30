@@ -66,7 +66,7 @@ func TestTrialBindsInstallationAndInventoryAndKeepsOfflineEvidence(t *testing.T)
 	review := c.Impact()
 	summary := strings.Join(review.Changes, " ") + " " + review.Recovery + " " + strings.Join(review.Verification, " ")
 	for _, expected := range []string{"One-time prerelease", c.Current, c.Tag, c.Commit, c.Before, c.After, c.Trial.Inventory,
-		"Release 42", "offline rollback", "stable", "refuse a downgrade", c.Trial.StableCommit + "/docs/release.md#interruption-and-rollback"} {
+		"Release 42", "offline rollback", "save the recovery tool", "stable", "refuse a downgrade", c.Trial.StableCommit + "/docs/release.md#interruption-and-rollback"} {
 		if !strings.Contains(summary, expected) {
 			t.Error("missing", expected)
 		}

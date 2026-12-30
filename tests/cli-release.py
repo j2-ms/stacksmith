@@ -95,6 +95,10 @@ if [[ ${!#} == https://api.github.com/repos/j2-ms/stacksmith/* ]]; then
   fi
   printf '%s\n' "${!#}" >>/api/requests
   while [[ -f /api/hold-check ]]; do sleep 0.05; done
+  if [[ -f /api/rate-limited && ${!#} == */branches/main ]]; then
+    printf '\n429'
+    exit 22
+  fi
   case ${!#} in
     */releases/latest) cat /api/latest ;;
     */releases/tags/*) url=${!#}; cat "/api/release-${url##*/}" ;;
@@ -789,6 +793,15 @@ exec /usr/bin/sync "$@"
         self.check_live(old)
         self.assertFalse(self.prev.exists())
         marker = state / "plans" / (plan + ".used")
+        limited = api / "rate-limited"
+        limited.touch()
+        try:
+            failure = self.cli("apply", "--plan", plan, ok=False)
+            self.assertIn("rate limits", failure["error"]["message"])
+            self.assertFalse(marker.exists() or self.prev.exists())
+            self.check_live(old)
+        finally:
+            limited.unlink()
         revised = [dict(row) for row in trial["assets"]]
         revised[-1]["id"] += 100
         for replacement in ([], [dict(trial, id=78)], [dict(trial, assets=revised)],
@@ -852,7 +865,7 @@ exec /usr/bin/sync "$@"
             shutil.copyfile(fixtures / new / native, binary)
             sign_fixture(new)
 
-    def test_trial_lost_reply_withdrawal_and_recovery_when_candidate_will_not_start(self):
+    def check_trial_recovery(self, *, interrupted):
         self.install()
         stable, _ = self.publish_trial()
         tool = self.save_tool()
@@ -872,30 +885,53 @@ exec /usr/bin/sync "$@"
         with self.assertRaises(PermissionError):
             subprocess.run([live, "--version"], timeout=10)
         journal = state / "operations.jsonl"
-        start, final = journal.read_bytes().splitlines(keepends=True)
         before, after = digest(self.prev), digest(live)
-        journal.write_bytes(start)
-        self.check_evidence(tool, plan, before, after, 2)
-        self.guide_step(self.rollback, self.rollback_inputs(plan), ok=False)
-        self.assertEqual(digest(live), after)
-        # Return to the confirmed applied fixture. A real missing receipt
-        # requires independent reconciliation, never a fabricated record.
-        journal.write_bytes(start + final)
+        if interrupted:
+            start, _ = journal.read_bytes().splitlines(keepends=True)
+            journal.write_bytes(start)
+            self.check_evidence(tool, plan, before, after, 2)
+            self.guide_step(self.rollback, self.rollback_inputs(plan), ok=False)
+            self.assertEqual(digest(live), after)
+            self.assertEqual((journal.read_bytes(), digest(self.prev)), (start, before))
+            return
+        evidence = journal.read_bytes()
         self.check_evidence(tool, plan, before, after)
         self.guide_step(self.rollback, self.rollback_inputs(plan))
         self.check_live(old)
         self.assertEqual((setting.stat().st_ino, digest(setting)), retained)
         self.assertEqual(self.cli("work", plan)["items"][0]["status"], "applied")
         self.cli("apply", "--plan", plan, ok=False)
-        self.assertEqual(journal.read_bytes(), start + final)
+        self.assertEqual(journal.read_bytes(), evidence)
+
+    def test_trial_interrupted_after_rename_needs_investigation(self):
+        self.check_trial_recovery(interrupted=True)
+
+    def test_trial_lost_reply_withdrawal_and_recovery_when_candidate_will_not_start(self):
+        self.check_trial_recovery(interrupted=False)
 
     def test_trial_promotion_and_next_stable_without_a_subscription(self):
         self.install()
         stable, trial = self.publish_trial()
+        self.assertIn(old, self.guide_step(self.save, "save\n").stdout)
         preview = self.cli("update", "cli", "--candidate", new)
         self.assertEqual(preview["request"], dict(action="update", target="cli", candidate=True,
                                                   tag=new, commit=commits[new]))
-        self.cli("apply", "--plan", preview["id"])
+        with self.terminal([live, "resume"], width=80) as term:
+            self.assertIn(preview["id"], term.expect("> "))
+            term.send("1\n")
+            self.assertIn("Recheck this plan", term.expect("> "))
+            term.send("y\n")
+            review = term.question()
+            self.assertIn(preview["id"], review)
+            self.assertIn(f"Try CLI candidate {new} on {socket.gethostname()}? [y/N]", review)
+            term.send("y\n")
+            term.expect("Installed Stacksmith " + new)
+            term.finish()
+        # Save, preview, recheck and apply with lightweight tags and one
+        # release page fit within a single unauthenticated GitHub API window.
+        calls = (api / "requests").read_text().splitlines()
+        self.assertLessEqual(len(calls), 52)
+        self.assertEqual(sum(url.endswith("/branches/main") for url in calls), 4)
         self.check_live(new)
         inode = live.stat().st_ino
         for records in ([stable, trial], [stable]):
