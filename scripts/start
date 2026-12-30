@@ -376,7 +376,8 @@ suitable() {
   # Older Cosign also accepts --bundle, but can expect the legacy format.
   # Check for modern Rekor support without overriding any verification defaults.
   for flag in bundle rekor-threshold certificate-identity certificate-oidc-issuer certificate-github-workflow-sha certificate-github-workflow-trigger; do
-    [[ $options == *"--$flag "* ]] || return 1
+    # v3.1.7 prints --flag=value at runtime. Generated help can use a space.
+    [[ $options =~ (^|[[:space:]])--$flag(=|[[:space:]]) ]] || return 1
   done
 }
 
@@ -424,6 +425,7 @@ choose_verifier() {
       base=/root
     fi
   fi
+  [[ $base == /* ]] || die 'use an absolute temporary directory for Cosign'
   if [[ -z $verifier_work ]]; then
     verifier_work=$(mktemp -d "$base/.stacksmith-cosign.XXXXXXXX") ||
       die 'cannot stage temporary Cosign' 'Check private temporary storage and available space.'

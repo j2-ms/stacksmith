@@ -10,7 +10,7 @@ Inspect Linux Docker hosts, spot gaps in their setup and review one change at a 
 **First install on Linux AMD64 or ARM64** · Use a trusted copy of this README and an administrator account with sudo, Bash, GNU coreutils, system curl, `cmp`, CA certificates and Python 3.10+. No Go or system Cosign required. In a terminal, review the version, architecture and commit, then type `install` once to create `/usr/local/bin/stacksmith`. Enter cancels.
 
 ```bash
-sudo /bin/bash -pec 'PATH=/usr/bin:/bin; f=$(mktemp /root/ss.XXXXXXXX); trap "rm -f $f" EXIT; curl -qfsm60 --max-filesize 65536 -o "$f" https://raw.githubusercontent.com/j2-ms/stacksmith/v0.4.0/scripts/start 2>/dev/null || { echo "Check curl and GitHub access" >&2; exit 1; }; echo "af9368030e574a25919c7ddedcd2e3509c6e217add2433da06ef1d632768eed1  $f" | sha256sum -c --quiet -; /bin/bash -p "$f" --start'
+sudo /bin/bash -pec 'PATH=/usr/bin:/bin; f=$(mktemp /root/ss.XXXXXXXX); trap "rm -f $f" EXIT; curl -qfsm60 --max-filesize 65536 -o "$f" https://raw.githubusercontent.com/j2-ms/stacksmith/v0.4.0/scripts/start 2>/dev/null || { echo "Check curl and GitHub access" >&2; exit 1; }; echo "315c9ef4cf135c75e9e93c880ee8ea6ad0b3f7e5216c1fa970b8f68464169439  $f" | sha256sum -c --quiet -; /bin/bash -p "$f" --start'
 ```
 
 **Published stable** trusts the Stacksmith publisher to choose the latest release. For **[strict selection](docs/release.md#strict-selection)**, add `--strict` after `--start` inside the final quote and enter an independently approved tag and full commit. Both paths check the pinned launcher, verify the installer before execution, then verify both signed binaries and the exact checksum list. A [temporary pinned Cosign](docs/release.md#first-install) is used if needed. No services start.

@@ -20,7 +20,7 @@ Have trusted Bash, GNU coreutils, `cmp`, `/usr/bin/curl`, CA certificates and Py
 From a trusted copy of these instructions, run this [README command](../README.md#stacksmith-core) in a terminal.
 
 ```bash
-sudo /bin/bash -pec 'PATH=/usr/bin:/bin; f=$(mktemp /root/ss.XXXXXXXX); trap "rm -f $f" EXIT; curl -qfsm60 --max-filesize 65536 -o "$f" https://raw.githubusercontent.com/j2-ms/stacksmith/v0.4.0/scripts/start 2>/dev/null || { echo "Check curl and GitHub access" >&2; exit 1; }; echo "af9368030e574a25919c7ddedcd2e3509c6e217add2433da06ef1d632768eed1  $f" | sha256sum -c --quiet -; /bin/bash -p "$f" --start'
+sudo /bin/bash -pec 'PATH=/usr/bin:/bin; f=$(mktemp /root/ss.XXXXXXXX); trap "rm -f $f" EXIT; curl -qfsm60 --max-filesize 65536 -o "$f" https://raw.githubusercontent.com/j2-ms/stacksmith/v0.4.0/scripts/start 2>/dev/null || { echo "Check curl and GitHub access" >&2; exit 1; }; echo "315c9ef4cf135c75e9e93c880ee8ea6ad0b3f7e5216c1fa970b8f68464169439  $f" | sha256sum -c --quiet -; /bin/bash -p "$f" --start'
 ```
 
 **Published stable** trusts the Stacksmith publisher to select the release. The launcher cross-checks GitHub's latest full release against the published list and resolves its exact tag to a full commit. It rejects ambiguous refs, conflicting records and a selection below v0.4.0. It cannot detect a consistent replay of all public history above that floor. The workflow signature identifies a build. It cannot tell you who authorized publication. Use [strict selection](#strict-selection) if your organization approves each revision independently.
@@ -36,7 +36,7 @@ sudo /bin/bash -pec 'PATH=/usr/bin:/bin; f=$(mktemp /root/ss.XXXXXXXX); trap "rm
 Before upgrading or removing the CLI, save this guide privately off-host. Run the following on the target. Review the selected stable installer and type `save`. This verifies and saves only `install.sh` and its bundle under a new private directory in `/root`. It leaves the installed CLI alone.
 
 ```bash
-sudo /bin/bash -pec 'PATH=/usr/bin:/bin; f=$(mktemp /root/ss.XXXXXXXX); trap "rm -f $f" EXIT; curl -qfsm60 --max-filesize 65536 -o "$f" https://raw.githubusercontent.com/j2-ms/stacksmith/v0.4.0/scripts/start 2>/dev/null || { echo "Check curl and GitHub access" >&2; exit 1; }; echo "af9368030e574a25919c7ddedcd2e3509c6e217add2433da06ef1d632768eed1  $f" | sha256sum -c --quiet -; /bin/bash -p "$f" --start --save'
+sudo /bin/bash -pec 'PATH=/usr/bin:/bin; f=$(mktemp /root/ss.XXXXXXXX); trap "rm -f $f" EXIT; curl -qfsm60 --max-filesize 65536 -o "$f" https://raw.githubusercontent.com/j2-ms/stacksmith/v0.4.0/scripts/start 2>/dev/null || { echo "Check curl and GitHub access" >&2; exit 1; }; echo "315c9ef4cf135c75e9e93c880ee8ea6ad0b3f7e5216c1fa970b8f68464169439  $f" | sha256sum -c --quiet -; /bin/bash -p "$f" --start --save'
 ```
 
 For an independently approved release add `--strict` after `--save` inside the final quote. Recovery requires a v0.3.0 or newer installer. A v0.4.0 verifier can check earlier releases and plans. Keep the printed directory and a protected copy of its contents. At review, save the host, tag, commit, full plan ID, original SHA-256, proposed SHA-256 for updates and recovery path independently. The [offline check](#check-the-installed-file) needs neither network access, Cosign nor a working CLI.
@@ -46,7 +46,7 @@ For an independently approved release add `--strict` after `--save` inside the f
 Use an **independently approved** `vX.Y.Z` tag and full lowercase 40-character commit SHA. Copying both from the same release page provides no independent approval. Obtain the pair from your organization's trusted review record, separately from the download. Strict selection skips automatic discovery and binds every signature check to exactly those values. A missing input or mismatch stops the operation.
 
 ```bash
-sudo /bin/bash -pec 'PATH=/usr/bin:/bin; f=$(mktemp /root/ss.XXXXXXXX); trap "rm -f $f" EXIT; curl -qfsm60 --max-filesize 65536 -o "$f" https://raw.githubusercontent.com/j2-ms/stacksmith/v0.4.0/scripts/start 2>/dev/null || { echo "Check curl and GitHub access" >&2; exit 1; }; echo "af9368030e574a25919c7ddedcd2e3509c6e217add2433da06ef1d632768eed1  $f" | sha256sum -c --quiet -; /bin/bash -p "$f" --start --strict'
+sudo /bin/bash -pec 'PATH=/usr/bin:/bin; f=$(mktemp /root/ss.XXXXXXXX); trap "rm -f $f" EXIT; curl -qfsm60 --max-filesize 65536 -o "$f" https://raw.githubusercontent.com/j2-ms/stacksmith/v0.4.0/scripts/start 2>/dev/null || { echo "Check curl and GitHub access" >&2; exit 1; }; echo "315c9ef4cf135c75e9e93c880ee8ea6ad0b3f7e5216c1fa970b8f68464169439  $f" | sha256sum -c --quiet -; /bin/bash -p "$f" --start --strict'
 ```
 
 Enter the tag and commit, review the exact target and type `install`. This path supports earlier releases as well. A signature from a different commit never counts as a match.

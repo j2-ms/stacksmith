@@ -131,8 +131,13 @@ cp -- "/releases/${part#*/releases/download/}" "$file"
 set -euo pipefail
 if [[ $0 == */.stacksmith-cosign.*/cosign && ! -f $0.checked ]]; then touch /executed; exit 1; fi
 if [[ "$*" == 'verify-blob --help' ]]; then
-  echo '--bundle FILE --rekor-threshold int --certificate-identity NAME --certificate-oidc-issuer NAME --certificate-github-workflow-sha SHA --certificate-github-workflow-trigger EVENT'
+  # The actual v3.1.7 CLI prints defaults with "=". Its Markdown uses spaces.
+  printf '      --%s=""\n' bundle certificate-identity certificate-oidc-issuer certificate-github-workflow-sha certificate-github-workflow-trigger
+  echo '      --rekor-threshold=1'
   exit
+fi
+if [[ $0 == */.stacksmith-cosign.*/cosign ]]; then
+  printf '%s %s\n' "$0" "${12}" >>/temporary-verifications
 fi
 printf 'untrusted tool output\033[31m https://example.invalid/private\n' >&2
 [[ $# == 12 && $1 == verify-blob && $2 == --bundle && $3 == "${12}.sigstore.json" ]]
@@ -183,6 +188,7 @@ class Release(unittest.TestCase):
 
     def setUp(self):
         downloads.unlink(missing_ok=True)
+        Path("/temporary-verifications").unlink(missing_ok=True)
         (api / "requests").unlink(missing_ok=True)
         self.publish(new)
         # Exercise the actual operator instructions including installer verification.
@@ -411,7 +417,10 @@ class Release(unittest.TestCase):
             term.expect(str(live) + " status")
             term.finish()
         self.check_live(old)
-        self.assertEqual(len(downloads.read_text().splitlines()), 1)
+        verifier, = downloads.read_text().splitlines()
+        self.assertEqual(Path("/temporary-verifications").read_text().splitlines(),
+                         [f"{verifier} {item}" for item in ("install.sh", "SHA256SUMS", *names)])
+        self.assertFalse(Path(verifier).parent.exists())
         self.publish(new, ref_sha="c" * 40)
         with self.launcher(save=True) as term:
             self.assertIn(new, term.expect("Type save to continue. Enter cancels."))

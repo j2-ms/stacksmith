@@ -275,7 +275,7 @@ func checkJournals(read func(string) ([]byte, error)) (pending, unreadable, hist
 				uncertain = true
 			case record["pending"] != nil:
 				pending = append(pending, comp)
-			case !completedRecord(data):
+			case !completedRecord(comp, data):
 				uncertain = true
 			case !uncertain:
 				history = append(history, comp)
@@ -290,10 +290,10 @@ func checkJournals(read func(string) ([]byte, error)) (pending, unreadable, hist
 
 var historyImage = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
 
-// Only accept records the embedded updater can leave after committing or
-// rolling back. A rollback with no prior image history leaves an empty object.
-// The caller has already checked for a complete JSON object and any pending key.
-func completedRecord(data []byte) bool {
+// The caller has already checked for a complete JSON object and any pending
+// key. Only Agent and Traefik can roll back without prior image history and
+// leave an empty object. Failed Portainer migrations require manual recovery.
+func completedRecord(component string, data []byte) bool {
 	d := json.NewDecoder(bytes.NewReader(data))
 	_, _ = d.Token()
 	var previous string
@@ -318,7 +318,10 @@ func completedRecord(data []byte) bool {
 			return false
 		}
 	}
-	return (previous == "") == (retired == nil)
+	if previous == "" && retired == nil {
+		return component == "agent" || component == "traefik"
+	}
+	return previous != "" && retired != nil
 }
 
 // A unit may still be on disk after a partial uninstall or before a daemon

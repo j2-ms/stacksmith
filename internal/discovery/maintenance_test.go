@@ -107,7 +107,10 @@ func TestMaintenanceBootstrapStates(t *testing.T) {
 		{"new", nil, noUnit, noUnit, false, "", false},
 		{"installed", installed, waitingTimer, failedService, true, "maintenance disable --plan", false},
 		{"disabled", installed, disabled, failedService, true, "disabled but still installed", false},
+		{"timer moved first", installed, noUnit, failedService, true, "remaining maintenance units", true},
 		{"unit removed first", installed, noUnit, noUnit, true, "remaining maintenance units", true},
+		{"configuration still present", map[string]string{configPath: installed[configPath]}, noUnit, noUnit, true, "remaining maintenance units", true},
+		{"reload interrupted", nil, disabled, failedService, true, "remaining maintenance units", true},
 		{"script only", map[string]string{scriptPath: "PRIVATE"}, noUnit, noUnit, true, "remaining maintenance units", true},
 		{"timer only", nil, disabled, noUnit, true, "remaining maintenance units", true},
 		{"running", installed, disabled, "LoadState=loaded\nActiveState=activating\nResult=success", true, "service running", false},
@@ -140,11 +143,14 @@ func TestMaintenanceHistoryAndRecovery(t *testing.T) {
 	const path = stateDir + "agent.json"
 	id := "sha256:" + strings.Repeat("a", 64)
 	completed := `{"previous_image":"` + id + `","retired_images":[]}`
-	for _, data := range []string{completed, "{}"} {
+	for _, record := range []struct{ component, data string }{
+		{"agent", completed}, {"portainer", completed}, {"traefik", completed},
+		{"agent", "{}"}, {"traefik", "{}"},
+	} {
 		for _, service := range []string{noUnit, "LoadState=not-found\nActiveState=failed\nResult=exit-code"} {
-			s := observedMaintenance(t, map[string]string{path: data}, noUnit, service)
+			s := observedMaintenance(t, map[string]string{stateDir + record.component + ".json": record.data}, noUnit, service)
 			if err := s.MaintenanceBlocker(); err != nil || s.Maintenance.Installed ||
-				!slices.Equal(s.Maintenance.History, []string{"agent"}) || len(s.Maintenance.Pending) != 0 {
+				!slices.Equal(s.Maintenance.History, []string{record.component}) || len(s.Maintenance.Pending) != 0 {
 				t.Fatal(s, err)
 			}
 			if service != noUnit {
@@ -156,6 +162,11 @@ func TestMaintenanceHistoryAndRecovery(t *testing.T) {
 			}
 		}
 	}
+	incomplete := observedMaintenance(t, map[string]string{stateDir + "portainer.json": "{ }"}, noUnit, noUnit)
+	if !errors.Is(incomplete.MaintenanceBlocker(), ErrMaintenanceUnchecked) || len(incomplete.Maintenance.History) > 0 {
+		t.Fatalf("an empty Portainer record cannot establish recovery: %+v", incomplete)
+	}
+	assertStatus(t, incomplete, "maintenance.journal-unreadable", "unverified")
 	for _, data := range []string{`{"pending":{"token":"PRIVATE"}}`, `{"pending":null}`, `{"pending":{}}`} {
 		s := observedMaintenance(t, map[string]string{path: data}, noUnit, noUnit)
 		if err := s.MaintenanceBlocker(); err == nil || !strings.Contains(err.Error(), "recovery") || len(s.Maintenance.History) > 0 {

@@ -126,13 +126,20 @@ sudo test -f "$lock" && sudo test ! -L "$lock" &&
   sudo systemctl daemon-reload
 ```
 
-If interrupted or a check fails, keep the archive. Inspect all four original
-paths, archive contents, lock, service and journal before deciding whether
-to complete the move or restore the files. Never rerun the sequence blindly.
-To undo retirement before rebuilding, obtain approval, verify each original
-path is vacant (including symlinks), then move each archived file back to
-its original path without overwriting. Reload systemd and confirm the timer
-remains disabled. Resuming requires a separate decision.
+If interrupted or a check fails, keep the archive and pause setup. Never
+rerun the whole sequence. Inspect each of the four original paths and its
+archive destination. Each file should be complete in exactly one location.
+A move across filesystems can leave a partial copy. If a file appears in
+both places, is missing from both or differs from the approved installation,
+stop and compare the evidence privately with the owner. Preserve all copies.
+
+To finish a partial move or undo retirement before rebuilding, recheck the
+lock, service and journal. Obtain fresh approval for the direction and exact
+files. Under the same nonblocking lock, move only the files still needing
+transfer. Check each destination is vacant, including dangling symlinks,
+and use `mv -n` to avoid overwriting. Verify all four files at their intended
+locations, reload systemd and check `status`. After a restore, confirm the
+timer remains disabled and inactive. Resuming requires a separate decision.
 
 After successful retirement, check again.
 
@@ -144,8 +151,8 @@ sudo /usr/local/bin/stacksmith init server --check
 Completed component records can remain in place as **Maintenance history
 only**. Continue with [Server setup](../../docs/bootstrap.md) once readiness
 is clear. Resolve unrelated conflicts separately. A later
-`maintenance install` still refuses an existing updater state directory. Preserve and
-review that history separately before planning any new updater.
+`maintenance install` still refuses an existing updater state directory.
+Preserve and review that history separately before planning any new updater.
 
 ## Prerequisites for installation and updates
 

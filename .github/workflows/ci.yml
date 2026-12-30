@@ -81,6 +81,25 @@ jobs:
             --mount "type=bind,src=$fixture,dst=/fixture,readonly" \
             python:3.13-slim@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f \
             python3 -IS /fixture/cli-release.py
+      - name: Install the signed v0.3.0 release using the new launcher and real temporary Cosign
+        run: |
+          set -euo pipefail
+          # No checkout, keys, tokens, Docker socket or writable host paths.
+          # Keep the online check separate from the network-disabled fixtures.
+          docker run --rm -i --security-opt no-new-privileges \
+            --mount "type=bind,src=$PWD/scripts/start,dst=/launcher,readonly" \
+            --mount "type=bind,src=$PWD/tests/v0.3.0.sha256,dst=/published.sha256,readonly" \
+            python:3.13-slim@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f \
+            /bin/bash -euo pipefail <<'GUEST'
+          apt-get update -qq
+          apt-get install -qqy --no-install-recommends curl ca-certificates
+          if command -v cosign || command -v go; then exit 1; fi
+          printf '%s\n' v0.3.0 0e948a9e6a46b6af091b187ab25b85f57ff8f98e install | /bin/bash -p /launcher --start --strict
+          expected=$(awk -v name="stacksmith-linux-$(dpkg --print-architecture)" '$2 == name {print $1}' /published.sha256)
+          echo "$expected  /usr/local/bin/stacksmith" | sha256sum --strict -c -
+          /usr/local/bin/stacksmith --version | grep -Fx 'Stacksmith v0.3.0'
+          if command -v cosign || compgen -G '/root/.stacksmith-cosign.*'; then exit 1; fi
+          GUEST
 
   linux:
     runs-on: ubuntu-latest
@@ -97,7 +116,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          shellcheck scripts/start tests/verify-release.sh
+          shellcheck scripts/start tests/verify-release.sh tests/live-maintenance.sh tests/boot-maintenance.sh tests/live-filter.sh
           tools=$(mktemp -d "$RUNNER_TEMP/actionlint.XXXXXXXX")
           curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 \
             https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz \
@@ -105,10 +124,10 @@ jobs:
           echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  $tools/actionlint.tar.gz" | sha256sum -c -
           tar -xzf "$tools/actionlint.tar.gz" -C "$tools" actionlint
           "$tools/actionlint" -shellcheck "$(command -v shellcheck)" .github/workflows/*.yml
-      - name: Install recovery test dependencies
+      - name: Install recovery and guest boot test dependencies
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends restic
+          sudo apt-get install -y --no-install-recommends restic systemd-container
       - name: Validate and test
         run: |
           go mod verify
@@ -152,5 +171,7 @@ jobs:
         run: bash tests/live-adoption.sh
       - name: Pause Core and legacy timers and check the next boot transaction
         run: bash tests/live-maintenance.sh
+      - name: Check the paused timer across two isolated systemd boots
+        run: bash tests/boot-maintenance.sh
       - name: Confirm observer access without Docker permissions
         run: bash tests/observer.sh

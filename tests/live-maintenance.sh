@@ -188,17 +188,23 @@ echo "Pausing while the service is running and the recovery record cannot be rea
 sudo mkfifo -m 0600 "$journal/portainer.json"
 sudo systemctl enable --now "$timer"
 sudo systemctl start --no-block "$service"
+# Observe the updater's nonblocking lock without competing for it.
+running=
 for _ in {1..100}; do
-  if ! sudo flock -n "$journal/lock" true; then break; fi
+  pid=$(systemctl show -p MainPID --value "$service")
+  if [[ $pid -gt 0 ]] && sudo lslocks --noheadings --notruncate --output PID,PATH |
+    awk -v pid="$pid" -v path="$journal/lock" '$1==pid && $2==path { held=1 } END { exit !held }'; then
+    running=$pid
+    break
+  fi
   sleep 0.1
 done
-pid=$(systemctl show -p MainPID --value "$service")
-[[ $pid -gt 0 ]]
+[[ -n $running ]]
 preview Core
 jq -e '(.impact.preserves | any(contains("in-flight"))) and
   (.impact.preserves | any(contains("unreadable")))' "$tmp/plan" >/dev/null
 approve
-[[ $(systemctl show -p MainPID --value "$service") == "$pid" ]]
+[[ $(systemctl show -p MainPID --value "$service") == "$running" ]]
 jq -e '.maintenance.serviceState=="activating" and
   (.issues | index("maintenance.journal-unreadable") != null)' "$tmp/status" >/dev/null
 release_reader
