@@ -74,7 +74,7 @@ Tailscale status unknown
 Credentials and journals unchecked
 Check journals directly on compute
 
-Review remote findings (shell command)
+Check findings over a new SSH connection
 stacksmith doctor operator@compute
 ```
 

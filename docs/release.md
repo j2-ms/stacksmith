@@ -163,7 +163,7 @@ In **v0.5.0**, bare `stacksmith update` means the installed CLI in a local Linux
 | One-time upgrade of managed services on this host | `sudo stacksmith upgrade --plan` |
 | Installed CLI only | `sudo stacksmith update cli --plan` |
 
-Named-host routine previews retain their service target. A one-time [service upgrade](../internal/maintenance/README.md#actions) accepts no remote or fleet selection. Leave rollout coordination on its coordinator. Newer service and backup records may contain evidence older CLIs cannot interpret. Keep compatible tools and the original receipts for recovery. Replacing the CLI never rolls back service images or a database.
+Named-host routine previews retain their service target. A one-time [service upgrade](../internal/maintenance/README.md#actions) accepts no remote or fleet selection. Leave rollout coordination on its coordinator. A Server upgrade requires a [backup receipt with the matching Portainer instance ID](../internal/recovery/README.md#operation-and-verification). Keep v0.4.0 receipts for recovery and make a separately reviewed backup with v0.5.0 before replacing that Server. Newer service and backup records may contain evidence older CLIs cannot interpret. Keep compatible tools and the original receipts for recovery. Replacing the CLI never rolls back service images or a database.
 
 ## Update the CLI
 

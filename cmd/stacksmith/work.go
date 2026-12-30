@@ -135,7 +135,7 @@ func (p printer) removal(x control.RemovalReport) {
 		p.raw("")
 		p.title(section.name)
 		for _, reason := range section.items {
-			p.detail(reason)
+			p.detail(explanation(reason))
 		}
 	}
 }

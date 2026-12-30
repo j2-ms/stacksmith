@@ -77,7 +77,7 @@ func explanation(s string) string {
 	switch first {
 	case "cannot", "could", "expected", "requires":
 		s = "Stacksmith " + s
-	case "use", "choose", "select", "supply", "check", "run", "review", "missing", "unknown", "duplicate", "invalid", "unexpected":
+	case "use", "choose", "select", "supply", "check", "run", "review", "missing", "unknown", "unfinished", "duplicate", "invalid", "unexpected":
 		s = strings.ToUpper(first[:1]) + s[1:]
 	case "apply", "update", "upgrade", "work", "join", "plan", "init":
 		s = "The command " + s

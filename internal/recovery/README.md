@@ -57,7 +57,7 @@ If the first backup is missing or the matching backup has expired, interactive `
 
 If a receipt is unreadable, mismatched or damaged, stop and preserve the evidence. Check the Server identity, host clock, mounted repository, password and archive against an independently retained copy. For an intentional Server change, review a new backup separately after reconciling the previous generation. Never clear evidence to bypass the check.
 
-New Portainer receipts also record the Server instance ID. Stacksmith v0.5 accepts matching v0.4 receipts without that field. Use v0.5 to read the new receipts because v0.4 rejects unknown fields.
+Portainer receipts now record the Server instance ID. A database restore can change that ID even when the same container and image are running. Keep older receipts for recovery. A v0.4.0 receipt without the instance ID cannot establish upgrade eligibility. Confirm the Server and review a separate `sudo stacksmith backup portainer --plan` before replacing it. Keep a v0.5.0 reader for new receipts because v0.4.0 rejects unknown fields.
 
 For local staging use `restore portainer`. On a replacement Linux Docker host with the repository mounted and private credentials restored, use `recover portainer@<full-64-character-snapshot-id>`. For a different application, replace the service name. Both commands only stage a private compressed archive under `/var/lib/stacksmith/recovery/<target>/restore-<short-id>-*/`. A verified generation has a sibling `VERIFIED.json`. Discard incomplete attempts after review. Restore stages plaintext, so use protected storage and remove it after the rehearsal.
 

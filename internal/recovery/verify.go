@@ -142,10 +142,16 @@ func checkBackup(r receipt, s discovery.Snapshot, a administration, imageID stri
 	if r.Snapshot == "" {
 		return VerifiedBackup{}, fmt.Errorf("No Portainer backup receipt was found. %w before replacing the Server.", ErrBackupRequired)
 	}
+	// The same container may host a restored or reinitialized database.
+	// A pre-v0.5 receipt can still identify a snapshot for recovery, but
+	// cannot prove which Server it came from.
+	if r.InstanceID == "" {
+		return VerifiedBackup{}, errors.New("The backup receipt has no Portainer Server instance ID. Keep the receipt and snapshot. Confirm the running Server and review a separate Portainer backup before upgrading.")
+	}
 	// A stale but otherwise trustworthy receipt can be refreshed. A foreign,
 	// future-dated or damaged one needs separate investigation first.
 	if r.Created.IsZero() || r.Created.After(now()) || !matching(r, s, imageID, a.Origin, r.Created) ||
-		r.Version != a.Server.Version || r.InstanceID != "" && r.InstanceID != a.Server.InstanceID {
+		r.Version != a.Server.Version || r.InstanceID != a.Server.InstanceID {
 		return VerifiedBackup{}, errors.New("The Portainer backup does not match this host, running Server or clock. Preserve the evidence. Confirm the Server identity, container, image and time before planning a separate backup.")
 	}
 	checksum, err := readback()

@@ -241,7 +241,7 @@ func upgradeReady(ctx context.Context, host string) error {
 	checks := cliupdate.RemovalChecks{}
 	checkRollout(&checks)
 	if !checks.Clear() {
-		return checks.Err()
+		return errors.New("Cannot confirm the Agent rollout is complete. Check rollout status and resolve pending work on the coordinator before upgrading.")
 	}
 	h := inspectHistory(ctx, host, "")
 	if err := ctx.Err(); err != nil {

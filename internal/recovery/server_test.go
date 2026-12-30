@@ -241,7 +241,7 @@ func TestBackupGateEvidenceAndRecoveryDecision(t *testing.T) {
 		offer, ok bool
 	}{
 		{"fresh", func(*receipt) {}, 1, false, true},
-		{"legacy receipt", func(rec *receipt) { rec.InstanceID = "" }, 1, false, true},
+		{"legacy receipt", func(rec *receipt) { rec.InstanceID = "" }, 0, false, false},
 		{"just fresh", func(rec *receipt) { rec.Created = now.Add(-24*time.Hour + time.Millisecond) }, 1, false, true},
 		{"expired", func(rec *receipt) { rec.Created = now.Add(-24 * time.Hour) }, 1, true, false},
 		{"expired damaged", func(rec *receipt) { rec.Created = now.Add(-25 * time.Hour) }, 1, false, false},
