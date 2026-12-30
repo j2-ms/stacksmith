@@ -12,11 +12,16 @@ assets=internal/maintenance/assets
 sudo mkdir -p "$units/timers.target.wants" "$guest"/{var/lib,usr/local/libexec,usr/local/bin,root,tmp}
 for name in bin sbin lib lib64; do sudo ln -s "usr/$name" "$guest/$name"; done
 sudo install -m 0644 /usr/lib/os-release "$guest/etc/os-release"
+echo 0123456789abcdef0123456789abcdef | sudo tee "$guest/etc/machine-id" >/dev/null
 sudo install -m 0755 stacksmith "$guest/usr/local/bin/stacksmith"
 sudo install -m 0755 "$assets/maintain.py" "$guest/usr/local/libexec/stacksmith-maintenance.py"
 sudo install -m 0644 "$assets/$timer" "$assets/stacksmith-maintenance.service" "$units/"
 sudo ln -s "../$timer" "$units/timers.target.wants/$timer"
 echo '{"status_url":"https://127.0.0.1:1/api/status"}' | sudo tee "$guest/etc/stacksmith-maintenance.json" >/dev/null
+sudo tee "$units/check.target" >/dev/null <<'UNIT'
+[Unit]
+Wants=check.service
+UNIT
 sudo tee "$units/check.service" >/dev/null <<'UNIT'
 [Unit]
 Wants=timers.target
@@ -27,8 +32,8 @@ FailureActionExitStatus=1
 [Service]
 Type=oneshot
 ExecStart=/bin/bash /check
-StandardOutput=console
-StandardError=console
+StandardOutput=tty
+StandardError=inherit
 UNIT
 sudo tee "$guest/check" >/dev/null <<'CHECK'
 set -euo pipefail
@@ -60,6 +65,6 @@ for boot in first second; do
   sudo timeout -k 5 60 systemd-nspawn --quiet --boot --directory="$guest" \
     --settings=no --register=no --link-journal=no --private-network --resolv-conf=off --timezone=off \
     --bind-ro=/usr/bin --bind-ro=/usr/sbin --bind-ro=/usr/lib --bind-ro=/usr/lib64 --bind-ro=/usr/share \
-    --console=pipe -- --unit=check.service --log-level=warning --show-status=no
+    --console=read-only -- --unit=check.target --log-target=console --log-level=warning --show-status=error
   sudo test -f "$guest/$boot-boot"
 done
