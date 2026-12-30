@@ -110,6 +110,21 @@ func (p printer) fleetHeading(o options, totals [3]int) {
 	p.text(fmt.Sprintf("%d failed, %d partial, %d succeeded", totals[0], totals[1], totals[2]))
 }
 
+func (p printer) selectedHost(o options, mismatch bool) {
+	if o.selection == nil {
+		return
+	}
+	h, ok := o.selection.Hosts[o.host]
+	if !ok {
+		return
+	}
+	p.raw(o.inventory)
+	p.text("Selected " + h.Address)
+	if mismatch {
+		p.warn("Identity unconfirmed. Check the address and expected role " + h.Role + ".")
+	}
+}
+
 func (g *guide) browseFleet(rows []fleet.Result, o options) error {
 	hosts, totals := fleetDisplay(rows, true)
 	if len(hosts) == 0 {
@@ -135,10 +150,15 @@ func (g *guide) browseFleet(rows []fleet.Result, o options) error {
 		}
 		previous = i
 		h := hosts[i]
+		// The same row supplies the scope, identity and observation even if
+		// the file has changed or the host is no longer reachable.
+		host := o
+		host.host, host.all = h.Name, false
 		var s discovery.Snapshot
 		if json.Unmarshal(h.Output, &s) != nil || s.SchemaVersion != 1 {
 			_, err := g.pageAction(func(p printer) {
 				p.warn(h.Name + p.sep() + "No inspection confirmed")
+				p.selectedHost(host, false)
 				p.text(h.Error)
 			}, nil, nil)
 			if err != nil && !errors.Is(err, back) {
@@ -146,10 +166,6 @@ func (g *guide) browseFleet(rows []fleet.Result, o options) error {
 			}
 			continue
 		}
-		// The same row supplies the scope, identity and observation even if
-		// the file has changed or the host is no longer reachable.
-		host := o
-		host.host, host.all = h.Name, false
 		if err := g.browseObservation(s, host, h.Code, h.ReceivedAt); err != nil && !errors.Is(err, back) {
 			return err
 		}

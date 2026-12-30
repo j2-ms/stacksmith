@@ -383,6 +383,11 @@ func (p printer) componentResults(items []maintenance.Result) {
 func (p printer) receipt(x control.Receipt, o options) {
 	p.title(x.Host + p.sep() + strings.TrimSpace(x.Action+" "+x.Target) + " " + x.Status)
 	p.raw(x.ID)
+	if x.Status != "applied" {
+		p.componentResults(x.Components)
+		p.warn("The change is unconfirmed. Check the host, saved work and operation journal before continuing. Do not replay it.")
+		return
+	}
 	switch {
 	case x.Action == "init" || x.Action == "join":
 		p.bootstrapReceipt(x, o)

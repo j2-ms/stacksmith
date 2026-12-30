@@ -53,6 +53,22 @@ func workloadProblem(c discovery.Container) string {
 	return c.Name + " - " + problem + ". Check its logs."
 }
 
+// These observations have no dedicated v1 finding. Keep the evidence in
+// both human views without manufacturing checks or changing the exit code.
+func recoveryWarnings(s discovery.Snapshot) []string {
+	var warnings []string
+	if slices.ContainsFunc(s.Containers, func(c discovery.Container) bool {
+		return c.Name == "portainer_agent__stacksmith_previous"
+	}) {
+		warnings = append(warnings, "A previous Agent remains. Preserve it and check the recovery journal.")
+	}
+	m := s.Maintenance
+	if m.ServiceState == "failed" && (m.ServiceResult == "" || m.ServiceResult == "success") {
+		warnings = append(warnings, "The maintenance service failed. Review the service journal.")
+	}
+	return warnings
+}
+
 // Show risks before scheduling choices, in the same order on one host and
 // in the fleet list. Health checks carry additional detail on request.
 func hostWarnings(s discovery.Snapshot) []string {
@@ -69,15 +85,11 @@ func hostWarnings(s discovery.Snapshot) []string {
 			warnings = append(warnings, coverageGap(id))
 		}
 	}
+	warnings = append(warnings, recoveryWarnings(s)...)
 	if m.ServiceResult != "" && m.ServiceResult != "success" {
 		warnings = append(warnings, failedMaintenance(m.ServiceResult))
-	} else if m.ServiceState == "failed" {
-		warnings = append(warnings, "The maintenance service failed. Review the service journal.")
 	}
 	for _, c := range s.Containers {
-		if c.Name == "portainer_agent__stacksmith_previous" {
-			warnings = append(warnings, "A previous Agent remains. Preserve it and check the recovery journal.")
-		}
 		if problem := workloadProblem(c); problem != "" {
 			warnings = append(warnings, problem)
 		}
@@ -423,6 +435,23 @@ func (r report) problem(f discovery.Finding) string {
 	return ""
 }
 
+// A remote doctor report can establish a gap without supplying counts.
+func (p printer) reportInventory(r report, o options) {
+	if r.workstation() {
+		p.text("Linux container checks did not run here.")
+		return
+	}
+	if s := r.snapshot; s != nil {
+		p.inventory(s.Docker, len(s.Containers))
+		if s.Docker {
+			return
+		}
+	} else {
+		p.inventory(false, 0)
+	}
+	p.dockerAdvice(o)
+}
+
 // Human summaries can group related gaps. Details retain the check IDs,
 // severity and affected resources. JSON retains the original check order.
 func (p printer) findings(r report, o options) bool {
@@ -437,9 +466,18 @@ func (p printer) findings(r report, o options) bool {
 		p.warn("No checks reported. Verify the host directly.")
 		return false
 	}
+	if r.snapshot != nil {
+		for _, warning := range recoveryWarnings(*r.snapshot) {
+			p.warn(warning)
+		}
+	}
 	counts := make(map[string]int)
+	showInventory := r.snapshot != nil
 	for _, f := range r.Findings {
 		counts[f.Status]++
+		if f.ID == "inventory.docker" && f.Status == "unverified" {
+			showInventory = true
+		}
 	}
 	findings := slices.Clone(r.Findings)
 	priority := map[string]int{"critical": 4, "high": 3, "medium": 2, "low": 1}
@@ -460,10 +498,12 @@ func (p printer) findings(r report, o options) bool {
 		if !o.verbose {
 			switch f.ID {
 			case "remote.journals-unverified", "remote.credentials-unverified":
-				grouped++
-				continue
+				if f.Status == "unverified" {
+					grouped++
+					continue
+				}
 			case "docker.unavailable", "docker.list-incomplete":
-				if r.snapshot != nil {
+				if showInventory && f.Status == "unverified" {
 					continue // inventory.docker describes the missing count.
 				}
 			}
@@ -479,19 +519,12 @@ func (p printer) findings(r report, o options) bool {
 				continue
 			}
 		}
-		if f.ID == "inventory.docker" && r.snapshot != nil {
+		if f.ID == "inventory.docker" && showInventory {
 			inventoryShown = true
 			if o.verbose {
 				p.text(checkTitle(f.Status) + p.sep() + f.ID)
 			}
-			if r.workstation() {
-				p.text("Linux container checks did not run here.")
-				continue
-			}
-			p.inventory(r.snapshot.Docker, len(r.snapshot.Containers))
-			if !r.snapshot.Docker {
-				p.dockerAdvice(o)
-			}
+			p.reportInventory(r, o)
 			continue
 		}
 		if gap := coverageGap(f.ID); gap != "" && f.Status == "unverified" {
@@ -521,11 +554,8 @@ func (p printer) findings(r report, o options) bool {
 		}
 		details = true
 	}
-	if !inventoryShown && r.snapshot != nil {
-		p.inventory(r.snapshot.Docker, len(r.snapshot.Containers))
-		if !r.snapshot.Docker {
-			p.dockerAdvice(o)
-		}
+	if showInventory && !inventoryShown {
+		p.reportInventory(r, o)
 	}
 	if !narrow && r.snapshot != nil {
 		switch {

@@ -27,8 +27,13 @@ func (l routeListener) flag() string {
 // Only report evidence that belongs to one bind error. A listener mentioned
 // elsewhere in a provider log need not be the one which failed to start.
 func bindFailure(logs string, known []routeListener) (routeListener, string) {
+	unknown := "no recognized listener error"
 	for _, line := range strings.Split(strings.ToLower(logs), "\n") {
 		for _, reason := range []string{"address already in use", "permission denied", "cannot assign requested address"} {
+			if !strings.Contains(line, reason) {
+				continue
+			}
+			unknown = reason
 			before, _, found := strings.Cut(line, ": bind: "+reason)
 			if !found {
 				continue
@@ -38,10 +43,9 @@ func bindFailure(logs string, known []routeListener) (routeListener, string) {
 					return l, reason
 				}
 			}
-			return routeListener{}, reason
 		}
 	}
-	return routeListener{}, "no recognized listener error"
+	return routeListener{}, unknown
 }
 
 type routeState struct {
@@ -85,6 +89,7 @@ func TestBindFailure(t *testing.T) {
 		{"private: listen tcp 127.0.0.5:80: bind: address already in use", "address already in use", l},
 		{"listen tcp4 127.0.0.5:80: bind: permission denied (private)", "permission denied", l},
 		{"private 127.0.0.5:80\nlisten tcp 127.0.0.5:8080: bind: address already in use", "address already in use", routeListener{}},
+		{"private: address already in use", "address already in use", routeListener{}},
 		{"private web-tailscale 127.0.0.5:80: provider error", "no recognized listener error", routeListener{}},
 	} {
 		got, reason := bindFailure(tc.log, []routeListener{l})
@@ -181,6 +186,7 @@ func testPrivilegedPorts(t *testing.T, image, mode string, listeners []routeList
 	}
 	router = startContainer(t, args...)
 	probe(control, permissionProbe, "permission denied")
+	t.Logf("%s: nonroot probe without capabilities: %s: permission denied before and after Traefik startup", mode, control)
 	for _, l := range low {
 		probe(l, connectionProbe, "connected")
 		t.Logf("%s: TCP connection succeeded: %s", mode, l)

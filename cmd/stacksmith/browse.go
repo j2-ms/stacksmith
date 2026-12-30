@@ -42,14 +42,7 @@ func (g *guide) browseObservation(result any, o options, code int, received time
 		snapshot, review := result.(discovery.Snapshot)
 		remote := o.args[0] == "inspect" || o.destination() != ""
 		draw := func(p printer) {
-			if o.host != "" && o.selection != nil {
-				p.raw(o.inventory)
-				h := o.selection.Hosts[o.host]
-				p.text("Selected " + h.Address)
-				if code == 1 {
-					p.warn("Identity unconfirmed. Check the address and expected role " + h.Role + ".")
-				}
-			}
+			p.selectedHost(o, code == 1)
 			switch x := result.(type) {
 			case discovery.Snapshot:
 				p.snapshot(x, o, code)

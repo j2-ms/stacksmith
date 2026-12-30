@@ -23,6 +23,12 @@ func TestHealthGuidanceUsesOnlyKnownFacts(t *testing.T) {
 		{"existing", func(s *discovery.Snapshot) { s.Role = "combined" }, "Observed role - combined"},
 		{"previous installation", func(s *discovery.Snapshot) { s.Maintenance.History = []string{"agent"} }, "0 containers seen"},
 		{"recovery", func(s *discovery.Snapshot) { s.Maintenance.Pending = []string{"agent"} }, "resolve recovery"},
+		{"rollback Agent", func(s *discovery.Snapshot) {
+			s.Containers = []discovery.Container{{Name: "portainer_agent__stacksmith_previous"}}
+		}, "Preserve it and check the recovery journal"},
+		{"failed service without a result", func(s *discovery.Snapshot) {
+			s.Maintenance.ServiceState = "failed"
+		}, "The maintenance service failed."},
 		{"unknown", func(s *discovery.Snapshot) { s.Maintenance = discovery.Maintenance{} }, "0 containers seen"},
 		{"workstation", func(s *discovery.Snapshot) {
 			s.OS, s.Docker, s.Issues = "windows", false, []string{"host.unsupported"}
@@ -63,6 +69,21 @@ func TestHealthGuidanceUsesOnlyKnownFacts(t *testing.T) {
 				t.Fatal(err, string(data))
 			}
 		})
+	}
+}
+
+func TestRemoteDoctorDoesNotInferAnEmptyInventory(t *testing.T) {
+	r := report{Host: "compute", Findings: []discovery.Finding{
+		{ID: "docker.unavailable", Status: "unverified"},
+		{ID: "inventory.docker", Status: "unverified"},
+	}}
+	o := options{args: []string{"doctor"}, host: "compute", inventory: "my fleet.yml"}
+	var out bytes.Buffer
+	(printer{out: &out, width: 80, ascii: true}).findings(r, o)
+	text := out.String()
+	if strings.Count(text, "The number of containers is unknown.") != 1 || !strings.Contains(text, "account access on the selected host") ||
+		strings.Contains(text, "0 containers") || strings.Contains(text, "init server") || strings.Contains(text, "sudo") {
+		t.Fatal(text)
 	}
 }
 

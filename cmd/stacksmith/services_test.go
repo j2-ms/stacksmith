@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -94,7 +95,10 @@ func TestScheduleReviewUsesObservedState(t *testing.T) {
 		{"invalid settings", nil, "maintenance.config-invalid", ""},
 		{"legacy", func(m *discovery.Maintenance) { m.ScriptSHA256 = digest }, "", ""},
 		{"unverified", func(m *discovery.Maintenance) { m.NextRunKnown = false }, "", ""},
-		{"missing", func(m *discovery.Maintenance) { m.Installed = false; m.TimerState, m.ServiceState = "absent", "absent" }, "", ""},
+		{"missing", func(m *discovery.Maintenance) {
+			m.Installed = false
+			m.TimerState, m.ServiceState = "absent", "absent"
+		}, "", ""},
 		{"partial", func(m *discovery.Maintenance) { m.TimerState = "absent" }, "", ""},
 		{"pending", func(m *discovery.Maintenance) { m.Pending = []string{"agent"} }, "", ""},
 		{"policy", func(m *discovery.Maintenance) { m.PortainerAutoUpdate = true }, "", ""},
@@ -163,6 +167,7 @@ func TestUpgradeBackupNeedsSeparateFreshApprovals(t *testing.T) {
 		{"lost terminal", []freshAnswer{offer, {backup.ID, "yes"}}, 2, io.EOF},
 		{"verification failed", []freshAnswer{offer, approve}, 3, applyFailed},
 		{"wrong receipt", []freshAnswer{offer, approve}, 3, applyFailed},
+		{"missing after backup", []freshAnswer{offer, {backup.ID, "yes\n\n"}}, 4, nil},
 		{"defer upgrade", []freshAnswer{offer, approve, {upgrade.ID, "\n\n"}}, 4, nil},
 		{"cancel upgrade", []freshAnswer{offer, approve, {upgrade.ID, "upgrade"}}, 4, io.EOF},
 		{"upgrade", []freshAnswer{offer, approve, {upgrade.ID, "y\nupgrade\n"}, {"Type upgrade", "upgrade\n\n"}}, 5, nil},
@@ -196,6 +201,9 @@ func TestUpgradeBackupNeedsSeparateFreshApprovals(t *testing.T) {
 					if !strings.Contains(out.String(), "Backup verified") {
 						t.Fatal("rechecked before reporting the backup", out.String())
 					}
+					if tc.name == "missing after backup" {
+						return nil, 1, recovery.ErrBackupRequired
+					}
 					return upgrade, 0, nil
 				default:
 					r := appliedReceipt(upgrade)
@@ -215,6 +223,61 @@ func TestUpgradeBackupNeedsSeparateFreshApprovals(t *testing.T) {
 				t.Fatal(err, calls, out.String())
 			}
 		})
+	}
+}
+
+func TestLocalAgentUpgradeNeedsNoServerBackup(t *testing.T) {
+	x := plan.New(time.Now(), plan.Request{Action: "upgrade"}, discovery.Snapshot{Host: "worker", Role: "agent"}, nil,
+		plan.Impact{Changes: []string{"Replace Portainer Agent"}, Restarts: []string{"Portainer Agent"}})
+	var out bytes.Buffer
+	g := simulatedMenu(t, &out, "upgrade\n", freshAnswer{"Upgrade the reviewed services on worker? [y/N]", "yes\n\n"})
+	plans, applies := 0, 0
+	g.run = func(_ context.Context, o options) (any, int, error) {
+		if slices.Equal(o.args, []string{"upgrade"}) {
+			plans++
+			return x, 0, nil
+		}
+		if !slices.Equal(o.args, []string{"apply"}) || o.id != x.ID || o.host != "" || o.all {
+			t.Fatal("unexpected command", o)
+		}
+		applies++
+		r := appliedReceipt(x)
+		r.Components = []maintenance.Result{{Component: "agent", Status: "changed"}}
+		return r, 0, nil
+	}
+	if err := g.task([]string{"upgrade"}); err != nil || plans != 1 || applies != 1 ||
+		!strings.Contains(out.String(), "Portainer Agent - changed") || strings.Contains(out.String(), "Type backup") {
+		t.Fatal(err, plans, applies, out.String())
+	}
+}
+
+func TestUpgradeStopsWithTheReportedComponentOutcomes(t *testing.T) {
+	r := control.Receipt{Action: "upgrade", Status: "failed", Components: []maintenance.Result{
+		{Component: "portainer", Status: "changed"}, {Component: "agent", Status: "unconfirmed"}, {Component: "traefik", Status: "skipped"},
+	}}
+	for _, asJSON := range []bool{false, true} {
+		var out, diag bytes.Buffer
+		o := options{args: []string{"apply"}, asJSON: asJSON}
+		if displayUpgradeFailure(o, r, &control.ApplyError{Host: "compute", Dispatched: true}, printer{out: &diag, width: 80, ascii: true}, &out) != 1 {
+			t.Fatal("unexpected success")
+		}
+		if asJSON {
+			var reply struct {
+				SchemaVersion int
+				Components    []maintenance.Result
+				Error         struct{ Code string }
+			}
+			if json.Unmarshal(out.Bytes(), &reply) != nil || reply.SchemaVersion != 1 || reply.Error.Code != "operation.failed" ||
+				!slices.Equal(reply.Components, r.Components) || diag.Len() != 0 {
+				t.Fatal(out.String(), diag.String())
+			}
+			continue
+		}
+		for _, label := range []string{"Portainer Server - changed", "Portainer Agent - unconfirmed", "Traefik - skipped", "Do not replay"} {
+			if out.Len() != 0 || !strings.Contains(strings.Join(strings.Fields(diag.String()), " "), label) {
+				t.Fatal(out.String(), diag.String())
+			}
+		}
 	}
 }
 

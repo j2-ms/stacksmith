@@ -247,7 +247,7 @@ func TestManagementRoutes(t *testing.T) {
 				denied, management = "404", "9443"
 				check("404", "2", "admin", "443", "GET", "/")
 				check("000", "2", "admin", management, "GET", "/") // no forward
-				revoked := controlledForward(t)
+				revoked := controlledForward(t, mode)
 				check("200", "2", "admin", management, "GET", "/")
 				check("000", "4", "admin", management, "GET", "/")
 				check("000", "4", "admin", management, "GET", "/api/users")
@@ -298,10 +298,10 @@ func startContainer(t *testing.T, args ...string) string {
 
 // Stand-in for an operator's separately managed TCP policy. Change the
 // decision without editing Core inputs or restarting a router or application.
-func controlledForward(t *testing.T) *atomic.Bool {
+func controlledForward(t *testing.T, mode string) *atomic.Bool {
 	listener, err := net.Listen("tcp4", "127.0.0.5:9443")
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("%s: port check failed: controlled forward 127.0.0.5:9443: %v", mode, err)
 	}
 	t.Cleanup(func() { listener.Close() })
 	var revoked atomic.Bool

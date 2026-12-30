@@ -1272,9 +1272,76 @@ exec /usr/bin/sync "$@"
         self.assertEqual([p.stem for p in state.glob("plans/*.json")], [plan])
         self.check_live(new)
 
+    def test_competing_menus_keep_the_original_selection_and_consume_it_once(self):
+        self.install()
+        with self.terminal([live, *self.args], width=80) as term:
+            saved, _ = self.expect_decision(term)
+            term.send("\n")
+            term.finish()
+            self.assertIn(b"Review saved work", term.transcript[term.stdout])
+        with self.terminal([live], width=80) as first, self.terminal([live], width=80) as second:
+            for menu in (first, second):
+                menu.expect("> ")
+                menu.send("13\n")
+                self.assertIn(saved, menu.screen())
+            # The new preview is now row 1 on a fresh list. Neither menu
+            # may reinterpret its already displayed number against that list.
+            later = self.plan()
+            self.assertNotEqual(later, saved)
+            self.assertEqual(self.cli("work")["items"][0]["id"], later)
+            for menu in (first, second):
+                menu.send("1\n")
+                detail = menu.screen()
+                self.assertIn(saved, detail)
+                self.assertIn("c rechecks this plan", detail)
+                self.assertNotIn("[y/N]", detail)
+                menu.send("c\ny\n")
+                selected, review = self.expect_decision(menu)
+                self.assertEqual(selected, saved)
+                self.assertNotIn(later, review)
+                self.assertIsNone(menu.process.poll())
+            first.send("y\n")
+            first.expect("Installed Stacksmith " + new)
+            first.finish()
+            second.send("y\n")
+            second.expect("already consumed", error=True)
+            second.finish(1)
+        self.assertEqual([p.stem for p in state.glob("plans/*.used")], [saved])
+        self.assertEqual(self.cli("work", saved)["items"][0]["status"], "applied")
+        self.check_live(new)
+
+    def test_deferred_removal_rechecks_without_staging_another_plan(self):
+        self.install()
+        with self.terminal([live], width=80) as term:
+            term.expect("> ")
+            term.send("12\n")
+            checks = term.screen()
+            self.assertIn("No plan saved", checks)
+            self.assertIn("Type plan", checks)
+            self.assertFalse(state.exists())
+            term.send("plan\n")
+            saved, _ = self.expect_decision(term, removal=True)
+            term.send("\n")
+            self.assertIn("Review saved work", term.screen())
+            term.send("\n")
+            term.expect("> ")
+            term.send("13\n")
+            self.assertIn(saved, term.screen())
+            term.send("1\n")
+            self.assertIn("c rechecks", term.screen())
+            term.send("c\n")
+            selected, _ = self.expect_decision(term, removal=True)
+            self.assertEqual(selected, saved)
+            term.send("remove\n")
+            term.expect("Removed the CLI only.")
+            term.finish()
+        self.assertFalse(live.exists())
+        self.assertEqual([p.stem for p in state.glob("plans/*.json")], [saved])
+
     def test_menu_exits_after_changing_its_own_executable(self):
         self.install()
         for choice, answer in (("11", "y"), ("12", "remove")):
+            records = {path: digest(path) for path in state.glob("plans/*")}
             with self.terminal(["/bin/bash", "-p", "-c", self.menu]) as term:
                 term.expect("> ")
                 term.send(choice + "\n")
@@ -1285,7 +1352,7 @@ exec /usr/bin/sync "$@"
                     checks = term.expect("> ")
                     self.assertIn("No plan saved", checks)
                     self.assertIn("Type plan", checks)
-                    self.assertFalse(list(state.glob("plans/*.json")))
+                    self.assertEqual({path: digest(path) for path in state.glob("plans/*")}, records)
                     term.send("plan\n")
                 plan, _ = self.expect_decision(term, removal=choice == "12")
                 term.send(answer + "\n")

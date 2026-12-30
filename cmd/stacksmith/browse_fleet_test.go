@@ -61,7 +61,7 @@ func TestFleetMenuRetainsSelectionAndUsesNoNewConnections(t *testing.T) {
 		{
 			"default and review", "3\n\nall\n1\n\n2\nr\nd\n\n3\nb\n\nq\n", "fleet.yml", "",
 			[]string{"ops@alpha", "ops@lost", "ops@sick"},
-			[]string{"1 lost - Failed", "2 sick - Partial", "3 alpha - Partial", "No inspection confirmed", "sick - Health and access", "container.health", "Selected ops@alpha"}, 0,
+			[]string{"1 lost - Failed", "2 sick - Partial", "3 alpha - Partial", "No inspection confirmed", "Selected ops@lost", "sick - Health and access", "container.health", "Selected ops@alpha"}, 0,
 		},
 		{
 			"correct path and choose", "3\nmissing.yml\nbad.yml\nmy fleet.yml\n9\n2\n1\nr\nd\n\nq\n", "my fleet.yml", "beta",

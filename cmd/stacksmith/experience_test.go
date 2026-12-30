@@ -391,7 +391,7 @@ func TestCommandsHonorScope(t *testing.T) {
 		t.Fatal(out.String())
 	}
 	out.Reset()
-	p.receipt(control.Receipt{Action: "prepare", Target: "app", Catalogs: []string{"/catalogue one", "/srv/other"}}, options{})
+	p.receipt(control.Receipt{Action: "prepare", Target: "app", Status: "applied", Catalogs: []string{"/catalogue one", "/srv/other"}}, options{})
 	if !strings.Contains(out.String(), "\nsudo stacksmith verify app --catalog '/catalogue one' --catalog /srv/other\n") {
 		t.Fatal(out.String())
 	}
