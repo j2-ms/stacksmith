@@ -169,7 +169,7 @@ var topics = map[string]topic{
 	"licenses": {
 		"licenses", "Read embedded license and third-party notices offline. No root access or host changes.", "stacksmith licenses"},
 	"version": {
-		"--version", "Read this executable's build version offline. No host changes.", "stacksmith --version"},
+		"--version", "Show the version of this copy of Stacksmith. Works offline.", "stacksmith -v"},
 	"socket-filter": {
 		"socket-filter", "Serve filtered Docker requests through systemd socket activation on Linux. Inspect the service instead of starting this by hand.", "systemctl status stacksmith-filter.socket"},
 }
@@ -208,9 +208,10 @@ func (p printer) help(args []string) error {
 		p.text("maintenance, update, rollout, egress")
 		p.text("backup, restore, recover")
 		p.title("CLI")
-		p.text("update cli, uninstall cli, licenses, --version")
+		p.text("update cli, uninstall cli, licenses")
 		p.raw("")
-		p.text("Use --help after a command for details.")
+		p.text("Check your version with -v or --version.")
+		p.text("Use -h or --help for command details.")
 		p.shell("stacksmith update cli --help")
 		p.text("--host NAME or --fleet with --inventory FILE (default fleet.yml)")
 		p.text("--catalog PATH selects a local source")

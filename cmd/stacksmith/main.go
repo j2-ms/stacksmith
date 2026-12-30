@@ -119,7 +119,7 @@ func parse(args []string) (options, error) {
 		case "--help", "-h":
 			o.args = append([]string{"help"}, o.args...)
 			return o, nil
-		case "--version":
+		case "--version", "-v":
 			if slices.Contains(args, "--help") || slices.Contains(args, "-h") {
 				o.args = []string{"help", "version"}
 				return o, nil

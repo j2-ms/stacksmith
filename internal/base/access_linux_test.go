@@ -2,7 +2,6 @@ package base
 
 import (
 	"encoding/json"
-	"errors"
 	"io"
 	"net"
 	"net/netip"
@@ -11,10 +10,77 @@ import (
 	"path/filepath"
 	"strings"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 )
+
+// The test driver cannot reliably check privileged ports on a shared runner.
+// Move only HTTP and HTTPS to unprivileged ports on the same loopback aliases.
+func routeTestEndpoint(address string) netip.AddrPort {
+	ep := netip.MustParseAddrPort(address)
+	switch ep.Port() {
+	case 80:
+		return netip.AddrPortFrom(ep.Addr(), 18080)
+	case 443:
+		return netip.AddrPortFrom(ep.Addr(), 18443)
+	}
+	return ep
+}
+
+func TestManagementRoutePorts(t *testing.T) {
+	// A client and server sharing the same wrong port could still connect.
+	for address, want := range map[string]string{
+		"127.0.0.2:80":   "127.0.0.2:18080",
+		"127.0.0.5:443":  "127.0.0.5:18443",
+		"127.0.0.2:8082": "127.0.0.2:8082",
+		"127.0.0.1:9443": "127.0.0.1:9443",
+		"127.0.0.5:9443": "127.0.0.5:9443",
+	} {
+		if got := routeTestEndpoint(address).String(); got != want {
+			t.Errorf("test endpoint for %s is %s, want %s", address, got, want)
+		}
+	}
+}
+
+func routeTestArgs(t *testing.T, command []string, loopback bool) []string {
+	t.Helper()
+	// Check the real Compose result before substituting any test ports.
+	want := map[string]string{
+		"web-tailscale":       "127.0.0.5:80",
+		"websecure-tailscale": "127.0.0.5:443",
+		"web-secondary":       "127.0.0.2:80",
+		"websecure-secondary": "127.0.0.2:443",
+		"health":              "127.0.0.2:8082",
+	}
+	if loopback {
+		want["portainer-local"] = adminListener
+	}
+	var args []string
+	for _, flag := range command {
+		entry, ok := strings.CutPrefix(flag, "--entrypoints.")
+		if !ok && !strings.HasPrefix(flag, "--providers.docker") {
+			continue
+		}
+		if name, address, found := strings.Cut(entry, ".address="); ok && found {
+			if expected, known := want[name]; !known {
+				t.Fatal("unexpected or duplicate Traefik listener in access test")
+			} else if address != expected {
+				t.Fatalf("expected Traefik listener %s on %s", name, expected)
+			}
+			delete(want, name)
+			ep := routeTestEndpoint(address)
+			if err := probeTCP(ep.Addr(), int(ep.Port())); err != nil {
+				t.Fatalf("fixture needs free TCP %s: %v", ep, err)
+			}
+			flag = "--entrypoints." + name + ".address=" + ep.String()
+		}
+		args = append(args, flag)
+	}
+	if len(want) != 0 {
+		t.Fatalf("missing Traefik listeners in access test: %v", want)
+	}
+	return args
+}
 
 // Run only inside tests/live-filter.sh. Use actual Compose expansion, the
 // filtered Docker provider and Portainer without any Docker access. Replace
@@ -29,16 +95,9 @@ func TestManagementRoutes(t *testing.T) {
 		os.Getenv("DOCKER_HOST") != "unix:///var/run/docker.sock" {
 		t.Fatal("requires a disposable GitHub-hosted filter test")
 	}
-	for _, address := range []string{"127.0.0.2:80", "127.0.0.2:443", "127.0.0.2:8082", "127.0.0.5:80", "127.0.0.5:443", "127.0.0.5:9443", adminListener} {
-		endpoint := netip.MustParseAddrPort(address)
-		if err := probeTCP(endpoint.Addr(), int(endpoint.Port())); err != nil {
-			// The test driver is an ordinary user. The actual Traefik process
-			// can bind privileged ports and must still pass every HTTPS check.
-			if endpoint.Port() < 1024 && errors.Is(err, syscall.EACCES) {
-				continue
-			}
-			t.Fatalf("fixture needs free TCP %s: %v", address, err)
-		}
+	// The forward is managed by this test, outside of Traefik.
+	if err := probeTCP(netip.MustParseAddr("127.0.0.5"), 9443); err != nil {
+		t.Fatalf("fixture needs free TCP 127.0.0.5:9443: %v", err)
 	}
 	dir := t.TempDir()
 	cmd := exec.CommandContext(t.Context(), "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
@@ -116,19 +175,18 @@ func TestManagementRoutes(t *testing.T) {
 					args = append(args, "--network", "host", "--mount", "type=bind,src="+dir+",dst=/tls,readonly",
 						"--mount", "type=bind,src=/run/stacksmith,dst=/run/stacksmith,readonly", service.Image,
 						"--providers.file.filename=/tls/tls.yml", "--global.checknewversion=false")
-					for _, flag := range service.Command {
-						if strings.HasPrefix(flag, "--entrypoints.") || strings.HasPrefix(flag, "--providers.docker") {
-							args = append(args, flag)
-						}
-					}
+					args = append(args, routeTestArgs(t, service.Command, mode == Loopback)...)
 				}
 				startContainer(t, args...)
 			}
 			probe := func(client, name, port, method, path string) (string, error) {
 				host := name + ".mydomain.test"
+				// Change only the connection destination. Keep the original
+				// URL, HTTP Host, TLS name, certificate and source IP checks.
+				target := routeTestEndpoint("127.0.0.5:" + port)
 				b, err := exec.CommandContext(t.Context(), "curl", "-q", "--silent", "--noproxy", "*", "--max-time", "3",
 					"--cacert", dir+"/cert.pem", "--interface", "127.0.0."+client,
-					"--resolve", host+":"+port+":127.0.0.5", "-X", method, "-o", "/dev/null", "-w", "%{http_code}",
+					"--connect-to", host+":"+port+":"+target.String(), "-X", method, "-o", "/dev/null", "-w", "%{http_code}",
 					"-H", "X-Forwarded-For: 127.0.0.2", "https://"+host+":"+port+path).Output()
 				return string(b), err
 			}

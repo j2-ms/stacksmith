@@ -356,6 +356,26 @@ sys.exit(2)
                 self.assertIn("compute - Health", result.stdout)
                 self.assertNotIn("unrelated", result.stdout)
 
+    def test_help_and_version_skip_remote_apply(self):
+        self.log.write_text("")
+        args = [self.cli, "apply", "--plan", "a" * 64, "--host", "compute", "--inventory", self.inv]
+
+        def output(flag):
+            with Terminal([*args, flag], self.env, 44) as term:
+                term.finish()
+                self.assertEqual(term.transcript[term.stderr], b"")
+                self.assertTrue(term.transcript[term.stdout])
+            result = subprocess.run([*args, flag, "--json"], env=self.env,
+                                    text=True, capture_output=True, check=True, timeout=15)
+            self.assertEqual(result.stderr, "")
+            return term.transcript[term.stdout], json.loads(result.stdout)
+
+        version = output("-v")
+        self.assertEqual(version, output("--version"))
+        self.assertEqual(version[1], {"schemaVersion": 1, "version": "dev"})
+        self.assertEqual(output("-h"), output("--help"))
+        self.assertEqual(self.log.read_text(), "")
+
     def test_interactive_fleet_waits_and_unknown_apply(self):
         args = ["doctor", "--fleet", "--inventory", self.inv]
         with Terminal([self.cli, *args], self.env, 44) as term:
@@ -363,12 +383,7 @@ sys.exit(2)
             term.expect("lost")
             term.expect("Check[32m access now")
             term.finish(1)
-        self.log.write_text("")
         args = ["apply", "--plan", "a" * 64, "--host", "compute", "--inventory", self.inv]
-        version = subprocess.run([self.cli, *args, "--version", "--json"], env=self.env,
-                                 text=True, capture_output=True, check=True, timeout=15)
-        self.assertEqual(json.loads(version.stdout), {"schemaVersion": 1, "version": "dev"})
-        self.assertEqual(self.log.read_text(), "")
         for flags in ([], ["--json"]):
             self.log.write_text("")
             result = subprocess.run([self.cli, *args, *flags], env=self.env,
