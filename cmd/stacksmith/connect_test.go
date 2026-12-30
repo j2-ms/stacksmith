@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -88,8 +89,13 @@ func TestBootstrapReceiptsGuideOnlyTheInstalledRole(t *testing.T) {
 		}
 		for _, width := range []int{20, 44, 80} {
 			var out bytes.Buffer
-			p := printer{width: width, out: &out, ascii: true}
-			p.receipt(x, options{})
+			p := printer{width: width, out: &out, ascii: true, guided: true}
+			g := newGuide(t.Context(), strings.NewReader(""), p, p, options{})
+			g.direct = true
+			g.run = func(_ context.Context, _ options) (any, int, error) { return x, 0, nil }
+			if err := g.perform(options{args: []string{"apply"}}); err != nil {
+				t.Fatal(err)
+			}
 			text := strings.Join(strings.Fields(out.String()), " ")
 			for _, want := range tc.want {
 				if !strings.Contains(text, want) {

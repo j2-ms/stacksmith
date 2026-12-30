@@ -160,8 +160,14 @@ sys.exit(1 if mode in ("denied", "queued") else 0)
     binding = checksum(dict(Current=old, Tag=new, Commit="2"*40, ReleaseID="42", TagObject="2"*40,
                             Before=active, After="", Manifest=""))
     args = ["update", "cli", "--ascii"]
-    identity = checksum([socket.gethostname(), active, "direct", binding, args])
-    command = [str(live), "--local-task", "direct", identity, binding, *args]
+
+    def handoff():
+        info = live.stat()
+        installation = dict(Digest=active, Device=info.st_dev, Inode=info.st_ino, Changed=info.st_ctime_ns)
+        identity = checksum([socket.gethostname(), installation, "direct", binding, args])
+        return [str(live), "--local-task", "direct", identity, binding, *args]
+
+    command = handoff()
     case.assertEqual([json.loads(line) for line in calls.read_text().splitlines()], [["--", *command]] * 4)
     mode.write_text("queued")
     with terminal([live], env, 80, uid=uid) as term:
@@ -194,6 +200,25 @@ sys.exit(1 if mode in ("denied", "queued") else 0)
     with terminal(changed, env, 80) as term:
         term.finish(71)
     case.assertFalse(state.exists())
+    # Replace the installation while the stand-in is waiting for sign-in.
+    # Only the independently constructed command runs in the privileged fixture.
+    with terminal([live, "update"], env, 80, uid=uid) as term:
+        term.expect("Simulated system sign-in", error=True)
+        original = live.stat()
+        shutil.copy(live, replacement)
+        replacement.replace(live)
+        term.send("synthetic-answer\n")
+        term.finish()
+    case.assertEqual(json.loads(calls.read_text().splitlines()[-1]), ["--", *command])
+    case.assertNotEqual(original.st_ino, live.stat().st_ino)
+    case.assertEqual(hashlib.sha256(live.read_bytes()).hexdigest(), active)
+    requests = (api / "requests").read_bytes()
+    with terminal(command, env, 80) as term:
+        term.finish(71)
+        case.assertIn(b"Cannot confirm the original task", term.transcript[term.stderr])
+    case.assertFalse(state.exists())
+    case.assertEqual((api / "requests").read_bytes(), requests)
+    command = handoff()
     case.publish(new, release_id=43)
     with terminal(command, env, 80) as term:
         term.finish(71)

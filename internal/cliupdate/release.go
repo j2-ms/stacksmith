@@ -19,6 +19,14 @@ const binary = "/usr/local/bin/stacksmith"
 // InstalledPath is the one path allowed for a protected local task.
 const InstalledPath = binary
 
+// Installation distinguishes a reinstall from the original copy even when
+// the bytes match. Only a local handoff or removal binds to this inode.
+type Installation struct {
+	Digest        string
+	Device, Inode uint64
+	Changed       int64
+}
+
 type selectionKey struct{}
 
 // WithSelection binds an ordinary user's public comparison to the protected

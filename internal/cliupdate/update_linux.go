@@ -57,32 +57,51 @@ func fileDigest(path string) (string, error) {
 		return "", err
 	}
 	defer f.Close()
+	return hashFile(f)
+}
+
+func hashFile(f *os.File) (string, error) {
 	h := sha256.New()
-	if _, err = io.Copy(h, f); err != nil {
+	if _, err := io.Copy(h, f); err != nil {
 		return "", err
 	}
 	return fmt.Sprintf("%x", h.Sum(nil)), nil
 }
 
 func installed() (string, error) {
+	id, err := InstalledIdentity()
+	return id.Digest, err
+}
+
+// InstalledIdentity hashes the same file descriptor it identifies. Check
+// the live name after hashing in case another process replaced it meanwhile.
+func InstalledIdentity() (Installation, error) {
 	if err := state.CheckPath(filepath.Dir(binary), false); err != nil {
-		return "", err
+		return Installation{}, err
+	}
+	f, err := os.Open("/proc/self/exe")
+	if err != nil {
+		return Installation{}, err
+	}
+	defer f.Close()
+	digest, err := hashFile(f)
+	if err != nil {
+		return Installation{}, err
+	}
+	running, err := f.Stat()
+	if err != nil {
+		return Installation{}, err
 	}
 	fi, err := os.Lstat(binary)
 	if err != nil || !trustedExecutable(fi) {
-		return "", errors.New("expected a protected root-owned executable at " + binary)
+		return Installation{}, errors.New("expected a protected root-owned executable at " + binary)
 	}
-	// A process waiting for the lock can already be running a replaced inode.
-	running, err := os.Stat("/proc/self/exe")
-	if err != nil || !os.SameFile(fi, running) {
-		return "", errors.New("run the currently installed " + binary)
+	if !os.SameFile(fi, running) {
+		return Installation{}, errors.New("run the currently installed " + binary)
 	}
-	return fileDigest(binary)
+	stat := running.Sys().(*syscall.Stat_t)
+	return Installation{digest, uint64(stat.Dev), stat.Ino, stat.Ctim.Nano()}, nil
 }
-
-// InstalledDigest also verifies the directory chain and that this process
-// still runs the installed inode. It does not attest to its provenance.
-func InstalledDigest() (string, error) { return installed() }
 
 // CheckStable uses the embedded resolver only. No private state, service
 // probes, installer downloads or temporary files are needed for comparison.

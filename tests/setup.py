@@ -315,8 +315,10 @@ class Setup(ServerFixture):
             self.prompt(term, "Type save")
             TOKEN.write_bytes(saved + b" ")
             term.send("save\n")
-            term.expect("changed during", error=True)
             term.finish(1)
+            warning = " ".join(term.transcript[term.stderr].decode().split())
+            self.assertIn("private inputs changed during review", warning)
+            self.assertIn("No services started.", warning)
         self.assertFalse(CONFIG.exists())
         self.assertEqual(TOKEN.read_bytes(), saved + b" ")
 

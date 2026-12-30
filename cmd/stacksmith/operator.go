@@ -163,11 +163,11 @@ func taskIdentity(mode, selection string, args []string) (string, string, error)
 	if err != nil {
 		return "", "", err
 	}
-	digest, err := cliupdate.InstalledDigest()
+	installation, err := cliupdate.InstalledIdentity()
 	if err != nil {
 		return "", "", errors.New("Cannot confirm this is the protected installation. Check the active copy and restart the installed Stacksmith on this host.")
 	}
-	return host, plan.Digest([]any{host, digest, mode, selection, args}), nil
+	return host, plan.Digest([]any{host, installation, mode, selection, args}), nil
 }
 
 // A menu remains at its original access level. The child has no home screen

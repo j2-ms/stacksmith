@@ -512,18 +512,53 @@ hosts:
                     self.assertNotIn("> ", result)
         self.assert_inspections("operator@alias", "operator@alias")
 
+    @staticmethod
+    def catalogue_app(root, app_id, variable, *, managed=False):
+        app = root / app_id
+        app.mkdir(parents=True)
+        spec = f"schemaVersion: 1\nname: Demo\naccess: private\nbackup: demo\ninputs: [{variable}]\n"
+        names = [variable]
+        if managed:
+            spec += "requires: [database]\nsecrets: [{variable: DB_PASSWORD, bytes: 32}]\n"
+            names.append("DB_PASSWORD")
+        (app / "stacksmith.yml").write_text(spec)
+        (app / ".env.example").write_text("".join(f"{name}=PRIVATE_VALUE\n" for name in names))
+        (app / ".env").write_text("DB_PASSWORD=EXISTING_VALUE\n")
+        variables = {name: "${" + name + "}" for name in names}
+        compose = {"services": {app_id: {"environment": variables}}}
+        (app / "docker-compose.yml").write_text(json.dumps(compose))
+        return app
+
+    @staticmethod
+    def catalogue_state(root):
+        return {p.relative_to(root): p.read_bytes() if p.is_file() else None for p in root.rglob("*")}
+
+    def check_catalogue_read_only(self, term, root, expected):
+        self.assertEqual(self.catalogue_state(root), expected)
+        self.assertEqual(self.log.read_text(), "")
+        output = b" ".join((term.transcript[term.stdout] + term.transcript[term.stderr]).split())
+        for hidden in (b"PRIVATE_VALUE", b"EXISTING_VALUE", b"Single-use plan ID", b"Administrator access",
+                       b"sudo ", b"stacksmith secrets", b"apply --plan"):
+            self.assertNotIn(hidden, output)
+
+    def read_app_inputs(self, term):
+        pages = []
+        while True:
+            page = term.screen()
+            self.assertIn("Enter goes back.", page)
+            self.assertNotIn("Choose [1]", page)
+            pages.append(page)
+            if "n next." not in page:
+                return " ".join(pages)
+            self.assertLess(len(pages), 8)
+            term.send("n\n")
+
     def test_menu_uses_the_selected_catalogue_without_preparing_files(self):
         with tempfile.TemporaryDirectory() as work:
             first, second = Path(work) / "A", Path(work) / "O'Neil & Co"
             for root, name in ((first, "FIRST_USER"), (second, "SECOND_USER")):
-                app = root / "demo"
-                app.mkdir(parents=True)
-                (app / "stacksmith.yml").write_text(
-                    "schemaVersion: 1\nname: Demo\naccess: private\nbackup: demo\n"
-                    f"inputs: [{name}]\n")
-                (app / ".env.example").write_text(f"{name}=PRIVATE_VALUE\n")
-                (app / "docker-compose.yml").write_text(
-                    'services:\n  demo:\n    environment: ["${' + name + '}"]\n')
+                self.catalogue_app(root, "demo", name)
+            before = self.catalogue_state(Path(work))
             # Reverse the arguments so the selection must use the displayed rows.
             argv = [self.cli, "--catalog", second, "--catalog", first]
             with Terminal(argv, self.env, 44) as term:
@@ -541,7 +576,7 @@ hosts:
                 detail = term.expect("> ")
                 self.assertIn(f"\n{second}\ndemo/docker-compose.yml\n", detail)
                 self.assertIn("SECOND_USER", detail)
-                for unexpected in ("FIRST_USER", "PRIVATE_VALUE", "Choose [1]", "Single-use plan ID"):
+                for unexpected in ("FIRST_USER", "f reviews", "Choose [1]"):
                     self.assertNotIn(unexpected, detail)
                 term.send("b\n")
                 again = term.expect("> ")
@@ -551,7 +586,139 @@ hosts:
                 term.expect("Choose [1]")
                 term.send("q\n")
                 term.finish()
-        self.assertEqual(self.log.read_text(), "")
+                self.check_catalogue_read_only(term, Path(work), before)
+
+    def test_workstation_catalogue_search_keeps_page_and_inputs_read_only(self):
+        env = {**self.env, "TERM": "dumb", "STACKSMITH_TEST_WORKSTATION": "1"}
+        for width in (20, 44, 80):
+            with self.subTest(width=width), tempfile.TemporaryDirectory() as work:
+                root = Path(work)
+                with Terminal([self.helper, "-test.run=^TestWorkstationPTY$"], env, width, cwd=work) as term:
+                    term.screen()
+                    term.send("4\n")
+                    self.assertIn("Absolute catalogue path", term.screen())
+                    term.send("\n")
+                    self.assertIn("No matching apps", term.screen())
+                    self.catalogue_app(root, "archive", "ARCHIVE_USER")
+                    for n in range(1, 25):
+                        self.catalogue_app(root, f"tool{n:02}", f"USER_{n:02}", managed=True)
+                    before = self.catalogue_state(root)
+                    # The original empty result stays empty until explicit reload.
+                    term.send("s\n")
+                    term.screen()
+                    term.send("DaTaBaSe\n")
+                    self.assertIn("0 apps - DaTaBaSe", term.screen())
+                    term.send("r\n")
+                    first = term.screen()
+                    self.assertIn("24 apps - DaTaBaSe", first)
+                    self.assertIn("1 tool01", first)
+                    self.assertNotIn("archive", first)
+                    term.send("n\n")
+                    second = term.screen()
+                    self.assertIn("Page 2/", second)
+                    selected = re.search(r"\b(\d+) tool(\d\d)\b", second)
+                    self.assertIsNotNone(selected, second)
+                    row, number = selected.groups()
+                    self.assertEqual(int(row), int(number))
+                    term.send("1\n")
+                    term.expect("Choose a listed", error=True)
+                    self.assertIn("Page 2/", term.screen())
+                    term.send(row + "\n")
+                    inputs = self.read_app_inputs(term)
+                    for part in (str(root), f"tool{number}/docker-compose.yml", f"USER_{number}",
+                                 "Catalogue only. Host files unchecked.", "DB_PASSWORD"):
+                        self.assertIn(part, inputs)
+                    self.assertNotIn("f reviews", inputs)
+                    term.send("f\n")
+                    term.expect("Choose a listed key", error=True)
+                    term.screen()
+                    term.send("\n")
+                    returned = term.screen()
+                    for part in ("24 apps - DaTaBaSe", "Page 2/", f"{row} tool{number}"):
+                        self.assertIn(part, returned)
+                    term.send("s\n")
+                    term.screen()
+                    term.send("typo\n")
+                    self.assertIn("No matching apps", term.screen())
+                    term.send("b\n")
+                    self.assertIn("1 archive", term.screen())
+                    term.send("q\n")
+                    term.finish()
+                    self.check_catalogue_read_only(term, root, before)
+
+    def test_catalogue_changes_stop_file_preparation_before_access(self):
+        env = {**self.env, "TERM": "dumb"}
+        for width, change in ((20, "edit"), (44, "missing"), (80, "removed checkout"),
+                              (44, "docker-compose.yml"), (44, ".env.example")):
+            with self.subTest(width=width, change=change), tempfile.TemporaryDirectory() as work:
+                root = Path(work)
+                first, second = root / "A", root / "O'Neil & Co"
+                self.catalogue_app(first, "archive", "ARCHIVE_USER")
+                self.catalogue_app(first, "demo", "FIRST_USER", managed=True)
+                selected = self.catalogue_app(second, "demo", "SECOND_USER", managed=True)
+                before = self.catalogue_state(root)
+                with Terminal([self.cli, "--catalog", second, "--catalog", first], env, width, cwd=work) as term:
+                    term.screen()
+                    term.send("5\n")
+                    self.assertIn("3 apps", term.screen())
+                    term.send("s\n")
+                    term.screen()
+                    term.send("database\n")
+                    filtered = term.screen()
+                    self.assertIn("2 apps - database", filtered)
+                    self.assertIn(str(first), filtered)
+                    if "n next." in filtered:
+                        term.send("n\n")
+                        filtered = term.screen()
+                    self.assertIn(f"2 demo - Demo - private {second}", filtered)
+                    term.send("2\n")
+                    inputs = self.read_app_inputs(term)
+                    for part in (str(second), "SECOND_USER", "DB_PASSWORD", "f reviews private files for demo.",
+                                 "For new apps only.", "Portainer deploys the app separately."):
+                        self.assertIn(part, inputs)
+                    self.assertNotIn("FIRST_USER", inputs)
+                    self.check_catalogue_read_only(term, root, before)
+
+                    # Only the fixture changes. The other source still has
+                    # a valid app with the same ID and must never take over.
+                    spec = selected / "stacksmith.yml"
+                    if change == "edit":
+                        spec.write_text(spec.read_text().replace("name: Demo", "name: Revised"))
+                    elif change == "missing":
+                        spec.unlink()
+                    elif change == "removed checkout":
+                        second.rename(root / "moved")
+                    else:
+                        with (selected / change).open("a") as f:
+                            f.write("\n")
+                    after = self.catalogue_state(root)
+                    for key in ("f", "2"):
+                        term.send(key + "\n")
+                        term.expect("disappeared", error=True)
+                        unchanged = term.screen()
+                        self.assertIn("2 apps - database", unchanged)
+                        self.assertIn("2 demo - Demo", unchanged)
+                        self.assertIn(str(second), unchanged)
+                    term.send("r\n")
+                    if change == "removed checkout":
+                        term.expect("Cannot reload", error=True)
+                    reloaded = term.screen()
+                    if "n next." in reloaded:
+                        term.send("n\n")
+                        reloaded = term.screen()
+                    if change == "edit":
+                        self.assertIn("2 demo - Revised", reloaded)
+                        term.send("2\n")
+                        self.assertIn("SECOND_USER", self.read_app_inputs(term))
+                    elif change == "missing":
+                        self.assertIn("1 demo", reloaded)
+                        self.assertNotIn("2 demo", reloaded)
+                    else:
+                        self.assertIn(str(second), reloaded)
+                    term.send("\x04")
+                    term.finish(1)
+                    self.assertNotIn(b"FIRST_USER", term.transcript[term.stdout])
+                    self.check_catalogue_read_only(term, root, after)
 
     def test_selected_executable_with_missing_or_conflicting_path(self):
         # Exercise a bare local build and paths containing shell punctuation.

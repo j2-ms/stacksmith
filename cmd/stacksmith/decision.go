@@ -198,6 +198,9 @@ func (g *guide) afterChange(x control.Receipt, o options) error {
 	var buf bytes.Buffer
 	p := g.p
 	p.out = &buf
+	// A direct review uses menu-style prompts, then returns to the shell.
+	// Show the next command there. Only a menu can offer the check in place.
+	p.guided = !g.direct
 	p.receipt(x, o)
 	if _, err := buf.WriteTo(g.p.out); err != nil {
 		g.diag.warn("Could not display the result. Check the host and operation journal. Do not repeat the change.")

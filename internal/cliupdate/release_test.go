@@ -1,11 +1,26 @@
 package cliupdate
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
 	"github.com/j2-ms/stacksmith/internal/plan"
 )
+
+func TestInstallationKeepsRemovalFingerprint(t *testing.T) {
+	// Existing removal plans hash these exact JSON fields in order.
+	id := Installation{Digest: "abc", Device: 4, Inode: 56, Changed: 1770000000123456789}
+	want := `{"Digest":"abc","Device":4,"Inode":56,"Changed":1770000000123456789}`
+	if data, err := json.Marshal(Removal(id)); err != nil || string(data) != want {
+		t.Fatalf("removal fingerprint changed: %s (%v)", data, err)
+	}
+	reinstalled := id
+	reinstalled.Inode++
+	if plan.Digest(id) == plan.Digest(reinstalled) {
+		t.Fatal("byte-identical reinstall reused the old identity")
+	}
+}
 
 func TestPublishedSelectionBindsEveryIdentity(t *testing.T) {
 	const commit = "0123456789012345678901234567890123456789"
