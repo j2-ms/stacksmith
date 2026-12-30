@@ -153,7 +153,7 @@ func (g *guide) review(x plan.Plan) error {
 		p.raw("")
 		if install {
 			if x.Request.Action == "init" && g.local {
-				p.text("After yes, set a temporary password for admin in private.")
+				p.text("After yes, set a temporary admin password.")
 			}
 			p.text("Type details for the full plan.")
 			p.text("Enter keeps the settings for later.")

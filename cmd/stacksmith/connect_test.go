@@ -67,7 +67,7 @@ func TestBootstrapReceiptsGuideOnlyTheInstalledRole(t *testing.T) {
 		want, omit   []string
 	}{
 		{"server", "", false,
-			[]string{"https://" + server, "administrator device", "core/admin-password", "Change the password at first login"},
+			[]string{"https://" + server, "administrator device", "core/admin-password", "Change the password under My account"},
 			[]string{"9443", "Agent environment"}},
 		{"combined", base.Loopback, false,
 			[]string{"https://" + server + ":9443", "restricted TCP forward", "core/admin-password", "portainer_agent:9001", "expected workloads"},
@@ -140,7 +140,7 @@ func TestGuidedFirstLoginFinishesAtTheIntendedHost(t *testing.T) {
 		text := strings.Join(strings.Fields(render), " ")
 		for _, step := range []string{"cedar - Portainer answered over HTTPS", "Open on fern or kite", "https://admin.orchard.test",
 			"Sign in as admin with your temporary password.", "Get Started", "My account", "Sign in again.", "old password",
-			"On Home, open local.", "Host > Details", "Hostname with cedar", "Containers", "If the environment is missing or the hostname differs, stop before deploying.",
+			"On Home, open local.", "Host > Details", "Hostname must match cedar", "Containers", "If the environment is missing or the hostname differs, stop before deploying.",
 			"stacksmith doctor", accessGuide} {
 			if !strings.Contains(text, step) {
 				t.Fatalf("missing %q in %s", step, render)
@@ -148,6 +148,15 @@ func TestGuidedFirstLoginFinishesAtTheIntendedHost(t *testing.T) {
 		}
 		if strings.Contains(text, id) || strings.Contains(text, "core/admin-password") || !strings.Contains(render, "\n\nIf the environment") {
 			t.Fatal("private setup should lead to sign-in and a separate stop condition", render)
+		}
+		// Count physical rows including wrapping of the copyable guide
+		// URL. Leave a row for the returning shell prompt.
+		rows := 0
+		for _, line := range strings.Split(strings.TrimRight(render, "\n"), "\n") {
+			rows += max(1, (len(line)+width-1)/width)
+		}
+		if rows > 23 {
+			t.Fatalf("%d rows hide sign-in in a %dx24 window: %s", rows, width, render)
 		}
 		data, err := json.Marshal(rec)
 		if err != nil || strings.Contains(string(data), "fern") || strings.Contains(string(data), "PasswordEntered") {
@@ -195,8 +204,8 @@ func TestRemoteBootstrapReceiptDoesNotGuessAccess(t *testing.T) {
 			strings.Contains(text, "Check forwarding on compute") != (tc.role == "join") ||
 			strings.Contains(text, "port 9001") != (tc.role == "join") ||
 			strings.Contains(text, "local Agent address in the approved plan") != (tc.role == "combined") ||
-			strings.Contains(text, "Docker Standalone > Start Wizard > More options > Agent") != register ||
-			strings.Contains(text, "compare Hostname with compute") != (register || serverSetup) ||
+			strings.Contains(text, "Docker Standalone. Select Start Wizard, More options, then Agent") != register ||
+			strings.Contains(text, "Hostname must match compute") != (register || serverSetup) ||
 			strings.Contains(text, "/run/stacksmith/docker.sock") != (tc.role == "filter") ||
 			!strings.Contains(text, "new SSH connection") ||
 			!strings.Contains(out.String(), "\nstacksmith doctor --host compute --inventory 'selected hosts.yml'\n") {

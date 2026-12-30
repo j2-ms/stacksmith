@@ -123,10 +123,10 @@ func (p printer) bootstrapReceipt(x control.Receipt, o options) {
 			p.raw("/etc/stacksmith/core/admin-password")
 		}
 		if x.Target == "server" {
-			p.text("In the wizard, wait for Docker and choose Get Started.")
+			p.text("When Docker connects, choose Get Started.")
 		}
-		p.text("Change the password at first login under My account. Sign in again.")
-		p.text("Keep the file mounted. Portainer reads it on restart. After the change it holds the old password.")
+		p.text("Change the password under My account. Sign in again.")
+		p.text("Portainer reads the file on restart. Keep it mounted with the old password.")
 		if x.Target == "server" {
 			p.raw("")
 			p.text("On Home, open local.")
@@ -149,7 +149,7 @@ func (p printer) bootstrapReceipt(x control.Receipt, o options) {
 		}
 		p.raw("")
 		p.title("Connect the Agent")
-		p.text("Choose Add Environments > Docker Standalone > Start Wizard > More options > Agent.")
+		p.text("Choose Add Environments, then Docker Standalone. Select Start Wizard, More options, then Agent.")
 		p.text("Skip the deployment commands. Name it " + x.Host + ".")
 		switch {
 		case next.AgentAddress != "":
@@ -171,10 +171,14 @@ func (p printer) bootstrapReceipt(x control.Receipt, o options) {
 		}
 		return
 	}
-	p.next("Check local health", o.command("doctor")...)
+	if x.Target == "filter" {
+		p.next("Check local health", o.command("doctor")...)
+	} else {
+		p.command(o.command("doctor")...)
+	}
 	if x.Action == "init" && x.Target != "filter" {
 		p.raw("")
-		p.text("Test allowed, denied and revoked access from other devices")
+		p.text("Test allowed, denied and revoked devices")
 		p.raw(accessGuide)
 	}
 }
@@ -183,7 +187,8 @@ const bootstrapGuide = "https://github.com/j2-ms/stacksmith/blob/main/docs/boots
 const accessGuide = bootstrapGuide + "check-access-from-another-device"
 
 func (p printer) verifyDockerHost(host string) {
-	p.text("Under Host > Details, compare Hostname with " + host + ". Check Containers for the expected workloads.")
+	p.text("Host > Details > Hostname must match " + host + ".")
+	p.text("Check Containers for the expected workloads.")
 	p.raw("")
 	p.warn("If the environment is missing or the hostname differs, stop before deploying.")
 }
