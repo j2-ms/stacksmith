@@ -8,6 +8,7 @@ import (
 	"io"
 	"maps"
 	"os"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,17 +19,23 @@ import (
 	"github.com/j2-ms/stacksmith/internal/cliupdate"
 	"github.com/j2-ms/stacksmith/internal/control"
 	"github.com/j2-ms/stacksmith/internal/discovery"
+	"github.com/j2-ms/stacksmith/internal/fleet"
 	"github.com/j2-ms/stacksmith/internal/plan"
+	"github.com/j2-ms/stacksmith/internal/recovery"
 )
 
 type guide struct {
-	ctx      context.Context
-	input    *bufio.Reader
-	p, diag  printer
-	defaults options
-	run      func(context.Context, options) (any, int, error)
-	fresh    func() error
-	direct   bool
+	ctx                                 context.Context
+	input                               *bufio.Reader
+	p, diag                             printer
+	defaults                            options
+	run                                 func(context.Context, options) (any, int, error)
+	fresh                               func() error
+	direct                              bool
+	local, child, workstation, readOnly bool
+	binding                             string
+	recheck                             func(context.Context, string, string) (plan.Plan, error)
+	backup                              *backupStep
 }
 
 var (
@@ -130,17 +137,6 @@ func (g *guide) remote(cmd string) ([]string, error) {
 	return []string{cmd, s}, err
 }
 
-func (g *guide) inventory() ([]string, error) {
-	file, err := g.ask(question{"Inventory path", "fleet.local.yml", func(s string) error {
-		if strings.HasPrefix(s, "-") {
-			return errors.New("use a file path")
-		}
-		_, err := readInventory(s)
-		return err
-	}})
-	return []string{"inspect", "--fleet", "--inventory", file}, err
-}
-
 func (g *guide) application(task string) ([]string, error) {
 	roots := g.defaults.roots
 	for {
@@ -203,10 +199,7 @@ func (g *guide) application(task string) ([]string, error) {
 				return nil, err
 			}
 		}
-		if task == "inputs" {
-			return []string{"secrets", "list", id, "--catalog", source}, nil
-		}
-		return []string{"plan", "prepare", id, "--catalog", source}, nil
+		return []string{"secrets", "list", id, "--catalog", source}, nil
 	}
 }
 
@@ -257,6 +250,9 @@ func (g *guide) selectTask(workstation bool, choice int) ([]string, error) {
 	case 2:
 		return []string{"doctor"}, nil
 	case 3:
+		if err := g.describeAdoption(); err != nil {
+			return nil, err
+		}
 		g.p.text("Choose portainer, agent, traefik, maintenance or applications.")
 		target, err := g.ask(question{"Component", "all", func(s string) error {
 			if !adopt.ValidComponent(s) {
@@ -268,48 +264,24 @@ func (g *guide) selectTask(workstation bool, choice int) ([]string, error) {
 	case 4:
 		return g.application("list")
 	case 5:
-		g.p.text("For a new deployment only. If migrating, preserve credentials and volumes. Adoption records a baseline only.")
-		return g.application("prepare")
+		g.p.text("Choose an app to review its inputs. You can then prepare files for a new deployment. Portainer deploys the app.")
+		return g.application("list")
 	case 6:
-		roles := []string{"server", "combined"}
-		if g.defaults.config == "" {
-			g.p.text("Choose check to inspect this host first, setup for guided Server settings, or a role to use existing files.")
-			roles = append(roles, "filter", "check", "setup")
-		}
-		role, err := g.ask(question{"Role (" + strings.Join(roles, ", ") + ")", "", oneOf(roles...)})
-		if role == "check" {
-			return []string{"init", "server", "--check"}, err
-		}
-		if role == "setup" {
-			return []string{"init", "server", "--setup"}, err
-		}
-		return []string{"plan", "init", role}, err
+		return g.chooseSetup()
 	case 7:
-		host, err := g.ask(question{"Management hostname", "", func(s string) error {
-			if !base.ValidServer(s) {
-				return errors.New("enter the full server name from bootstrap settings")
-			}
-			return nil
-		}})
-		return []string{"plan", "join", host}, err
+		return []string{"join"}, nil
 	case 8:
-		g.p.text("Routine covers Traefik or Agent. Server requires a verified Portainer backup. Disable pauses only the maintenance timer.")
-		kind, err := g.ask(question{"Service update (routine, server, disable)", "routine", oneOf("routine", "server", "disable")})
-		if kind == "disable" {
-			return []string{"plan", "maintenance", "disable"}, err
-		}
-		if kind == "server" {
-			return []string{"plan", "update", "server"}, err
-		}
-		return []string{"plan", "update"}, err
+		return g.serviceTask()
 	case 10:
 		return g.remote("inspect")
 	case 11:
 		return g.release()
 	case 12:
-		return []string{"uninstall", "cli"}, nil
+		return []string{"work", "removal"}, nil
 	case 13:
 		return []string{"work"}, nil
+	case 14:
+		return g.scheduleTask()
 	}
 	return []string{"help"}, nil
 }
@@ -330,31 +302,42 @@ func (g *guide) done() error {
 
 // The command reference is a reader. Input here never reaches dispatch.
 func (g *guide) reference() error {
-	g.p.title("Command reference")
-	g.p.text(strings.Join(slices.Sorted(maps.Keys(topics)), ", "))
-	g.p.raw("")
-	g.p.text("For example, type update cli. Reading help runs no commands.")
+	index := g.p.buffered(func(p printer) {
+		p.title("Command reference")
+		p.text("Reading help runs no commands.")
+		p.text(strings.Join(slices.Sorted(maps.Keys(topics)), ", "))
+	})
 	for {
-		s, err := g.read("Type a command name for help. Enter goes back. q quits.")
+		s, err := g.readText(index, pageControls{
+			prompt: "Type a command, e.g. update cli. Enter back. q quit.",
+			accept: func(s string) bool { return s != "" },
+		})
 		if err != nil || s == "" {
 			return err
 		}
 		args := strings.Fields(s)
-		if s == "--version" {
+		if s == "--version" || s == "-v" {
 			args = []string{"version"}
 		}
 		if topics[helpTopic(args)].usage == "" {
 			g.diag.warn("Choose a listed command, such as update cli.")
 			continue
 		}
-		g.p.raw("")
-		if err := g.p.help(args); err != nil {
+		if err := g.readHelp(args); err != nil {
 			return err
 		}
+		return nil
 	}
 }
 
 func (g *guide) taskError(o options, cause error) error {
+	if errors.Is(cause, applyFailed) || errors.Is(cause, quit) || errors.Is(cause, back) || errors.Is(cause, io.EOF) {
+		return cause
+	}
+	if g.direct {
+		g.diag.failure(o, cause)
+		return applyFailed
+	}
 	diag := g.diag
 	diag.guided = true
 	diag.failure(o, cause)
@@ -362,8 +345,12 @@ func (g *guide) taskError(o options, cause error) error {
 	if topics[name].usage == "" {
 		return g.done()
 	}
-	setup := errors.Is(cause, base.ErrServerInputs) && name == "init server" && !o.setup && o.config == ""
+	setup := errors.Is(cause, base.ErrServerInputs) && (name == "init server" || name == "init combined") && !o.setup && o.config == ""
+	_, badInventory := errors.AsType[inventoryError](cause)
 	for {
+		if badInventory && o.selection != nil {
+			g.p.text("i  Choose the inventory and scope again")
+		}
 		if setup {
 			g.p.text("s  Review missing Server settings")
 		}
@@ -373,13 +360,17 @@ func (g *guide) taskError(o options, cause error) error {
 			return err
 		}
 		if s == "h" {
-			if err := g.p.help(strings.Fields(name)); err != nil {
+			return g.readHelp(strings.Fields(name))
+		}
+		if s == "i" && badInventory && o.selection != nil {
+			args, err := g.inventory()
+			if err != nil {
 				return err
 			}
-			return g.done()
+			return g.task(args)
 		}
 		if s == "s" && setup {
-			return g.task([]string{"init", "server", "--setup"})
+			return g.task(append(strings.Fields(name), "--setup"))
 		}
 		g.diag.warn("Choose a listed option, Enter for the menu or q to quit.")
 	}
@@ -394,17 +385,52 @@ func (g *guide) task(args []string) error {
 		return err
 	}
 	o.verbose = g.defaults.verbose
-	if len(o.args) > 1 && o.args[0] == "plan" && (o.args[1] == "init" || o.args[1] == "join") {
+	if o.args[0] == "inspect" && (o.all || o.host != "") {
+		o.selection = g.defaults.selection
+		g.defaults.selection = nil
+	}
+	cmd, _ := o.localCommand()
+	if (cmd == "init" || cmd == "join") && o.config == "" && !o.setup && !o.check {
 		o.config = g.defaults.config
 	}
 	g.p.raw("")
+	return g.perform(o)
+}
+
+// Information carried forward from a specific selection belongs to this
+// task alone. A later task starts with the original account and context.
+func (g *guide) perform(o options) error {
+	taskGuide := *g
+	g = &taskGuide
+	if g.ctx.Err() != nil {
+		return g.ctx.Err()
+	}
+	if g.local {
+		if handled, err := g.access(o); handled {
+			if err != nil {
+				return g.taskError(o, err)
+			}
+			return nil
+		}
+	}
+	if slices.Equal(o.args, []string{"join"}) && !o.preview {
+		if err := g.confirmJoin(&o); err != nil {
+			return g.taskError(o, err)
+		}
+	}
 	if o.args[0] == "help" {
 		return g.reference()
 	}
 	if o.setup {
-		if err := g.serverSetup(); err != nil {
+		if err := g.serverSetup(o.args[1]); err != nil {
 			if errors.Is(err, quit) || errors.Is(err, back) {
 				g.p.text("Setup cancelled. No files saved.")
+				if g.direct {
+					return applyFailed
+				}
+				if errors.Is(err, back) {
+					return g.done()
+				}
 				return err
 			}
 			if errors.Is(err, io.EOF) || errors.Is(err, context.Canceled) {
@@ -419,18 +445,35 @@ func (g *guide) task(args []string) error {
 		// A failed sync or audit may follow a successful commit. Stop here,
 		// including when the old executable may already have been replaced.
 		if o.id != "" {
+			if r, ok := result.(control.Receipt); ok {
+				g.diag.componentResults(r.Components)
+			}
 			g.diag.failure(o, err)
 			return applyFailed
+		}
+		if errors.Is(err, recovery.ErrBackupRequired) && slices.Equal(o.args, []string{"upgrade"}) && !o.preview && g.backup == nil {
+			return g.backupForUpgrade(o, err)
 		}
 		return g.taskError(o, err)
 	}
 	switch x := result.(type) {
 	case plan.Plan:
+		if g.direct && !o.offerDecision() {
+			g.p.review(x, o)
+			return nil
+		}
+		g.p.guided = true
 		return g.review(x)
-	case discovery.Snapshot, report, brief, []catalog.Entry:
+	case discovery.Snapshot, report, brief, []catalog.Entry, []fleet.Result:
 		return g.browse(result, o, code)
 	case control.Receipt:
 		return g.afterChange(x, o)
+	case control.WorkReport:
+		if len(o.args) == 1 {
+			return g.chooseWork(x)
+		}
+	case control.RemovalReport:
+		return g.checkRemoval(x, !g.readOnly)
 	case base.Readiness:
 		g.p.readiness(x, o.verbose)
 		if x.Err() != nil || g.defaults.config != "" {
@@ -448,28 +491,42 @@ func (g *guide) task(args []string) error {
 			g.diag.warn("Choose s for setup, Enter for the menu or q to quit.")
 		}
 	}
-	g.p.render(result, o, code)
-	if x, ok := result.(control.WorkReport); ok && len(o.args) == 1 {
-		return g.chooseWork(x)
-	}
-	return g.done()
+	return g.display(func(p printer) { p.render(result, o, code) }, !g.direct)
 }
 
-const savedWorkLabel = "Review saved work and removal checks"
+const savedWorkLabel = "Review saved work"
 
 func (g *guide) home(workstation bool) int {
 	g.p.guided = true
+	g.workstation = workstation
 	title := "Linux host"
 	names := []string{
 		"Inspect this host (read only)", "Check local health and access", "Record this host's current setup",
 		"Browse applications", "Prepare files for an app", "Set up this host",
-		"Connect this host to Portainer", "Manage service updates", "Command reference",
+		"Connect this host to Portainer", "Upgrade this host's services", "Command reference",
 		"Inspect a host over Tailscale", "Update Stacksmith", "Remove Stacksmith",
-		savedWorkLabel,
+		savedWorkLabel, "Check, pause or resume the schedule",
+	}
+	help := []string{"status", "doctor", "adopt", "catalog", "prepare", "init", "join", "upgrade", "help", "inspect", "update", "uninstall", "work", "maintenance"}
+	narrow := g.p.width < 44
+	access := "Standard user"
+	if os.Geteuid() == 0 {
+		access = "Administrator"
+	}
+	if narrow {
+		names = []string{"Inspect this host", "Health and access", "Record setup", "Browse apps", "Prepare app files", "Set up this host", "Join Portainer", "Upgrade services", "Command help", "Inspect over SSH", "Update Stacksmith", "Remove CLI", savedWorkLabel, "Manage schedule"}
 	}
 	if workstation {
-		title = "Operator workstation"
+		title, access = "Operator workstation", "Read only"
 		names = []string{"Inspect a host over Tailscale", "Review remote findings", "Inspect a fleet", "Browse applications", "Show deployment inputs", "Command reference"}
+		help = []string{"inspect", "doctor", "inspect", "catalog", "secrets", "help"}
+		if narrow {
+			names = []string{"Inspect over SSH", "Remote findings", "Inspect a fleet", "Browse apps", "App inputs", "Command help"}
+		}
+	}
+	host, hostErr := discovery.LocalHostname()
+	if hostErr != nil {
+		host = "Name unknown"
 	}
 	for first := true; ; first = false {
 		g.p.raw("")
@@ -478,28 +535,42 @@ func (g *guide) home(workstation bool) int {
 		} else {
 			g.p.title("Stacksmith" + g.p.sep() + title)
 		}
+		g.p.text(host + g.p.sep() + access)
 		for i, n := range names {
 			g.p.text(fmt.Sprintf("%d  %s", i+1, n))
 		}
-		g.p.raw("")
-		if !workstation {
-			g.p.text("You review changes before they run.")
+		if narrow {
+			if !workstation {
+				g.p.text("Review before run.")
+			}
+			g.p.text("h 1 help. b back. q quit.")
+		} else {
+			if !workstation {
+				g.p.text("You review changes before they run.")
+			}
+			g.p.text("h 1 for help. b goes back. q quits.")
 		}
-		g.p.text("Enter selects 1. b goes back. q quits.")
 		s, err := g.read("Choose [1]")
 		if err == nil {
 			if s == "" {
 				s = "1"
 			}
-			i, parseErr := strconv.Atoi(s)
+			number, wantsHelp := strings.CutPrefix(s, "h ")
+			i, parseErr := strconv.Atoi(number)
 			if parseErr != nil || i < 1 || i > len(names) {
 				g.diag.warn("Choose a listed number, or q to quit.")
 				continue
 			}
-			var args []string
-			args, err = g.selectTask(workstation, i)
-			if err == nil {
-				err = g.task(args)
+			if wantsHelp {
+				err = g.readHelp([]string{help[i-1]})
+			} else {
+				var args []string
+				args, err = g.selectTask(workstation, i)
+				if err == nil {
+					err = g.task(args)
+				} else if g.ctx.Err() == nil {
+					err = g.taskError(options{args: []string{help[i-1]}}, err)
+				}
 			}
 		}
 		switch {
@@ -517,7 +588,7 @@ func (g *guide) home(workstation bool) int {
 }
 
 func newGuide(ctx context.Context, in io.Reader, p, diag printer, defaults options) *guide {
-	g := &guide{ctx: ctx, input: bufio.NewReader(in), p: p, diag: diag, defaults: defaults, run: dispatch}
+	g := &guide{ctx: ctx, input: bufio.NewReader(in), p: p, diag: diag, defaults: defaults, run: dispatch, local: in == os.Stdin && runtime.GOOS == "linux", recheck: control.Recheck}
 	g.fresh = g.freshDecision
 	return g
 }

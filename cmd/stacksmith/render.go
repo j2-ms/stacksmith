@@ -15,6 +15,7 @@ import (
 	"github.com/j2-ms/stacksmith/internal/control"
 	"github.com/j2-ms/stacksmith/internal/discovery"
 	"github.com/j2-ms/stacksmith/internal/fleet"
+	"github.com/j2-ms/stacksmith/internal/maintenance"
 	"github.com/j2-ms/stacksmith/internal/plan"
 	"github.com/j2-ms/stacksmith/internal/progress"
 	"github.com/j2-ms/stacksmith/internal/rollout"
@@ -42,11 +43,7 @@ func (p printer) render(result any, o options, code int) {
 		}
 		p.followUp(o)
 	case report:
-		p.findings(x, o)
-		p.followUp(o)
-		if len(o.args) == 1 && o.args[0] == "doctor" {
-			p.next("Before fresh Server setup on Linux", "sudo", installedCLI, "init", "server", "--check")
-		}
+		p.health(x, o)
 	case base.Readiness:
 		p.readiness(x, o.verbose)
 	case brief:
@@ -69,8 +66,57 @@ func (p printer) render(result any, o options, code int) {
 	}
 }
 
+// Keep lower-level diagnostics and JSON stable. Add context to a fragment
+// without changing a host name, command, file path or diagnostic code.
+func explanation(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return "No further details are available."
+	}
+	first, _, _ := strings.Cut(s, " ")
+	switch first {
+	case "cannot", "could", "expected", "requires":
+		s = "Stacksmith " + s
+	case "use", "choose", "select", "supply", "check", "run", "review", "missing", "unknown", "duplicate", "invalid", "unexpected":
+		s = strings.ToUpper(first[:1]) + s[1:]
+	case "apply", "update", "upgrade", "work", "join", "plan", "init":
+		s = "The command " + s
+	}
+	if !strings.ContainsAny(s[len(s)-1:], ".?!") {
+		s += "."
+	}
+	return s
+}
+
 func (p printer) failure(o options, err error) {
-	p.warn("Stacksmith" + p.sep() + "Request failed")
+	topic := helpTopic(o.args)
+	title := "Stacksmith"
+	if topics[topic].usage != "" {
+		title += " " + topic
+	}
+	p.warn(title + p.sep() + "Request failed")
+	switch {
+	case errors.Is(err, cliupdate.ErrReleaseSyntax):
+		p.text("Supply a stable tag and its independently approved 40-character commit SHA together. Replace vX.Y.Z and SHA in this preview.")
+		p.next("Preview the specific CLI release", "stacksmith", "update", "cli", "--tag", "vX.Y.Z", "--commit", "SHA", "--plan")
+		return
+	case errors.Is(err, errAmbiguousUpdate):
+		if o.all {
+			p.text("No fleet-wide update started. Choose one inventory host for a routine service preview. Update the CLI locally on each host.")
+			return
+		}
+		if o.host != "" {
+			p.text("No remote update started. Update Stacksmith locally on the intended host. For routine maintenance, request a named service preview.")
+			if safeInventoryPath(o.inventory) && validArgument(o.host) {
+				p.next("Preview routine services on the selected host", o.command("plan", "update")...)
+			}
+			return
+		}
+		p.text("Choose what to update. Bare update is for the installed CLI in a local terminal. For scripts, use one of these explicit previews as an administrator.")
+		p.next("Preview the Stacksmith update", "sudo", installedCLI, "update", "cli", "--plan")
+		p.next("Preview routine service maintenance", "sudo", installedCLI, "plan", "update")
+		return
+	}
 	// These errors already explain the last confirmed step. In particular,
 	// a cancelled operation may need a journal check after dispatch.
 	if failure, ok := errors.AsType[*control.ApplyError](err); ok {
@@ -91,16 +137,20 @@ func (p printer) failure(o options, err error) {
 		return
 	}
 	if errors.Is(err, cliupdate.ErrVerification) {
-		p.text(err.Error())
+		p.text(explanation(err.Error()))
 		return
 	}
-	if errors.Is(err, base.ErrServerInputs) && helpTopic(o.args) == "init server" {
+	if errors.Is(err, base.ErrServerInputs) && (topic == "init server" || topic == "init combined") {
+		if o.config != "" {
+			p.text("Some Server settings are missing. Check the selected private file and its required inputs. No default settings were substituted.")
+			return
+		}
 		p.text("Some Server settings are missing. Use protected files for automation.")
-		p.next("Review and save missing inputs on this host", "sudo", installedCLI, "init", "server", "--setup")
+		p.next("Review and save missing inputs on this host", "stacksmith", "init", strings.TrimPrefix(topic, "init "), "--setup")
 		return
 	}
 	if errors.Is(err, errRolloutPending) {
-		p.text(err.Error())
+		p.text(explanation(err.Error()))
 		if safeInventoryPath(o.inventory) {
 			p.next("Review coordinator progress", o.command("rollout", "status")...)
 		}
@@ -111,13 +161,13 @@ func (p printer) failure(o options, err error) {
 		return
 	}
 	if helpTopic(o.args) == "uninstall" {
-		p.detail(err.Error())
+		p.detail(explanation(err.Error()))
 		if _, blocked := errors.AsType[progress.Failure](err); blocked {
 			p.next("Check removal without saving a plan", "sudo", installedCLI, "work", "removal")
 			return
 		}
 	} else {
-		p.text(err.Error())
+		p.text(explanation(err.Error()))
 	}
 	switch {
 	case errors.Is(err, catalog.ErrAmbiguous) && len(o.args) > 1:
@@ -156,8 +206,7 @@ func (p printer) catalogue(entries []catalog.Entry, o options) {
 	} else if slices.ContainsFunc(entries, func(e catalog.Entry) bool { return counts[e.ID] > 1 }) {
 		p.text("Duplicate app IDs. Select one reviewed source with --catalog.")
 	} else if o.host == "" {
-		e := entries[0]
-		p.next("See deployment inputs", "stacksmith", "secrets", "list", e.ID, "--catalog", e.Root)
+		p.next("Choose an app ID to see its inputs", "stacksmith", "secrets", "list", "--help")
 	}
 }
 
@@ -269,7 +318,10 @@ func (p printer) impact(r plan.Request, i plan.Impact) {
 }
 
 func (p printer) review(x plan.Plan, o options) {
-	task := x.Request.Action + " " + x.Request.Target
+	task := strings.TrimSpace(x.Request.Action + " " + x.Request.Target)
+	if x.Request.Action == "upgrade" {
+		task = "service upgrade"
+	}
 	if x.Request.ChangesCLI() {
 		task = "Stacksmith update"
 		if x.Request.Action == "uninstall" {
@@ -283,7 +335,7 @@ func (p printer) review(x plan.Plan, o options) {
 			p.text("Finish any work in progress first. After this update, you will need new plans for other changes saved with this version.")
 		}
 	}
-	if x.Request.Action == "init" && x.Request.Target == "server" {
+	if x.Request.Action == "init" && (x.Request.Target == "server" || x.Request.Target == "combined") {
 		p.text("Saved a private plan. Services have not started.")
 	} else {
 		p.text("Saved a private plan. No change applied.")
@@ -299,11 +351,7 @@ func (p printer) review(x plan.Plan, o options) {
 	p.raw("")
 	p.title("Single-use plan ID")
 	p.raw(x.ID)
-	remaining := time.Until(x.Expires)
-	p.text("Expires " + x.Expires.UTC().Format("2 Jan 2006 at 15:04:05 UTC"))
-	if remaining > 0 {
-		p.text(fmt.Sprintf("Time left to decide%s%d min %d sec", p.sep(), int(remaining/time.Minute), int(remaining/time.Second)%60))
-	}
+	remaining := p.expiry(x.Expires)
 	if p.guided {
 		return
 	}
@@ -314,10 +362,36 @@ func (p printer) review(x plan.Plan, o options) {
 	}
 }
 
+func (p printer) expiry(expires time.Time) time.Duration {
+	remaining := time.Until(expires)
+	p.text("Expires " + expires.UTC().Format("2 Jan 2006 at 15:04:05 UTC"))
+	if remaining > 0 {
+		p.text(fmt.Sprintf("Time left to decide%s%d min %d sec", p.sep(), int(remaining/time.Minute), int(remaining/time.Second)%60))
+	} else {
+		p.warn("This plan expired. Review a new plan before continuing.")
+	}
+	return remaining
+}
+
+func (p printer) componentResults(items []maintenance.Result) {
+	for _, item := range items {
+		name := map[string]string{"portainer": "Portainer Server", "agent": "Portainer Agent", "traefik": "Traefik"}[item.Component]
+		p.text(name + p.sep() + item.Status)
+	}
+}
+
 func (p printer) receipt(x control.Receipt, o options) {
-	p.title(x.Host + p.sep() + x.Action + " " + x.Target + " " + x.Status)
+	p.title(x.Host + p.sep() + strings.TrimSpace(x.Action+" "+x.Target) + " " + x.Status)
 	p.raw(x.ID)
 	switch {
+	case x.Action == "init" || x.Action == "join":
+		p.bootstrapReceipt(x, o)
+	case x.Action == "upgrade":
+		p.componentResults(x.Components)
+		p.text("Other hosts, apps and maintenance schedules are unchanged.")
+		p.next("Check health and access", o.command("doctor")...)
+	case x.Action == "backup":
+		p.text("Backup verified. Keep the recovery credentials and receipt safe.")
 	case x.Action == "uninstall":
 		p.text("Removed the CLI only. No services stopped. Retained state and backups are still on this host.")
 		if p.guided {

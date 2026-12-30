@@ -21,13 +21,16 @@ import unittest
 class Terminal:
     """Separate PTYs let the test distinguish prompts/results from progress."""
 
-    def __init__(self, argv, env, width, *, umask=-1):
+    def __init__(self, argv, env, width, *, umask=-1, uid=None, cwd=None):
+        self.width = width
         self.stdout, out = os.openpty()
         self.stderr, err = os.openpty()
         for fd in (out, err):
             fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 24, width, 0, 0))
         try:
-            self.process = subprocess.Popen(argv, stdin=out, stdout=out, stderr=err, env=env, umask=umask)
+            account = {} if uid is None else dict(user=uid, group=uid, extra_groups=[])
+            self.process = subprocess.Popen(argv, stdin=out, stdout=out, stderr=err, env=env, cwd=cwd,
+                                            umask=umask, **account)
         finally:
             os.close(out)
             os.close(err)
@@ -62,6 +65,19 @@ class Terminal:
 
     def send(self, text):
         os.write(self.stdout, text.encode())
+
+    def screen(self):
+        """Last 24 physical rows of this plain-text view, including the cursor."""
+        view = self.expect("> ") + "> "
+        if "\x1b" in view:
+            raise AssertionError(("unexpected terminal control", view))
+        rows = []
+        for line in view.split("\n"):
+            rows.append("\n" + line[:self.width])
+            # A long identifier may wrap on the terminal without a newline.
+            for start in range(self.width, len(line), self.width):
+                rows.append(line[start:start + self.width])
+        return " ".join("".join(rows[-24:]).split())
 
     def finish(self, code=0):
         actual = self.process.wait(timeout=10)
@@ -136,7 +152,16 @@ if Path(sys.argv[0]).name == "tailscale":
         print("private\x1b[32mremote output")
         print("private SSH error", file=sys.stderr)
         sys.exit(0)
-    print(json.dumps(dict(host="compute", arch="amd64", os="linux", containers=[],
+    host, containers = "compute", []
+    if args[1] in ("operator@server", "operator@alias2", "operator@zeta"):
+        host = "zeta" if args[1] == "operator@zeta" else "server"
+        refreshed = "REFRESHED" in os.environ and Path(os.environ["REFRESHED"]).exists()
+        health = "healthy" if host == "zeta" or refreshed else "unhealthy"
+        containers.append(dict(Id="a"*64, Name="/web", Image="sha256:"+"b"*64,
+                               State=dict(Status="running", Health=dict(Status=health)),
+                               Config=dict(Image="portainer/portainer-ce", Env=["PRIVATE=secret"]),
+                               HostConfig={}, NetworkSettings={}))
+    print(json.dumps(dict(host=host, arch="amd64", os="linux", containers=containers,
                           script="absent", absent=True, timer="LoadState=not-found",
                           service="LoadState=not-found")))
     sys.exit(0)
@@ -163,6 +188,10 @@ sys.exit(2)
     def setUp(self):
         self.log.write_text("")
 
+    def assert_inspections(self, *destinations):
+        self.assertEqual(self.log.read_text().splitlines(),
+                         [repr(["ssh", dest, "/usr/bin/python3 -I -B -"]) for dest in destinations])
+
     def test_workstation_and_linux(self):
         for workstation in (True, False):
             for width, settings, color, ascii_only in (
@@ -185,7 +214,10 @@ sys.exit(2)
                         location = "Operator workstation" if workstation else "Linux host"
                         separator = " - " if ascii_only else " · "
                         plain = re.sub(r"\033\[[0-9;]+m", "", home)
-                        self.assertTrue(plain.startswith(f"\nStacksmith dev{separator}{location}\n1 "), home)
+                        self.assertTrue(plain.startswith(f"\nStacksmith dev{separator}{location}\n"), home)
+                        self.assertIn(os.uname().nodename, plain)
+                        self.assertIn("Read only" if workstation else "Standard user", plain)
+                        self.assertIn("\n1 ", plain)
                         self.assertEqual("\033[" in home, color)
                         if ascii_only:
                             self.assertTrue(home.isascii())
@@ -251,10 +283,199 @@ sys.exit(2)
                                ([self.helper, "-test.run=^TestWorkstationPTY$"], "Operator workstation")):
             with Terminal(argv, {**self.env, "STACKSMITH_TEST_WORKSTATION": "1", "NO_COLOR": ""}, 20) as term:
                 home = term.expect("> ")
-                self.assertTrue(home.startswith(f"\nStacksmith dev\n{location}\n1 "), home)
+                self.assertTrue(home.startswith(f"\nStacksmith dev\n{location}\n"), home)
+                self.assertIn(os.uname().nodename, home)
+                self.assertIn("\n1 ", home)
                 self.assertTrue(all(len(line) <= 20 for line in home.splitlines()))
                 term.send("q\n")
                 term.finish()
+
+    def test_inspection_views_and_a_fresh_check(self):
+        for width in (20, 44, 80):
+            with self.subTest(width=width), tempfile.TemporaryDirectory() as work:
+                refreshed = Path(work) / "refreshed"
+                env = {**self.env, "TERM": "dumb", "REFRESHED": str(refreshed)}
+                self.log.write_text("")
+                with Terminal([self.cli], env, width) as term:
+                    self.assertIn("Choose [1]", term.screen())
+                    term.send("h 10\n")
+                    help_view = term.screen()
+                    self.assertIn("inspect", help_view)
+                    self.assertIn("Enter back.", help_view)
+                    term.send("b\n")
+                    self.assertIn("Choose [1]", term.screen())
+                    self.assert_inspections()
+
+                    term.send("10\n")
+                    self.assertIn("destination", term.screen())
+                    term.send("operator@alias2\n")
+                    summary = term.screen()
+                    for part in ("operator@alias2", "Reported hostname server", "web - unhealthy",
+                                 "Credentials and journals unchecked", "Enter goes back.", "r ", "d "):
+                        self.assertIn(part, summary)
+                    received = re.search(r"\d\d:\d\d:\d\d UTC", summary).group()
+                    self.assert_inspections("operator@alias2")
+
+                    # The next observation will be different. A review must
+                    # still report what was true at the time of inspection.
+                    refreshed.touch()
+                    term.send("r\n")
+                    findings = term.screen()
+                    for part in ("operator@alias2", "Health and access", "web - unhealthy",
+                                 received, "Enter goes back.", "d "):
+                        self.assertIn(part, findings)
+                    term.send("d\n")
+                    pages = [term.screen()]
+                    while "n next." in pages[-1]:
+                        self.assertLess(len(pages), 8)
+                        term.send("n\n")
+                        pages.append(term.screen())
+                    for view in pages:
+                        self.assertIn("Enter goes back.", view)
+                        self.assertNotIn("Choose [1]", view)
+                    for part in ("container.health", "remote.journals-unverified", received):
+                        self.assertIn(part, " ".join(pages))
+                    if width == 20:
+                        self.assertIn("p previous.", pages[-1])
+                        term.send("p\n")
+                        self.assertIn("n next.", term.screen())
+                    term.send("b\n")
+                    self.assertIn("Choose [1]", term.screen())
+                    self.assert_inspections("operator@alias2")
+
+                    term.send("10\n")
+                    term.screen()
+                    term.send("operator@alias2\n")
+                    fresh = term.screen()
+                    self.assertIn("1 container seen", fresh)
+                    self.assertNotIn("unhealthy", fresh)
+                    term.send("q\n")
+                    term.finish()
+                    self.assert_inspections("operator@alias2", "operator@alias2")
+                    self.assertNotIn(b"PRIVATE", term.transcript[term.stdout])
+
+    def test_fleet_selection_and_review(self):
+        for width in (20, 44, 80):
+            with self.subTest(width=width), tempfile.TemporaryDirectory() as work:
+                inv = Path(work) / "fleet.yml"
+                inv.write_text("""schemaVersion: 1
+hosts:
+  server: {address: operator@server, role: server}
+  zeta: {address: operator@zeta, role: server}
+  lost: {address: operator@lost, role: agent}
+""")
+                (Path(work) / "fleet.local.yml").write_text(self.inv.read_text())
+                self.log.write_text("")
+                env = {**self.env, "STACKSMITH_TEST_WORKSTATION": "1", "TERM": "dumb"}
+                with Terminal([self.helper, "-test.run=^TestWorkstationPTY$"], env, width, cwd=work) as term:
+                    term.screen()
+                    term.send("3\n")
+                    self.assertIn("fleet.yml", term.screen())
+                    term.send("\n")
+                    selection = term.screen()
+                    for part in ("fleet.yml", "operator@server", "operator@lost", "operator@zeta",
+                                 "Type all or a host number to connect."):
+                        self.assertIn(part, selection)
+                    self.assert_inspections()
+                    term.send("all\n")
+                    results = term.screen()
+                    for part in ("fleet.yml", "all 3 hosts", "1 failed, 2 partial, 0 succeeded",
+                                 "1 lost - Failed", "2 server - Partial. web - unhealthy",
+                                 "3 zeta - Partial", "No new connection.", "Host number"):
+                        self.assertIn(part, results)
+                    self.assert_inspections("operator@lost", "operator@server", "operator@zeta")
+                    inv.unlink()
+                    term.send("1\n")
+                    self.assertIn("Tailscale SSH inspection failed", term.screen())
+                    term.send("\n")
+                    self.assertIn("2 server - Partial", term.screen())
+                    term.send("2\n")
+                    summary = term.screen()
+                    for part in ("fleet.yml", "Selected operator@server", "web - unhealthy", "r ", "d "):
+                        self.assertIn(part, summary)
+                    term.send("r\n")
+                    self.assertIn("web - unhealthy", term.screen())
+                    term.send("d\n")
+                    self.assertIn("container.health", term.screen())
+                    term.send("\n")
+                    again = term.screen()
+                    for part in ("fleet.yml", "all 3 hosts", "2 server - Partial", "Host number"):
+                        self.assertIn(part, again)
+                    term.send("q\n")
+                    term.finish()
+                    for hidden in (b"private SSH error", b"PRIVATE", b"operator@compute", b"sudo "):
+                        self.assertNotIn(hidden, term.transcript[term.stdout] + term.transcript[term.stderr])
+                    self.assert_inspections("operator@lost", "operator@server", "operator@zeta")
+
+    def test_fleet_correct_file_and_review_an_unconfirmed_alias(self):
+        with tempfile.TemporaryDirectory() as work:
+            inv = Path(work) / "fleet.yml"
+            inv.write_text(self.inv.read_text())
+            (Path(work) / "bad.yml").write_text("private: PRIVATE\n")
+            chosen = Path(work) / "my fleet.yml"
+            chosen.write_text("""schemaVersion: 1
+hosts:
+  a: {address: operator@server, role: server}
+  alias2: {address: operator@alias2, role: server}
+""")
+            env = {**self.env, "STACKSMITH_TEST_WORKSTATION": "1", "TERM": "dumb"}
+            with Terminal([self.helper, "-test.run=^TestWorkstationPTY$"], env, 44, cwd=work) as term:
+                term.screen()
+                term.send("3\n")
+                term.screen()
+                for name, problem in (("missing.yml", "Inventory file not found"),
+                                      ("bad.yml", "Invalid v1 fleet inventory")):
+                    term.send(name + "\n")
+                    term.expect(problem, error=True)
+                    self.assertIn("Inventory path", term.screen())
+                term.send("\n")
+                self.assertIn("operator@compute", term.screen())
+                inv.write_text(chosen.read_text())
+                term.send("all\n")
+                term.expect("inventory changed", error=True)
+                self.assertIn("Choose the inventory and scope again", term.screen())
+                term.send("i\n")
+                term.screen()
+                term.send("my fleet.yml\n")
+                self.assertIn("2 alias2 - operator@alias2", term.screen())
+                self.assert_inspections()
+                term.send("2\n")
+                results = term.screen()
+                for part in ("Fleet - host alias2", "my fleet.yml", "1 alias2 - Identity unconfirmed"):
+                    self.assertIn(part, results)
+                chosen.write_text(self.inv.read_text())
+                term.send("1\n")
+                summary = term.screen()
+                for part in ("my fleet.yml", "Selected operator@alias2", "Reported hostname server",
+                             "Identity unconfirmed", "r Review findings for alias2"):
+                    self.assertIn(part, summary)
+                term.send("r\n")
+                findings = term.screen()
+                self.assertIn("alias2 - Health and access", findings)
+                self.assertIn("Selected operator@alias2", findings)
+                term.send("b\n")
+                self.assertIn("Fleet - host alias2", term.screen())
+                term.send("q\n")
+                term.finish()
+                self.assertNotIn(b"PRIVATE", term.transcript[term.stdout] + term.transcript[term.stderr])
+                self.assert_inspections("operator@alias2")
+
+    def test_fleet_never_connects_when_leaving_the_scope_prompt(self):
+        env = {**self.env, "STACKSMITH_TEST_WORKSTATION": "1", "NO_COLOR": ""}
+        for answer in ("\n", "b\n", "q\n", "\x04"):
+            with self.subTest(answer=answer), Terminal([self.helper, "-test.run=^TestWorkstationPTY$"],
+                                                       env, 44) as term:
+                term.screen()
+                term.send("3\n")
+                term.screen()
+                term.send(str(self.inv) + "\n")
+                self.assertIn("Type all or a host number", term.screen())
+                term.send(answer)
+                if answer in ("\n", "b\n"):
+                    self.assertIn("Inventory path", term.screen())
+                    term.send("q\n")
+                term.finish(1 if answer == "\x04" else 0)
+                self.assert_inspections()
 
     def test_leaving_the_review_prompt_never_reconnects(self):
         for answer in ("b\n", "\n", "q\n", "\x04"):
@@ -283,11 +504,13 @@ sys.exit(2)
                     term.finish(2)
                     result = term.transcript[term.stdout].decode().replace("\r", "")
                     self.assertIn(f"\nstacksmith {followup}\n", result)
+                    plain = re.sub(r"\033\[[0-9;]+m", "", result)
+                    self.assertIn("new SSH connection", " ".join(plain.split()))
                     self.assertIn("Reported hostname compute", result)
                     self.assertNotIn(str(self.cli), result)
                     self.assertNotIn("Choose [1]", result)
                     self.assertNotIn("> ", result)
-        self.assertEqual(len(self.log.read_text().splitlines()), 2)
+        self.assert_inspections("operator@alias", "operator@alias")
 
     def test_menu_uses_the_selected_catalogue_without_preparing_files(self):
         with tempfile.TemporaryDirectory() as work:
@@ -312,7 +535,7 @@ sys.exit(2)
                 self.assertLess(apps.index(str(first)), apps.index(str(second)))
                 self.assertNotIn("stacksmith secrets", apps)
                 term.send("9\n")
-                term.expect("Choose a listed app", error=True)
+                term.expect("Choose a listed", error=True)
                 term.expect("> ")
                 term.send("2\n")
                 detail = term.expect("> ")
@@ -321,6 +544,10 @@ sys.exit(2)
                 for unexpected in ("FIRST_USER", "PRIVATE_VALUE", "Choose [1]", "Single-use plan ID"):
                     self.assertNotIn(unexpected, detail)
                 term.send("b\n")
+                again = term.expect("> ")
+                self.assertIn("2 demo", again)
+                self.assertNotIn("Choose [1]", again)
+                term.send("\n")
                 term.expect("Choose [1]")
                 term.send("q\n")
                 term.finish()

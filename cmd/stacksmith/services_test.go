@@ -1,0 +1,236 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/j2-ms/stacksmith/internal/control"
+	"github.com/j2-ms/stacksmith/internal/discovery"
+	"github.com/j2-ms/stacksmith/internal/maintenance"
+	"github.com/j2-ms/stacksmith/internal/plan"
+	"github.com/j2-ms/stacksmith/internal/recovery"
+)
+
+// Inject input only after the corresponding prompt has been displayed.
+// Anything else in the reader, including an earlier "yes", is stale.
+type freshAnswer struct{ prompt, input string }
+
+func simulatedMenu(t *testing.T, out *bytes.Buffer, input string, answers ...freshAnswer) *guide {
+	t.Helper()
+	p := printer{out: out, width: 80, ascii: true, guided: true}
+	g := newGuide(t.Context(), strings.NewReader(input), p, p, options{})
+	g.run = func(_ context.Context, o options) (any, int, error) {
+		t.Fatal("unexpected dispatch", o)
+		return nil, 1, nil
+	}
+	g.recheck = func(_ context.Context, id, _ string) (plan.Plan, error) {
+		t.Fatal("unexpected recheck", id)
+		return plan.Plan{}, nil
+	}
+	last := 0
+	g.fresh = func() error {
+		if len(answers) == 0 || !strings.Contains(out.String()[last:], answers[0].prompt) {
+			t.Fatalf("unexpected decision prompt: %s", out.String()[last:])
+		}
+		last = out.Len()
+		g.input.Reset(strings.NewReader(answers[0].input))
+		answers = answers[1:]
+		return nil
+	}
+	t.Cleanup(func() {
+		if len(answers) != 0 && !t.Failed() {
+			t.Errorf("missing prompt %q: %s", answers[0].prompt, out.String())
+		}
+	})
+	return g
+}
+
+func appliedReceipt(x plan.Plan) control.Receipt {
+	return control.Receipt{SchemaVersion: 1, Host: x.Host, Action: x.Request.Action, Target: x.Request.Target,
+		ID: x.ID, Time: time.Now().UTC(), Status: "applied"}
+}
+
+func TestUpgradeStaysLocalAndPreviewOnlyWhenRequested(t *testing.T) {
+	for _, args := range []string{"upgrade server", "upgrade --host test", "upgrade --fleet", "plan upgrade --fleet",
+		"upgrade --inventory fleet.yml", "upgrade --config settings", "upgrade --catalog /tmp"} {
+		if _, err := parse(strings.Fields(args)); err == nil {
+			t.Error("accepted", args)
+		}
+	}
+	for _, args := range []string{"upgrade", "plan upgrade", "upgrade --plan", "upgrade --json", "plan update", "update server"} {
+		o, err := parse(strings.Fields(args))
+		if err != nil || o.routeUpdate(true) != nil || o.offerDecision() != (args == "upgrade" || args == "update server") {
+			t.Fatal(args, o, err)
+		}
+		if action, _ := o.localCommand(); (action == "upgrade") != strings.Contains(args, "upgrade") {
+			t.Fatal(args, o)
+		}
+	}
+}
+
+func TestScheduleReviewUsesObservedState(t *testing.T) {
+	legacy, err := os.ReadFile("../../internal/maintenance/assets/maintain.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := fmt.Sprintf("%x", sha256.Sum256(bytes.ReplaceAll(legacy, []byte("\r\n"), []byte("\n"))))
+	for _, tc := range []struct {
+		name          string
+		change        func(*discovery.Maintenance)
+		issue, action string
+	}{
+		{"paused", nil, "", "enable"},
+		{"restricted", nil, "maintenance.config-unreadable", "enable"},
+		{"missing files", nil, "maintenance.partial", ""},
+		{"invalid settings", nil, "maintenance.config-invalid", ""},
+		{"legacy", func(m *discovery.Maintenance) { m.ScriptSHA256 = digest }, "", ""},
+		{"unverified", func(m *discovery.Maintenance) { m.NextRunKnown = false }, "", ""},
+		{"missing", func(m *discovery.Maintenance) { m.Installed = false; m.TimerState, m.ServiceState = "absent", "absent" }, "", ""},
+		{"partial", func(m *discovery.Maintenance) { m.TimerState = "absent" }, "", ""},
+		{"pending", func(m *discovery.Maintenance) { m.Pending = []string{"agent"} }, "", ""},
+		{"policy", func(m *discovery.Maintenance) { m.PortainerAutoUpdate = true }, "", ""},
+		{"active work", func(m *discovery.Maintenance) { m.ServiceState = "activating" }, "", ""},
+		{"failed service", func(m *discovery.Maintenance) { m.ServiceState = "failed" }, "", ""},
+		{"failed run", func(m *discovery.Maintenance) { m.ServiceResult = "exit-code" }, "", ""},
+		{"pause only", func(m *discovery.Maintenance) {
+			m.ServiceState, m.TimerState, m.TimerFileState = "active", "active", "enabled"
+			m.Active, m.Enabled, m.Pending = true, true, []string{"agent"}
+		}, "", "disable"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := discovery.Maintenance{Installed: true, TimerKnown: true, NextRunKnown: true, TimerState: "inactive",
+				TimerFileState: "disabled", ServiceState: "inactive"}
+			if tc.change != nil {
+				tc.change(&m)
+			}
+			s := discovery.Snapshot{Host: "compute", Maintenance: m}
+			if tc.issue != "" {
+				s.Issues = []string{tc.issue}
+				if tc.issue == "maintenance.config-unreadable" {
+					s.Issues = append(s.Issues, "maintenance.partial")
+				}
+			}
+			action, why := scheduleChoice(s)
+			if action != tc.action || why == "" {
+				t.Fatal(action, why)
+			}
+			var out bytes.Buffer
+			g := simulatedMenu(t, &out, "\n")
+			checks := 0
+			g.run = func(_ context.Context, o options) (any, int, error) {
+				if !slices.Equal(o.args, []string{"status"}) || o.id != "" {
+					t.Fatal(o)
+				}
+				checks++
+				return s, 2, nil
+			}
+			if _, err := g.selectTask(false, 14); !errors.Is(err, back) || checks != 1 ||
+				strings.Contains(out.String(), "Type resume") != (action == "enable") ||
+				strings.Contains(out.String(), "Type pause") != (action == "disable") {
+				t.Fatal(checks, err, out.String())
+			}
+		})
+	}
+}
+
+func TestUpgradeBackupNeedsSeparateFreshApprovals(t *testing.T) {
+	s := discovery.Snapshot{Host: "compute", Role: "server"}
+	backup := plan.New(time.Now(), plan.Request{Action: "backup", Target: "portainer"}, s, nil,
+		plan.Impact{Changes: []string{"Save an encrypted snapshot"}})
+	upgrade := plan.New(time.Now(), plan.Request{Action: "upgrade"}, s, nil,
+		plan.Impact{Changes: []string{"Replace Portainer Server"}, BackupRequired: true, Verification: []string{"Verified snapshot"}})
+	offer := freshAnswer{"Type backup", "backup\ny\n"}
+	approve := freshAnswer{backup.ID, "yes\nupgrade\n"}
+	want := []string{"upgrade", "backup portainer", "apply " + backup.ID, "upgrade", "apply " + upgrade.ID}
+	for _, tc := range []struct {
+		name    string
+		answers []freshAnswer
+		calls   int
+		err     error
+	}{
+		{"refuse backup", []freshAnswer{{"Type backup", "\n\n"}}, 1, nil},
+		{"quit", []freshAnswer{{"Type backup", "q\n"}}, 1, quit},
+		{"defer backup", []freshAnswer{offer, {backup.ID, "n\n\n"}}, 2, nil},
+		{"lost terminal", []freshAnswer{offer, {backup.ID, "yes"}}, 2, io.EOF},
+		{"verification failed", []freshAnswer{offer, approve}, 3, applyFailed},
+		{"wrong receipt", []freshAnswer{offer, approve}, 3, applyFailed},
+		{"defer upgrade", []freshAnswer{offer, approve, {upgrade.ID, "\n\n"}}, 4, nil},
+		{"cancel upgrade", []freshAnswer{offer, approve, {upgrade.ID, "upgrade"}}, 4, io.EOF},
+		{"upgrade", []freshAnswer{offer, approve, {upgrade.ID, "y\nupgrade\n"}, {"Type upgrade", "upgrade\n\n"}}, 5, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out bytes.Buffer
+			g := simulatedMenu(t, &out, "upgrade\nbackup\ny\nupgrade\n", tc.answers...)
+			var calls []string
+			g.run = func(_ context.Context, o options) (any, int, error) {
+				call := strings.TrimSpace(strings.Join(o.args, " ") + " " + o.id)
+				if len(calls) >= tc.calls || call != want[len(calls)] || o.host != "" || o.all || o.preview {
+					t.Fatalf("unexpected %q after %v: %s", call, calls, out.String())
+				}
+				calls = append(calls, call)
+				switch len(calls) {
+				case 1:
+					return nil, 1, fmt.Errorf("No receipt. %w", recovery.ErrBackupRequired)
+				case 2:
+					return backup, 0, nil
+				case 3:
+					r := appliedReceipt(backup)
+					if tc.name == "verification failed" {
+						r.Status = "failed"
+						return r, 1, &control.ApplyError{Host: s.Host, Dispatched: true}
+					}
+					if tc.name == "wrong receipt" {
+						r.ID = upgrade.ID
+					}
+					return r, 0, nil
+				case 4:
+					if !strings.Contains(out.String(), "Backup verified") {
+						t.Fatal("rechecked before reporting the backup", out.String())
+					}
+					return upgrade, 0, nil
+				default:
+					r := appliedReceipt(upgrade)
+					r.Components = []maintenance.Result{{Component: "portainer", Status: "changed"}, {Component: "traefik", Status: "current"}}
+					return r, 0, nil
+				}
+			}
+			args, err := g.selectTask(false, 8)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = g.task(args)
+			if !errors.Is(err, tc.err) || !slices.Equal(calls, want[:tc.calls]) ||
+				strings.Contains(out.String(), "Backup verified") != (tc.calls >= 4) ||
+				strings.Contains(out.String(), "Portainer Server - changed") != (tc.calls == 5) ||
+				strings.Contains(out.String(), "apply --plan") || g.backup != nil {
+				t.Fatal(err, calls, out.String())
+			}
+		})
+	}
+}
+
+func TestUpgradeNeverOffersToReplaceUncertainEvidence(t *testing.T) {
+	for _, args := range []string{"upgrade", "upgrade --plan", "plan upgrade"} {
+		var out bytes.Buffer
+		g := simulatedMenu(t, &out, "backup\nupgrade\n")
+		g.direct = true
+		g.run = func(_ context.Context, o options) (any, int, error) {
+			if args == "upgrade" {
+				return nil, 1, errors.New("Backup identity mismatch. Preserve the evidence.")
+			}
+			return nil, 1, recovery.ErrBackupRequired
+		}
+		if err := g.task(strings.Fields(args)); !errors.Is(err, applyFailed) || strings.Contains(out.String(), "Type backup") {
+			t.Fatal(args, err, out.String())
+		}
+	}
+}

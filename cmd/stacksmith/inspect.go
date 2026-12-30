@@ -6,13 +6,17 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/j2-ms/stacksmith/internal/discovery"
 	"github.com/j2-ms/stacksmith/internal/fleet"
 	"github.com/j2-ms/stacksmith/internal/progress"
 )
+
+const defaultInventory = "fleet.yml"
 
 // Report the operator's chosen file, never its contents or a tool diagnostic.
 type inventoryError struct{ problem, path string }
@@ -46,6 +50,36 @@ func readInventory(path string) (fleet.Inventory, error) {
 	return fleet.Inventory{}, inventoryError{problem, path}
 }
 
+// The menu shows a particular mapping from names to addresses. Refuse
+// changes to that mapping before connecting. Use the checked value in
+// memory throughout the operation, including when reading a result.
+func (o options) selectedInventory(ctx context.Context) (fleet.Inventory, error) {
+	inv, err := readInventory(o.inventory)
+	if err != nil {
+		return fleet.Inventory{}, err
+	}
+	if o.selection != nil && !reflect.DeepEqual(*o.selection, inv) {
+		return fleet.Inventory{}, inventoryError{"The inventory changed. No connection started. Choose the hosts again", o.inventory}
+	}
+	if _, ok := inv.Hosts[o.host]; o.host != "" && !ok {
+		return fleet.Inventory{}, inventoryError{"Unknown inventory host", o.inventory}
+	}
+	if safeInventoryPath(o.inventory) {
+		progress.Report(ctx, "Inventory "+o.inventory+" for "+o.scope(len(inv.Hosts)))
+	}
+	return inv, nil
+}
+
+func (o options) scope(total int) string {
+	if o.host != "" {
+		return "host " + o.host
+	}
+	if total == 1 {
+		return "the whole fleet (1 host)"
+	}
+	return fmt.Sprintf("all %d hosts", total)
+}
+
 // Only a destination selected for a single direct inspection can be reused
 // for its follow-up. Other second arguments include local app IDs.
 func (o options) destination() string {
@@ -76,7 +110,7 @@ func inspectFleet(ctx context.Context, inv fleet.Inventory, only string, observe
 		progress.Report(ctx, fmt.Sprintf("Host %d of %d: %s", i+1, len(names), n))
 		h := inv.Hosts[n]
 		s, e := observe(ctx, h.Address)
-		r := fleet.Result{Name: n, Role: h.Role, Code: 2}
+		r := fleet.Result{Name: n, Role: h.Role, Code: 2, ReceivedAt: time.Now().UTC()}
 		if e != nil {
 			r.Error = "Could not confirm the inspection. Check the selected host."
 			if failure, ok := errors.AsType[*discovery.InspectionError](e); ok {
@@ -86,7 +120,7 @@ func inspectFleet(ctx context.Context, inv fleet.Inventory, only string, observe
 		if e == nil {
 			r.Output, _ = json.Marshal(s)
 			if s.Host != n || h.Role != s.Role {
-				r.Error = "observed hostname or role differs from inventory. Check the selected address and expected role."
+				r.Error = "The reported hostname or role differs from the inventory. Check the selected address and expected role."
 			}
 		}
 		if r.Error != "" {

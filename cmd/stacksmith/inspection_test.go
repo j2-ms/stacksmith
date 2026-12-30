@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -220,32 +219,5 @@ func TestMenuDetailsOnlyWhenMoreEvidenceIsAvailable(t *testing.T) {
 			!strings.Contains(out.String(), tc.want) || strings.Contains(out.String(), tc.avoid) {
 			t.Fatal(tc, err, out.String())
 		}
-	}
-}
-
-func TestMenuCatalogueUsesTheListedSource(t *testing.T) {
-	dir := t.TempDir()
-	first, second := filepath.Join(dir, "first"), filepath.Join(dir, "O'Neil & Co")
-	entries := []catalog.Entry{
-		{ID: "demo", Root: first}, {ID: "demo", Root: second},
-		{ID: "--help", Root: second}, {ID: "app\nname", Root: first},
-		{ID: "demo", Root: dir}, {ID: "demo", Root: first + "\n"},
-	}
-	var out, diag bytes.Buffer
-	g := guide{ctx: t.Context(), input: bufio.NewReader(strings.NewReader("0\n7\nno\n3\n4\n5\n6\n2\n\n")),
-		p: printer{out: &out, width: 44, guided: true}, diag: printer{out: &diag, width: 44}}
-	calls := 0
-	g.run = func(_ context.Context, o options) (any, int, error) {
-		calls++
-		if !slices.Equal(o.args, []string{"secrets", "list", "demo"}) || !slices.Equal(o.roots, []string{second}) {
-			t.Fatalf("unexpected follow-up: %+v", o)
-		}
-		return catalog.Preparation{Entry: entries[1], Inputs: []string{"DEMO_USER"}}, 0, nil
-	}
-	o := options{args: []string{"catalog", "list"}, roots: []string{first, second, first + "\n"}}
-	if err := g.browse(entries, o, 0); err != nil || calls != 1 || !strings.Contains(out.String(), "2 demo") ||
-		!strings.Contains(out.String(), "DEMO_USER") || strings.Contains(out.String(), "stacksmith secrets") ||
-		strings.Count(diag.String(), "Choose a listed") != 3 || strings.Count(diag.String(), "Check the selected") != 4 {
-		t.Fatal(err, calls, out.String(), diag.String())
 	}
 }

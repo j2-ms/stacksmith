@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strconv"
+	"strings"
 	"time"
 
 	"github.com/j2-ms/stacksmith/internal/control"
@@ -78,6 +78,7 @@ func (p printer) work(x control.WorkReport, detail bool) {
 			if !item.Finished.IsZero() {
 				p.text("Final receipt " + item.Finished.Format(time.RFC3339))
 			}
+			p.componentResults(item.Components)
 			if item.Impact != nil {
 				p.raw("")
 				p.title("Original plan")
@@ -139,27 +140,130 @@ func (p printer) removal(x control.RemovalReport) {
 	}
 }
 
-// Use the full ID from the list that was actually displayed. Never resolve
-// a row number against a fresh list, and never enter the approval flow.
+// Keep the original list, even when a second operator changes the order.
+// Entry numbers never reach control. Opening a record reads evidence only.
 func (g *guide) chooseWork(x control.WorkReport) error {
-	g.p.raw("")
-	g.p.title("Menu")
-	if len(x.Items) > 0 {
-		g.p.text("Enter a listed number to read the original plan.")
+	view := *g
+	view.readOnly = true
+	previous := 0
+	var rows []string
+	for _, item := range x.Items {
+		label := strings.TrimSpace(item.Action + " " + item.Target)
+		if item.Action == "update" && item.Target == "" {
+			label = "routine service update"
+		}
+		row := item.Status + g.p.sep() + label
+		if item.Host != "" && item.Host != x.Host {
+			row += g.p.sep() + item.Host
+		}
+		rows = append(rows, clean(row)+"\n"+clean(item.ID))
 	}
-	g.p.text("r  Check CLI removal blockers")
-	for {
-		s, err := g.read("Selection [Enter to go back]")
+	header := func(p printer) {
+		p.title(x.Host + p.sep() + "Saved work")
+		if x.Incomplete() {
+			p.warn("Incomplete history. Do not replay. e shows evidence.")
+		}
+		if x.Omitted > 0 {
+			p.text(fmt.Sprintf("%d older records omitted. Start the menu with --verbose to include them.", x.Omitted))
+		}
+	}
+	if len(rows) == 0 {
+		s, err := g.pageAction(func(p printer) { p.work(x, false) },
+			func(p printer) { p.text("r checks removal.") }, func(s string) bool { return s == "r" })
 		if err != nil || s == "" {
 			return err
 		}
-		if s == "r" {
-			return g.task([]string{"work", "removal"})
-		}
-		index, err := strconv.Atoi(s)
-		if err == nil && index > 0 && index <= len(x.Items) {
-			return g.task([]string{"work", x.Items[index-1].ID})
-		}
-		g.diag.warn("Choose a listed option, b to go back or q to quit.")
+		return view.task([]string{"work", "removal"})
 	}
+	for {
+		i, key, err := g.chooseList(header, rows, "Number to read. r checks removal.", func(s string) bool {
+			return s == "r" || s == "e" && x.Incomplete()
+		}, previous)
+		if err != nil {
+			return err
+		}
+		if key == "r" {
+			return view.task([]string{"work", "removal"})
+		}
+		if key == "e" {
+			if err := g.display(func(p printer) { p.work(x, false) }, true); err != nil {
+				return err
+			}
+			continue
+		}
+		previous = i
+		item := x.Items[i]
+		o := options{args: []string{"work", item.ID}}
+		result, _, err := g.run(g.ctx, o)
+		if err != nil {
+			return g.taskError(o, err)
+		}
+		detail, ok := result.(control.WorkReport)
+		if !ok || detail.Host != x.Host || len(detail.Items) != 1 || detail.Items[0].ID != item.ID {
+			g.diag.warn("Cannot confirm this record. Check the host and its journal before continuing.")
+			return g.done()
+		}
+		current := detail.Items[0]
+		resumable := !x.Incomplete() && !detail.Incomplete() && item.Status == "unused" &&
+			current.Status == "unused" && item.Host == x.Host && current.Host == x.Host && current.Impact != nil &&
+			time.Now().Before(current.Expires) && current.Action == item.Action && current.Target == item.Target
+		rollout := current.Action == "maintenance" && strings.HasPrefix(current.Target, "agent-v")
+		resumable = resumable && !rollout
+		action, err := g.pageAction(func(p printer) {
+			p.work(detail, true)
+		}, func(p printer) {
+			switch {
+			case rollout:
+				p.text("Check the rollout on its coordinator. This menu cannot resume a batch.")
+			case current.Status == "expired" || current.Status == "unused" && !time.Now().Before(current.Expires):
+				p.text("This plan has expired. Start the original task for a new review.")
+			case current.Status == "applied":
+				p.text("The final receipt confirms this change. Check its result on the host.")
+			case current.Status == "failed" || current.Status == "uncertain":
+				p.warn("Preserve the receipt and journal. Check the host with its owner.")
+			case resumable:
+				p.text("c rechecks this plan for review. It can contact services.")
+			default:
+				p.warn("Check the host and its journal before continuing.")
+			}
+		}, func(s string) bool { return resumable && s == "c" })
+		if errors.Is(err, back) || err == nil && action == "" {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if g.recheck == nil {
+			return errors.New("Cannot recheck the saved plan here.")
+		}
+		plan, err := g.recheck(g.ctx, item.ID, version)
+		if err != nil {
+			g.diag.warn("Cannot resume this plan. No change started.")
+			g.diag.detail(err.Error())
+			return g.done()
+		}
+		if !plan.Matches(item.ID) || plan.ID != item.ID || plan.Host != x.Host || plan.Request.Action != item.Action || plan.Request.Target != item.Target {
+			g.diag.warn("The selected plan no longer matches. Check the host and saved work.")
+			return g.done()
+		}
+		g.p.text("The host, executable and inputs still match the saved plan. They will be checked again before starting.")
+		return g.review(plan)
+	}
+}
+
+// Opening a dependency report from saved work never offers to uninstall.
+// The dedicated removal task requires an additional, explicit preview step.
+func (g *guide) checkRemoval(x control.RemovalReport, allowPlan bool) error {
+	draw := func(p printer) { p.removal(x) }
+	if !allowPlan || !x.LocalChecksPassed || !x.Clear() {
+		return g.display(draw, true)
+	}
+	s, err := g.pageAction(draw, func(p printer) {
+		p.text("Hand off external jobs first. An unused plan can block removal for 15 minutes.")
+		p.text("Type plan to save a removal for review.")
+	}, func(s string) bool { return s == "plan" })
+	if err != nil || s == "" {
+		return err
+	}
+	return g.task([]string{"uninstall", "cli"})
 }

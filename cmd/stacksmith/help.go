@@ -17,7 +17,7 @@ var topics = map[string]topic{
 	"status": {
 		"status [--fleet | --host NAME]",
 		"Read Docker, Tailscale and maintenance on Linux. Check the timer at boot, its next run and the separate service result. To pause scheduling, see maintenance disable --help. For installed hosts use SSH with --inventory FILE. Missing evidence exits 2.",
-		"stacksmith status --fleet --inventory fleet.local.yml"},
+		"stacksmith status --fleet --inventory fleet.yml"},
 	"discover": {
 		"discover [--fleet | --host NAME]",
 		"Read a Linux host locally or installed hosts over SSH. Review ownership and coverage before adoption. Use --json for the complete inventory.",
@@ -33,7 +33,7 @@ var topics = map[string]topic{
 	"export": {
 		"export [--fleet | --host NAME]",
 		"Read an inventory proposal. Check identity, coverage and project names before saving privately. No inventory is overwritten.",
-		"stacksmith export --fleet --inventory fleet.local.yml --json"},
+		"stacksmith export --fleet --inventory fleet.yml --json"},
 	"verify": {
 		"verify [APP] [--catalog PATH]",
 		"Check Linux host health. With APP, use the original catalogue to check only declared directories and the private handoff. For SSH, add --host NAME and use the catalogue path on that host. Operator inputs, deployment and runtime health stay unchecked.",
@@ -60,24 +60,24 @@ var topics = map[string]topic{
 		sudoCLI + "adopt --component maintenance --plan"},
 	"init": {
 		"init server | combined | filter",
-		"Apply creates new infrastructure or only the socket filter. For guided Server settings use init server --setup. Use --config PATH for private server or combined settings. Inspect existing hosts before setup.",
+		"Set up a Server, a Server with a local Agent, or just the socket filter. Check this host before installation. For either Server role use --setup in a terminal or --config PATH with private settings.",
 		sudoCLI + "init combined --plan"},
 	"init server": {
 		"init server [--check | --setup | --config PATH]",
 		"Use --check locally before DNS or credentials to check reserved Docker names and Traefik ports. This saves no plan. Exit 2 means blocked or unchecked resources. In a terminal, --setup reviews and saves only missing private inputs before planning. Planning repeats the checks. Apply starts Traefik and Portainer Server with Docker socket access.",
 		sudoCLI + "init server --plan"},
 	"init combined": {
-		"init combined [--config PATH]",
-		"Use private bootstrap settings on a new host. Apply starts Traefik, Portainer Server and a matching local Agent with Docker access.",
+		"init combined [--setup | --config PATH]",
+		"Use private bootstrap settings or review missing inputs with --setup. A separate installation starts Traefik, Portainer Server and a matching local Agent with Docker access.",
 		sudoCLI + "init combined --plan"},
 	"init filter": {
 		"init filter",
 		"Apply installs the systemd socket filter for Traefik. Existing containers keep their mounts until a separate handoff.",
 		sudoCLI + "init filter --plan"},
 	"join": {
-		"join SERVER [--config PATH]",
-		"Apply creates a Portainer Agent and grants the configured server Docker administration. Match the server in private bootstrap settings. Keep the shared secret out of arguments.",
-		sudoCLI + "join admin.example.net --plan"},
+		"join [SERVER] [--config PATH]",
+		"Without a name, confirm the configured Server in a local terminal before contact. For a preview, script or Tailscale forwarding, supply the full Server name from the private settings. Installation grants the Server Docker administration through the Agent. Register the Agent in Portainer and check authenticated access separately.",
+		"stacksmith join admin.example.net --plan"},
 	"prepare": {
 		"prepare APP [--catalog PATH]",
 		"For a new deployment, select a reviewed absolute catalogue path. Apply creates only declared directories and a private handoff when needed. Portainer deploys the app. For migration, preserve existing credentials and volumes. Adoption records a baseline only.",
@@ -95,17 +95,25 @@ var topics = map[string]topic{
 		"Apply enables the installed Core timer. A missed run can start service maintenance immediately. Confirm there is no competing scheduler.",
 		sudoCLI + "maintenance enable --plan"},
 	"update": {
-		"update [server | cli]",
-		"To update Stacksmith itself, use update cli. Plain update is for routine Traefik or Agent maintenance. Use update server to upgrade Portainer Server after a verified backup.",
-		sudoCLI + "update --plan"},
+		"update",
+		"Check this installed CLI against the latest signed stable release. In a Linux terminal, review the version and host before replacing Stacksmith. Services keep running. For a preview or script use update cli --plan. Use upgrade for managed services, plan update for the previous routine service preview or update server for Portainer Server alone.",
+		"stacksmith update"},
+	"upgrade": {
+		"upgrade [--plan]",
+		"Review a one-time upgrade of the managed services on this Linux host. Check current and proposed images, restarts, downtime and recovery. Replacing Portainer Server needs a matching verified backup less than 24 hours old. Review a new backup separately if offered. This leaves other hosts, apps, the CLI and schedules alone.",
+		"stacksmith upgrade"},
+	"maintenance update": {
+		"maintenance update",
+		"Run the installed updater's routine Traefik or Agent maintenance. Portainer Server and the CLI stay in place. Use upgrade for a one-time review of all managed services on this host.",
+		sudoCLI + "maintenance update --plan"},
 	"update server": {
 		"update server",
 		"Apply can replace Portainer Server and migrate its database. First verify a matching backup and rehearse recovery. This leaves the CLI alone.",
 		sudoCLI + "update server --plan"},
 	"update cli": {
 		"update cli [--tag TAG --commit SHA]",
-		"Update Stacksmith to the latest signed stable release. This keeps a recovery copy and leaves services running. Finish pending work first. To choose a specific release, supply both the approved tag and the full 40-character commit.",
-		sudoCLI + "update cli"},
+		"Check for a signed stable CLI update. Finish pending work first. Installation saves the previous executable and leaves services running. To choose a specific version, supply its stable tag and independently approved 40-character commit SHA together.",
+		"stacksmith update cli --plan"},
 	"uninstall": {
 		"uninstall cli [--reconciled ID ...]",
 		"On the installed Linux host, preview removal of only /usr/local/bin/stacksmith. Use work removal to check blockers without saving a plan. Hand off filter, observer, fleet and job dependencies first. Apply stops no services and preserves data, backups and journals. For interrupted work, check the host, saved plan and journal first. Only after independent reconciliation, repeat --reconciled once per unresolved full plan ID. This records your review for this removal only.",
@@ -137,34 +145,34 @@ var topics = map[string]topic{
 	"rollout": {
 		"rollout ACTION --inventory FILE",
 		"On the trusted Linux coordinator, status reads progress. start:HOST and next stage Agent batches. approve:ID replaces Agents. resume verifies an uncertain outcome without replaying it. Review each batch separately.",
-		sudoCLI + "rollout status --inventory fleet.local.yml"},
+		sudoCLI + "rollout status --inventory fleet.yml"},
 	"rollout start": {
 		"rollout start:HOST --inventory FILE",
 		"On the trusted Linux coordinator, check Portainer and stage a canary Agent plan over SSH. Records progress. Replacement needs separate approval.",
-		sudoCLI + "rollout start:spark --inventory fleet.local.yml"},
+		sudoCLI + "rollout start:spark --inventory fleet.yml"},
 	"rollout status": {
 		"rollout status --inventory FILE",
 		"On the Linux coordinator, compare saved progress with the selected inventory and protected settings. Reads no API key and contacts no hosts. Check any pending host and its journal before acting.",
-		sudoCLI + "rollout status --inventory fleet.local.yml"},
+		sudoCLI + "rollout status --inventory fleet.yml"},
 	"rollout next": {
 		"rollout next --inventory FILE",
 		"On the trusted Linux coordinator, recheck the canary and verified Agents. Saves a fresh batch for review and invalidates earlier batch approval.",
-		sudoCLI + "rollout next --inventory fleet.local.yml"},
+		sudoCLI + "rollout next --inventory fleet.yml"},
 	"rollout approve": {
 		"rollout approve:ID --inventory FILE",
 		"On the trusted Linux coordinator, use the full reviewed approval ID. Replaces Agents one at a time and checks access through Portainer. Management may be interrupted. Check status after any disconnect.",
-		sudoCLI + "rollout approve:\"$id\" --inventory fleet.local.yml"},
+		sudoCLI + "rollout approve:\"$id\" --inventory fleet.yml"},
 	"rollout resume": {
 		"rollout resume --inventory FILE",
 		"On the trusted Linux coordinator, verify the pending host and save confirmed progress without repeating an apply. Review the host journal first.",
-		sudoCLI + "rollout resume --inventory fleet.local.yml"},
+		sudoCLI + "rollout resume --inventory fleet.yml"},
 	"work": {
 		"work [ID | removal]",
-		"On the original Linux host, use authorized root access to read unfinished work and recent receipts. Use a full ID for the original impact or --verbose for all records. Use work removal to check blockers. No plan or approval is created.",
+		"Read private plans and receipts on the original Linux host as an administrator. Use a full ID for the original effects or --verbose for all records. Use work removal to check blockers. This command never saves, resumes or approves work.",
 		sudoCLI + "work"},
 	"work removal": {
 		"work removal",
-		"Read local CLI removal blockers as an authorized Linux root operator. Exit 2 means a dependency or missing evidence. Review external callers separately. This check saves no plan and removes nothing.",
+		"As an administrator, check what depends on this CLI. Exit 2 means a dependency or missing evidence. Review external callers separately. This saves no plan and removes nothing.",
 		sudoCLI + "work removal"},
 	"licenses": {
 		"licenses", "Read embedded license and third-party notices offline. No root access or host changes.", "stacksmith licenses"},
@@ -205,15 +213,15 @@ func (p printer) help(args []string) error {
 		p.title("Linux host")
 		p.text("status, discover, doctor, brief, export, verify")
 		p.text("plan, adopt, init, join, prepare, apply, work")
-		p.text("maintenance, update, rollout, egress")
+		p.text("upgrade (services), maintenance, rollout, egress")
 		p.text("backup, restore, recover")
 		p.title("CLI")
-		p.text("update cli, uninstall cli, licenses")
+		p.text("update (Stacksmith), update cli, uninstall cli, licenses")
 		p.raw("")
 		p.text("Check your version with -v or --version.")
 		p.text("Use -h or --help for command details.")
 		p.shell("stacksmith update cli --help")
-		p.text("--host NAME or --fleet with --inventory FILE (default fleet.yml)")
+		p.text("--host NAME or --fleet with --inventory FILE (default " + defaultInventory + ")")
 		p.text("--catalog PATH selects a local source")
 		p.text("--json returns one value without prompts")
 		p.text("--verbose shows details")
@@ -228,15 +236,28 @@ func (p printer) help(args []string) error {
 	preview := args[0] == "plan" && command != "plan" && isChange(command)
 	if preview {
 		t.usage = "plan " + t.usage
-		if name == "init server" {
-			t.usage = "plan init server [--config PATH]"
+		if name == "init server" || name == "init combined" {
+			t.usage = "plan " + name + " [--config PATH]"
+			t.effect = "Check the selected private files and review the services that would start. This preview never collects or writes setup answers."
 		}
-		t.example = strings.Replace(strings.TrimSuffix(t.example, " --plan"), sudoCLI, sudoCLI+"plan ", 1)
+		if name == "update" {
+			t.effect = topics["maintenance update"].effect
+		}
+		if name == "upgrade" {
+			t.usage = "plan upgrade"
+		}
+		if name == "join" {
+			t.usage = "plan join SERVER [--config PATH]"
+			t.effect = "Supply the full name from the selected private settings. This preview checks that Server without prompting. Installation would let the Server administer Docker through the Agent."
+		}
+		t.example = sudoCLI + "plan " + strings.TrimPrefix(strings.TrimPrefix(strings.TrimSuffix(t.example, " --plan"), "sudo "), "stacksmith ")
 		p.title("Stacksmith" + p.sep() + "plan " + name)
 	} else {
 		p.title("Stacksmith" + p.sep() + name)
 	}
 	switch {
+	case !preview && (name == "update" || name == "update cli" || name == "upgrade" || name == "join" || name == "init server" || name == "init combined"):
+		p.shell("stacksmith " + t.usage)
 	case command == "work" || command == "rollout" || isChange(command) && command != "plan":
 		p.raw(sudoCLI + t.usage)
 	case command == "socket-filter":
@@ -248,20 +269,28 @@ func (p printer) help(args []string) error {
 	p.text(t.effect)
 	if preview {
 		p.text("This saves a private plan for 15 minutes and stops. Review it before you decide. Running the apply command starts the change.")
-	} else if name == "init server" {
-		p.shell(sudoCLI + "init server --check")
-		p.shell(sudoCLI + "init server --setup")
+	} else if name == "init server" || name == "init combined" {
+		p.shell("stacksmith init server --check")
+		p.shell("stacksmith " + name + " --setup")
 		p.text("Allow individual admin devices or restrict login to this host. Saving private settings does not start services. Review the installation before deciding whether to start them. For scripts, use private files and --plan.")
 	} else if isChange(args[0]) && args[0] != "plan" {
-		p.text("You need administrator access on the Linux host. In a terminal, review the change and decide whether to start it. Press Enter to decide later. The plan expires after 15 minutes.")
-		p.text("Use --plan to save a preview and stop.")
+		p.text("In a Linux terminal, sudo may ask you to sign in. Review the change before deciding. Enter saves the plan for later. It expires after 15 minutes.")
+		if name == "update" {
+			p.text("Preview the CLI update without installing it")
+			p.shell("stacksmith update cli --plan")
+		} else {
+			p.text("Use --plan to save a preview and stop.")
+		}
 	}
 	p.raw("")
 	p.title("Example")
 	p.shell(t.example)
 	p.raw("")
-	if name == "init server" {
-		p.text("Use --json with --check or --plan. Interactive setup requires a terminal.")
+	if !preview && (name == "init server" || name == "init combined") {
+		p.text("For scripts, use private files with --plan --json. Interactive setup requires a terminal.")
+	} else if name == "update" && !preview {
+		p.text("For scripts, run with administrator access and name the target.")
+		p.raw(sudoCLI + "update cli --plan --json")
 	} else if name != "socket-filter" {
 		p.text("Use --json for scripts. Use --verbose for detail.")
 	}

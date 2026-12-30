@@ -91,7 +91,7 @@ func TestLinuxHelpKeepsWorkstationExecutableOutOfPrivilegedCommands(t *testing.T
 			t.Fatal(s)
 		}
 		// Some commands also work over SSH without local administrative access.
-		if name == "apply" || name == "plan" || name == "verify" || !strings.HasPrefix(topic.example, "sudo ") {
+		if name == "apply" || name == "plan" || name == "verify" || name == "init server" || name == "init combined" || !strings.HasPrefix(topic.example, "sudo ") {
 			continue
 		}
 		if strings.Contains(s, "./workstation") || !strings.Contains(s, "sudo stacksmith "+topic.usage+"\n") {
@@ -242,9 +242,9 @@ func TestFleetPrioritizesFailuresAndKeepsReadableHosts(t *testing.T) {
 		{Status: "passed", ID: "pass", Message: "All good"},
 		{Status: "unverified", ID: "gap", Message: "No access"},
 		{Status: "failed", ID: "urgent", Resource: "host\x1b\r\n\u202e", Message: "Review listeners."},
-	}}
+	}, nil}
 	partial, _ := json.Marshal(r)
-	good, _ := json.Marshal(report{1, "server", r.Findings[:1]})
+	good, _ := json.Marshal(report{1, "server", r.Findings[:1], nil})
 	rows := []fleet.Result{{Name: "server", Output: good}, {Name: "compute", Code: 2, Output: partial}, {Name: "lost", Code: 1, Error: "SSH failed"}}
 	o := options{args: []string{"doctor"}, verbose: true, inventory: "private fleet.yml", all: true}
 	var out bytes.Buffer
@@ -265,7 +265,7 @@ func TestFleetPrioritizesFailuresAndKeepsReadableHosts(t *testing.T) {
 	out.Reset()
 	o.verbose = false
 	p.render(rows[:2], o, 2)
-	if !strings.Contains(out.String(), "\nstacksmith doctor --verbose --host compute --inventory 'private fleet.yml'\n") ||
+	if !strings.Contains(out.String(), "\nstacksmith doctor --verbose --fleet --inventory 'private fleet.yml'\n") ||
 		strings.Contains(out.String(), "All good") {
 		t.Fatal(out.String())
 	}
@@ -318,6 +318,9 @@ func TestReviewAndFreshDecision(t *testing.T) {
 			return nil
 		}
 		g.run = func(ctx context.Context, o options) (any, int, error) {
+			if slices.Equal(o.args, []string{"status"}) {
+				return discovery.Snapshot{Host: "test-host", Docker: true}, 0, nil
+			}
 			if o.id != "" {
 				apply++
 				if o.id != x.ID || !strings.Contains(out.String(), "\n"+x.ID+"\n") {
@@ -441,7 +444,7 @@ func TestPartialFleetExport(t *testing.T) {
 	}
 	var out bytes.Buffer
 	(printer{out: &out, width: 44, ascii: true}).fleet(rows, options{args: []string{"export"}, inventory: "work.yml", all: true, verbose: true})
-	for _, want := range []string{"Export incomplete", "other - Failed", "compute - agent", "\napp\n", "stacksmith status --host other --inventory work.yml"} {
+	for _, want := range []string{"Export incomplete", "other - Failed", "compute - agent", "\napp\n", "stacksmith status --fleet --inventory work.yml"} {
 		if !strings.Contains(out.String(), want) {
 			t.Fatal(want, out.String())
 		}

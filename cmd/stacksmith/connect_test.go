@@ -1,0 +1,119 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"io"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/j2-ms/stacksmith/internal/base"
+	"github.com/j2-ms/stacksmith/internal/control"
+)
+
+func TestAgentContactNeedsFreshAnswer(t *testing.T) {
+	const name = "admin.mydomain.test"
+	for _, tc := range []struct {
+		input                  string
+		forward, failed, allow bool
+	}{
+		{"\n", false, false, false}, {"no\n", false, false, false},
+		{"b\n", false, false, false}, {"q\n", false, false, false},
+		{"yes", false, false, false}, {"yes\n", true, false, false},
+		{"yes\n", false, true, false}, {"wrong\ny\n", false, false, true},
+		{"yes\n", false, false, true},
+	} {
+		var out, diag bytes.Buffer
+		o := options{args: []string{"join"}, config: "/trusted/private settings.yml"}
+		g := newGuide(t.Context(), strings.NewReader(tc.input), printer{width: 44, out: &out}, printer{width: 44, out: &diag}, o)
+		g.direct = true
+		fresh := 0
+		g.fresh = func() error {
+			fresh++
+			review := strings.Join(strings.Fields(out.String()), " ")
+			for _, want := range []string{name, o.config, "administer Docker on compute", "without credentials", "separately whether to install", "[y/N]"} {
+				if !strings.Contains(review, want) {
+					t.Fatal("incomplete decision", review)
+				}
+			}
+			if tc.failed {
+				return io.ErrClosedPipe
+			}
+			return nil
+		}
+		err := g.reviewJoin(&o, "compute", base.JoinSettings{Server: name, Routing: true, Forward: tc.forward})
+		if tc.allow {
+			if err != nil || !slices.Equal(o.args, []string{"join", name}) || o.config != g.defaults.config ||
+				strings.HasPrefix(tc.input, "wrong") && fresh != 2 {
+				t.Fatal(err, o, fresh)
+			}
+		} else if err == nil || len(o.args) != 1 || tc.forward && fresh != 0 ||
+			tc.input == "yes" && !errors.Is(err, io.EOF) {
+			t.Fatal("unsafe confirmation accepted", tc, err)
+		}
+	}
+}
+
+func TestBootstrapReceiptsGuideOnlyTheInstalledRole(t *testing.T) {
+	const server = "admin.mydomain.test"
+	const secret = "SyntheticCredentialNotForReceipts"
+	for _, tc := range []struct {
+		role, access string
+		forward      bool
+		want, omit   []string
+	}{
+		{"server", "", false,
+			[]string{"https://" + server, "administrator device", "core/admin-password", "Change the password at first login"},
+			[]string{"9443", "Agent environment"}},
+		{"combined", base.Loopback, false,
+			[]string{"https://" + server + ":9443", "restricted TCP forward", "core/admin-password", "portainer_agent:9001", "expected containers"},
+			[]string{"administrator device", "forwarding was checked"}},
+		{"join", "", false,
+			[]string{"127.0.0.1:9001", "100.64.0.3:9001", "No forwarding added", "cannot confirm registration", "expected containers"},
+			[]string{"core/admin-password", "portainer_agent:9001"}},
+		{"join", "", true,
+			[]string{"100.64.0.3:9001", "only the reviewed Server", "expected containers"},
+			[]string{"core/admin-password", "No forwarding added"}},
+		{"filter", "", false,
+			[]string{"/run/stacksmith/docker.sock", "original mounts", "separate handoff"},
+			[]string{"core/admin-password", "Sign in"}},
+	} {
+		c := base.Change{Target: tc.role, Address: "100.64.0.3", Credential: secret,
+			ServerConfig: base.Config{Server: server, AdminAccess: tc.access, Forward: tc.forward}}
+		x := control.Receipt{Status: "applied", Host: "compute", Action: "init", Target: tc.role, Bootstrap: c.FollowUp()}
+		if tc.role == "join" {
+			x.Action, x.Target = "join", server
+		}
+		for _, width := range []int{20, 44, 80} {
+			var out bytes.Buffer
+			p := printer{width: width, out: &out, ascii: true}
+			p.receipt(x, options{})
+			text := strings.Join(strings.Fields(out.String()), " ")
+			for _, want := range tc.want {
+				if !strings.Contains(text, want) {
+					t.Fatal("missing follow-up", want, text)
+				}
+			}
+			for _, omit := range append(tc.omit, secret) {
+				if strings.Contains(text, omit) {
+					t.Fatal("unrelated or private information", tc.role, width)
+				}
+			}
+			if !strings.Contains(out.String(), "\nstacksmith doctor\n") {
+				t.Fatal("missing safe check", out.String())
+			}
+		}
+		data, err := json.Marshal(x)
+		if err != nil || strings.Contains(string(data), secret) || strings.Contains(string(data), "https://") || strings.Contains(string(data), "9001") {
+			t.Fatal("local advice included in machine output", err)
+		}
+		x.Status = "failed"
+		var out bytes.Buffer
+		(printer{width: 80, out: &out}).receipt(x, options{})
+		if !strings.Contains(out.String(), "unconfirmed") || strings.Contains(out.String(), "Sign in") {
+			t.Fatal(out.String())
+		}
+	}
+}

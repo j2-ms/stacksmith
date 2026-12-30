@@ -44,7 +44,7 @@ func TestDeferralNamesSavedWorkMenuEntry(t *testing.T) {
 	for _, tc := range []struct {
 		direct bool
 		answer string
-	}{{false, "\n"}, {true, "No\n"}} {
+	}{{false, "\n\n"}, {true, "No\n"}} {
 		var out bytes.Buffer
 		p := printer{out: &out, width: 44, ascii: true, guided: !tc.direct}
 		g := guide{ctx: t.Context(), input: bufio.NewReader(strings.NewReader(tc.answer)), p: p, diag: p, fresh: func() error { return nil }}

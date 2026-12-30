@@ -32,6 +32,7 @@ NETWORK = "stacksmith_management"
 class Inventory(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/version":
+            (MOCK / "inventory-called").touch()
             data = {} if (MOCK / "inventory-unavailable").exists() else {"ApiVersion": "1.44"}
         elif self.path == "/v1.44/containers/json?all=1":
             data = []

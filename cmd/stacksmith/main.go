@@ -17,7 +17,6 @@ import (
 	"syscall"
 
 	"github.com/j2-ms/stacksmith"
-	"github.com/j2-ms/stacksmith/internal/adopt"
 	"github.com/j2-ms/stacksmith/internal/base"
 	"github.com/j2-ms/stacksmith/internal/catalog"
 	"github.com/j2-ms/stacksmith/internal/cliupdate"
@@ -35,7 +34,7 @@ var version = "dev"
 var errRolloutPending = errors.New("Check the pending host and its operation journal. Do not replay.")
 
 func isChange(s string) bool {
-	return slices.Contains([]string{"plan", "adopt", "init", "join", "prepare", "maintenance", "update", "uninstall", "backup", "restore", "recover", "egress"}, s)
+	return slices.Contains([]string{"plan", "adopt", "init", "join", "prepare", "maintenance", "update", "upgrade", "uninstall", "backup", "restore", "recover", "egress"}, s)
 }
 
 type options struct {
@@ -44,10 +43,11 @@ type options struct {
 	check, setup                         bool
 	id, config, inventory, host          string
 	tag, commit                          string
+	selection                            *fleet.Inventory
 }
 
 func parse(args []string) (options, error) {
-	o := options{inventory: "fleet.yml", asJSON: slices.Contains(args, "--json"), ascii: slices.Contains(args, "--ascii")}
+	o := options{inventory: defaultInventory, asJSON: slices.Contains(args, "--json"), ascii: slices.Contains(args, "--ascii")}
 	seen := map[string]bool{}
 	for i := 0; i < len(args); i++ {
 		a := args[i]
@@ -71,6 +71,9 @@ func parse(args []string) (options, error) {
 		case "--inventory", "--host", "--config", "--catalog", "--component", "--tag", "--commit", "--reconciled":
 			i++
 			if i >= len(args) || strings.HasPrefix(args[i], "-") || args[i] == "" {
+				if a == "--tag" || a == "--commit" {
+					return o, cliupdate.ErrReleaseSyntax
+				}
 				return o, errors.New("missing option value")
 			}
 			v := args[i]
@@ -135,9 +138,9 @@ func parse(args []string) (options, error) {
 		}
 	}
 	command := o.args
-	if o.setup && (!slices.Equal(command, []string{"init", "server"}) || o.preview || o.check || o.asJSON ||
+	if o.setup && (!slices.Equal(command, []string{"init", "server"}) && !slices.Equal(command, []string{"init", "combined"}) || o.preview || o.check || o.asJSON ||
 		o.host != "" || o.all || o.config != "" || len(o.roots) != 0) {
-		return o, errors.New("use init server --setup by itself in a local terminal. For automation supply private inputs and use --plan")
+		return o, errors.New("Use init server --setup or init combined --setup in a local terminal. For automation supply private inputs and use --plan.")
 	}
 	if o.check && (!slices.Equal(command, []string{"init", "server"}) || o.preview || o.host != "" ||
 		o.all || o.config != "" || len(o.roots) != 0) {
@@ -158,8 +161,15 @@ func parse(args []string) (options, error) {
 			return o, errors.New("licenses accepts only --json")
 		}
 	}
-	if len(command) >= 2 && command[0] == "update" && command[1] == "cli" {
-		if len(command) != 2 || o.host != "" || o.all || o.config != "" || len(o.roots) != 0 {
+	if len(command) > 0 && command[0] == "upgrade" &&
+		(len(command) != 1 || o.host != "" || o.all || o.config != "" || len(o.roots) != 0 || seen["--inventory"]) {
+		return o, errors.New("Run upgrade on the Linux host you want to change. It accepts no host, inventory, settings or component selection.")
+	}
+	if len(command) >= 2 && command[0] == "update" && (command[1] != "cli" && command[1] != "server" || len(command) != 2) {
+		return o, cliupdate.ErrReleaseSyntax
+	}
+	if len(command) == 2 && command[0] == "update" && command[1] == "cli" {
+		if o.host != "" || o.all || o.config != "" || len(o.roots) != 0 {
 			return o, errors.New("update cli accepts only local release options")
 		}
 		if o.tag != "" || o.commit != "" {
@@ -168,7 +178,7 @@ func parse(args []string) (options, error) {
 			}
 		}
 	} else if o.tag != "" || o.commit != "" {
-		return o, errors.New("--tag and --commit require update cli")
+		return o, cliupdate.ErrReleaseSyntax
 	}
 	if o.all && o.host != "" {
 		return o, errors.New("select one host or the whole fleet")
@@ -210,6 +220,9 @@ func main() {
 }
 
 func execute(ctx context.Context, args []string, out, errOut io.Writer) int {
+	if len(args) > 0 && args[0] == "--local-task" {
+		return protectedTask(ctx, args[1:], out, errOut)
+	}
 	o, err := parse(args)
 	p, interactive := console(out, errOut, o)
 	// Let a disconnected operator's command cancel its subprocesses and
@@ -234,23 +247,16 @@ func execute(ctx context.Context, args []string, out, errOut io.Writer) int {
 		o.args = []string{"status"}
 		o.remote = []string{"status"}
 	}
-	var g *guide
-	if err == nil && interactive && runtime.GOOS == "linux" && o.offerDecision() {
-		g = newGuide(ctx, os.Stdin, p, diag, o)
+	if err == nil {
+		err = o.routeUpdate(interactive)
+	}
+	if err == nil && interactive && runtime.GOOS == "linux" && o.localChange() {
+		g := newGuide(ctx, os.Stdin, p, diag, o)
+		g.direct = true
+		return directExit(g.perform(o), diag)
 	}
 	if err == nil && o.setup && o.args[0] == "init" {
-		if !interactive {
-			err = errors.New("guided setup needs a local terminal with private input and output. Use protected files and --plan for automation")
-		} else if g == nil {
-			err = errors.New("guided setup requires a Linux terminal")
-		} else {
-			err = g.serverSetup()
-			if errors.Is(err, quit) || errors.Is(err, back) {
-				diag.text("Setup cancelled. No files saved.")
-				return 1
-			}
-			o.setup = false
-		}
+		err = errors.New("Guided setup requires a local Linux terminal with private input and output. Use protected files and --plan for automation.")
 	}
 	if err == nil {
 		if o.args[0] == "help" && !o.asJSON {
@@ -261,9 +267,6 @@ func execute(ctx context.Context, args []string, out, errOut io.Writer) int {
 		} else {
 			result, code, e := dispatch(ctx, o)
 			if e == nil {
-				if x, ok := result.(plan.Plan); ok && g != nil && code == 0 {
-					return g.directReview(x)
-				}
 				if o.asJSON {
 					if json.NewEncoder(out).Encode(result) != nil {
 						return 1
@@ -274,6 +277,9 @@ func execute(ctx context.Context, args []string, out, errOut io.Writer) int {
 				return code
 			}
 			err = e
+			if receipt, ok := result.(control.Receipt); ok && len(receipt.Components) > 0 {
+				return displayUpgradeFailure(o, receipt, e, diag, out)
+			}
 		}
 	}
 	if o.asJSON {
@@ -351,12 +357,9 @@ func dispatch(ctx context.Context, o options) (any, int, error) {
 		return x, 0, err
 	}
 	if o.all || o.host != "" {
-		inv, e := readInventory(o.inventory)
+		inv, e := o.selectedInventory(ctx)
 		if e != nil {
 			return nil, 1, e
-		}
-		if _, ok := inv.Hosts[o.host]; o.host != "" && !ok {
-			return nil, 1, inventoryError{"Unknown inventory host", o.inventory}
 		}
 		if o.args[0] == "inspect" {
 			return inspectFleet(ctx, inv, o.host, discovery.Observe)
@@ -445,7 +448,7 @@ func dispatch(ctx context.Context, o options) (any, int, error) {
 				return nil, 1, errors.New("doctor is read-only")
 			}
 			s, e := discovery.Observe(ctx, target)
-			return report{1, s.Host, discovery.Diagnose(s)}, 2, e
+			return observedReport(s, false), 2, e
 		}
 		if target != "" && cmd != "verify" {
 			return nil, 1, errors.New("unexpected target")
@@ -463,7 +466,8 @@ func dispatch(ctx context.Context, o options) (any, int, error) {
 			code = 2
 		}
 		if cmd == "doctor" || cmd == "verify" || cmd == "brief" {
-			f := append(discovery.Diagnose(s), adopt.Drift(s)...)
+			r := observedReport(s, true)
+			f := r.Findings
 			for _, item := range f {
 				if item.Status == "failed" || item.Status == "unverified" {
 					code = 2
@@ -472,7 +476,7 @@ func dispatch(ctx context.Context, o options) (any, int, error) {
 			if cmd == "brief" {
 				return summarize(s, f), code, nil
 			}
-			return report{1, s.Host, f}, code, nil
+			return r, code, nil
 		}
 		if cmd == "export" {
 			apps := []string{}
@@ -484,7 +488,13 @@ func dispatch(ctx context.Context, o options) (any, int, error) {
 			return fleet.Inventory{SchemaVersion: 1, Hosts: map[string]fleet.Host{s.Host: {Address: s.Host, Role: s.Role, Applications: apps}}}, code, nil
 		}
 		return s, code, nil
-	case "init", "join", "adopt", "prepare", "maintenance", "update", "uninstall", "backup", "restore", "recover", "egress":
+	case "init", "join", "adopt", "prepare", "maintenance", "update", "upgrade", "uninstall", "backup", "restore", "recover", "egress":
+		if cmd == "update" && target == "" && o.args[0] != "plan" {
+			return nil, 1, errAmbiguousUpdate
+		}
+		if cmd == "join" && !base.ValidServer(target) {
+			return nil, 1, errors.New("Name the configured Portainer Server or choose Connect this host to Portainer in the Linux menu.")
+		}
 		r := plan.Request{Action: cmd, Target: target, Config: o.config, Tag: o.tag, Commit: o.commit, Reconciled: o.reconciled}
 		if o.config != "" && cmd != "init" && cmd != "join" {
 			return nil, 1, errors.New("bootstrap settings apply only to init and join")
@@ -507,4 +517,5 @@ type report struct {
 	SchemaVersion int                 `json:"schemaVersion"`
 	Host          string              `json:"host"`
 	Findings      []discovery.Finding `json:"findings"`
+	snapshot      *discovery.Snapshot
 }

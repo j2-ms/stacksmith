@@ -23,8 +23,10 @@ ASK_TOKEN = "protected file path (hidden)"
 
 class Setup(ServerFixture):
     @contextmanager
-    def terminal(self, *, menu=False, width=44, umask=-1):
-        args = [CLI] if menu else [CLI, *SETUP]
+    def terminal(self, *, menu=False, width=44, umask=-1, config=None, command=SETUP):
+        args = [CLI] if menu else [CLI, *command]
+        if config:
+            args += ["--config", config]
         env = {"PATH": "/usr/bin:/bin", "TERM": "xterm", "NO_COLOR": "1", "LANG": "C.UTF-8"}
         with Terminal(args, env, width, umask=umask) as term:
             yield term
@@ -47,14 +49,17 @@ class Setup(ServerFixture):
         self.prompt(term, "Admin device addresses", devices)
         self.prompt(term, "Status-only peers", peers)
 
-    def menu_setup(self, term):
+    def menu_setup(self, term, role="server"):
         self.prompt(term, "Choose [1]", "6")
-        self.prompt(term, "guided Server settings", "setup")
+        ready = self.prompt(term, "Server readiness", role)
+        self.assertIn("Local checks passed", ready)
+        self.assertIn("No plan saved", ready)
+        self.assertIn("Combined", ready)
 
-    def expect_plan(self, term, *, defer=True):
+    def expect_plan(self, term, *, defer=True, role="server"):
         review, label, decision = term.expect("> ").partition("Single-use plan ID\n")
         output = " ".join(review.split())
-        self.assertIn("Review init server", output)
+        self.assertIn(f"Review init {role}", output)
         self.assertIn("Services have not started.", output)
         self.assertNotIn("No change applied", output)
         self.assertTrue(label, "missing plan ID")
@@ -65,6 +70,7 @@ class Setup(ServerFixture):
         self.assertIn("Press Enter to decide later.", prompt)
         plan = json.loads((STATE / "plans" / f"{plan_id}.json").read_text())
         self.assertEqual(plan["id"], plan_id)
+        self.assertEqual(plan["request"]["target"], role)
         if defer:
             term.send("\n")
         return plan
@@ -104,6 +110,8 @@ class Setup(ServerFixture):
             self.prompt(term, "ops@mydomain.test", "save")
             saved = self.expect_plan(term)
             term.finish()
+            text = " ".join(term.transcript[term.stdout].decode().split())
+            self.assertIn("Private settings saved. Services have not started.", text)
         for path, mode in [(ROOT, 0o700), (CONFIG, 0o600), (TOKEN, 0o600)]:
             info = path.lstat()
             self.assertEqual((info.st_uid, stat.S_IMODE(info.st_mode)), (0, mode))
@@ -135,7 +143,8 @@ class Setup(ServerFixture):
             for item in ("127.0.0.1:9443", HOST + ":9443", "GET /api/status", "100.64.0.3"):
                 self.assertIn(item, changes)
             deferred = self.prompt(term, "Plan saved.", "q")
-            self.assertIn("Choose [1]", deferred)
+            self.assertNotIn("Choose [1]", deferred)
+            self.assertIn("Review saved work", deferred)
             term.finish()
         self.assertIn("adminAccess: loopback", CONFIG.read_text())
         self.assertNotIn("adminIPs", CONFIG.read_text())
@@ -312,9 +321,10 @@ class Setup(ServerFixture):
         self.assertEqual(TOKEN.read_bytes(), saved + b" ")
 
     def test_automation_and_missing_inputs(self):
-        result = self.run_cli("init", "server", "--plan", code=1)
-        self.assertIn("sudo stacksmith init server --setup\n", result.stderr)
-        self.assertEqual(result.stdout, "")
+        for role in ("server", "combined"):
+            result = self.run_cli("init", role, "--plan", code=1)
+            self.assertIn(f"\nstacksmith init {role} --setup\n", result.stderr)
+            self.assertEqual(result.stdout, "")
         for flags in ([], ["--json"], ["--check"], ["--plan"], ["--host", "other"], ["--config", "/tmp/file"]):
             result = self.run_cli(*SETUP, *flags, code=1)
             self.assertNotIn("> ", result.stdout + result.stderr)
@@ -343,13 +353,126 @@ class Setup(ServerFixture):
             term.finish(1)
             self.assertNotIn(b"(hidden)", term.transcript[term.stdout])
         with self.terminal(menu=True) as term:
-            self.menu_setup(term)
-            term.expect("stacksmith_portainer-data", error=True)
-            pending = self.prompt(term, "Enter", "q")
+            self.prompt(term, "Choose [1]", "6")
+            pending = self.prompt(term, "stacksmith_portainer-data", "q")
+            self.assertNotIn("Combined", pending)
             self.assertNotIn("Choose [1]", pending)
             term.finish()
             self.assertNotIn(b"(hidden)", term.transcript[term.stdout])
         self.assertFalse(ROOT.exists() or STATE.exists())
+
+    def test_combined_checks_agent_before_saving_and_preserves_explicit_access(self):
+        combined = ("init", "combined", "--setup")
+        with listening("127.0.0.1", 9001), self.terminal(command=combined) as term:
+            term.expect("9001", error=True)
+            term.finish(1)
+            self.assertNotIn(b"(hidden)", term.transcript[term.stdout])
+        self.assertFalse(ROOT.exists() or STATE.exists())
+        with self.terminal(menu=True, width=20) as term:
+            self.menu_setup(term, "combined")
+            self.config(term, "100.64.0.2, local")
+            self.prompt(term, ASK_TOKEN, SECRET)
+            review = self.prompt(term, "local backups", "save")
+            self.assertIn("100.64.0.2, " + IP, review)
+            plan = self.expect_plan(term, role="combined")
+            self.assertIn("portainer_agent:9001", str(plan["impact"]))
+            self.prompt(term, "Plan saved.", "q")
+            term.finish()
+        self.assertIn(IP, CONFIG.read_text())
+        with self.terminal(command=combined) as term:
+            term.expect("Both private inputs")
+            self.expect_plan(term, role="combined")
+            term.finish()
+            self.assertNotIn(b"(hidden)", term.transcript[term.stdout])
+
+    def test_menu_keeps_custom_config_and_never_offers_filter(self):
+        self.write_inputs()
+        settings = MOCK / "chosen settings.yml"
+        CONFIG.rename(settings)
+        before = settings.read_bytes(), settings.stat().st_ino
+        with self.terminal(menu=True, config=settings) as term:
+            self.prompt(term, "Choose [1]", "6")
+            choices = self.prompt(term, str(settings), "filter")
+            self.assertNotIn("Filter only", choices)
+            self.prompt(term, "Combined", "combined")
+            plan = self.expect_plan(term, role="combined")
+            self.assertEqual(plan["request"]["config"], str(settings))
+            self.prompt(term, "Plan saved.", "q")
+            term.finish()
+            self.assertNotIn(b"(hidden)", term.transcript[term.stdout])
+        self.assertFalse(CONFIG.exists())
+        self.assertEqual(before, (settings.read_bytes(), settings.stat().st_ino))
+
+    def test_readiness_details_do_not_repeat_inventory_or_save_anything(self):
+        with self.terminal(menu=True, width=44) as term:
+            self.prompt(term, "Choose [1]", "6")
+            self.prompt(term, "No plan saved.")
+            (MOCK / "inventory-called").unlink()
+            term.send("d\n")
+            self.prompt(term, "Server readiness", "")
+            self.prompt(term, "Server readiness", "q")
+            term.finish()
+        self.assertFalse((MOCK / "inventory-called").exists() or STATE.exists() or ROOT.exists())
+
+    def test_join_decline_and_drift_precede_even_local_docker(self):
+        self.write_inputs()
+        other = "other.mydomain.test"
+        settings = MOCK / "agent settings.yml"
+        settings.write_text(f"server: {other}\n")
+        settings.chmod(0o600)
+        with self.terminal(menu=True, config=settings) as term:
+            self.prompt(term, "Choose [1]", "7")
+            review = self.prompt(term, f"Check {other}? [y/N]", "typo\ny")
+            self.assertIn(str(settings), review)
+            self.assertIn("administer Docker", review)
+            self.assertNotIn(HOST, review)
+            self.prompt(term, f"Check {other}? [y/N]", "")
+            self.prompt(term, "No Server contacted.", "q")
+            term.finish()
+        self.assertFalse(STATE.exists() or (MOCK / "inventory-called").exists())
+        with self.terminal(command=("join",), config=settings) as term:
+            self.prompt(term, f"Check {other}? [y/N]")
+            settings.write_text(f"server: {HOST}\n")
+            term.send("y\n")
+            term.finish(1)
+            self.assertIn("settings differ", " ".join(term.transcript[term.stderr].decode().split()))
+        self.assertFalse((MOCK / "inventory-called").exists())
+        result = self.run_cli("join", other, "--config", settings, "--plan", "--json", code=1)
+        self.assertIn("settings differ", result.stdout)
+        self.assertFalse((MOCK / "inventory-called").exists())
+        self.assertFalse(any((STATE / "plans").glob("*.json")))
+
+    def test_join_interruptions_do_not_grant_contact(self):
+        self.write_inputs()
+        CONFIG.write_text(f"server: {HOST}\n")
+        for answer in ("eof", signal.SIGINT, signal.SIGHUP):
+            with self.subTest(answer=answer), self.terminal(command=("join",)) as term:
+                self.prompt(term, f"Check {HOST}? [y/N]")
+                if answer == "eof":
+                    term.send("\x04")
+                else:
+                    term.process.send_signal(answer)
+                term.finish(1)
+            self.assertFalse((MOCK / "inventory-called").exists() or STATE.exists())
+
+    def test_join_never_contacts_an_untrusted_destination(self):
+        self.write_inputs()
+        for content, mode in [(f"server: {HOST}\n", 0o644), (f"server: {SECRET}\n", 0o600),
+                              (f"server: {HOST}\nforwardAgent: true\n", 0o600)]:
+            CONFIG.write_text(content)
+            CONFIG.chmod(mode)
+            with self.subTest(mode=mode), self.terminal(command=("join",)) as term:
+                term.finish(1)
+                self.assertNotIn(b"[y/N]", term.transcript[term.stdout])
+            self.assertFalse((MOCK / "inventory-called").exists() or STATE.exists())
+        CONFIG.write_text(f"server: {HOST}\n")
+        for path in [MOCK / "missing.yml", MOCK / "alias.yml"]:
+            if path.name == "alias.yml":
+                path.symlink_to(CONFIG)
+            with self.terminal(command=("join",), config=path) as term:
+                term.finish(1)
+                self.assertNotIn(b"[y/N]", term.transcript[term.stdout])
+            self.assertFalse((MOCK / "inventory-called").exists() or STATE.exists())
 
 
 if __name__ == "__main__":

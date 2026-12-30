@@ -158,23 +158,26 @@ printf 'LoadState=not-found\\nActiveState=inactive\\n'
 
     terminal = runpy.run_path("/fixture/terminal.py")["Terminal"]
     before = snapshot()
-    for width in (44, 80):
+    for width in (20, 44, 80):
         with terminal([live], {"TERM": "dumb", "PATH": "/usr/local/bin:/usr/bin:/bin"}, width) as term:
             term.expect("> ")
             term.send("13\n")
             case.assertIn(original, term.expect("> "))
             term.send("1\n")
-            review = term.expect("> ")
-            case.assertIn("Original plan", review)
+            page = review = term.expect("> ")
+            while "n next." in " ".join(page.split()) and "Original plan" not in " ".join(review.split()):
+                term.send("n\n")
+                page = term.expect("> ")
+                review += page
+            case.assertIn("Original plan", " ".join(review.split()))
             case.assertIn(original, review)
             case.assertNotIn("Decision", review)
             case.assertNotIn("Choose [1]", review)
             term.send("\n")
-            term.expect("> ")
-            term.send("13\n")
-            term.expect("> ")
+            case.assertIn(original, term.expect("> "))
             term.send("r\n")
-            case.assertIn("Confirmed blockers", term.expect("> "))
+            checks = term.expect("> ")
+            case.assertIn("Confirmed blockers", " ".join(checks.split()))
             term.send("q\n")
             term.finish()
     case.assertEqual(before, snapshot())
