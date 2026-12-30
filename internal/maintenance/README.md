@@ -7,13 +7,61 @@ journal, per-container identity checks, health checks and scoped rollback.
 A script checksum distinguishes Core installations from the original.
 The script and unit files on existing hosts are never rewritten.
 
-[Check scheduling](../../docs/operators.md#will-maintenance-run-again) · [Pause and resume](#pause-and-resume) · [Retire a legacy updater](#retire-a-legacy-updater)
+[Upgrade this host](#upgrade-this-host) · [Check scheduling](../../docs/operators.md#will-maintenance-run-again) · [Pause and resume](#pause-and-resume) · [Retire a legacy updater](#retire-a-legacy-updater)
+
+## Upgrade this host
+
+Run `stacksmith upgrade` on the installed Linux host for one review.
+For a preview without image pulls or restarts, run `sudo stacksmith upgrade --plan`.
+Check the host, proposed versions, image identities, outages and recovery
+before authorizing the displayed plan. `--host` and `--fleet` cannot select
+this task. `stacksmith update` checks the CLI.
+
+| Installation | Services checked in order |
+| --- | --- |
+| Server | Portainer Server, Traefik |
+| Combined | Portainer Server, local Agent, Traefik |
+| Joined Agent with routing | Agent, local Traefik |
+| Joined Agent without routing | Agent |
+
+Keep the private settings from [setup](../../docs/bootstrap.md). Stacksmith
+checks those files against running containers, Compose hashes, the Agent's
+private listener and mounts, and the active discovery filter for local
+routing. It requires a stable numeric Portainer version over verified HTTPS.
+The local Agent must match the verified running Server after any migration.
+An Agent host reads remote status only. Local router checks use its own
+listener on port 443 and its private Traefik ping.
+
+The review uses [Docker manifest inspection](https://docs.docker.com/reference/cli/docker/manifest/inspect/)
+for Linux amd64 or arm64. For a changed `:latest` image it also checks up to
+100 [Docker Hub tags](https://docs.docker.com/reference/api/hub/latest/operations/ListRepositoryTags/)
+for a unique release version with the same platform digest and verifies
+that release tag. Check registry access, rate limits and published images
+if the target cannot be established. Stacksmith stops for ambiguous ownership,
+pinned projects, unsupported versions or downgrades.
+
+Only a Server replacement needs a [verified backup](../recovery/README.md#operation-and-verification).
+The upgrade leaves the CLI, apps, other machines and timers alone. It needs
+no scheduler. Wait for competing work to finish and resolve pending recovery.
+After approval it holds the host and updater locks, downloads images by
+digest and rechecks the review and backup before restarting any service.
+It updates the corresponding local tags and keeps older images for recovery.
+
+After any failure, check [saved work](../../docs/work.md) and `status`.
+**Current** and **changed** identify verified services. **Restored** means
+the original Agent or router image passed recovery checks. Verify any
+**unconfirmed** service before trying again. **Skipped** steps did not run.
+Earlier changes can remain in place. Preserve `/var/lib/stacksmith-maintenance`,
+the original images and backup. Never downgrade a migrated Portainer database.
+Check authenticated Agent connectivity separately in Portainer.
 
 ## Actions
 
 - `install` requires the bootstrap endpoint in the private file
-  `/etc/stacksmith/status-url`. It refuses existing jobs, files or journals
-  at canonical paths. It writes an isolated Python updater, systemd service,
+  `/etc/stacksmith/status-url`. It refuses existing jobs and installations.
+  Only a verified private directory from one-time upgrades before the first
+  scheduler installation can carry its completed history forward.
+  It writes an isolated Python updater, systemd service,
   disabled timer and protected configuration. It runs preflight and never
   pulls or replaces an image. Failed installation may leave files for
   inspection. Resolve any partially installed files before retrying.
@@ -22,12 +70,12 @@ The script and unit files on existing hosts are never rewritten.
   15 minutes jitter. A missed persistent run may start immediately.
 - `disable` pauses the recognized Core or legacy timer. It leaves any
   running service, failure evidence and recovery journals in place.
-- `update` checks the configured core Traefik project and/or standalone
+- `maintenance update` and the earlier `plan update` preview check the configured core Traefik project and/or standalone
   Portainer Agent. The agent follows the running server's stable numeric
   version. A server-only installation needs no local agent. The operation
   preserves Portainer Server even when an existing legacy timer allows
   automatic server upgrades. Legacy timers retain their independent policy.
-- `update-server` is a separate one-shot operation. It requires a matching
+- `update server` is a separate one-shot operation. It requires a matching
   verified backup from the recovery package. The plan binds to the receipt
   and running image. The updater rechecks the image before replacement.
   No timer installed here can take that branch. A failed or interrupted

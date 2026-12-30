@@ -1,0 +1,190 @@
+package maintenance
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/j2-ms/stacksmith/internal/discovery"
+	"github.com/j2-ms/stacksmith/internal/plan"
+	"github.com/j2-ms/stacksmith/internal/recovery"
+)
+
+// Result records only verified component names and outcomes. No child
+// diagnostics, private paths, Docker inspect output or settings enter a receipt.
+type Result struct {
+	Component string `json:"component"`
+	Status    string `json:"status"`
+}
+
+type resultsKey struct{}
+
+func WithResults(ctx context.Context, receive func([]Result)) context.Context {
+	return context.WithValue(ctx, resultsKey{}, receive)
+}
+
+func ValidResults(results []Result) bool {
+	var names []string
+	stopped := false
+	for _, r := range results {
+		switch r.Status {
+		case "current", "changed":
+			if stopped {
+				return false
+			}
+		case "restored", "unconfirmed":
+			if stopped || r.Status == "restored" && r.Component == "portainer" {
+				return false
+			}
+			stopped = true
+		case "skipped":
+			stopped = true
+		default:
+			return false
+		}
+		names = append(names, r.Component)
+	}
+	return slices.Equal(names, []string{"portainer", "traefik"}) ||
+		slices.Equal(names, []string{"portainer", "agent", "traefik"}) ||
+		slices.Equal(names, []string{"agent", "traefik"}) || slices.Equal(names, []string{"agent"})
+}
+
+type upgradeService struct {
+	Name, Reference, ContainerID, ImageID, Manifest, ConfigHash string
+	Current, Target                                             string
+	Proposed                                                    candidate
+}
+
+func (c upgradeService) label() string {
+	switch c.Name {
+	case "portainer":
+		return "Portainer Server"
+	case "agent":
+		return "Portainer Agent"
+	case "traefik":
+		return "Traefik"
+	}
+	return "unknown component"
+}
+
+func (c upgradeService) current() bool {
+	if c.Manifest != "" {
+		return c.Proposed.Manifest == c.Manifest
+	}
+	return c.Proposed.Manifest != "" && (c.Proposed.Manifest == c.ImageID || c.Proposed.Config == c.ImageID)
+}
+
+type Upgrade struct {
+	Host, Arch, Role, Settings, RouterAddress, SecretDigest string
+	Scheduled                                               bool
+	Services                                                []upgradeService
+	Server                                                  recovery.Server
+	Config                                                  config
+	Backup                                                  recovery.VerifiedBackup
+	Impact                                                  plan.Impact
+}
+
+func PlanUpgrade(ctx context.Context, s discovery.Snapshot) (Upgrade, error) {
+	u, err := readInstallation(ctx, s)
+	if err != nil {
+		return Upgrade{}, err
+	}
+	if err := checkJournal(s); err != nil {
+		return Upgrade{}, err
+	}
+	if err := u.check(ctx); err != nil {
+		return Upgrade{}, err
+	}
+	err = u.review(ctx, s, registry{manifest: inspectManifest, tags: publicTags}, recovery.VerifyForUpgrade)
+	if err != nil {
+		return Upgrade{}, err
+	}
+	return u, ctx.Err()
+}
+
+type verifyBackup func(context.Context, discovery.Snapshot, recovery.Server, string) (recovery.VerifiedBackup, error)
+
+func (u *Upgrade) review(ctx context.Context, s discovery.Snapshot, r registry, verify verifyBackup) error {
+	serverVersion := u.Server.Version
+	for i := range u.Services {
+		service := &u.Services[i]
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := r.resolve(ctx, u.Arch, service, serverVersion); err != nil {
+			return err
+		}
+		if service.Name == "portainer" {
+			serverVersion = service.Target
+		}
+	}
+	// Check every target before asking the operator to create a backup.
+	for _, c := range u.Services {
+		if c.Name == "portainer" && !c.current() {
+			proof, err := verify(ctx, s, u.Server, c.ImageID)
+			if err != nil {
+				return err
+			}
+			if !plan.ValidID.MatchString(proof.Digest) || !plan.ValidID.MatchString(proof.Snapshot) || !time.Now().Before(proof.Expires) {
+				return errors.New("The backup evidence is missing or expired. Check the private receipts before upgrading.")
+			}
+			u.Backup = proof
+		}
+	}
+	u.Impact = u.impact()
+	return nil
+}
+
+func (u Upgrade) impact() plan.Impact {
+	i := plan.Impact{
+		Changes: []string{}, Restarts: []string{}, Downtime: "None. All managed services are current.",
+		Preserves: []string{"The Stacksmith CLI, application stacks, data volumes and unrelated routers.", "Other hosts, fleet rollout decisions, Tailscale policy and maintenance schedules."},
+		Recovery:  "Keep the original images and maintenance journals. Check each result before considering a new upgrade.",
+	}
+	if !u.Scheduled {
+		i.Preserves = append(i.Preserves, "No scheduler will be installed or enabled.")
+	}
+	var outages, rollback []string
+	for _, c := range u.Services {
+		if c.current() {
+			i.Preserves = append(i.Preserves, c.label()+" "+c.Current+" is current.")
+		} else {
+			i.Changes = append(i.Changes, fmt.Sprintf("%s %s to %s. Replace image %s with platform manifest %s.", c.label(), c.Current, c.Target, c.ImageID, c.Proposed.Manifest))
+			i.Restarts = append(i.Restarts, c.label())
+		}
+		switch c.Name {
+		case "portainer":
+			i.Verification = append(i.Verification, "Check the Server instance and running version over trusted HTTPS.")
+			if !c.current() {
+				outages = append(outages, "Portainer administration pauses during restart and any database migration.")
+				i.BackupRequired = true
+				i.Verification = append([]string{"Verified Portainer snapshot " + u.Backup.Snapshot + ". Recheck before replacement. Valid until " + u.Backup.Expires.UTC().Format(time.RFC3339) + "."}, i.Verification...)
+				i.Recovery = "Preserve the Portainer backup, images and journal. Never downgrade a migrated database. Rehearse a compatible restore in isolation."
+			}
+		case "agent":
+			if !c.current() {
+				outages = append(outages, "Agent management pauses during replacement.")
+				rollback = append(rollback, "Agent")
+			}
+			i.Verification = append(i.Verification, "Match the local Agent to "+u.Server.Host+" only after checking its running version. Confirm authenticated connectivity separately in Portainer.")
+		case "traefik":
+			if !c.current() {
+				outages = append(outages, "Local routing pauses during the Traefik restart.")
+				rollback = append(rollback, "Traefik")
+			}
+			i.Verification = append(i.Verification, "Check the local Traefik HTTPS listener, private ping endpoint and Docker discovery filter.")
+		}
+	}
+	if len(i.Restarts) > 0 {
+		i.Changes = append(i.Changes, "Download reviewed images and update their local tags. Keep recovery records in "+journalDir+".")
+		i.Downtime = strings.Join(outages, " ")
+		i.Recovery += " Stacksmith stops after a failure."
+		if len(rollback) != 0 {
+			i.Recovery += " It attempts local rollback for a failed replacement of " + strings.Join(rollback, " or ") + "."
+		}
+	}
+	return i
+}

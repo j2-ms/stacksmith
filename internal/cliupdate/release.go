@@ -4,6 +4,7 @@ package cliupdate
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"regexp"
@@ -15,6 +16,24 @@ import (
 
 const binary = "/usr/local/bin/stacksmith"
 
+// InstalledPath is the one path allowed for a protected local task.
+const InstalledPath = binary
+
+type selectionKey struct{}
+
+// WithSelection binds an ordinary user's public comparison to the protected
+// preview. It can only restrict a fresh resolution, never supply its result.
+func WithSelection(ctx context.Context, digest string) context.Context {
+	return context.WithValue(ctx, selectionKey{}, digest)
+}
+
+func (c Change) checkSelection(ctx context.Context) error {
+	if expected, _ := ctx.Value(selectionKey{}).(string); expected != "" && expected != plan.Digest(c) {
+		return errors.New("The installed copy or the published release changed. Check the version again before updating.")
+	}
+	return nil
+}
+
 var (
 	// ErrBeforeChange means Apply stopped before attempting rename or unlink.
 	// Staging and a recovery copy may already exist.
@@ -23,6 +42,10 @@ var (
 	// ErrVerification marks failures of the installed release verifier. Its
 	// diagnostic already names the failed check and the safe next action.
 	ErrVerification = errors.New("cannot verify")
+
+	errUnknownVersion = errors.New("The installed build has no known stable version. Check the active copy and its source before updating.")
+	ErrReleaseSyntax  = errors.New("Use update cli --tag vX.Y.Z --commit SHA with a stable tag and its independently approved 40-character commit SHA.")
+	ErrLatest         = errors.New("No newer version selected")
 
 	stable      = regexp.MustCompile(`^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
 	reviewed    = regexp.MustCompile(`^[0-9a-f]{40}$`)
@@ -41,11 +64,8 @@ func ValidateTag(tag string) error {
 }
 
 func Validate(tag, commit string) error {
-	if err := ValidateTag(tag); err != nil {
-		return err
-	}
-	if !reviewed.MatchString(commit) {
-		return errors.New("use update cli --tag vX.Y.Z --commit <independently reviewed 40-character commit SHA>")
+	if ValidateTag(tag) != nil || !reviewed.MatchString(commit) {
+		return ErrReleaseSyntax
 	}
 	return nil
 }
@@ -84,16 +104,16 @@ func (c *Change) selectStable(result []byte) error {
 	if (c.Tag != "" || c.Commit != "") && (c.Tag != tag || c.Commit != commit) {
 		return errors.New("published stable target changed. Review a fresh plan")
 	}
+	c.Tag, c.Commit, c.ReleaseID, c.TagObject = tag, commit, string(m[3]), string(m[4])
 	if ValidateTag(c.Current) != nil {
-		return errors.New("cannot confirm the installed release version. Check the active CLI before updating")
+		return errUnknownVersion
 	}
 	switch compareVersions(tag, c.Current) {
 	case -1:
-		return fmt.Errorf("published stable %s is older than %s. Refusing a downgrade", tag, c.Current)
+		return fmt.Errorf("The installed version %s is newer than the published stable version %s. Refusing a downgrade.", c.Current, tag)
 	case 0:
-		return fmt.Errorf("published stable matches the running version %s. No newer version selected", tag)
+		return fmt.Errorf("Published stable matches the running version %s. %w.", tag, ErrLatest)
 	}
-	c.Tag, c.Commit, c.ReleaseID, c.TagObject = tag, commit, string(m[3]), string(m[4])
 	return nil
 }
 

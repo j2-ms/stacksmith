@@ -72,11 +72,17 @@ func command(ctx context.Context, stdin []byte, exe string, args ...string) (str
 	cmd := exec.CommandContext(ctx, "/usr/bin/"+exe, args...)
 	cmd.Dir = "/"
 	cmd.Env = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "HOME=" + journalDir, "LC_ALL=C", "SYSTEMD_COLORS=0"}
+	if exe == "docker" {
+		cmd.Env = append(cmd.Env, "DOCKER_HOST=unix:///var/run/docker.sock", "DOCKER_CONFIG=/etc/stacksmith/docker")
+	}
 	cmd.Stdin = bytes.NewReader(stdin)
 	cmd.Cancel = func() error { return cmd.Process.Signal(termSignal) }
 	cmd.WaitDelay = 30 * time.Second
 	if exe == "python3" {
 		isolateUpdater(cmd)
+		if lock, ok := ctx.Value(guardKey{}).(*os.File); ok {
+			cmd.ExtraFiles = []*os.File{lock}
+		}
 	}
 	b, err := cmd.Output()
 	// Never forward raw child diagnostics, Docker inspect output or environment.
@@ -105,10 +111,17 @@ func Plan(ctx context.Context, s discovery.Snapshot, target string) (Change, err
 		return Change{}, errors.New("maintenance needs /usr/bin/python3 version 3.10 or newer")
 	}
 	var cfg []byte
+	var history string
 	if target == "install" {
-		for _, p := range []string{scriptPath, configPath, journalDir, "/etc/systemd/system/timers.target.wants/stacksmith-maintenance.timer"} {
+		for _, p := range []string{scriptPath, configPath, "/etc/systemd/system/timers.target.wants/stacksmith-maintenance.timer"} {
 			if _, err := os.Lstat(p); !errors.Is(err, os.ErrNotExist) {
 				return Change{}, errors.New("existing maintenance files or journal detected; preserve the installation")
+			}
+		}
+		if _, err := os.Lstat(journalDir); !errors.Is(err, os.ErrNotExist) {
+			history = oneTimeHistory(s.Maintenance.History)
+			if history == "" || checkJournal(s) != nil {
+				return Change{}, errors.New("Existing maintenance records need review. Preserve the installation and verify who owns its history.")
 			}
 		}
 		if err := verifyUnits(ctx, absent, nil); err != nil {
@@ -148,12 +161,32 @@ func Plan(ctx context.Context, s discovery.Snapshot, target string) (Change, err
 	if err := composeTrust(cfg); err != nil {
 		return Change{}, err
 	}
-	return prepare(s, target, cfg, func(imageID string) (string, error) {
+	c, err := prepare(s, target, cfg, func(imageID string) (string, error) {
 		return recovery.VerifyServerBackup(ctx, imageID)
 	})
+	if history != "" && err == nil {
+		c.History = history
+		c.Impact.Preserves = append(c.Impact.Preserves, "Keep the completed one-time service upgrade records under the scheduler's lock.")
+	}
+	return c, err
 }
 
-func install(ctx context.Context, c Change) error {
+func install(ctx context.Context, c Change, history []string) error {
+	if c.History != "" {
+		lock, err := openMaintenanceLock(false)
+		if err != nil {
+			return err
+		}
+		defer lock.Close()
+		// Once handed over to a scheduler, these records can never again
+		// qualify as history from a standalone upgrade alone.
+		pending, unreadable := discovery.MaintenanceJournals()
+		if len(pending)+len(unreadable) != 0 || oneTimeHistory(history) != c.History || state.WriteNew(journalDir+"/scheduler", []byte("Core installation started\n")) != nil {
+			return progress.Failure("Check retained maintenance records before installing the scheduler")
+		}
+	} else if _, err := os.Lstat(journalDir); !errors.Is(err, os.ErrNotExist) {
+		return progress.Failure("Review the new maintenance records before installing the scheduler")
+	}
 	dir := filepath.Dir(scriptPath)
 	if err := state.CheckPath(filepath.Dir(dir), false); err != nil {
 		return err
@@ -206,7 +239,7 @@ func Apply(ctx context.Context, c Change) error {
 		return disableTimer(ctx, current, s.Maintenance)
 	}
 	if c.Target == "install" {
-		if err := install(ctx, current); err != nil {
+		if err := install(ctx, current, s.Maintenance.History); err != nil {
 			return err
 		}
 	}

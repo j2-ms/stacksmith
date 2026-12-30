@@ -11,6 +11,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/j2-ms/stacksmith/internal/maintenance"
 	"github.com/j2-ms/stacksmith/internal/plan"
 	"github.com/j2-ms/stacksmith/internal/state"
 )
@@ -74,6 +75,8 @@ func scanJournal(ctx context.Context, journal io.Reader, requested string) (map[
 		entry := records[r.ID]
 		switch {
 		case r.SchemaVersion != 1 || r.Action == "" || r.Host == "" || r.Time.IsZero():
+			entry.conflict = true
+		case len(r.Components) != 0 && (r.Action != "upgrade" || r.Status == "started" || !maintenance.ValidResults(r.Components)):
 			entry.conflict = true
 		case r.StoppedBefore != "" && (r.Status != "failed" || r.StoppedBefore != "dispatch" && r.StoppedBefore != r.cliStep()):
 			entry.conflict = true

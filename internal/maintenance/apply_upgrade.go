@@ -1,0 +1,244 @@
+package maintenance
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"runtime"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/j2-ms/stacksmith/internal/discovery"
+	"github.com/j2-ms/stacksmith/internal/plan"
+	"github.com/j2-ms/stacksmith/internal/progress"
+	"github.com/j2-ms/stacksmith/internal/recovery"
+)
+
+const stopped = progress.Failure("A service, image, setting or backup could not be confirmed. Check status and the maintenance records before making a new plan")
+
+func (c upgradeService) pinned() string {
+	repository, _, _ := strings.Cut(c.Reference, ":")
+	return repository + "@" + c.Proposed.Manifest
+}
+
+func (c upgradeService) fetch(ctx context.Context, arch string) error {
+	ctx, cancel := context.WithTimeout(ctx, 6*time.Minute)
+	defer cancel()
+	progress.Report(ctx, "Downloading the reviewed "+c.label()+" image")
+	if _, err := command(ctx, nil, "docker", "pull", "--quiet", c.pinned()); err != nil {
+		return progress.Failure("Could not download all reviewed images. Check Docker and registry access. No service replacement started")
+	}
+	meta, err := command(ctx, nil, "docker", "image", "inspect", "--format", "{{json .}}", c.pinned())
+	if err != nil || !c.matchesDownload(meta, arch) {
+		return progress.Failure("A downloaded image does not match the review or platform. Preserve the images and check the registry. No service replacement started")
+	}
+	return nil
+}
+
+func (c upgradeService) matchesDownload(meta, arch string) bool {
+	var record struct {
+		platform
+		ID     string
+		Config *struct {
+			Labels  map[string]string
+			Volumes map[string]json.RawMessage
+		}
+	}
+	if len(meta) > discovery.MaxProbeBytes || json.Unmarshal([]byte(meta), &record) != nil ||
+		!record.matches(arch) || record.Config == nil || record.ID != c.Proposed.Manifest && record.ID != c.Proposed.Config ||
+		c.Name == "traefik" && strings.TrimPrefix(record.Config.Labels["org.opencontainers.image.version"], "v") != c.Target {
+		return false
+	}
+	// Image-declared volumes are safe only when our existing mounts cover
+	// the exact destinations. Never create an anonymous volume on upgrade.
+	for path := range record.Config.Volumes {
+		if c.Name == "agent" && (path == "/var/lib/docker/volumes" || path == "/var/run/docker.sock") ||
+			c.Name == "portainer" && path == "/data" || c.Name == "traefik" && path == "/letsencrypt" {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+// Strip the registry proposal when comparing the actual running services.
+func (u Upgrade) installed() Upgrade {
+	u.Services = slices.Clone(u.Services)
+	for i := range u.Services {
+		u.Services[i].Target = ""
+		u.Services[i].Proposed = candidate{}
+	}
+	u.Backup = recovery.VerifiedBackup{}
+	u.Impact = plan.Impact{}
+	return u
+}
+
+// Verify the intended component and require *all* other identities and
+// settings to stay put. A Traefik rollback can recreate the old image
+// under a new container ID. An Agent rollback must restore its original ID.
+func verified(before, after Upgrade, index int, c upgradeService, outcome string) bool {
+	if len(before.Services) != len(after.Services) {
+		return false
+	}
+	want := before.installed()
+	expected := &want.Services[index]
+	got := after.Services[index]
+	switch outcome {
+	case "changed":
+		if got.ContainerID == expected.ContainerID || got.ImageID != c.Proposed.Config && got.ImageID != c.Proposed.Manifest ||
+			got.Manifest != "" && got.Manifest != c.Proposed.Manifest {
+			return false
+		}
+		expected.ContainerID, expected.ImageID, expected.Manifest, expected.Current = got.ContainerID, got.ImageID, got.Manifest, c.Target
+		if c.Name == "portainer" {
+			want.Server.Version = c.Target
+		}
+		if c.Name == "agent" {
+			expected.Reference = "portainer/agent:" + c.Target
+		}
+	case "restored":
+		if c.Name == "portainer" {
+			return false
+		}
+		if c.Name == "traefik" {
+			expected.ContainerID = got.ContainerID
+		}
+	default:
+		return false
+	}
+	return plan.Digest(want) == plan.Digest(after)
+}
+
+func (u Upgrade) prepare(ctx context.Context, lock *os.File) error {
+	s, err := lockedSnapshot(ctx, lock)
+	if err != nil {
+		return stopped
+	}
+	before, err := readInstallation(ctx, s)
+	if err != nil || plan.Digest(before) != plan.Digest(u.installed()) {
+		return stopped
+	}
+	for _, service := range u.Services {
+		if !service.current() {
+			if err := service.fetch(ctx, u.Arch); err != nil {
+				return err
+			}
+		}
+	}
+	// Downloads can take minutes. Re-resolve every tag and read the
+	// encrypted snapshot again while holding both locks, before any restart.
+	s, err = lockedSnapshot(ctx, lock)
+	if err != nil {
+		return stopped
+	}
+	fresh, err := readInstallation(ctx, s)
+	if err != nil {
+		return stopped
+	}
+	if err := fresh.review(ctx, s, registry{manifest: inspectManifest, tags: publicTags}, recovery.VerifyForUpgrade); err != nil {
+		if u.Impact.BackupRequired {
+			return progress.Failure("Could not reconfirm the reviewed images and Portainer backup. Preserve the receipt and snapshot. No service replacement started")
+		}
+		return stopped
+	}
+	if plan.Digest(fresh) != plan.Digest(u) || !held(lock) {
+		return stopped
+	}
+	ready, err := fresh.policy(ctx, lock, "prepared")
+	if err != nil || ready != "ready" {
+		return progress.Failure("Local images, tags or running services changed after review. Check the managed image tags and service health. No replacement started")
+	}
+	return ctx.Err()
+}
+
+func (u Upgrade) Apply(ctx context.Context) error {
+	results := make([]Result, len(u.Services))
+	for i, service := range u.Services {
+		results[i] = Result{service.Name, "skipped"}
+	}
+	if report, ok := ctx.Value(resultsKey{}).(func([]Result)); ok {
+		defer func() { report(results) }()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if runtime.GOOS != "linux" || os.Geteuid() != 0 || !ValidResults(results) {
+		return stopped
+	}
+	if len(u.Impact.Restarts) == 0 {
+		// A verification-only plan does not need a new maintenance directory.
+		s, err := discovery.Collect(ctx)
+		if err != nil {
+			return err
+		}
+		fresh, err := PlanUpgrade(ctx, s)
+		if err != nil || plan.Digest(fresh) != plan.Digest(u) {
+			return stopped
+		}
+		for i := range results {
+			results[i].Status = "current"
+		}
+		return nil
+	}
+	lock, err := lockUpgrade(u.Scheduled)
+	if err != nil {
+		return progress.Failure("Maintenance is busy or its lock is unsafe. No service replacement started")
+	}
+	defer lock.Close()
+	if err := u.prepare(ctx, lock); err != nil {
+		return err
+	}
+	return u.run(ctx, results, func(active Upgrade, name string) (string, Upgrade, error) {
+		if !held(lock) {
+			return "", Upgrade{}, stopped
+		}
+		outcome, err := active.policy(ctx, lock, name)
+		if err != nil {
+			return "", Upgrade{}, err
+		}
+		s, err := lockedSnapshot(ctx, lock)
+		if err != nil {
+			return "", Upgrade{}, err
+		}
+		state, err := readInstallation(ctx, s)
+		return outcome, state, err
+	})
+}
+
+func (u Upgrade) run(ctx context.Context, results []Result, change func(Upgrade, string) (string, Upgrade, error)) error {
+	before := u.installed()
+	for i, c := range u.Services {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if c.Name == "agent" && c.Target != before.Server.Version {
+			return stopped
+		}
+		if c.current() {
+			results[i].Status = "current"
+			continue
+		}
+		if c.Name == "portainer" && (u.Backup.Digest == "" || !time.Now().Before(u.Backup.Expires)) {
+			return progress.Failure("The Portainer backup expired before replacement. Check the receipt and plan a new upgrade")
+		}
+		progress.Report(ctx, "Replacing and checking "+c.label()+" on "+u.Host)
+		// Recheck each completed service by its verified running identity,
+		// including a newly migrated Server before replacing its local Agent.
+		active := u
+		active.Server = before.Server
+		active.Services = slices.Clone(u.Services)
+		copy(active.Services[:i], before.Services[:i])
+		outcome, after, err := change(active, c.Name)
+		if err != nil || !verified(before, after, i, c, outcome) {
+			results[i].Status = "unconfirmed"
+			return progress.Failure("Could not confirm " + c.label() + ". Later steps stopped. Preserve the maintenance journal, images and backups. Never downgrade a migrated Portainer database")
+		}
+		results[i].Status = outcome
+		if outcome == "restored" {
+			return progress.Failure(c.label() + " returned to the original image. Later steps stopped. Review the earlier changes and service health")
+		}
+		before = after
+	}
+	return nil
+}

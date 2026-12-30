@@ -76,6 +76,9 @@ type Result struct {
 	Code   int             `json:"exitCode"`
 	Output json.RawMessage `json:"output,omitempty"`
 	Error  string          `json:"error,omitempty"`
+	// Local time of receipt for an interactive inspection. Never trust a
+	// remote clock or add presentation details to the v1 result.
+	ReceivedAt time.Time `json:"-"`
 }
 
 func Run(ctx context.Context, inv Inventory, name string, args []string) ([]Result, error) {

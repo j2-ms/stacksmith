@@ -111,7 +111,6 @@ func Search(roots []string, query string) ([]Entry, error) {
 		return nil, errors.New("select a local catalogue checkout")
 	}
 	result := []Entry{}
-	query = strings.ToLower(strings.TrimSpace(query))
 	for _, root := range roots {
 		if err := CheckCheckout(root); err != nil {
 			return nil, err
@@ -134,9 +133,7 @@ func Search(roots []string, query string) ([]Entry, error) {
 			if err != nil {
 				return nil, fmt.Errorf("catalogue %s: %w", id, err)
 			}
-			if strings.Contains(strings.ToLower(strings.Join([]string{e.ID, e.Name, e.Access, strings.Join(e.Requires, " ")}, " ")), query) {
-				result = append(result, e)
-			}
+			result = append(result, e)
 		}
 	}
 	slices.SortFunc(result, func(a, b Entry) int {
@@ -145,7 +142,22 @@ func Search(roots []string, query string) ([]Entry, error) {
 		}
 		return strings.Compare(a.Root, b.Root)
 	})
-	return result, nil
+	return Filter(result, query), nil
+}
+
+// Filter restricts already-read entries without consulting another source.
+func Filter(entries []Entry, query string) []Entry {
+	query = strings.ToLower(strings.TrimSpace(query))
+	if query == "" {
+		return entries
+	}
+	filtered := []Entry{}
+	for _, e := range entries {
+		if strings.Contains(strings.ToLower(strings.Join([]string{e.ID, e.Name, e.Access, strings.Join(e.Requires, " ")}, " ")), query) {
+			filtered = append(filtered, e)
+		}
+	}
+	return filtered
 }
 
 // CheckCheckout validates a catalogue root without loading unrelated apps.

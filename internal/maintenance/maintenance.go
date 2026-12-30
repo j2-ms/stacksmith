@@ -84,6 +84,7 @@ type Change struct {
 	ServerImage  string      `json:"serverImage,omitempty"`
 	ServerID     string      `json:"serverId,omitempty"`
 	Receipt      string      `json:"receipt,omitempty"`
+	History      string      `json:"oneTimeHistory,omitempty"`
 	config       []byte
 }
 
@@ -273,7 +274,10 @@ func prepare(s discovery.Snapshot, target string, cfgBytes []byte, verify func(s
 		c.ServerImage = server.ImageID
 		c.ServerID = server.ID
 		id, err := verify(c.ServerImage)
-		if err != nil || id == "" {
+		if err != nil {
+			return Change{}, err
+		}
+		if id == "" {
 			return fail("Portainer update requires a recent verified backup for the running server image")
 		}
 		c.Receipt = id

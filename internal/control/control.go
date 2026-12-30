@@ -40,7 +40,7 @@ type operation struct {
 func prepare(ctx context.Context, s discovery.Snapshot, r plan.Request) (operation, error) {
 	// Server readiness reports incomplete inventory alongside any known
 	// conflicts and refuses planning before reading bootstrap credentials.
-	server := r.Action == "init" && r.Target == "server"
+	server := r.Action == "init" && (r.Target == "server" || r.Target == "combined")
 	if s.OS != "linux" || !s.Docker && !server && !r.PausesMaintenance() {
 		return operation{}, errors.New("complete local Linux Docker inventory required")
 	}
@@ -62,17 +62,26 @@ func prepare(ctx context.Context, s discovery.Snapshot, r plan.Request) (operati
 		} else if mode == "join" {
 			return operation{}, errors.New("use join for an agent")
 		}
-		c, err := base.Plan(ctx, s, mode, r.Config)
-		if err == nil && mode == "join" && r.Target != "" && c.ServerConfig.Server != r.Target {
-			return operation{}, errors.New("join destination must match the approved bootstrap server")
-		}
+		c, err := base.Plan(ctx, s, mode, r.Config, r.Target)
 		return operation{c.Impact, c, func() error { return base.Apply(ctx, c) }}, err
 	case "prepare":
 		p, err := catalog.Plan(r.Catalogs, r.Target, ServiceBase)
 		if err != nil {
 			return operation{}, err
 		}
+		if err := catalog.CheckSelection(ctx, p.Entry); err != nil {
+			return operation{}, err
+		}
 		return prepareApplication(s, p)
+	case "upgrade":
+		if r.Target != "" || r.Config != "" || len(r.Catalogs) != 0 {
+			return operation{}, errors.New("Use upgrade on the local host without a target or settings.")
+		}
+		if err := upgradeReady(ctx, s.Host); err != nil {
+			return operation{}, err
+		}
+		c, err := maintenance.PlanUpgrade(ctx, s)
+		return operation{c.Impact, c, func() error { return c.Apply(ctx) }}, err
 	case "update", "maintenance":
 		target := r.Target
 		if r.Action == "update" {
@@ -154,6 +163,13 @@ func build(ctx context.Context, now time.Time, r plan.Request, current, version 
 		if r.Tag != "" || r.Commit != "" || r.PublishedStable {
 			return p, op, errors.New("release inputs require update cli")
 		}
+		if r.Action == "join" {
+			// Refuse a changed or untrusted destination before even probing
+			// Docker. Planning repeats the check before contacting the Server.
+			if err := base.CheckJoin(ctx, r.Config, r.Target); err != nil {
+				return p, op, err
+			}
+		}
 		collect := discovery.Collect
 		if r.PausesMaintenance() {
 			collect = discovery.CollectMaintenance
@@ -219,6 +235,29 @@ func authorized() error {
 	return nil
 }
 
+// A coordinator may already own the Agent version. Do not let a local
+// upgrade supersede its batch or uncertain operation on a managed host.
+func upgradeReady(ctx context.Context, host string) error {
+	checks := cliupdate.RemovalChecks{}
+	checkRollout(&checks)
+	if !checks.Clear() {
+		return checks.Err()
+	}
+	h := inspectHistory(ctx, host, "")
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if h.Incomplete() {
+		return errors.New("Cannot confirm earlier work. Check saved plans and the operation journal before upgrading.")
+	}
+	for _, item := range h.Items {
+		if item.Status == "unused" && item.Action == "maintenance" && strings.HasPrefix(item.Target, "agent-v") {
+			return errors.New("An Agent rollout plan is still open. Check the coordinator before upgrading this host.")
+		}
+	}
+	return nil
+}
+
 // Stage writes only the nonsecret plan to the root-private spool.
 func Stage(ctx context.Context, r plan.Request, version string) (plan.Plan, error) {
 	var p plan.Plan
@@ -258,7 +297,9 @@ type Receipt struct {
 	// Older readers still see a terminal failure and a consumed plan.
 	StoppedBefore string `json:"stoppedBefore,omitempty"`
 	// Local follow-up instructions only. Keep paths out of receipts and audit.
-	Catalogs []string `json:"-"`
+	Catalogs   []string             `json:"-"`
+	Bootstrap  base.FollowUp        `json:"-"`
+	Components []maintenance.Result `json:"components,omitempty"`
 }
 
 func (r Receipt) cliStep() string {
@@ -351,6 +392,67 @@ func applyFailure(r Receipt, err error) *ApplyError {
 	return &ApplyError{Host: r.Host, Dispatched: r.StoppedBefore != "dispatch", StoppedBefore: r.StoppedBefore, step: step, cause: err}
 }
 
+// Recheck reloads the exact plan selected for resumption. Reading work or
+// its evidence never calls this function. Rechecking may contact the original
+// services and verify downloads but never stages, consumes or renews a plan.
+func Recheck(ctx context.Context, id, version string) (plan.Plan, error) {
+	var p plan.Plan
+	if err := authorized(); err != nil {
+		return p, err
+	}
+	if !plan.ValidID.MatchString(id) {
+		return p, errors.New("Expected the full 64-character plan ID.")
+	}
+	var checkErr error
+	if err := state.ReadLocked(func() {
+		p, _, checkErr = revalidate(ctx, id, version)
+	}); err != nil {
+		return plan.Plan{}, err
+	}
+	return p, checkErr
+}
+
+// Both callers hold the host lock. Apply always rebuilds under its own
+// exclusive lock after the operator's decision, even after a recent check.
+func revalidate(ctx context.Context, id, version string) (plan.Plan, operation, error) {
+	b, e := state.Read(plans + "/" + id + ".json")
+	var p plan.Plan
+	if e != nil || json.Unmarshal(b, &p) != nil {
+		return p, operation{}, errors.New("Cannot read the saved plan. Check private state and the operation journal on this host.")
+	}
+	if _, e = os.Lstat(plans + "/" + id + ".used"); !errors.Is(e, os.ErrNotExist) {
+		return p, operation{}, errors.New("plan already consumed or cannot confirm its availability. Check the host and operation journal. Do not replay")
+	}
+	// Evidence of a previous attempt takes priority over advice to replan.
+	// Only a valid removal goes on to check the entire history in build.
+	verification := p.Verify(time.Now(), id, p)
+	if verification != nil || p.Request.Action != "uninstall" {
+		journal, _, err := loadJournal(ctx, id)
+		if err != nil {
+			return p, operation{}, err
+		}
+		if _, used := journal[id]; used {
+			return p, operation{}, errors.New("plan already recorded in the journal without its marker. Check the host and operation history. Do not replay")
+		}
+	}
+	if verification != nil {
+		return p, operation{}, verification
+	}
+	progress.Report(ctx, "Rechecking the approved plan on "+p.Host)
+	fresh, op, e := build(ctx, p.Created, p.Request, id, version)
+	if e != nil {
+		return p, operation{}, e
+	}
+	approvedAt := time.Now().UTC()
+	if e = p.Verify(approvedAt, id, fresh); e != nil {
+		return p, operation{}, e
+	}
+	if ctx.Err() != nil {
+		return p, operation{}, ctx.Err()
+	}
+	return p, op, nil
+}
+
 func Apply(ctx context.Context, id, version string) (Receipt, error) {
 	var rec Receipt
 	if e := authorized(); e != nil {
@@ -364,42 +466,22 @@ func Apply(ctx context.Context, id, version string) (Receipt, error) {
 		return rec, e
 	}
 	defer unlock()
-	b, e := state.Read(plans + "/" + id + ".json")
-	var p plan.Plan
-	if e != nil || json.Unmarshal(b, &p) != nil {
-		return rec, errors.New("cannot read the approved plan. Check saved work and private state on this host")
-	}
-	if _, e = os.Lstat(plans + "/" + id + ".used"); !errors.Is(e, os.ErrNotExist) {
-		return rec, errors.New("plan already consumed or cannot confirm its availability. Check the host and operation journal. Do not replay")
-	}
-	// Evidence of a previous attempt takes priority over advice to replan.
-	// Only a valid removal goes on to check the entire history in build.
-	verification := p.Verify(time.Now(), id, p)
-	if verification != nil || p.Request.Action != "uninstall" {
-		journal, _, err := loadJournal(ctx, id)
-		if err != nil {
-			return rec, err
-		}
-		if _, used := journal[id]; used {
-			return rec, errors.New("plan already recorded in the journal without its marker. Check the host and operation history. Do not replay")
-		}
-	}
-	if verification != nil {
-		return rec, verification
-	}
-	progress.Report(ctx, "Rechecking the approved plan on "+p.Host)
-	fresh, op, e := build(ctx, p.Created, p.Request, id, version)
+	var results []maintenance.Result
+	ctx = maintenance.WithResults(ctx, func(components []maintenance.Result) {
+		results = slices.Clone(components)
+	})
+	p, op, e := revalidate(ctx, id, version)
 	if e != nil {
 		return rec, e
 	}
 	approvedAt := time.Now().UTC()
-	if e = p.Verify(approvedAt, id, fresh); e != nil {
-		return rec, e
-	}
-	if ctx.Err() != nil {
-		return rec, ctx.Err()
+	if approvedAt.Before(p.Created) || !approvedAt.Before(p.Expires) {
+		return rec, errors.New("This plan has expired. Review a new plan before continuing.")
 	}
 	rec = Receipt{SchemaVersion: 1, ID: id, Action: p.Request.Action, Target: p.Request.Target, Host: p.Host, Status: "started", Time: approvedAt, Catalogs: p.Request.Catalogs}
+	if c, ok := op.inputs.(base.Change); ok {
+		rec.Bootstrap = c.FollowUp()
+	}
 	if c, ok := op.inputs.(cliupdate.Change); ok {
 		rec.Tag, rec.Commit, rec.Previous = c.Tag, c.Commit, c.Previous()
 	}
@@ -411,6 +493,7 @@ func Apply(ctx context.Context, id, version string) (Receipt, error) {
 	}
 	progress.Report(ctx, "Applying "+rec.Action+" on "+rec.Host)
 	err := rec.dispatch(ctx, op.run)
+	rec.Components = results
 	if e = state.Audit(rec); e != nil {
 		step := "Could not confirm the final " + rec.Status + " receipt"
 		if err != nil {

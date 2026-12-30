@@ -1,0 +1,148 @@
+package recovery
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/j2-ms/stacksmith/internal/discovery"
+	"github.com/j2-ms/stacksmith/internal/plan"
+	"github.com/j2-ms/stacksmith/internal/progress"
+	"github.com/j2-ms/stacksmith/internal/state"
+)
+
+// ErrBackupRequired allows the local interactive upgrade to offer a separate
+// backup only when evidence is missing or an intact receipt has expired.
+var ErrBackupRequired = errors.New("A new Portainer backup is required")
+
+var errReceipt = errors.New("Could not verify the Portainer backup receipts. Preserve the private records and compare latest.json with the saved snapshot receipt before continuing.")
+
+// A missing latest.json next to an earlier receipt or an interrupted write
+// is unresolved evidence. Do not offer to replace it as a first backup.
+func latest() (receipt, error) {
+	const dir = private + "/portainer"
+	for _, path := range []string{private, dir} {
+		if err := state.CheckPrivateDir(path); errors.Is(err, os.ErrNotExist) {
+			return receipt{}, nil
+		} else if err != nil {
+			return receipt{}, errReceipt
+		}
+	}
+	r, err := pendingReceipt(server)
+	if errors.Is(err, os.ErrNotExist) {
+		files, err := os.ReadDir(dir)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return receipt{}, errReceipt
+		}
+		for _, f := range files {
+			if strings.HasSuffix(f.Name(), ".json") || strings.HasPrefix(f.Name(), ".") {
+				return receipt{}, errReceipt
+			}
+		}
+		return receipt{}, nil
+	}
+	var saved receipt
+	if err != nil || readJSON(dir+"/"+r.Snapshot+".json", &saved) != nil || saved != r {
+		return receipt{}, errReceipt
+	}
+	return r, nil
+}
+
+func previousReceipt() (string, error) {
+	r, err := latest()
+	if err != nil || r.Snapshot == "" {
+		return "", err
+	}
+	return plan.Digest(r), nil
+}
+
+// VerifiedBackup binds the readback, route and deadline to the upgrade.
+// The snapshot ID is public only to the operator reviewing this plan.
+type VerifiedBackup struct {
+	Digest, Snapshot, Origin, Listener string
+	Expires                            time.Time
+}
+
+// VerifyServerBackup keeps the narrow update-server action on its original
+// service-only path. It uses the same gate as a one-time local upgrade.
+func VerifyServerBackup(ctx context.Context, imageID string) (string, error) {
+	s, err := discovery.Collect(ctx)
+	if err != nil {
+		return "", err
+	}
+	endpoint, err := ObserveServer(ctx, s)
+	if err != nil {
+		return "", err
+	}
+	proof, err := VerifyForUpgrade(ctx, s, endpoint, imageID)
+	return proof.Digest, err
+}
+
+// VerifyForUpgrade never writes the repository, replaces a receipt or sends
+// an API key. Confirm the administration route even for a reusable backup.
+func VerifyForUpgrade(ctx context.Context, s discovery.Snapshot, endpoint Server, imageID string) (VerifiedBackup, error) {
+	if err := ctx.Err(); err != nil {
+		return VerifiedBackup{}, err
+	}
+	progress.Report(ctx, "Checking the Portainer administration route and backup settings")
+	cfg, err := readSettings(server)
+	if err != nil {
+		return VerifiedBackup{}, errors.New("Check /etc/stacksmith/recovery/portainer.json, the mounted restic repository and its private password before upgrading Portainer.")
+	}
+	origin, err := cfg.source(server)
+	if err != nil {
+		return VerifiedBackup{}, err
+	}
+	admin, err := localAdministration(ctx, s, endpoint, origin)
+	if err != nil {
+		return VerifiedBackup{}, err
+	}
+	r, err := latest()
+	if err != nil {
+		return VerifiedBackup{}, err
+	}
+	proof, err := checkBackup(r, s, admin, imageID, time.Now, func() (string, error) {
+		progress.Report(ctx, "Reading back the exact encrypted Portainer snapshot and checking its contents")
+		return (repository{root: cfg.Repository, target: server}).verify(ctx, r.Snapshot, io.Discard)
+	})
+	if ctx.Err() != nil {
+		return VerifiedBackup{}, ctx.Err()
+	}
+	if current, err := latest(); err != nil || current != r {
+		return VerifiedBackup{}, errReceipt
+	}
+	if err != nil {
+		return VerifiedBackup{}, err
+	}
+	proof.Digest = plan.Digest([]any{r, cfg, admin})
+	progress.Report(ctx, "Verified the Portainer backup for this host, Server, container and image")
+	return proof, nil
+}
+
+func checkBackup(r receipt, s discovery.Snapshot, a administration, imageID string, now func() time.Time, readback func() (string, error)) (VerifiedBackup, error) {
+	if r.Snapshot == "" {
+		return VerifiedBackup{}, fmt.Errorf("No Portainer backup receipt was found. %w before replacing the Server.", ErrBackupRequired)
+	}
+	// A stale but otherwise trustworthy receipt can be refreshed. A foreign,
+	// future-dated or damaged one needs separate investigation first.
+	if r.Created.IsZero() || r.Created.After(now()) || !matching(r, s, imageID, a.Origin, r.Created) ||
+		r.Version != a.Server.Version || r.InstanceID != "" && r.InstanceID != a.Server.InstanceID {
+		return VerifiedBackup{}, errors.New("The Portainer backup does not match this host, running Server or clock. Preserve the evidence. Confirm the Server identity, container, image and time before planning a separate backup.")
+	}
+	checksum, err := readback()
+	if err != nil || checksum != r.Checksum {
+		return VerifiedBackup{}, errors.New("Portainer backup verification failed. Preserve the receipt and snapshot. Check restic access, the archive contents and the recorded checksum.")
+	}
+	checked := now()
+	if checked.Before(r.Created) {
+		return VerifiedBackup{}, errors.New("The Server clock changed. Check the backup time before proceeding.")
+	}
+	if !recent(r.Created, checked) {
+		return VerifiedBackup{}, fmt.Errorf("The matching Portainer backup is at least 24 hours old. %w before replacing the Server.", ErrBackupRequired)
+	}
+	return VerifiedBackup{Snapshot: r.Snapshot, Origin: a.Origin, Listener: a.Listener, Expires: r.Created.Add(24 * time.Hour)}, nil
+}

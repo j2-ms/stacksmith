@@ -17,6 +17,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/j2-ms/stacksmith/internal/plan"
+	"github.com/j2-ms/stacksmith/internal/progress"
 	"github.com/j2-ms/stacksmith/internal/state"
 )
 
@@ -60,19 +62,16 @@ func (repo repository) archive(ctx context.Context, c Change, cfg settings) (rec
 	}
 	var reader io.ReadCloser
 	if c.Target == server {
-		auth, err := state.Read(configDir + "/portainer.api-key")
+		auth, err := apiKey()
+		if err != nil || plan.Digest(auth) != c.apiKeyDigest {
+			return r, errors.New("Portainer API key changed")
+		}
+		progress.Report(ctx, "Requesting a private archive from the verified Portainer administration route")
+		reader, err = c.admin.requestArchive(ctx, routeClient(c.admin.Listener), auth)
 		if err != nil {
 			return r, err
 		}
-		client := http.Client{
-			Timeout:       10 * time.Minute,
-			Transport:     &http.Transport{DisableCompression: true, DisableKeepAlives: true, MaxResponseHeaderBytes: 64 << 10},
-			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-		}
-		reader, r.Version, err = requestArchive(ctx, &client, cfg.Server, strings.TrimSpace(string(auth)))
-		if err != nil {
-			return r, err
-		}
+		r.Version, r.InstanceID = c.admin.Server.Version, c.admin.Server.InstanceID
 	} else {
 		reader, err = os.Open(cfg.Export)
 		if err != nil {
@@ -97,6 +96,7 @@ func (repo repository) save(ctx context.Context, r receipt, reader io.Reader) (r
 		return r, err
 	}
 	r.Checksum = hex.EncodeToString(hash.Sum(nil))
+	progress.Report(ctx, "Reading back the encrypted snapshot and checking the archive")
 	digest, err := repo.verify(ctx, r.Snapshot, io.Discard)
 	if err != nil || digest != r.Checksum {
 		return r, errors.New("backup readback or structural verification failed, no receipt published")
@@ -116,38 +116,34 @@ func summary(output []byte) (string, error) {
 	return summary.ID, nil
 }
 
-func requestArchive(ctx context.Context, client *http.Client, origin, key string) (io.ReadCloser, string, error) {
-	if key == "" || len(key) > 4096 || strings.ContainsAny(key, "\n\r") {
-		return nil, "", errors.New("invalid Portainer API key file")
+func apiKey() (string, error) {
+	data, err := state.Read(configDir + "/portainer.api-key")
+	key := strings.TrimSpace(string(data))
+	if err != nil || key == "" || len(key) > 4096 || strings.ContainsAny(key, "\n\r") {
+		return "", errors.New("Check the private, single-line Portainer administrator key in /etc/stacksmith/recovery/portainer.api-key.")
 	}
-	status, err := http.NewRequestWithContext(ctx, http.MethodGet, origin+"/api/status", nil)
+	return key, nil
+}
+
+func (a administration) requestArchive(ctx context.Context, client *http.Client, key string) (io.ReadCloser, error) {
+	if err := a.verify(ctx, client); err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.Origin+"/api/backup", strings.NewReader("{}"))
 	if err != nil {
-		return nil, "", err
-	}
-	response, err := client.Do(status)
-	if err != nil {
-		return nil, "", errors.New("Portainer HTTPS status unavailable")
-	}
-	defer response.Body.Close()
-	var info struct{ Version string }
-	if response.StatusCode != 200 || json.NewDecoder(io.LimitReader(response.Body, 65536)).Decode(&info) != nil || !version.MatchString(info.Version) {
-		return nil, "", errors.New("invalid Portainer status response")
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, origin+"/api/backup", strings.NewReader("{}"))
-	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-API-Key", key)
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, "", errors.New("Portainer backup request failed")
+		return nil, errors.New("Portainer backup request failed")
 	}
 	if resp.StatusCode != http.StatusOK || !strings.HasPrefix(resp.Header.Get("Content-Disposition"), "attachment; filename=portainer-backup_") {
 		resp.Body.Close()
-		return nil, "", errors.New("Portainer did not return a native backup archive")
+		return nil, errors.New("Portainer did not return a native backup archive")
 	}
-	return resp.Body, info.Version, nil
+	return resp.Body, nil
 }
 
 func (repo repository) verify(ctx context.Context, id string, w io.Writer) (string, error) {

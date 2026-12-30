@@ -1,0 +1,440 @@
+package maintenance
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"os/exec"
+	"runtime"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/j2-ms/stacksmith/internal/discovery"
+	"github.com/j2-ms/stacksmith/internal/plan"
+	"github.com/j2-ms/stacksmith/internal/recovery"
+)
+
+func upgradeInstallation(t *testing.T, role string, routing, scheduled bool) discovery.Snapshot {
+	t.Helper()
+	s, _ := example(t, role, scheduled)
+	s.Host, s.Arch = "compute", "amd64"
+	s.Tailscale = discovery.Tailscale{Known: true, Connected: true, ServeKnown: true, IPs: []string{"100.64.0.9"}}
+	if !scheduled {
+		s.Maintenance = discovery.Maintenance{TimerKnown: true, TimerState: "absent", ServiceState: "absent"}
+	}
+	if role == "agent" && routing {
+		s.Containers = append(s.Containers, discovery.Container{Kind: "traefik", Name: "stacksmith_traefik", Project: "stacksmith", Service: "traefik", Image: "traefik:latest", State: "running"})
+	}
+	for i := range s.Containers {
+		c := &s.Containers[i]
+		c.Owner = "stacksmith"
+		c.ID = strings.Repeat(string("abc"[i]), 64)
+		c.ImageID = shaID(string("123"[i]))
+		if c.Kind != "agent" {
+			c.ConfigHash = strings.Repeat("f", 64)
+		}
+		switch c.Kind {
+		case "portainer":
+			c.DockerSocket = role == "server"
+			c.Networks = []string{"stacksmith_management"}
+			c.AgentSecret = true
+		case "agent":
+			c.DockerSocket, c.AgentSecret = true, true
+			c.Networks = []string{"stacksmith_agent"}
+			if role == "combined" {
+				c.Networks = []string{"stacksmith_management"}
+			}
+		case "traefik":
+			c.HostNetwork = true
+		}
+	}
+	return s
+}
+
+func upgradeFixture(t *testing.T, role string, routing, scheduled bool) (discovery.Snapshot, Upgrade) {
+	t.Helper()
+	s := upgradeInstallation(t, role, routing, scheduled)
+	// Another router must remain out of scope, even on an Agent-only host.
+	s.Containers = append(s.Containers, discovery.Container{Kind: "traefik", Project: "other", Owner: "compose", Name: "unrelated-router", Image: "traefik:v3.0.0"})
+	before := plan.Digest(s)
+	components, err := managedServices(s, routing)
+	if err != nil || before != plan.Digest(s) {
+		t.Fatal("could not identify managed services", err)
+	}
+	u := Upgrade{Host: s.Host, Arch: s.Arch, Role: s.Role, Services: components, Scheduled: scheduled, Settings: "private digest", Server: recovery.Server{Host: "admin.mydomain.test", Address: "100.64.0.9", Version: "2.99.1", InstanceID: "instance"}}
+	if role == "agent" {
+		u.Server.Version = "2.99.2"
+	}
+	for i := range u.Services {
+		c := &u.Services[i]
+		c.Current = "2.99.1"
+		if c.Name == "traefik" {
+			c.Current = "3.5.1"
+		}
+	}
+	return s, u
+}
+
+func fixtureRegistry(t *testing.T, u Upgrade, current bool) registry {
+	t.Helper()
+	return registry{
+		manifest: func(_ context.Context, ref, arch string) (candidate, error) {
+			if arch != u.Arch {
+				t.Fatal("wrong platform")
+			}
+			for i, c := range u.Services {
+				repo, _, _ := strings.Cut(c.Reference, ":")
+				version := "2.99.2"
+				if c.Name == "traefik" {
+					version = "3.5.2"
+				}
+				if ref == repo+":"+version || c.Name != "agent" && ref == c.Reference || current && ref == c.Reference {
+					if current {
+						return candidate{shaID("c"), c.ImageID}, nil
+					}
+					return candidate{shaID(string("456"[i])), shaID(string("789"[i]))}, nil
+				}
+			}
+			t.Errorf("unexpected manifest %s", ref)
+			return candidate{}, errors.New("wrong target")
+		},
+		tags: func(_ context.Context, repo string) ([]byte, error) {
+			for i, c := range u.Services {
+				if c.Reference == repo+":latest" {
+					version := "2.99.2"
+					if c.Name == "traefik" {
+						version = "3.5.2"
+					}
+					return []byte(`{"results":[` + hubFixture(u.Arch, version, shaID(string("456"[i]))) + "]}"), nil
+				}
+			}
+			t.Errorf("unexpected public tags for %s", repo)
+			return nil, errors.New("wrong target")
+		},
+	}
+}
+
+func proofFixture() recovery.VerifiedBackup {
+	return recovery.VerifiedBackup{
+		Digest: strings.Repeat("e", 64), Snapshot: strings.Repeat("f", 64),
+		Origin: "https://admin.mydomain.test:9443", Listener: "127.0.0.1:9443", Expires: time.Now().Add(time.Hour),
+	}
+}
+
+func TestOneReviewCoversOnlyLocalManagedServices(t *testing.T) {
+	for _, tc := range []struct {
+		role    string
+		routing bool
+		want    string
+	}{
+		{"server", true, "portainer,traefik"}, {"combined", true, "portainer,agent,traefik"},
+		{"agent", true, "agent,traefik"}, {"agent", false, "agent"},
+	} {
+		for _, scheduler := range []string{"absent", "Core", "legacy"} {
+			t.Run(tc.want+"/"+scheduler, func(t *testing.T) {
+				s, u := upgradeFixture(t, tc.role, tc.routing, scheduler != "absent")
+				if scheduler == "legacy" {
+					s.Maintenance.ScriptSHA256 = sum(lf(legacy))
+					s.Maintenance.PortainerAutoUpdate = true
+				}
+				before := plan.Digest(s)
+				calls := 0
+				err := u.review(t.Context(), s, fixtureRegistry(t, u, false), func(_ context.Context, observed discovery.Snapshot, endpoint recovery.Server, imageID string) (recovery.VerifiedBackup, error) {
+					calls++
+					if endpoint != u.Server || imageID != u.Services[0].ImageID || plan.Digest(observed) != before {
+						t.Fatal("wrong backup identity")
+					}
+					return proofFixture(), nil
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if plan.Digest(s) != before {
+					t.Fatal("scheduler or discovery changed")
+				}
+				wantBackup := tc.role != "agent"
+				if u.Impact.BackupRequired != wantBackup || (calls == 1) != wantBackup || calls > 1 {
+					t.Fatal("wrong backup gate", calls)
+				}
+				var names []string
+				for _, c := range u.Services {
+					names = append(names, c.Name)
+					if c.current() || c.Target == c.Current || !slices.Contains(u.Impact.Restarts, c.label()) {
+						t.Fatal(c, u.Impact)
+					}
+					if c.Name == "agent" && c.Target != "2.99.2" {
+						t.Fatal("Agent must match proposed Server")
+					}
+				}
+				if strings.Join(names, ",") != tc.want || len(u.Impact.Restarts) != len(names) {
+					t.Fatal("wrong scope", u)
+				}
+				if wantBackup && !strings.Contains(strings.Join(u.Impact.Verification, " "), u.Backup.Snapshot) {
+					t.Fatal("missing backup proof")
+				}
+				if strings.Contains(u.Impact.Downtime, "migration") != wantBackup ||
+					strings.Contains(u.Impact.Downtime, "Traefik") != tc.routing ||
+					strings.Contains(u.Impact.Downtime, "Agent") != (tc.role != "server") {
+					t.Error("incorrect outage scope", u.Impact.Downtime)
+				}
+			})
+		}
+	}
+}
+
+func TestUpgradeCoexistsOnlyWithTheMatchingScheduler(t *testing.T) {
+	for _, role := range []string{"server", "combined", "agent"} {
+		s, data := example(t, role, true)
+		s.Maintenance.Core = role != "agent"
+		cfg, ok := parseConfig(data)
+		if !ok {
+			t.Fatal("invalid fixture")
+		}
+		if role == "agent" {
+			cfg.Core = &coreConfig{Project: "stacksmith", Directory: coreDir, Files: []string{coreDir + "/traefik.yml"}}
+		}
+		core := script(role != "server", "", "")
+		if upgradeOwner(s, cfg, data, core) != coreJob {
+			t.Fatal("matching Core scheduler rejected", role)
+		}
+		other := script(role == "server", "", "")
+		s.Maintenance.ScriptSHA256 = sum(other)
+		if upgradeOwner(s, cfg, data, other) != absent {
+			t.Fatal("scheduler for a different role accepted", role)
+		}
+		s.Maintenance.ScriptSHA256 = sum(lf(legacy))
+		legacyData := bytes.Replace(data, []byte(": false"), []byte(": true"), 1)
+		if upgradeOwner(s, cfg, legacyData, lf(legacy)) != legacyJob {
+			t.Fatal("matching legacy scheduler rejected", role)
+		}
+		cfg.StatusURL = "https://other.example.com/api/status"
+		if upgradeOwner(s, cfg, legacyData, lf(legacy)) != absent {
+			t.Fatal("scheduler with different Server accepted")
+		}
+	}
+}
+
+func TestUpgradeScriptAcceptsTheReviewedConfiguration(t *testing.T) {
+	// Inspect the generated call without running the privileged entry point.
+	// Instantiating LocalUpgrade only validates the in-memory configuration.
+	s, u := upgradeFixture(t, "combined", true, false)
+	data, err := newConfig(s, []byte(u.Server.StatusURL()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	u.Config, _ = parseConfig(data)
+	if err = u.review(t.Context(), s, fixtureRegistry(t, u, false), func(context.Context, discovery.Snapshot, recovery.Server, string) (recovery.VerifiedBackup, error) {
+		return proofFixture(), nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	script, err := u.upgradeScript("prepared")
+	if err != nil || !bytes.Contains(script, []byte(`env["DOCKER_CONFIG"] = "/etc/stacksmith/docker"`)) ||
+		bytes.Contains(script, []byte("/var/lib/stacksmith-maintenance/docker")) {
+		t.Fatal("wrong Docker configuration", err)
+	}
+	if runtime.GOOS != "linux" {
+		t.Skip("embedded Python requires Linux")
+	}
+	prefix, invocation, ok := bytes.Cut(script, []byte("\nrun_upgrade(json.loads("))
+	if !ok {
+		t.Fatal("missing invocation")
+	}
+	preflight := []byte(`
+def inspect_settings(spec, step, root):
+    assert step == "prepared" and root == "/var/lib/stacksmith-maintenance"
+    policy = LocalUpgrade(spec, root, docker=object())
+    assert spec["Server"]["Host"] == "admin.mydomain.test"
+    assert policy.config["status_url"] == "https://admin.mydomain.test/api/status"
+    assert list(policy.services) == spec["Downloads"] == ["portainer", "agent", "traefik"]
+    assert policy.services["agent"]["Target"] == policy.services["portainer"]["Target"] == "2.99.2"
+    assert policy.services["portainer"]["Proposed"]["Manifest"].startswith("sha256:")
+    assert spec["Backup"]["Listener"] == "127.0.0.1:9443" and spec["Expires"] > 0
+    print("verified")
+inspect_settings(json.loads(`)
+	cmd := exec.CommandContext(t.Context(), "python3", "-I", "-B", "-")
+	cmd.Stdin = bytes.NewReader(bytes.Join([][]byte{prefix, preflight, invocation}, nil))
+	if out, err := cmd.CombinedOutput(); err != nil || strings.TrimSpace(string(out)) != "verified" {
+		t.Fatalf("%v %s", err, out)
+	}
+}
+
+func TestCurrentServerNeedsNoBackup(t *testing.T) {
+	s, u := upgradeFixture(t, "combined", true, false)
+	fail := func(context.Context, discovery.Snapshot, recovery.Server, string) (recovery.VerifiedBackup, error) {
+		t.Fatal("Server is current")
+		return recovery.VerifiedBackup{}, nil
+	}
+	if err := u.review(t.Context(), s, fixtureRegistry(t, u, true), fail); err != nil || len(u.Impact.Changes) != 0 || len(u.Impact.Restarts) != 0 || u.Impact.BackupRequired {
+		t.Fatal(err, u.Impact)
+	}
+	results := make([]Result, len(u.Services))
+	err := u.run(t.Context(), results, func(Upgrade, string) (string, Upgrade, error) {
+		t.Fatal("unexpected service replacement")
+		return "", Upgrade{}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range results {
+		if r.Status != "current" {
+			t.Fatal(r)
+		}
+	}
+}
+
+func TestUncertainOwnershipAndCompetingMaintenanceStopReview(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		mutate func(*discovery.Snapshot)
+	}{
+		{"missing inventory", func(s *discovery.Snapshot) { s.Docker = false }},
+		{"ambiguous", func(s *discovery.Snapshot) { s.Containers = append(s.Containers, s.Containers[0]) }},
+		{"pinned", func(s *discovery.Snapshot) { s.Containers[0].Image = "portainer/portainer-ce:2.3.4" }},
+		{"hash missing", func(s *discovery.Snapshot) { s.Containers[1].ConfigHash = "" }},
+		{"stopped", func(s *discovery.Snapshot) { s.Containers[2].State = "exited" }},
+		{"unknown owner", func(s *discovery.Snapshot) { s.Containers[2].Owner = "unknown" }},
+		{"unexpected service", func(s *discovery.Snapshot) {
+			s.Containers = append(s.Containers, discovery.Container{Kind: "other", Project: "stacksmith"})
+		}},
+		{"unsafe mount", func(s *discovery.Snapshot) { s.Containers[1].DockerSocket = true }},
+		{"wrong interface", func(s *discovery.Snapshot) { s.Containers[2].Ports[0].HostIP = "0.0.0.0" }},
+		{"competing work", func(s *discovery.Snapshot) { s.Maintenance.ServiceState = "activating" }},
+		{"pending recovery", func(s *discovery.Snapshot) { s.Maintenance.Pending = []string{"portainer"} }},
+		{"pending rollback", func(s *discovery.Snapshot) {
+			s.Containers = append(s.Containers, discovery.Container{Name: "portainer_agent__stacksmith_previous"})
+		}},
+		{"unreadable", func(s *discovery.Snapshot) { s.Issues = []string{"maintenance.journal-unreadable"} }},
+		{"timer unknown", func(s *discovery.Snapshot) { s.Maintenance.TimerKnown = false }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := upgradeInstallation(t, "combined", true, true)
+			tc.mutate(&s)
+			if _, err := managedServices(s, true); err == nil {
+				t.Fatal("accepted unsafe upgrade")
+			}
+		})
+	}
+	s := upgradeInstallation(t, "agent", true, false)
+	if _, err := managedServices(s, false); err == nil {
+		t.Fatal("managed router without protected project")
+	}
+	s = upgradeInstallation(t, "agent", false, false)
+	if _, err := managedServices(s, true); err == nil {
+		t.Fatal("project exists without its running router")
+	}
+}
+
+func TestReviewStopsBeforeAnyMutationWhenBackupUnavailable(t *testing.T) {
+	for _, want := range []error{recovery.ErrBackupRequired, errors.New("private receipt unreadable"), context.Canceled} {
+		s, u := upgradeFixture(t, "combined", true, false)
+		got := u.review(t.Context(), s, fixtureRegistry(t, u, false), func(context.Context, discovery.Snapshot, recovery.Server, string) (recovery.VerifiedBackup, error) {
+			return recovery.VerifiedBackup{}, want
+		})
+		if !errors.Is(got, want) || len(u.Impact.Changes) != 0 {
+			t.Fatal("unexpected approval", got)
+		}
+	}
+}
+
+func TestUpgradeChecksEveryOutcomeAndStopsLaterSteps(t *testing.T) {
+	tests := []struct {
+		fault string
+		want  string
+	}{
+		{"", "changed,changed,changed"},
+		{"expired", "skipped,skipped,skipped"},
+		{"interrupted", "unconfirmed,skipped,skipped"},
+		{"wrong image", "unconfirmed,skipped,skipped"},
+		{"wrong Server", "unconfirmed,skipped,skipped"},
+		{"wrong version", "unconfirmed,skipped,skipped"},
+		{"other target changed", "unconfirmed,skipped,skipped"},
+		{"Agent restored", "changed,restored,skipped"},
+		{"router failed", "changed,changed,unconfirmed"},
+		{"cancel after Server", "changed,skipped,skipped"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.fault, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			s, u := upgradeFixture(t, "combined", true, false)
+			err := u.review(ctx, s, fixtureRegistry(t, u, false), func(context.Context, discovery.Snapshot, recovery.Server, string) (recovery.VerifiedBackup, error) {
+				return proofFixture(), nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.fault == "expired" {
+				u.Backup.Expires = time.Now()
+			}
+			var results []Result
+			for _, c := range u.Services {
+				results = append(results, Result{c.Name, "skipped"})
+			}
+			before := u.installed()
+			calls := 0
+			err = u.run(ctx, results, func(active Upgrade, name string) (string, Upgrade, error) {
+				i := calls
+				calls++
+				c := u.Services[i]
+				if name != c.Name || name == "agent" && active.Server.Version != c.Target ||
+					!slices.Equal(active.Services[:i], before.Services[:i]) {
+					t.Fatal("wrong order or unverified Server")
+				}
+				after := before.installed()
+				row := &after.Services[i]
+				row.Current, row.ImageID, row.ContainerID = c.Target, c.Proposed.Config, strings.Repeat("f", 64)
+				switch name {
+				case "portainer":
+					after.Server.Version = c.Target
+					switch tc.fault {
+					case "interrupted":
+						return "", Upgrade{}, context.Canceled
+					case "wrong image":
+						row.ImageID = shaID("f")
+					case "wrong Server":
+						after.Server.InstanceID = "other"
+					case "wrong version":
+						after.Server.Version = "8.8.8"
+					case "other target changed":
+						after.Services[1].ContainerID = "different"
+					case "cancel after Server":
+						cancel()
+					}
+				case "agent":
+					if tc.fault == "Agent restored" {
+						return "restored", before, nil
+					}
+					row.Reference = "portainer/agent:" + c.Target
+				case "traefik":
+					if tc.fault == "router failed" {
+						return "unconfirmed", before, nil
+					}
+				}
+				before = after
+				return "changed", after, nil
+			})
+			var got []string
+			for _, result := range results {
+				got = append(got, result.Status)
+			}
+			if strings.Join(got, ",") != tc.want || (tc.fault == "") != (err == nil) || calls != 3-strings.Count(tc.want, "skipped") || !ValidResults(results) {
+				t.Fatalf("got %v, calls %d, error %v", results, calls, err)
+			}
+		})
+	}
+}
+
+func TestNeverClaimDatabaseRollbackOrContinueAfterFailure(t *testing.T) {
+	for _, invalid := range [][]Result{
+		nil, {{"agent", "changed"}, {"agent", "current"}}, {{"portainer", "restored"}, {"traefik", "skipped"}},
+		{{"agent", "unconfirmed"}, {"traefik", "changed"}}, {{"agent", "skipped"}, {"traefik", "unconfirmed"}},
+		{{"other", "current"}}, {{"agent", "not sure"}},
+	} {
+		if ValidResults(invalid) {
+			t.Fatal("accepted ambiguous results", invalid)
+		}
+	}
+}

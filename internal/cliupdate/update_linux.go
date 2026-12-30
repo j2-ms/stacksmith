@@ -80,6 +80,43 @@ func installed() (string, error) {
 	return fileDigest(binary)
 }
 
+// InstalledDigest also verifies the directory chain and that this process
+// still runs the installed inode. It does not attest to its provenance.
+func InstalledDigest() (string, error) { return installed() }
+
+// CheckStable uses the embedded resolver only. No private state, service
+// probes, installer downloads or temporary files are needed for comparison.
+func CheckStable(ctx context.Context, version string) (Change, error) {
+	c := Change{Current: version}
+	before, err := installed()
+	if err != nil {
+		return c, err
+	}
+	if ValidateTag(version) != nil {
+		return c, errUnknownVersion
+	}
+	c.Before = before
+	err = c.resolve(ctx)
+	if err == nil || errors.Is(err, ErrLatest) {
+		if current, check := installed(); check != nil || current != before {
+			return c, errors.New("The installed Stacksmith changed during the check. Confirm the active copy before starting again.")
+		}
+	}
+	return c, err
+}
+
+func (c *Change) resolve(ctx context.Context) error {
+	progress.Report(ctx, "Checking the published stable release and exact Git tag")
+	result, err := verifier(ctx, "/", "--resolve").Output()
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return fmt.Errorf("%w the stable release. Check trusted Python 3, GitHub API access, rate limits and publication metadata", ErrVerification)
+	}
+	return c.selectStable(result)
+}
+
 // Run the installed policy with no inherited shell or tool configuration.
 // A canceled request also terminates downloads and verifier subprocesses.
 func verifier(ctx context.Context, work string, args ...string) *exec.Cmd {
@@ -115,15 +152,11 @@ func Plan(ctx context.Context, r plan.Request, version string) (Change, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 	if r.PublishedStable {
-		progress.Report(ctx, "Checking the published stable release and exact Git tag")
-		result, err := verifier(ctx, work, "--resolve").Output()
-		if err != nil {
-			if ctx.Err() != nil {
-				return c, ctx.Err()
-			}
-			return c, fmt.Errorf("%w the stable release. Check trusted Python 3, GitHub API access, rate limits and publication metadata", ErrVerification)
+		c.Before = before
+		if err := c.resolve(ctx); err != nil {
+			return c, err
 		}
-		if err := c.selectStable(result); err != nil {
+		if err := c.checkSelection(ctx); err != nil {
 			return c, err
 		}
 	}
@@ -141,6 +174,20 @@ func Plan(ctx context.Context, r plan.Request, version string) (Change, error) {
 			return c, verificationFailure(c.Tag, exit.Stderr)
 		}
 		return c, fmt.Errorf("%w %s: local verifier could not start. Check /bin/bash and the private staging directory", ErrVerification, c.Tag)
+	}
+	if r.PublishedStable {
+		// Fetches and signatures can take minutes. A reissued release or
+		// moved tag must invalidate the plan even if the version is unchanged.
+		release, object := c.ReleaseID, c.TagObject
+		if err := c.resolve(ctx); err != nil {
+			return c, err
+		}
+		if c.ReleaseID != release || c.TagObject != object {
+			return c, errors.New("The published release changed during verification. Review a new plan.")
+		}
+	}
+	if current, err := installed(); err != nil || current != before {
+		return c, errors.New("The installed Stacksmith changed during verification. Check the active copy.")
 	}
 	manifest, err := os.ReadFile(filepath.Join(dir, "SHA256SUMS"))
 	if err != nil {
@@ -246,6 +293,16 @@ func (c Change) Apply(ctx context.Context) error {
 	}
 	if err = dir.Sync(); err != nil {
 		return progress.Failure("CLI replaced but directory sync failed. Inspect the installed path and the recovery copy")
+	}
+	// The staged probe established the version. Confirm the active path
+	// points at those exact bytes, without executing a possibly different file.
+	progress.Report(ctx, "Checking the active Stacksmith executable")
+	active, err := os.Lstat(binary)
+	if err != nil || !trustedExecutable(active) || !os.SameFile(fi, active) {
+		return progress.Failure("Could not confirm the active CLI after replacement. Check the installed file and the recovery copy")
+	}
+	if digest, err := fileDigest(binary); err != nil || digest != c.After {
+		return progress.Failure("Could not confirm the installed CLI checksum. Preserve the recovery copy and check the host")
 	}
 	return nil
 }
