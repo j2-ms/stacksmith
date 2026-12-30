@@ -912,7 +912,11 @@ exec /usr/bin/sync "$@"
     def test_trial_promotion_and_next_stable_without_a_subscription(self):
         self.install()
         stable, trial = self.publish_trial()
-        self.assertIn(old, self.guide_step(self.save, "save\n").stdout)
+        with self.launcher(save=True) as term:
+            self.assertIn(old, term.expect("Type save to continue. Enter cancels."))
+            term.send("save\n")
+            term.expect("No installation requested.")
+            term.finish()
         preview = self.cli("update", "cli", "--candidate", new)
         self.assertEqual(preview["request"], dict(action="update", target="cli", candidate=True,
                                                   tag=new, commit=commits[new]))
