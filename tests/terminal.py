@@ -374,7 +374,8 @@ hosts:
                         report = " ".join(self.one_shot(term, 1).split())
                         for part in ("fleet.yml", "all 3 hosts", "1 failed, 2 partial, 0 succeeded",
                                      "lost - Failed", "Tailscale SSH inspection failed", "web - unhealthy",
-                                     "server", "zeta"):
+                                     "server", "zeta", "replace --fleet with --host NAME",
+                                     "Use the inventory name. This opens a new SSH connection."):
                             self.assertIn(part, report)
                         self.assertNotIn("fleet.local.yml", report)
                         self.assertNotIn("operator@compute", report)
@@ -396,6 +397,15 @@ hosts:
                         else:
                             self.assertIn("\nstacksmith inspect --verbose --fleet --inventory 'my fleet.yml'\n", plain)
                         self.assert_inspections("operator@server", "operator@zeta")
+
+                    self.log.write_text("")
+                    with Terminal([self.cli, "inspect", "--host", "zeta", "--inventory", "my fleet.yml",
+                                   *flags], env, width, cwd=work) as term:
+                        report = " ".join(self.one_shot(term, 2).split())
+                        self.assertIn("Fleet - host zeta", report)
+                        self.assertIn("my fleet.yml", report)
+                        self.assertNotIn("--fleet", report)
+                        self.assert_inspections("operator@zeta")
 
             self.log.write_text("")
             run = subprocess.run([self.cli, "inspect", "--fleet", "--inventory", "my fleet.yml",

@@ -725,6 +725,10 @@ func (p printer) fleet(rows []fleet.Result, o options) {
 	if len(rows) == 0 || o.args[0] == "apply" || o.args[0] == "plan" {
 		return
 	}
+	if o.all && len(rows) > 1 && o.args[0] != "export" {
+		p.raw("")
+		p.text("For one host, replace --fleet with --host NAME. Use the inventory name. This opens a new SSH connection.")
+	}
 	if totals[0] > 0 {
 		// Each failed row describes the actual step reached. A local
 		// failure is no evidence of a remote SSH or Python problem.

@@ -90,6 +90,9 @@ func TestFleetInspectionRetainsSelectionAndUsesOneConnectionPerHost(t *testing.T
 				var out bytes.Buffer
 				(printer{out: &out, width: width, ascii: true}).render(rows, o, code)
 				screen := strings.Join(strings.Fields(out.String()), " ")
+				if strings.Contains(screen, "replace --fleet with --host NAME") != o.all {
+					t.Fatal(screen)
+				}
 				// Failed connections first, then urgent workloads. JSON stays in request order.
 				rest := screen
 				for _, msg := range tc.messages {
@@ -211,7 +214,8 @@ func TestFleetDirectFollowUpPreservesScopeAndAgentOutput(t *testing.T) {
 			o := options{args: []string{"inspect"}, all: name == "", host: name, inventory: path, verbose: verbose}
 			(printer{out: &out, width: 44, ascii: true}).fleet(rows, o)
 			want := "\nstacksmith inspect --verbose " + scope + " --inventory 'an inventory.yml'\n"
-			if strings.Contains(out.String(), want) == verbose || strings.Contains(out.String(), "--host alpha") ||
+			if strings.Contains(strings.Join(strings.Fields(out.String()), " "), "replace --fleet with --host NAME") != o.all ||
+				strings.Contains(out.String(), want) == verbose || strings.Contains(out.String(), "--host alpha") ||
 				strings.Contains(out.String(), "> ") || strings.Contains(out.String(), "sudo ") {
 				t.Fatal(out.String())
 			}
