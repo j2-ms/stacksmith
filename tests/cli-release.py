@@ -865,7 +865,7 @@ exec /usr/bin/sync "$@"
             shutil.copyfile(fixtures / new / native, binary)
             sign_fixture(new)
 
-    def check_trial_recovery(self, *, interrupted):
+    def check_trial_recovery(self, *, interrupted=False, withdrawn=False):
         self.install()
         stable, _ = self.publish_trial()
         tool = self.save_tool()
@@ -875,12 +875,16 @@ exec /usr/bin/sync "$@"
         setting.write_text("synthetic setting")
         setting.chmod(0o600)
         retained = (setting.stat().st_ino, digest(setting))
-        plan = self.cli("update", "cli", "--candidate", new)["id"]
+        args = ("update", "cli", "--candidate", new, "--plan")
+        review = self.cli(*args)
+        plan = review["id"]
         # Lose the response. Recovery cannot rely on another download or on
         # invoking any command from the installed candidate.
         subprocess.run([live, "--json", "apply", "--plan", plan], stdout=subprocess.DEVNULL,
                        check=True, timeout=30)
-        (api / "list").write_text(json.dumps([stable]))
+        if withdrawn:
+            (api / "list").write_text(json.dumps([stable]))
+        requests = (api / "requests").read_bytes()
         live.chmod(0o644)
         with self.assertRaises(PermissionError):
             subprocess.run([live, "--version"], timeout=10)
@@ -891,23 +895,40 @@ exec /usr/bin/sync "$@"
             journal.write_bytes(start)
             self.check_evidence(tool, plan, before, after, 2)
             self.guide_step(self.rollback, self.rollback_inputs(plan), ok=False)
+            self.assertEqual((api / "requests").read_bytes(), requests)
             self.assertEqual(digest(live), after)
             self.assertEqual((journal.read_bytes(), digest(self.prev)), (start, before))
             return
         evidence = journal.read_bytes()
         self.check_evidence(tool, plan, before, after)
         self.guide_step(self.rollback, self.rollback_inputs(plan))
+        self.assertEqual((api / "requests").read_bytes(), requests)
         self.check_live(old)
-        self.assertEqual((setting.stat().st_ino, digest(setting)), retained)
+        self.assertTrue(live.samefile(self.prev))
         self.assertEqual(self.cli("work", plan)["items"][0]["status"], "applied")
-        self.cli("apply", "--plan", plan, ok=False)
+        if withdrawn:
+            self.cli(*args, ok=False)
+        else:
+            fresh = self.cli(*args)
+            self.assertNotEqual(fresh["id"], plan)
+            self.assertEqual(fresh["request"], review["request"])
+            self.assertEqual(fresh["impact"], review["impact"])
+            self.assertEqual(self.cli("work", fresh["id"])["items"][0]["status"], "unused")
+        refused = self.cli("apply", "--plan", plan, ok=False)
+        self.assertIn("already consumed", refused["error"]["message"])
+        self.check_live(old)
+        self.assertTrue(live.samefile(self.prev))
+        self.assertEqual((setting.stat().st_ino, digest(setting)), retained)
         self.assertEqual(journal.read_bytes(), evidence)
 
     def test_trial_interrupted_after_rename_needs_investigation(self):
-        self.check_trial_recovery(interrupted=True)
+        self.check_trial_recovery(interrupted=True, withdrawn=True)
 
     def test_trial_lost_reply_withdrawal_and_recovery_when_candidate_will_not_start(self):
-        self.check_trial_recovery(interrupted=False)
+        self.check_trial_recovery(withdrawn=True)
+
+    def test_trial_review_after_rollback_requires_fresh_approval(self):
+        self.check_trial_recovery()
 
     def test_trial_promotion_and_next_stable_without_a_subscription(self):
         self.install()
