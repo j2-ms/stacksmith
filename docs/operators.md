@@ -12,7 +12,12 @@ In the menu, press **r** to review findings from the inspection on screen. This 
 
 Press **d** where offered to see details. In **Browse applications**, choose a number to see the inputs for that app and source. Reading the inputs creates no files. In **Command reference**, type a name such as `update cli` to read about it. Press **h** when offered to see help after a problem. Enter or **b** takes you back. **q** quits.
 
-On Linux, when a local change asks for a word such as **update**, review the host and effects first. Typing that word starts the change. Press Enter to save the decision for later. For a preview that stops before this question, use `--plan`. A command that starts with `stacksmith apply` or `sudo stacksmith apply` runs the reviewed change without another prompt.
+For a local change on Linux, check the host and what will change before you answer. The menu and direct commands ask the same question.
+
+- **Press Enter alone** or answer **n** to keep the plan without starting the change. You can read it under **Review saved work and removal checks**.
+- **To start now**, answer **y** at `[y/N]` and press Enter. When setting up a host (`init`), joining a server, upgrading Portainer Server or removing the CLI, type the word shown instead. Confirm only if you are authorized.
+
+Use `--plan` to stop at the preview. A command that starts with `stacksmith apply` or `sudo stacksmith apply` runs the reviewed change without another prompt.
 
 Direct read-only commands finish without waiting for input. Their examples use `stacksmith` when it selects the same executable. For a local build outside the search path, use the copy you started, such as `./stacksmith` or `.\stacksmith.exe`.
 
@@ -75,7 +80,7 @@ To prevent the next run, choose **8**, then **disable** in the Linux menu or req
 sudo stacksmith maintenance disable --plan
 ```
 
-Review the host, timer, Core or legacy identity and preserved resources. Use the returned apply command only after approval. Check `status` again after apply and on the next boot. Expect **disabled**, **inactive** and **No next run scheduled**. See [resume or recover after interruption](../internal/maintenance/README.md#pause-and-resume) or [retire a legacy updater](../internal/maintenance/README.md#retire-a-legacy-updater) before reusing a host.
+Review the host, timer, Core or legacy identity and preserved resources. If authorized, answer **y** when the menu asks whether to pause scheduled maintenance. If you used `--plan`, run the apply command from that preview instead. Check `status` again after the change and on the next boot. Expect **disabled**, **inactive** and **No next run scheduled**. See [resume or recover after interruption](../internal/maintenance/README.md#pause-and-resume) or [retire a legacy updater](../internal/maintenance/README.md#retire-a-legacy-updater) before reusing a host.
 
 ## Before taking over updates
 

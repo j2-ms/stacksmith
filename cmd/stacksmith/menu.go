@@ -455,6 +455,8 @@ func (g *guide) task(args []string) error {
 	return g.done()
 }
 
+const savedWorkLabel = "Review saved work and removal checks"
+
 func (g *guide) home(workstation bool) int {
 	g.p.guided = true
 	title := "Linux host"
@@ -463,7 +465,7 @@ func (g *guide) home(workstation bool) int {
 		"Browse applications", "Prepare files for an app", "Set up this host",
 		"Connect this host to Portainer", "Manage service updates", "Command reference",
 		"Inspect a host over Tailscale", "Update Stacksmith", "Remove Stacksmith",
-		"Review saved work and removal checks",
+		savedWorkLabel,
 	}
 	if workstation {
 		title = "Operator workstation"

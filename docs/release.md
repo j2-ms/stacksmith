@@ -62,7 +62,13 @@ type -a stacksmith
 
 The installed file should appear first. Resolve unexpected aliases, functions or PATH entries before running the CLI. Once you recognize the file, expect `stacksmith --version` to show the approved tag. Never overwrite an unexplained installation.
 
-**Sudo can use a different search path.** Use `sudo stacksmith` only if sudo searches trusted directories and selects the same file. If in doubt, ask the host administrator to check before continuing. Check scheduled jobs separately.
+**Sudo can use a different search path.** If you are unsure which copy `sudo stacksmith` would run, [ask sudo to list the command](https://man7.org/linux/man-pages/man8/sudo.8.html) without starting Stacksmith.
+
+```sh
+sudo -l -- stacksmith
+```
+
+Expect `/usr/local/bin/stacksmith`. Use `sudo stacksmith` only if sudo searches trusted directories and selects that verified file. If the path differs, no command appears or sudo denies the check, ask the host administrator to check `secure_path` and your permissions before continuing. Check scheduled jobs separately.
 
 ## First check
 
@@ -152,7 +158,7 @@ Read the proposed version's compatibility notes. [Save the recovery tool](#save-
 **From v0.4.0 or newer**, run `sudo stacksmith` and choose **11**. Enter selects the latest stable release. For an independently approved tag and revision, choose `strict`. Check the host, versions, hashes and recovery path before you decide.
 
 - **On v0.4.0**, the menu asks for `apply`, a space and the full plan ID. A direct `sudo stacksmith update cli` stops after the preview.
-- **When you see “Type update to continue”**, type `update` only if you are ready and authorized. The menu and direct command both use the exact change on screen. Press Enter at this decision to leave it for later.
+- **When the update question ends in `[y/N]`**, check the version and host. If you are ready and authorized, type `y` and press Enter. Press Enter alone or answer `n` to keep the plan without starting the update. The menu and the direct command both use the exact change on screen.
 
 Confirmation starts the update immediately. The menu exits after replacing its own executable.
 

@@ -1093,28 +1093,33 @@ exec /usr/bin/sync "$@"
         for path, expected in retained.items():
             self.assertEqual((path.stat().st_ino, digest(path)), expected)
 
-    def expect_decision(self, term, word):
+    def expect_decision(self, term, *, removal=False):
         review = term.expect("> ")
         self.assertNotIn("apply --plan", review)
         prompt = " ".join(review.split())
-        self.assertIn(f"Type {word} to continue.", prompt)
         self.assertIn("Press Enter to decide later.", prompt)
         plan = review.split("Single-use plan ID\n")[1].splitlines()[0]
         self.assertRegex(plan, r"^[0-9a-f]{64}$")
-        self.assertTrue((state / "plans" / (plan + ".json")).is_file())
+        saved = json.loads((state / "plans" / (plan + ".json")).read_text())
+        host = saved["host"]
+        if removal:
+            self.assertIn(f"Remove the Stacksmith CLI from {host}? Type remove to continue.", prompt)
+            self.assertNotIn("[y/N]", prompt)
+        else:
+            self.assertIn(f"Update Stacksmith to {new} on {host}? [y/N]", prompt)
         self.assertFalse((state / "plans" / (plan + ".used")).exists())
         return plan, review
 
     def test_direct_terminal_update_applies_only_the_reviewed_plan(self):
         self.install()
         with self.terminal(["stacksmith", "update", "cli"], width=80) as term:
-            plan, review = self.expect_decision(term, "update")
+            plan, review = self.expect_decision(term)
             for value in (commits[new], digest(live), digest(fixtures / new / native), str(self.prev)):
                 self.assertIn("\n" + value + "\n", review)
             # A second operator can stage another plan while we read.
             # Approve the one shown here, even when a newer one exists.
             self.assertNotEqual(self.plan(), plan)
-            term.send("update\n")
+            term.send("yes\n")
             term.expect("Installed Stacksmith " + new)
             term.finish()
             self.assertNotIn(b"stacksmith --version", term.transcript[term.stdout])
@@ -1126,9 +1131,9 @@ exec /usr/bin/sync "$@"
     def test_direct_terminal_refuses_changed_release_without_replanning(self):
         self.install()
         with self.terminal(["stacksmith", "update", "cli"]) as term:
-            plan, _ = self.expect_decision(term, "update")
+            plan, _ = self.expect_decision(term)
             self.publish(new, release_id=43)
-            term.send("update\n")
+            term.send("y\n")
             term.expect("Apply stopped before dispatch", error=True)
             term.finish(1)
         self.assertEqual([p.stem for p in state.glob("plans/*.json")], [plan])
@@ -1145,7 +1150,7 @@ exec /usr/bin/sync "$@"
                 plan = review.split("Single-use plan ID\n")[1].splitlines()[0]
                 self.assertRegex(plan, r"^[0-9a-f]{64}$")
                 self.assertIn(f"\nsudo stacksmith apply --plan {plan}\n", review)
-                self.assertNotIn("Type update", review)
+                self.assertNotIn("[y/N]", review)
                 self.assertNotIn("> ", review)
         self.check_live(old)
         self.assertFalse(list(state.glob("plans/*.used")))
@@ -1153,14 +1158,21 @@ exec /usr/bin/sync "$@"
     def test_direct_terminal_defer_and_interrupt_never_apply(self):
         self.install()
         with self.terminal(["stacksmith", "uninstall", "cli"]) as term:
-            self.expect_decision(term, "remove")
+            self.expect_decision(term, removal=True)
+            term.send("yes\n")
+            self.assertIn("Type remove to continue.", term.expect("> "))
             term.send("\n")
+            term.expect("Plan saved.")
+            term.finish()
+        with self.terminal(["stacksmith", *self.args]) as term:
+            self.expect_decision(term)
+            term.send("N\n")
             term.expect("Plan saved.")
             term.finish()
         for interrupt in (signal.SIGINT, signal.SIGHUP):
             with self.subTest(interrupt=interrupt), self.terminal(["stacksmith", *self.args]) as term:
-                self.expect_decision(term, "update")
-                term.send("update")  # No Enter.
+                self.expect_decision(term)
+                term.send("y")  # No Enter.
                 term.process.send_signal(interrupt)
                 term.finish(1)
         self.check_live(old)
@@ -1183,14 +1195,15 @@ exec /usr/bin/sync "$@"
             term.send("short\n")
             term.expect("Try again", error=True)
             term.expect("> ")
-            # A pasted word already queued during verification must not
+            # A pasted answer already queued during verification must not
             # count as approval. The same applies after an invalid answer.
-            term.send(commits[new] + "\nupdate\n")
+            term.send(commits[new] + "\ny\n")
             term.expect("Downloading and verifying", error=True)
-            plan, review = self.expect_decision(term, "update")
+            plan, review = self.expect_decision(term)
             self.assertIn("\n" + str(self.prev) + "\n", review)
-            term.send("typo\nupdate\n")
-            self.assertIn("Type update to continue.", term.expect("> "))
+            term.send("typo\nyes\n")
+            retry = " ".join(term.expect("> ").split())
+            self.assertIn(f"Update Stacksmith to {new} on {socket.gethostname()}? [y/N]", retry)
             term.send("\n")
             term.expect("Plan saved.")
             self.assertIn("Choose [1]", term.expect("> "))
@@ -1229,15 +1242,15 @@ exec /usr/bin/sync "$@"
 
     def test_menu_exits_after_changing_its_own_executable(self):
         self.install()
-        for choice, word in (("11", "update"), ("12", "remove")):
+        for choice, answer in (("11", "y"), ("12", "remove")):
             with self.terminal(["/bin/bash", "-p", "-c", self.menu]) as term:
                 term.expect("> ")
                 term.send(choice + "\n")
                 if choice == "11":
                     term.expect("> ")
                     term.send("\n")
-                plan, _ = self.expect_decision(term, word)
-                term.send(word + "\n")
+                plan, _ = self.expect_decision(term, removal=choice == "12")
+                term.send(answer + "\n")
                 term.expect("applied")
                 if choice == "11":
                     term.expect("Installed Stacksmith " + new)

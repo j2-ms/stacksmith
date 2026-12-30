@@ -55,6 +55,12 @@ class Docs(unittest.TestCase):
         self.assertIn(("sh", "stacksmith status"), examples)
         self.assertIn(("sh", "sudo stacksmith"), examples)
 
+    def test_sudo_lookup_in_release_guide(self):
+        guide = (ROOT / "docs/release.md").read_text(encoding="utf-8")
+        active = guide.split("## Find the active copy\n", 1)[1].split("\n## ", 1)[0]
+        self.assertIn(("sh", "sudo -l -- stacksmith"), BLOCK.findall(active))
+        self.assertIn("`/usr/local/bin/stacksmith`", active.split("sudo -l -- stacksmith", 1)[1])
+
     def test_preserved_entry_points(self):
         for path, ids in {
             "README.md": ["stacksmith-core", "first-five-minutes", "where-things-live",
@@ -112,6 +118,8 @@ class Docs(unittest.TestCase):
     def test_upgrade_distinguishes_the_old_prompt_from_the_approved_command(self):
         guide = (ROOT / "docs/release.md").read_text(encoding="utf-8")
         update = guide.split("## Update the CLI\n", 1)[1].split("## Check the installed file\n", 1)[0]
+        self.assertIn("`[y/N]`", update)
+        self.assertIn("v0.4.0", update)
         self.assertIn("v0.1.0", update)
         self.assertIn("`stacksmith apply --plan <id>`", update)
         self.assertIn("full 64-character ID", update)

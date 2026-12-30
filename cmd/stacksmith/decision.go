@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/j2-ms/stacksmith/internal/control"
@@ -16,27 +17,79 @@ func (o options) offerDecision() bool {
 		!o.preview && !o.asJSON && !o.all && o.host == "" && !o.check
 }
 
-func decisionWord(r plan.Request) string {
+// Routine changes use a default-no question. Keep a deliberate action word
+// for removal, Docker access and a possible Portainer database migration.
+func decisionPrompt(x plan.Plan) (question, word string) {
+	r, host := x.Request, x.Host
 	switch r.Action {
-	case "uninstall":
-		return "remove"
-	case "init":
-		return "install"
-	case "adopt":
-		return "record"
-	case "maintenance":
+	case "update", "maintenance":
 		switch r.Target {
+		case "cli":
+			return "Update Stacksmith to " + r.Tag + " on " + host + "?", ""
+		case "server", "update-server":
+			return "Update Portainer Server on " + host + "?", "update"
+		case "", "update":
+			return "Run routine service updates on " + host + "?", ""
 		case "disable":
-			return "pause"
+			if len(x.Impact.Changes) == 0 {
+				return "Check that scheduled maintenance is paused on " + host + "?", ""
+			}
+			return "Pause scheduled maintenance on " + host + "?", ""
 		case "enable":
-			return "enable"
+			return "Enable scheduled maintenance on " + host + "?", ""
 		case "install":
-			return "install"
+			return "Install the updater on " + host + " with scheduling off?", ""
 		}
-	case "update", "prepare", "join", "restore", "recover", "backup":
-		return r.Action
+		if v, ok := strings.CutPrefix(r.Target, "agent-v"); ok {
+			return "Update Portainer Agent to " + v + " on " + host + "?", ""
+		}
+	case "uninstall":
+		return "Remove the Stacksmith CLI from " + host + "?", "remove"
+	case "join":
+		server := r.Target
+		if server == "" {
+			server = "the configured server"
+		}
+		return "Let " + server + " manage Docker on " + host + "?", "join"
+	case "init":
+		switch r.Target {
+		case "server":
+			return "Install Portainer Server and Traefik on " + host + "?", "install"
+		case "combined":
+			return "Install Portainer Server, Agent and Traefik on " + host + "?", "install"
+		case "filter":
+			return "Install the Docker socket filter on " + host + "?", "install"
+		}
+	case "adopt":
+		if len(x.Impact.Changes) == 0 {
+			return "Check the saved baselines on " + host + "?", ""
+		}
+		if r.Target == "" || r.Target == "all" {
+			return "Record baselines for all recognized components on " + host + "?", ""
+		}
+		return "Record a baseline for " + r.Target + " on " + host + "?", ""
+	case "prepare":
+		if len(x.Impact.Changes) == 0 {
+			return "Check file requirements for " + r.Target + " on " + host + "?", ""
+		}
+		return "Prepare files for " + r.Target + " on " + host + "?", ""
+	case "backup":
+		return "Back up " + r.Target + " on " + host + "?", ""
+	case "restore", "recover":
+		app, _, _ := strings.Cut(r.Target, "@")
+		return "Stage a private copy of " + app + " on " + host + "?", ""
+	case "egress":
+		switch r.Target {
+		case "init":
+			if len(x.Impact.Changes) == 0 {
+				return "Check the existing Iron Proxy settings on " + host + "?", ""
+			}
+			return "Prepare Iron Proxy settings on " + host + "?", ""
+		case "verify":
+			return "Test Iron Proxy connections from " + host + "?", ""
+		}
 	}
-	return "apply"
+	return "", ""
 }
 
 // Show the complete review, then discard anything typed before the prompt.
@@ -66,40 +119,44 @@ func (g *guide) review(x plan.Plan) error {
 			return applyFailed
 		}
 	}
+	question, word := decisionPrompt(x)
+	if question == "" {
+		g.diag.warn("Cannot confirm this change here. The plan is saved. Nothing has started.")
+		return applyFailed
+	}
 	var buf bytes.Buffer
 	p := g.p
 	p.guided, p.out = true, &buf
 	p.review(x, options{})
-	word := decisionWord(x.Request)
 	p.raw("")
-	switch {
-	case x.Request.Action == "update" && x.Request.ChangesCLI():
-		p.title("Install Stacksmith " + x.Request.Tag + " on " + x.Host + " now?")
-	case x.Request.Action == "uninstall":
-		p.title("Remove Stacksmith from " + x.Host + " now?")
-	case x.Request.Action == "update":
-		p.title("Update services on " + x.Host + " now?")
-	default:
-		p.title("Start this change on " + x.Host + " now?")
-	}
+	p.text("Press Enter to decide later.")
 	for {
-		p.text("Type " + word + " to continue.")
-		p.text("Press Enter to decide later.")
+		if word == "" {
+			p.title(question + " [y/N]")
+		} else {
+			p.title(question)
+			p.text("Type " + word + " to continue.")
+		}
 		s, err := g.readDecision(&buf)
-		if err != nil || s == "" {
+		answer := strings.ToLower(s)
+		if err != nil || answer == "" || answer == "n" || answer == "no" {
 			g.p.text("Plan saved. The change has not started.")
-			g.p.text("Choose 13 in the menu to review saved work.")
+			g.p.text(`In the Linux menu on this host, choose "` + savedWorkLabel + `".`)
 			return err
 		}
-		if s != word {
-			g.diag.warn("That answer did not start the change.")
+		if word == "" && answer != "y" && answer != "yes" {
+			g.diag.warn("Answer y for yes or n for no. Enter means no.")
+			continue
+		}
+		if word != "" && s != word {
+			g.diag.warn("Type " + word + " or press Enter to decide later.")
 			continue
 		}
 		if now := time.Now(); now.Before(x.Created) || !now.Before(x.Expires) {
 			g.diag.warn("This plan expired. The change has not started. Review a new plan.")
 			return applyFailed
 		}
-		// The typed word never supplies the target or ID. Apply reloads and
+		// The answer never supplies the target or ID. Apply reloads and
 		// revalidates this exact plan under the host lock before dispatch.
 		return g.task([]string{"apply", "--plan", x.ID})
 	}
@@ -132,7 +189,7 @@ func (g *guide) afterChange(x control.Receipt, o options) error {
 			return g.done()
 		}
 		args = withRoots([]string{"verify", x.Target}, x.Catalogs)
-		label = "Verify the prepared files"
+		label = "Check managed files"
 	case x.Action == "maintenance" && x.Target == "disable":
 		args = []string{"status"}
 		label = "Check service status"

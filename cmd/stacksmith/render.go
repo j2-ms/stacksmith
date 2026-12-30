@@ -344,7 +344,7 @@ func (p printer) receipt(x control.Receipt, o options) {
 			p.next("Check the service and private journals", o.command("status")...)
 		}
 	case x.Action == "prepare":
-		p.text("Files prepared. Deployment and runtime health are still unchecked.")
+		p.text("Preparation complete. Deployment and runtime health are still unchecked.")
 		if len(x.Catalogs) == 0 {
 			p.text("Use the reviewed catalogue to check any managed files on that host.")
 		} else {

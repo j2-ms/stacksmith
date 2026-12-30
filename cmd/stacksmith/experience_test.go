@@ -133,17 +133,17 @@ func TestExecutableQuotingAndPrivilegeBoundary(t *testing.T) {
 
 func TestBootstrapConfigShownForReview(t *testing.T) {
 	const config = "/trusted/private bootstrap.yml"
-	for _, action := range []string{"init", "join"} {
+	for _, command := range []string{"init server", "join admin.mydomain.test"} {
 		var out bytes.Buffer
 		g := guide{ctx: t.Context(), defaults: options{config: config}, input: bufio.NewReader(strings.NewReader("\n\n")), p: printer{out: &out, width: 44}, diag: printer{out: io.Discard}, fresh: func() error { return nil }}
 		g.run = func(_ context.Context, o options) (any, int, error) {
 			if o.config != config {
 				t.Fatal("lost selected settings", o)
 			}
-			x := plan.New(time.Now(), plan.Request{Action: action, Config: o.config}, discovery.Snapshot{Host: "test-host"}, nil, plan.Impact{})
+			x := plan.New(time.Now(), plan.Request{Action: o.args[1], Target: o.args[2], Config: o.config}, discovery.Snapshot{Host: "test-host"}, nil, plan.Impact{})
 			return x, 0, nil
 		}
-		if err := g.task([]string{"plan", action}); err != nil && !errors.Is(err, back) {
+		if err := g.task(strings.Fields("plan " + command)); err != nil && !errors.Is(err, back) {
 			t.Fatal(err)
 		}
 		if !strings.Contains(out.String(), "\n"+config+"\n") {
@@ -272,9 +272,10 @@ func TestReviewAndFreshDecision(t *testing.T) {
 		applied bool
 		code    int
 	}{
-		{"", false, 1}, {"record", false, 1}, {"\nq\n", false, 0}, {"apply\nq\n", false, 0}, {"b\nq\n", false, 0},
+		{"", false, 1}, {"y", false, 1}, {"\nq\n", false, 0}, {"apply\nq\n", false, 0}, {"b\nq\n", false, 0},
+		{"n\nq\n", false, 0}, {"No\nq\n", false, 0}, {"record\nq\n", false, 0}, {"yesterday\nq\n", false, 0},
 		{"apply " + x.ID + "\nq\n", false, 0}, {"sudo stacksmith apply --plan " + x.ID + "\nq\n", false, 0},
-		{"apply " + strings.Repeat("a", 64) + "\nq\n", false, 0}, {"record\n1\nq\n", true, 1},
+		{"apply " + strings.Repeat("a", 64) + "\nq\n", false, 0}, {"y\n1\nq\n", true, 1}, {"YeS\nq\n", true, 1},
 	} {
 		var out, diag bytes.Buffer
 		g := guide{ctx: t.Context(), input: bufio.NewReader(strings.NewReader("3\nmistake\nmaintenance\n" + tc.input)), p: printer{out: &out, width: 44, color: true}, diag: printer{out: &diag, width: 44}}
@@ -306,7 +307,7 @@ func TestReviewAndFreshDecision(t *testing.T) {
 		if prompts == 0 || strings.Contains(out.String(), "apply --plan") {
 			t.Fatal(out.String())
 		}
-		for _, want := range []string{"test-host", "Changes", "Preserved", "Credentials", "Restarts", "Downtime", "Recovery", "Verified backup required", "Verification", "Expires", "Time left to decide", "\n" + x.ID + "\n", "Type record to continue."} {
+		for _, want := range []string{"test-host", "Changes", "Preserved", "Credentials", "Restarts", "Downtime", "Recovery", "Verified backup required", "Verification", "Expires", "Time left to decide", "\n" + x.ID + "\n", "[y/N]"} {
 			if !strings.Contains(out.String(), want) {
 				t.Errorf("%s missing %q", out.String(), want)
 			}

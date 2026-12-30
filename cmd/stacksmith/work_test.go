@@ -40,6 +40,28 @@ func TestWorkRejectsRemoteAndChangeOptions(t *testing.T) {
 	}
 }
 
+func TestDeferralNamesSavedWorkMenuEntry(t *testing.T) {
+	for _, tc := range []struct {
+		direct bool
+		answer string
+	}{{false, "\n"}, {true, "No\n"}} {
+		var out bytes.Buffer
+		p := printer{out: &out, width: 44, ascii: true, guided: !tc.direct}
+		g := guide{ctx: t.Context(), input: bufio.NewReader(strings.NewReader(tc.answer)), p: p, diag: p, fresh: func() error { return nil }}
+		if tc.direct {
+			if code := g.directReview(testPlan()); code != 0 {
+				t.Fatal(code, out.String())
+			}
+		} else if err := g.review(testPlan()); err != nil {
+			t.Fatal(err, out.String())
+		}
+		_, hint, ok := strings.Cut(out.String(), "Plan saved.")
+		if !ok || !strings.Contains(strings.Join(strings.Fields(hint), " "), `choose "`+savedWorkLabel+`"`) {
+			t.Fatalf("direct=%t: %s", tc.direct, out.String())
+		}
+	}
+}
+
 func TestSavedWorkMenuUsesListedIDAndCannotApply(t *testing.T) {
 	id := strings.Repeat("a", 64)
 	item := control.WorkItem{ID: id, Host: "compute", Action: "update", Target: "cli", Status: "unused", Marker: "absent", Journal: "absent",
@@ -81,6 +103,10 @@ func TestSavedWorkMenuUsesListedIDAndCannotApply(t *testing.T) {
 				t.Fatalf("%q: exit %d calls %v, wanted %v, %s", tc.input, code, calls, tc.want, out.String())
 			}
 			text := out.String()
+			selection, _, _ := strings.Cut(tc.input, "\n")
+			if !strings.Contains(text, "\n"+selection+" "+savedWorkLabel+"\n") {
+				t.Fatal("the saved-work hint must name the menu entry that opens work", text)
+			}
 			if !strings.Contains(text, "\n"+id+"\n") || strings.Contains(text, "apply --plan") || strings.Contains(text, "Decision") ||
 				strings.Contains(text, "Original impact") != slices.Contains(tc.want, "work "+id) {
 				t.Fatal(text)

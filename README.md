@@ -39,7 +39,7 @@ sudo stacksmith
 
 Choose **11** to [update Stacksmith](docs/release.md#update-the-cli) or **12** to [remove it](docs/release.md#uninstall-the-cli). Check the host, what will change and how to recover. **Enter** at the decision saves the plan for later. **13** shows [saved work and removal blockers](docs/work.md) on v0.3.0 and newer.
 
-When you are ready and authorized, type the word the menu asks for. In the new menu, **update** installs the reviewed version and **remove** deletes the CLI. Services, credentials and workloads stay in place. Older menus through v0.4.0 ask for `apply` and the full plan ID. In either case, confirming starts the change immediately.
+If you are authorized and ready to start now, answer **y** at the update question `[y/N]` or type **remove** to delete only the CLI. Press **Enter** to submit your answer. Services, credentials and workloads stay in place. Menus through v0.4.0 ask for `apply` and the full plan ID instead.
 
 [Find the active copy](docs/release.md#find-the-active-copy) · [Check after a disconnect](docs/release.md#check-the-installed-file) · [Roll back](docs/release.md#interruption-and-rollback) · [Reinstall](docs/release.md#verify-removal-and-reinstall) · [Get help](docs/release.md#troubleshooting)
 
