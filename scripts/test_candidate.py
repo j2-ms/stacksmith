@@ -88,6 +88,16 @@ class Candidate(unittest.TestCase):
         with self.assertRaises(ValueError):
             candidate.unique([("immutable", False), ("immutable", True)])
 
+    def test_branch_matches_must_belong_to_the_candidate_prefix(self):
+        path = "git/matching-refs/heads/" + self.tag
+        branch = "refs/heads/" + self.tag
+        self.calls[path] = [{"ref": branch + "0"}]
+        self.assertEqual(self.resolve()["tag"], self.tag)
+        for bad in (branch, "refs/heads/" + self.stable + "0"):
+            with self.subTest(ref=bad), self.assertRaises(ValueError):
+                self.calls[path] = [{"ref": bad}]
+                self.resolve()
+
     def test_unlisted_file_or_changed_bundle(self):
         extra = self.files / "unlisted"
         extra.write_bytes(b"extra")

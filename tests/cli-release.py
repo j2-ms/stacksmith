@@ -99,9 +99,8 @@ if [[ ${!#} == https://api.github.com/repos/j2-ms/stacksmith/* ]]; then
     */releases/latest) cat /api/latest ;;
     */releases/tags/*) url=${!#}; cat "/api/release-${url##*/}" ;;
     *'/releases?per_page=100&page=1') cat /api/list ;;
-    */git/matching-refs/heads/*) cat /api/heads ;;
-    */git/ref/tags/v1.2.4) if [[ -f /api/trial-ref ]]; then cat /api/trial-ref; else cat /api/ref; fi ;;
-    */git/ref/tags/*) cat /api/ref ;;
+    */git/matching-refs/heads/*) url=${!#}; cat "/api/heads-${url##*/}" ;;
+    */git/ref/tags/*) url=${!#}; cat "/api/ref-${url##*/}" ;;
     */git/tags/*) cat /api/annotation ;;
     */branches/main) cat /api/main ;;
     */contents/.github/trial-base?ref=*) cat /api/base ;;
@@ -192,14 +191,17 @@ class Release(unittest.TestCase):
         save("release-" + tag, record)
         save("latest", record)
         save("list", [record, dict(record, tag_name="v2.0.0-rc.1", id=99, prerelease=True)])
-        save("heads", [{"ref": "refs/heads/" + tag + "0"}])
+        save("heads-" + tag, [{"ref": "refs/heads/" + tag + "0"}])
         obj = dict(type="commit", sha=commits[tag])
         if ref_sha:
             save("annotation", dict(tag=tag, sha=ref_sha, verification={"verified": True}, object=obj))
             obj = dict(type="tag", sha=ref_sha)
-        save("ref", dict(ref="refs/tags/" + tag, object=obj))
+        save("ref-" + tag, dict(ref="refs/tags/" + tag, object=obj))
 
     def publish_trial(self):
+        # Both tags and their matching branch prefixes remain independently
+        # queryable before and after the prerelease becomes stable.
+        self.publish(new, release_id=77)
         self.publish(old)
         stable = json.loads((api / "latest").read_bytes())
         stable["immutable"] = True
@@ -209,12 +211,9 @@ class Release(unittest.TestCase):
         trial = dict(stable, tag_name=new, id=77, prerelease=True, immutable=True, assets=files)
         (api / ("release-" + new)).write_text(json.dumps(trial))
         (api / "list").write_text(json.dumps([stable, trial]))
-        (api / "trial-ref").write_text(json.dumps(dict(ref="refs/tags/" + new,
-                                                    object=dict(type="commit", sha=commits[new]))))
         (api / "main").write_text(json.dumps(dict(commit=dict(sha=commits[new]))))
         (api / "base").write_text(json.dumps(dict(path=".github/trial-base", type="file", encoding="base64",
                                                   content=base64.b64encode((old + "\n").encode()).decode())))
-        self.addCleanup((api / "trial-ref").unlink, missing_ok=True)
         return stable, trial
 
     def setUp(self):
@@ -554,9 +553,9 @@ class Release(unittest.TestCase):
             ("latest", dict(current, published_at=None)), ("list", []), ("list", [current, current]),
             ("list", [current, dict(current, id=43, tag_name="v1.10.0")]),
             ("list", [dict(current, target_commitish="other")]),
-            ("heads", [{"ref": "refs/heads/" + new}]), ("heads", {"ref": "unexpected"}),
-            ("ref", dict(ref="refs/tags/" + old, object=obj)),
-            ("ref", dict(ref="refs/tags/" + new, object=dict(type="tree", sha=commits[new]))),
+            ("heads-" + new, [{"ref": "refs/heads/" + new}]), ("heads-" + new, {"ref": "unexpected"}),
+            ("ref-" + new, dict(ref="refs/tags/" + old, object=obj)),
+            ("ref-" + new, dict(ref="refs/tags/" + new, object=dict(type="tree", sha=commits[new]))),
             ("annotation", dict(tag=new, sha="c" * 40, verification={"verified": False}, object=obj)),
             ("annotation", dict(tag=old, sha="c" * 40, verification={"verified": True}, object=obj)),
         ):
@@ -582,8 +581,8 @@ class Release(unittest.TestCase):
             changed_commit = target.pop("changed_commit", False)
             self.publish(**target)
             if changed_commit:
-                (api / "ref").write_text(json.dumps(dict(ref="refs/tags/" + new,
-                                                          object=dict(type="commit", sha="9" * 40))))
+                ref = dict(ref="refs/tags/" + new, object=dict(type="commit", sha="9" * 40))
+                (api / ("ref-" + new)).write_text(json.dumps(ref))
             self.cli("apply", "--plan", plan, ok=False)
             self.assertFalse((state / "plans" / (plan + ".used")).exists())
             self.assertFalse(self.prev.exists())
