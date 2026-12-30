@@ -167,6 +167,7 @@ func (c Change) Impact() plan.Impact {
 		Verification: []string{"Re-verify both binaries and the exact signed checksum list", "Confirm " + c.Tag + " at the installed path and review fresh plans for pending work"},
 	}
 	if c.Trial != nil {
+		impact.Downtime = "Running processes keep their version. If the candidate cannot start, new CLI calls fail."
 		impact.Recovery = "Keep this plan ID and both CLI hashes privately. If the candidate cannot start, use the offline rollback guide to restore " + c.Current + " from " + c.Previous()
 		impact.Verification = []string{
 			"Verified the signed stable copy and all six candidate files with their bundles.",
@@ -175,6 +176,7 @@ func (c Change) Impact() plan.Impact {
 			"Before approval, save the recovery tool and this guide offline.",
 			"https://github.com/j2-ms/stacksmith/blob/" + c.Trial.StableCommit + "/docs/release.md#interruption-and-rollback",
 			"After promotion the installed version stays in place. A newer stable version needs a fresh decision.",
+			"The Docker filter, observer and other jobs use the candidate on their next CLI call. Check those callers again after rollback.",
 		}
 	}
 	return impact

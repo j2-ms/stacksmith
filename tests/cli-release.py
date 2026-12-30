@@ -787,6 +787,8 @@ exec /usr/bin/sync "$@"
             self.assertIn("One-time prerelease", prompt)
             self.assertIn("Candidate inventory SHA-256", prompt)
             self.assertIn("offline rollback", prompt)
+            self.assertIn("new CLI calls fail", prompt)
+            self.assertIn("Docker filter, observer and other jobs use the candidate", term.last_rows(review, 80))
             term.send("\n")
             term.expect("Plan saved.")
             term.finish()

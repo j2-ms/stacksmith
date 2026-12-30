@@ -169,6 +169,8 @@ Named-host routine previews retain their service target. A one-time [service upg
 
 Start from an existing installation of the **latest signed stable CLI** with trial support (v0.6.0 or later). Both the stable release and the candidate must be immutable. Use the [ordinary update](#update-the-cli) to get that support first. A trial needs its own authorization for this host. It replaces only the CLI. No subscription, extra host or source checkout is needed.
 
+**Check who else runs this CLI.** While the candidate is installed, every new call to `/usr/local/bin/stacksmith` uses it. Choose a host where a failed [Docker filter](bootstrap.md#filter-only-and-partial-failures) start, missed [observer report](../contrib/observer/README.md) or failed scheduled job is acceptable. Check those callers after installation and again after any rollback. Neither change restarts a running process, so a filter already running the candidate can keep using it after rollback.
+
 [Finish pending work and save the recovery tool](#before-upgrading). Keep this guide available offline. Check that the proposed release explicitly preserves compatibility with your stable version, including settings, plans and journals. If that is uncertain, skip the trial.
 
 In your usual local terminal, replace this fictional version with the exact prerelease tag you want to try.
