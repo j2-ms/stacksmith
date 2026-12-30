@@ -84,17 +84,16 @@ type VerifiedBackup struct {
 
 // VerifyServerBackup keeps the narrow update-server action on its original
 // service-only path. It uses the same gate as a one-time local upgrade.
-func VerifyServerBackup(ctx context.Context, imageID string) (string, error) {
+func VerifyServerBackup(ctx context.Context, imageID string) (VerifiedBackup, error) {
 	s, err := discovery.Collect(ctx)
 	if err != nil {
-		return "", err
+		return VerifiedBackup{}, err
 	}
 	endpoint, err := ObserveServer(ctx, s)
 	if err != nil {
-		return "", err
+		return VerifiedBackup{}, err
 	}
-	proof, err := VerifyForUpgrade(ctx, s, endpoint, imageID)
-	return proof.Digest, err
+	return VerifyForUpgrade(ctx, s, endpoint, imageID)
 }
 
 // VerifyForUpgrade never writes the repository, replaces a receipt or sends

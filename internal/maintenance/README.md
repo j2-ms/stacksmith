@@ -83,7 +83,12 @@ Check authenticated Agent connectivity separately in Portainer.
   automatic server upgrades. Legacy timers retain their independent policy.
 - `update server` is a separate one-shot operation. It requires a matching
   verified backup from the recovery package. The plan binds to the receipt
-  and running image. The updater rechecks the image before replacement.
+  and running image. After the pull, the updater rechecks the image and
+  requires a backup less than 24 hours old before recording a pending
+  replacement and again just before starting Compose. If the backup
+  expires between those checks, preserve the pending journal for review.
+  Once replacement starts, health checks and journaling continue even if
+  the backup reaches the age limit.
   No timer installed here can take that branch. A failed or interrupted
   server migration requires manual recovery. Never just remove the journal
   or downgrade a possibly migrated database. While a transaction is pending,

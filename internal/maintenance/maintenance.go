@@ -13,9 +13,11 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/j2-ms/stacksmith/internal/discovery"
 	"github.com/j2-ms/stacksmith/internal/plan"
+	"github.com/j2-ms/stacksmith/internal/recovery"
 )
 
 const (
@@ -46,6 +48,10 @@ func lf(b []byte) []byte  { return bytes.ReplaceAll(b, []byte("\r\n"), []byte("\
 func sum(b []byte) string { return fmt.Sprintf("%x", sha256.Sum256(b)) }
 
 func script(agent bool, backedUpImage, backedUpContainer string) []byte {
+	return scriptWithPolicy(agent, backedUpImage, backedUpContainer, "")
+}
+
+func scriptWithPolicy(agent bool, backedUpImage, backedUpContainer, policy string) []byte {
 	source := lf(legacy)
 	prefix, main, ok := bytes.Cut(source, []byte(`if __name__ == "__main__":`))
 	if !ok {
@@ -59,6 +65,7 @@ func script(agent bool, backedUpImage, backedUpContainer string) []byte {
 	}
 	fmt.Fprintf(&buf, "WITH_AGENT = %s\nBACKED_UP_IMAGE = %q\nBACKED_UP_CONTAINER = %q\n", withAgent, backedUpImage, backedUpContainer)
 	buf.Write(lf(extension))
+	buf.WriteString(policy)
 	buf.WriteString("\n\nif __name__ == \"__main__\":")
 	buf.Write(main)
 	return buf.Bytes()
@@ -86,6 +93,9 @@ type Change struct {
 	Receipt      string      `json:"receipt,omitempty"`
 	History      string      `json:"oneTimeHistory,omitempty"`
 	config       []byte
+	// Rebuilt from the verified receipt at apply. Its creation time is
+	// already bound by Receipt. Keep the serialized change format intact.
+	backupExpires time.Time
 }
 
 func newConfig(s discovery.Snapshot, urlData []byte) ([]byte, error) {
@@ -143,7 +153,7 @@ func configFields(data []byte, fields map[string]any) bool {
 	return true
 }
 
-func prepare(s discovery.Snapshot, target string, cfgBytes []byte, verify func(string) (string, error)) (Change, error) {
+func prepare(s discovery.Snapshot, target string, cfgBytes []byte, verify func(string) (recovery.VerifiedBackup, error)) (Change, error) {
 	fail := func(message string) (Change, error) { return Change{}, errors.New(message) }
 	if s.OS != "linux" || !s.Docker || s.Role == "unknown" || s.Role == "" {
 		return fail("maintenance requires a complete Linux inventory and a recognized server or agent")
@@ -273,14 +283,14 @@ func prepare(s discovery.Snapshot, target string, cfgBytes []byte, verify func(s
 		}
 		c.ServerImage = server.ImageID
 		c.ServerID = server.ID
-		id, err := verify(c.ServerImage)
+		proof, err := verify(c.ServerImage)
 		if err != nil {
 			return Change{}, err
 		}
-		if id == "" {
+		if !plan.ValidID.MatchString(proof.Digest) || !time.Now().Before(proof.Expires) {
 			return fail("Portainer update requires a recent verified backup for the running server image")
 		}
-		c.Receipt = id
+		c.Receipt, c.backupExpires = proof.Digest, proof.Expires
 		c.Impact.Changes = []string{"pull Portainer CE latest and replace the server if the image changes"}
 		c.Impact.Restarts = []string{"stacksmith_portainer"}
 		c.Impact.BackupRequired = true
@@ -293,16 +303,40 @@ func prepare(s discovery.Snapshot, target string, cfgBytes []byte, verify func(s
 	return c, nil
 }
 
-// A scheduled updater is unmodified. A rollout stages an agent-only invocation
-// whose initial and pre-replacement status checks must both match approval.
+// Only the manually invoked policy can report this exit code. Never copy
+// Python or Compose diagnostics into operator output.
+const backupExpiredExit = 79
+
+// Keep the installed updater unmodified. Both checks run under its lock.
+// Once Compose starts, allow recovery and journal writes to finish even
+// when the backup expires during startup or migration.
 func invocation(c Change) []byte {
-	source := script(c.WithAgent, c.ServerImage, c.ServerID)
-	version, pinned := strings.CutPrefix(c.Target, "agent-v")
-	if !pinned {
-		return source
-	}
-	entry := []byte(`if __name__ == "__main__":`)
-	policy := fmt.Sprintf(`class RolloutUpdater(Updater):
+	var policy string
+	if c.Target == "update-server" {
+		policy = fmt.Sprintf(`
+class ServerUpdater(Updater):
+    replacing = False
+
+    def require_backup(self):
+        if time.time_ns() >= %d:
+            raise SystemExit(%d)
+
+    def save(self, component, state):
+        if component == "portainer" and "pending" in state and not self.replacing:
+            self.require_backup()
+        return super().save(component, state)
+
+    def compose(self, *args):
+        if args[0] == "up":
+            self.require_backup()
+            self.replacing = True
+        return super().compose(*args)
+
+Updater = ServerUpdater
+`, c.backupExpires.UnixNano(), backupExpiredExit)
+	} else if version, pinned := strings.CutPrefix(c.Target, "agent-v"); pinned {
+		policy = fmt.Sprintf(`
+class RolloutUpdater(Updater):
     def server_version(self):
         current = super().server_version()
         if current != %q:
@@ -310,7 +344,7 @@ func invocation(c Change) []byte {
         return current
 
 Updater = RolloutUpdater
-
 `, version)
-	return bytes.Replace(source, entry, append([]byte(policy), entry...), 1)
+	}
+	return scriptWithPolicy(c.WithAgent, c.ServerImage, c.ServerID, policy)
 }

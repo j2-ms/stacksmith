@@ -97,6 +97,9 @@ func command(ctx context.Context, stdin []byte, exe string, args ...string) (str
 	cmd.Stdout = &output
 	// Never forward raw child diagnostics, Docker inspect output or environment.
 	if err := cmd.Run(); err != nil {
+		if exit, ok := errors.AsType[*exec.ExitError](err); ok && exe == "python3" && exit.ExitCode() == backupExpiredExit {
+			return "", progress.Failure("The Portainer backup expired before replacement. Check the maintenance journal and review a new backup")
+		}
 		return "", progress.Failure(exe + " maintenance command failed. Review local configuration and pending journals")
 	}
 	return strings.TrimSpace(output.buf.String()), nil
@@ -171,7 +174,7 @@ func Plan(ctx context.Context, s discovery.Snapshot, target string) (Change, err
 	if err := composeTrust(cfg); err != nil {
 		return Change{}, err
 	}
-	c, err := prepare(s, target, cfg, func(imageID string) (string, error) {
+	c, err := prepare(s, target, cfg, func(imageID string) (recovery.VerifiedBackup, error) {
 		return recovery.VerifyServerBackup(ctx, imageID)
 	})
 	if history != "" && err == nil {
@@ -259,7 +262,7 @@ func Apply(ctx context.Context, c Change) error {
 	}
 	// Execute the embedded policy rather than arbitrary code from disk.
 	// Both variants acquire the legacy flock and use its recovery journal.
-	if _, err := command(ctx, invocation(c), "python3", args...); err != nil {
+	if _, err := command(ctx, invocation(current), "python3", args...); err != nil {
 		return err
 	}
 	if c.Target == "enable" {
