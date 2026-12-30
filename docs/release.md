@@ -13,6 +13,8 @@ Use the instructions linked from the [release page](https://github.com/j2-ms/sta
 
 ## First install
 
+These pins are for **v0.5.0**. Until publication, use the [v0.4.0 guide with its original pins](https://github.com/j2-ms/stacksmith/blob/v0.4.0/docs/release.md#first-install).
+
 On the **Linux machine that will run the CLI**, use an authorized administrator account with sudo. Installation adds one root-owned executable, `/usr/local/bin/stacksmith` (0755). It starts no services and leaves Docker, workloads, timers, credentials and configuration alone. An existing path, even a broken symlink, blocks installation. [Check which copy runs](#find-the-active-copy) before considering an update.
 
 Have trusted Bash, GNU coreutils, `cmp`, `/usr/bin/curl`, CA certificates and Python 3.10+ on Linux x86_64 or aarch64. Use protected system paths and a local filesystem with free space, hard links and directory sync. Allow HTTPS to GitHub's public API, raw files, release assets and Sigstore trust metadata. The installer needs no login, Git, Go, checkout or system-wide Cosign. For the older updater see [system Cosign for v0.3.0](#system-cosign-for-v030).
@@ -20,12 +22,12 @@ Have trusted Bash, GNU coreutils, `cmp`, `/usr/bin/curl`, CA certificates and Py
 From a trusted copy of these instructions, run this [README command](../README.md#stacksmith-core) in a terminal.
 
 ```bash
-sudo /bin/bash -pec 'PATH=/usr/bin:/bin; f=$(mktemp /root/ss.XXXXXXXX); trap "rm -f $f" EXIT; curl -qfsm60 --max-filesize 65536 -o "$f" https://raw.githubusercontent.com/j2-ms/stacksmith/v0.4.0/scripts/start 2>/dev/null || { echo "Check curl and GitHub access" >&2; exit 1; }; echo "315c9ef4cf135c75e9e93c880ee8ea6ad0b3f7e5216c1fa970b8f68464169439  $f" | sha256sum -c --quiet -; /bin/bash -p "$f" --start'
+sudo /bin/bash -pec 'PATH=/usr/bin:/bin; f=$(mktemp /root/ss.XXXXXXXX); trap "rm -f $f" EXIT; curl -qfsm60 --max-filesize 65536 -o "$f" https://raw.githubusercontent.com/j2-ms/stacksmith/v0.5.0/scripts/start 2>/dev/null || { echo "Check curl and GitHub access" >&2; exit 1; }; echo "db7fccf5b0c8d1cc8beb51076186dcca45bf3a34a66b1ce5efacfdf7c1bb5326  $f" | sha256sum -c --quiet -; /bin/bash -p "$f" --start'
 ```
 
 **Published stable** trusts the Stacksmith publisher to select the release. The launcher cross-checks GitHub's latest full release against the published list and resolves its exact tag to a full commit. It rejects ambiguous refs, conflicting records and a selection below v0.4.0. It cannot detect a consistent replay of all public history above that floor. The workflow signature identifies a build. It cannot tell you who authorized publication. Use [strict selection](#strict-selection) if your organization approves each revision independently.
 
-1. The command checks the [v0.4.0 launcher](../scripts/start) against a SHA-256 pin **before it runs**. An attacker able to replace both the command and the pin could replace the launcher. Its version identifies the helper, which can select a newer release.
+1. The command checks the [v0.5.0 launcher](../scripts/start) against a SHA-256 pin **before it runs**. An attacker able to replace both the command and the pin could replace the launcher. Its version identifies the helper, which can select a newer release.
 2. Check the version, Linux architecture, commit and destination. Type `install` once to continue. Enter or EOF cancels. A change to the stable selection at recheck stops this run.
 3. The launcher checks for a suitable, protected system [Cosign](https://docs.sigstore.dev/cosign/system_config/installation/). Otherwise it downloads the official Linux binary for this architecture (about 150 MB) into a private temporary directory under `/root`. It checks a SHA-256 pin from the launcher before making the file executable. No system tool or package changes. The temporary binary is removed on completion, a handled interruption or failure.
 4. Cosign verifies `install.sh` and its bundle against GitHub's OIDC issuer, Stacksmith's release workflow, the manual trigger, selected tag and exact commit **before the installer executes**. The signed installer verifies both Linux binaries and `SHA256SUMS` against that revision. It recomputes and compares the entire list before the launcher runs the native version probe. Failed verification stops the installation.
@@ -36,7 +38,7 @@ sudo /bin/bash -pec 'PATH=/usr/bin:/bin; f=$(mktemp /root/ss.XXXXXXXX); trap "rm
 Before upgrading or removing the CLI, save this guide privately off-host. Run the following on the target. Review the selected stable installer and type `save`. This verifies and saves only `install.sh` and its bundle under a new private directory in `/root`. It leaves the installed CLI alone.
 
 ```bash
-sudo /bin/bash -pec 'PATH=/usr/bin:/bin; f=$(mktemp /root/ss.XXXXXXXX); trap "rm -f $f" EXIT; curl -qfsm60 --max-filesize 65536 -o "$f" https://raw.githubusercontent.com/j2-ms/stacksmith/v0.4.0/scripts/start 2>/dev/null || { echo "Check curl and GitHub access" >&2; exit 1; }; echo "315c9ef4cf135c75e9e93c880ee8ea6ad0b3f7e5216c1fa970b8f68464169439  $f" | sha256sum -c --quiet -; /bin/bash -p "$f" --start --save'
+sudo /bin/bash -pec 'PATH=/usr/bin:/bin; f=$(mktemp /root/ss.XXXXXXXX); trap "rm -f $f" EXIT; curl -qfsm60 --max-filesize 65536 -o "$f" https://raw.githubusercontent.com/j2-ms/stacksmith/v0.5.0/scripts/start 2>/dev/null || { echo "Check curl and GitHub access" >&2; exit 1; }; echo "db7fccf5b0c8d1cc8beb51076186dcca45bf3a34a66b1ce5efacfdf7c1bb5326  $f" | sha256sum -c --quiet -; /bin/bash -p "$f" --start --save'
 ```
 
 For an independently approved release add `--strict` after `--save` inside the final quote. Recovery requires a v0.3.0 or newer installer. A v0.4.0 verifier can check earlier releases and plans. Keep the printed directory and a protected copy of its contents. At review, save the host, tag, commit, full plan ID, original SHA-256, proposed SHA-256 for updates and recovery path independently. The [offline check](#check-the-installed-file) needs neither network access, Cosign nor a working CLI.
@@ -46,7 +48,7 @@ For an independently approved release add `--strict` after `--save` inside the f
 Use an **independently approved** `vX.Y.Z` tag and full lowercase 40-character commit SHA. Copying both from the same release page provides no independent approval. Obtain the pair from your organization's trusted review record, separately from the download. Strict selection skips automatic discovery and binds every signature check to exactly those values. A missing input or mismatch stops the operation.
 
 ```bash
-sudo /bin/bash -pec 'PATH=/usr/bin:/bin; f=$(mktemp /root/ss.XXXXXXXX); trap "rm -f $f" EXIT; curl -qfsm60 --max-filesize 65536 -o "$f" https://raw.githubusercontent.com/j2-ms/stacksmith/v0.4.0/scripts/start 2>/dev/null || { echo "Check curl and GitHub access" >&2; exit 1; }; echo "315c9ef4cf135c75e9e93c880ee8ea6ad0b3f7e5216c1fa970b8f68464169439  $f" | sha256sum -c --quiet -; /bin/bash -p "$f" --start --strict'
+sudo /bin/bash -pec 'PATH=/usr/bin:/bin; f=$(mktemp /root/ss.XXXXXXXX); trap "rm -f $f" EXIT; curl -qfsm60 --max-filesize 65536 -o "$f" https://raw.githubusercontent.com/j2-ms/stacksmith/v0.5.0/scripts/start 2>/dev/null || { echo "Check curl and GitHub access" >&2; exit 1; }; echo "db7fccf5b0c8d1cc8beb51076186dcca45bf3a34a66b1ce5efacfdf7c1bb5326  $f" | sha256sum -c --quiet -; /bin/bash -p "$f" --start --strict'
 ```
 
 Enter the tag and commit, review the exact target and type `install`. This path supports earlier releases as well. A signature from a different commit never counts as a match.
@@ -150,17 +152,32 @@ Repeat the path check. Expect `/usr/local/bin/cosign`, a regular file owned by U
 
 Read the proposed version's compatibility notes. [Save the recovery tool](#save-the-recovery-tool). On v0.3.0 and newer, `sudo stacksmith work` shows [recent and unfinished work](work.md). Finish approved work, check outstanding plans, the private operation journal, maintenance transactions and any [rollout](../internal/rollout/README.md#recovery). Pause competing operators and reconcile missing receipts first. Keep an independent record of the **host**, active version, approved release, full plan ID, both hashes and recovery path. Confirm space and hard-link support on the installation filesystem. Keep the last known-good executable through your rollback window and until the replacement has passed a meaningful check.
 
-- `update` plans routine Traefik or Agent maintenance. `update server` plans a separately backed-up Portainer upgrade. See [service maintenance](../internal/maintenance/README.md#actions).
-- `update cli` changes only the installed CLI. Services keep running, including processes already using the old executable. Future invocations use the new copy. Updates require an approved plan. No background update runs.
+### Migrate service commands from v0.4.0
+
+In **v0.5.0**, bare `stacksmith update` means the installed CLI in a local Linux terminal. An ambiguous local `update --plan`, redirected `update` or `update --json` stops with migration help. Update scripts before changing the executable.
+
+| Intended change | Preview as an administrator |
+| --- | --- |
+| Previous routine Traefik or Agent maintenance | `sudo stacksmith plan update` |
+| Portainer Server only | `sudo stacksmith update server --plan` |
+| One-time upgrade of managed services on this host | `sudo stacksmith upgrade --plan` |
+| Installed CLI only | `sudo stacksmith update cli --plan` |
+
+Named-host routine previews retain their service target. A one-time [service upgrade](../internal/maintenance/README.md#actions) accepts no remote or fleet selection. Leave rollout coordination on its coordinator. Newer service and backup records may contain evidence older CLIs cannot interpret. Keep compatible tools and the original receipts for recovery. Replacing the CLI never rolls back service images or a database.
 
 ## Update the CLI
 
-**From v0.4.0 or newer**, run `sudo stacksmith` and choose **11**. Enter selects the latest stable release. For an independently approved tag and revision, choose `strict`. Check the host, versions, hashes and recovery path before you decide.
+**Already on v0.5.0 or newer?** In a local Linux terminal as your usual user, run
 
-- **On v0.4.0**, the menu asks for `apply`, a space and the full plan ID. A direct `sudo stacksmith update cli` stops after the preview.
-- **When the update question ends in `[y/N]`**, check the version and host. If you are ready and authorized, type `y` and press Enter. Press Enter alone or answer `n` to keep the plan without starting the update. The menu and the direct command both use the exact change on screen.
+```sh
+stacksmith update
+```
 
-Confirmation starts the update immediately. The menu exits after replacing its own executable.
+This checks the installed path and compares the published version before asking for administrator access. A version match ends the check without downloading binaries or saving a plan. It cannot establish the provenance of the installed bytes. Use the [file checks](#check-the-installed-file) if you are unsure. A newer local version, unknown build or unavailable metadata stops the stable update. Check the selected copy and the published release before trying again.
+
+If a newer stable version exists, review the host and versions. System sudo can ask you to sign in before private verification. After reviewing the hashes, compatibility, effects and recovery path, answer `y` at `[y/N]` only if authorized and ready. This starts the update immediately. Enter alone or `n` saves it for later. Choose **13** in the Linux menu to recheck the [saved work](work.md) and decide before expiry. Confirmation replaces only the installed executable and keeps the previous file. Existing services keep running. The menu exits after replacement.
+
+**On v0.4.0**, run `sudo stacksmith` and choose **11**. Enter selects stable. Choose `strict` to supply an independently approved tag and commit. The menu asks for `apply`, a space and the full plan ID. A direct `sudo stacksmith update cli` stops after the preview. The installed version determines which verifier and approval prompt you use.
 
 For the same published stable preview directly, run
 
@@ -170,7 +187,7 @@ sudo stacksmith update cli --plan
 
 Stable selection trusts the publisher. It refuses an older or identical version. The private plan records `publishedStable: true`, the exact tag and commit. Apply rechecks the public release, Git object, revision, bytes, host and installed executable. A changed selection requires a new review. If GitHub's public API is unavailable or rate limited, stop and check connectivity or wait for the limit to reset.
 
-**From v0.3.0 and earlier**, use the [system Cosign check](#system-cosign-for-v030) first. These versions require the separately approved tag and full commit for an upgrade to v0.4.0. On v0.2.0 and v0.3.0 you can use menu **11** with those values. For a separate **strict preview** on any version use the following. Both arguments are required together. The first command checks the current copy. The last writes a private plan and leaves the live executable in place.
+**From v0.3.0 and earlier**, use the [system Cosign check](#system-cosign-for-v030) first. These versions require the separately approved tag and full 40-character commit. On v0.2.0 and v0.3.0 you can use administrator menu **11** with those values. Enter `apply` followed by a space and the separate **full 64-character ID** only after review. For a separate **strict preview** on any version use the following. Both arguments are required together. The first command checks the current copy. The last writes a private plan and leaves the live executable in place.
 
 ```bash
 (
@@ -335,7 +352,7 @@ Expect the old version. Back as your ordinary user, repeat [the read-only check]
 
 First [save the recovery tool](#save-the-recovery-tool). On v0.3.0 and newer, `sudo stacksmith work removal` lists [blockers and unknowns](work.md) without staging a plan. Hand off external callers separately.
 
-On v0.2.0 and newer, run `sudo stacksmith` in a terminal and choose **12**. Review the checks below. Press Enter at the decision to leave it for later. If you are authorized and ready to remove the CLI now, type `remove` when prompted. Menus through v0.4.0 ask for `apply` followed by a space and the full plan ID.
+On v0.5.0, run `stacksmith` in a terminal and choose **12**. It checks dependencies first. Read the blockers and confirm any external handoff. Type `plan` only if ready to save a removal plan. An unused plan can block another removal for 15 minutes. On v0.2.0 through v0.4.0, administrator menu **12** goes directly to a preview. Press Enter at the decision to leave it for later. If you are authorized and ready to remove the CLI now, type `remove` when prompted. Menus through v0.4.0 ask for `apply` followed by a space and the full plan ID.
 
 For a separate preview, use the active, trusted installation. For an older version without `uninstall cli`, first review a [compatible update](#update-the-cli). If the executable is broken, use [rollback](#interruption-and-rollback) or ask for help. Workstation builds are separate files. Check their callers before retiring only the copy you built.
 

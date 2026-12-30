@@ -19,7 +19,7 @@ fixtures = Path("/fixture")
 releases = Path("/releases")
 live = Path("/usr/local/bin/stacksmith")
 state = Path("/var/lib/stacksmith")
-legacy, previous, recent, candidate = "v0.1.0", "v0.2.0", "v0.3.0", "v0.4.0"
+legacy, previous, recent, current, candidate = "v0.1.0", "v0.2.0", "v0.3.0", "v0.4.0", "v0.5.0"
 # A separate pair built from current source exercises feature and failure cases.
 old, new = "v1.2.3", "v1.2.4"
 commits = {old: "1" * 40, new: "2" * 40}
@@ -54,7 +54,7 @@ def setUpModule():
         raise RuntimeError("requires the empty release-test container")
     Path("/etc/machine-id").write_text("0123456789abcdef" * 2 + "\n")
     api.mkdir()
-    for tag in (legacy, previous, recent, candidate):
+    for tag in (legacy, previous, recent, current, candidate):
         commits[tag] = (fixtures / (tag + ".commit")).read_text().strip()
     for tag in commits:
         shutil.copytree(fixtures / tag, releases / tag)
@@ -78,7 +78,7 @@ exec "$@"
         raise RuntimeError("the network-disabled test image must have no curl")
     executable(curl, r"""#!/bin/bash
 set -euo pipefail
-if [[ ${!#} == "https://raw.githubusercontent.com/j2-ms/stacksmith/v0.4.0/scripts/start" ]]; then
+if [[ ${!#} == "https://raw.githubusercontent.com/j2-ms/stacksmith/v0.5.0/scripts/start" ]]; then
   [[ $# == 6 && "$1 $2 $3 $4" == "-qfsm60 --max-filesize 65536 -o" && $5 == /root/ss.* ]]
   [[ -f /releases/start ]] || { echo 'https://example.invalid/private' >&2; exit 22; }
   cp /releases/start "$5"
@@ -92,6 +92,7 @@ if [[ ${!#} == https://api.github.com/repos/j2-ms/stacksmith/* ]]; then
     exit 18
   fi
   printf '%s\n' "${!#}" >>/api/requests
+  while [[ -f /api/hold-check ]]; do sleep 0.05; done
   case ${!#} in
     */releases/latest) cat /api/latest ;;
     *'/releases?per_page=100&page=1') cat /api/list ;;
@@ -244,8 +245,10 @@ class Release(unittest.TestCase):
         self.assertNotIn("example.invalid", proc.stdout + proc.stderr)
         self.assertNotIn("Working -", proc.stderr)
         if ok:
-            self.assertIn(str(live) + " --version", proc.stdout)
-            self.assertIn(str(live) + " status", proc.stdout)
+            self.assertIn("\ntype -a stacksmith\n", proc.stdout)
+            self.assertIn("\nstacksmith --version\n", proc.stdout)
+            self.assertIn("\nstacksmith status\n", proc.stdout)
+            self.assertNotIn(str(live) + " ", proc.stdout)
             self.check_live(old)
         return proc
 
@@ -315,6 +318,10 @@ class Release(unittest.TestCase):
         pending = self.cli(*args)
         self.assertEqual((pending["pending"], pending["scope"], pending["next"]), ("worker", "unknown", ""))
         self.assertFalse((state / "lock").exists())
+
+    def test_ordinary_operator_session(self):
+        self.install()
+        runpy.run_path(str(fixtures / "operator-session.py"))["run"](self, old, new)
 
     def test_work_history_and_removal_readiness(self):
         runpy.run_path(str(fixtures / "work.py"))["run"](self)
@@ -422,7 +429,7 @@ class Release(unittest.TestCase):
             self.assertFalse(live.exists() or downloads.exists())
             term.send("install\n")
             term.expect("Installed " + old)
-            term.expect(str(live) + " status")
+            term.expect("stacksmith status")
             term.finish()
         self.check_live(old)
         verifier, = downloads.read_text().splitlines()
@@ -741,7 +748,7 @@ exec /usr/bin/sync "$@"
         self.assertFalse(self.prev.exists())
         self.check_live(previous)
 
-    def test_upgrade_from_published_v010_to_v040_and_rollback(self):
+    def test_upgrade_from_published_v010_to_v050_and_rollback(self):
         self.install_previous(legacy)
         before, after = (digest(fixtures / tag / native) for tag in (legacy, candidate))
         review = self.guide_step(self.upgrade, f"{candidate}\n{commits[candidate]}\n").stdout
@@ -850,6 +857,26 @@ exec /usr/bin/sync "$@"
         self.check_live(previous)
         self.cli("apply", "--plan", plan, ok=False)
         self.check_live(previous)
+
+    def test_published_v040_stable_update_and_rollback(self):
+        self.install_previous(current)
+        before, after = (digest(fixtures / t / native) for t in (current, candidate))
+        self.publish(candidate)
+        preview = self.cli("update", "cli", "--plan")
+        request = preview["request"]
+        self.assertEqual((request["action"], request["target"], request["tag"], request["commit"]),
+                         ("update", "cli", candidate, commits[candidate]))
+        self.assertTrue(request["publishedStable"])
+        self.check_live(current)
+        plan = preview["id"]
+        receipt = self.cli("apply", "--plan", plan)
+        self.assertEqual(receipt["previous"], str(self.prev))
+        self.check_live(candidate)
+        self.assertEqual(self.cli("work", plan)["items"][0]["status"], "applied")
+        self.cli("apply", "--plan", plan, ok=False)
+        self.guide_step(self.rollback, f"{before}\n{after}\n{plan}\n")
+        self.check_live(current)
+        self.cli("apply", "--plan", plan, ok=False)
 
     def test_upgrade_from_published_v030_still_needs_its_system_verifier(self):
         self.install_previous(recent)
@@ -1112,7 +1139,7 @@ exec /usr/bin/sync "$@"
 
     def test_direct_terminal_update_applies_only_the_reviewed_plan(self):
         self.install()
-        with self.terminal(["stacksmith", "update", "cli"], width=80) as term:
+        with self.terminal(["stacksmith", "update"], width=80) as term:
             plan, review = self.expect_decision(term)
             for value in (commits[new], digest(live), digest(fixtures / new / native), str(self.prev)):
                 self.assertIn("\n" + value + "\n", review)
@@ -1206,6 +1233,11 @@ exec /usr/bin/sync "$@"
             self.assertIn(f"Update Stacksmith to {new} on {socket.gethostname()}? [y/N]", retry)
             term.send("\n")
             term.expect("Plan saved.")
+            saved = term.expect("> ")
+            self.assertIn("Time left to decide", saved)
+            self.assertIn("Review saved work", saved)
+            self.assertNotIn("Choose [1]", saved)
+            term.send("\n")
             self.assertIn("Choose [1]", term.expect("> "))
             term.send("q\n")
             term.finish()
@@ -1249,6 +1281,12 @@ exec /usr/bin/sync "$@"
                 if choice == "11":
                     term.expect("> ")
                     term.send("\n")
+                else:
+                    checks = term.expect("> ")
+                    self.assertIn("No plan saved", checks)
+                    self.assertIn("Type plan", checks)
+                    self.assertFalse(list(state.glob("plans/*.json")))
+                    term.send("plan\n")
                 plan, _ = self.expect_decision(term, removal=choice == "12")
                 term.send(answer + "\n")
                 term.expect("applied")

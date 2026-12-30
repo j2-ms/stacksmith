@@ -11,15 +11,17 @@
 
 Inspect Linux Docker hosts, spot gaps in their setup and review one change at a time. Stacksmith can prepare a new host or help look after an existing one. **Portainer keeps deploying your applications.**
 
+The commands below target **v0.5.0**. Until that release is published, use the [v0.4.0 installation instructions](https://github.com/j2-ms/stacksmith/blob/v0.4.0/README.md#stacksmith-core) and its [pinned recovery tool](https://github.com/j2-ms/stacksmith/blob/v0.4.0/docs/release.md#save-the-recovery-tool).
+
 **First install on Linux AMD64 or ARM64** · Use a trusted copy of this README and an administrator account with sudo, Bash, GNU coreutils, system curl, `cmp`, CA certificates and Python 3.10+. No Go or system Cosign required. In a terminal, review the version, architecture and commit, then type `install` once to create `/usr/local/bin/stacksmith`. Enter cancels.
 
 ```bash
-sudo /bin/bash -pec 'PATH=/usr/bin:/bin; f=$(mktemp /root/ss.XXXXXXXX); trap "rm -f $f" EXIT; curl -qfsm60 --max-filesize 65536 -o "$f" https://raw.githubusercontent.com/j2-ms/stacksmith/v0.4.0/scripts/start 2>/dev/null || { echo "Check curl and GitHub access" >&2; exit 1; }; echo "315c9ef4cf135c75e9e93c880ee8ea6ad0b3f7e5216c1fa970b8f68464169439  $f" | sha256sum -c --quiet -; /bin/bash -p "$f" --start'
+sudo /bin/bash -pec 'PATH=/usr/bin:/bin; f=$(mktemp /root/ss.XXXXXXXX); trap "rm -f $f" EXIT; curl -qfsm60 --max-filesize 65536 -o "$f" https://raw.githubusercontent.com/j2-ms/stacksmith/v0.5.0/scripts/start 2>/dev/null || { echo "Check curl and GitHub access" >&2; exit 1; }; echo "db7fccf5b0c8d1cc8beb51076186dcca45bf3a34a66b1ce5efacfdf7c1bb5326  $f" | sha256sum -c --quiet -; /bin/bash -p "$f" --start'
 ```
 
 **Published stable** trusts the Stacksmith publisher to choose the latest release. For **[strict selection](docs/release.md#strict-selection)**, add `--strict` after `--start` inside the final quote and enter an independently approved tag and full commit. Both paths check the pinned launcher, verify the installer before execution, then verify both signed binaries and the exact checksum list. A [temporary pinned Cosign](docs/release.md#first-install) is used if needed. No services start.
 
-**Already on v0.3.0?** Its updater still needs [system Cosign](docs/release.md#system-cosign-for-v030). A user Go install or package symlink can fail its checks even when `cosign version` works.
+**Already on v0.3.0?** The installed verifier needs [system Cosign](docs/release.md#system-cosign-for-v030) and an independently approved tag and full 40-character commit. A user Go install or package symlink can fail its checks. Choose **11** in the administrator menu or follow the [strict preview and approval steps](docs/release.md#update-the-cli). The separate **64-character plan ID** approves only the reviewed plan. On v0.4.0, menu 11 can select stable and still uses the full plan ID.
 
 ## First five minutes
 
@@ -35,15 +37,21 @@ Look for the host name and what Stacksmith could read. **Exit 2** means some evi
 
 ### Update or remove the CLI
 
-[Save the recovery tool](docs/release.md#save-the-recovery-tool) before changing the installation. On an installed Linux host, open the trusted copy in a terminal.
+[Save the recovery tool](docs/release.md#save-the-recovery-tool) and finish pending work. On **v0.5.0**, start with `stacksmith` as your usual user. For an older version, open its administrator menu.
 
 ```sh
 sudo stacksmith
 ```
 
-Choose **11** to [update Stacksmith](docs/release.md#update-the-cli) or **12** to [remove it](docs/release.md#uninstall-the-cli). Check the host, what will change and how to recover. **Enter** at the decision saves the plan for later. **13** shows [saved work and removal blockers](docs/work.md) on v0.3.0 and newer.
+Choose **11** to [update Stacksmith](docs/release.md#update-the-cli) or **12** to [check removal](docs/release.md#uninstall-the-cli). Choice **13** shows [saved work](docs/work.md). In v0.5.0, you can recheck a deferred change and decide from there. Opening a record starts nothing.
 
-If you are authorized and ready to start now, answer **y** at the update question `[y/N]` or type **remove** to delete only the CLI. Press **Enter** to submit your answer. Services, credentials and workloads stay in place. Menus through v0.4.0 ask for `apply` and the full plan ID instead.
+| Goal on v0.5.0 | Run in a Linux terminal | What stays in place |
+| --- | --- | --- |
+| Check for and install the signed stable CLI | `stacksmith update` | Services, timers and data |
+| Review managed services on this host | `stacksmith upgrade` | The CLI, applications, other hosts and schedules |
+| Review the previous routine service update | `sudo stacksmith plan update` | Portainer Server and the CLI |
+
+The terminal can ask for administrator access through sudo. Signing in grants access. You decide whether to start a change after reviewing the host, effects and recovery. Answer **y** at `[y/N]` or type the requested word for a higher-impact change. **Enter** leaves the plan for later. Review it within 15 minutes. For [scripts](docs/operators.md#agent-contract), use explicit previews and a separate full-ID command. Bare `update` on v0.4.0 meant service maintenance.
 
 [Find the active copy](docs/release.md#find-the-active-copy) · [Check after a disconnect](docs/release.md#check-the-installed-file) · [Roll back](docs/release.md#interruption-and-rollback) · [Reinstall](docs/release.md#verify-removal-and-reinstall) · [Get help](docs/release.md#troubleshooting)
 
@@ -77,8 +85,8 @@ stacksmith doctor operator@compute
 For a new Server, [check reserved names and ports](docs/bootstrap.md#check-server-readiness) before configuring DNS. Once you have the management hostname and a dedicated Cloudflare token, [guided setup](docs/bootstrap.md#guided-server-setup) can save private settings. You decide whether to start services after reviewing the installation.
 
 ```sh
-sudo stacksmith init server --check
-sudo stacksmith init server --setup
+stacksmith init server --check
+stacksmith init server --setup
 ```
 
 If you have authorized root access and want to [record an existing installation](docs/operators.md#baseline-a-host), inspect first and save a plan.
@@ -101,7 +109,7 @@ Review the host, impact, recovery and expiry. If authorized, run the displayed a
 
 ### Prepare an application
 
-Use a reviewed checkout of the catalogue at a revision with [service descriptors](internal/catalog/README.md). The CLI reads local files and never runs catalogue hooks. Repeat `--catalog` to search multiple sources. Use one source when an app ID is ambiguous.
+Use a reviewed checkout of the catalogue at a revision with [service descriptors](internal/catalog/README.md). The CLI reads local files and never runs catalogue hooks. In the menu, choose **4** to search, then select the displayed number to see required inputs. On Linux, **f** reviews private file preparation for a new deployment. Repeat `--catalog` to search multiple sources. Use one source when an app ID is ambiguous.
 
 ```sh
 stacksmith catalog search paper --catalog /srv/catalogue

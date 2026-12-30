@@ -680,6 +680,8 @@ if [[ $mode == install ]]; then
     printf 'Check the filesystem and installed digest before continuing. Do not rerun the installer.\n' >&2
     exit 1
   fi
-  printf 'Installed %s\n%s\n\nConfirm the version\n%s --version\n' "$tag" "$destination" "$destination"
-  printf '\nRead this Linux host without changing it\n%s status\n' "$destination"
+  printf 'Installed %s\n%s\n\nCheck the first result in your shell\ntype -a stacksmith\n' "$tag" "$destination"
+  printf 'Stop if it is missing, an alias or a different file. Expect\n%s\n' "$destination"
+  printf '\nConfirm the version\nstacksmith --version\n'
+  printf '\nRead this Linux host without changing it\nstacksmith status\n'
 fi
