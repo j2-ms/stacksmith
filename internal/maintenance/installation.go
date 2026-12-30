@@ -24,14 +24,14 @@ import (
 // A discovered image or a managed label alone never grants authority.
 func managedServices(s discovery.Snapshot, routing bool) ([]upgradeService, error) {
 	if s.OS != "linux" || !s.Docker || s.Role != "server" && s.Role != "agent" && s.Role != "combined" {
-		return nil, errors.New("Check Docker and identify the Stacksmith Server or Agent on this host before upgrading.")
+		return nil, errors.New("Check Docker and identify the Stacksmith Server or Agent on this host.")
 	}
 	m := s.Maintenance
 	switch {
 	case len(m.Pending) > 0 || slices.ContainsFunc(s.Containers, func(c discovery.Container) bool { return c.Name == "portainer_agent__stacksmith_previous" }):
 		return nil, errors.New("Resolve the interrupted maintenance operation first. Preserve the journals, images and rollback containers.")
 	case m.ServiceRunning():
-		return nil, errors.New("Maintenance is running. Wait for it to finish and check the result before upgrading.")
+		return nil, errors.New("Maintenance is running. Wait for it to finish and check the result.")
 	case !m.TimerKnown || m.ServiceState == "" || m.TimerState == "" ||
 		slices.ContainsFunc(s.Issues, func(id string) bool { return strings.HasPrefix(id, "maintenance.") }) ||
 		!m.Installed && (m.TimerState != "absent" || m.ServiceState != "absent"):
@@ -75,7 +75,7 @@ func managedServices(s discovery.Snapshot, routing bool) ([]upgradeService, erro
 				volume = "stacksmith_traefik-certificates"
 			}
 			if !slices.Equal(x.Volumes, []string{volume}) {
-				return nil, errors.New("Check the managed volume " + volume + " and preserve the existing data. A missing, extra or unrecognized volume needs review before upgrading.")
+				return nil, errors.New("Check the managed volume " + volume + " and preserve the existing data. A missing, extra or unrecognized volume needs review.")
 			}
 		}
 		byName[x.Kind] = x
@@ -185,21 +185,30 @@ func (c *upgradeService) runningImage(raw, meta, arch string) error {
 	return nil
 }
 
-func readInstallation(ctx context.Context, s discovery.Snapshot) (Upgrade, error) {
-	var u Upgrade
+// Both an upgrade and a returning operator must recognize the installed
+// project before trusting its status route. The local check never performs
+// a DNS lookup, contacts Portainer or starts a service.
+type localProject struct {
+	Upgrade
+	target   recovery.StatusTarget
+	loginURL string
+}
+
+func readProject(ctx context.Context, s discovery.Snapshot) (localProject, error) {
+	var u localProject
 	if err := ctx.Err(); err != nil {
 		return u, err
 	}
 	if runtime.GOOS != "linux" || os.Geteuid() != 0 {
-		return u, errors.New("A service upgrade needs administrator access on the local Linux host.")
+		return u, errors.New("Checking installed services needs administrator access on the local Linux host.")
 	}
 	if host, err := discovery.LocalHostname(); err != nil || s.Host != host || s.Arch != runtime.GOARCH {
-		return u, errors.New("The host or architecture changed. Check this host and review a new upgrade.")
+		return u, errors.New("The host or architecture changed. Check this host before continuing.")
 	}
 	u.Host, u.Arch, u.Role = s.Host, s.Arch, s.Role
 	u.Scheduled = s.Maintenance.Installed
 	if _, err := os.Lstat("/etc/stacksmith/docker"); !errors.Is(err, os.ErrNotExist) {
-		return u, errors.New("Check the reserved Docker configuration path before upgrading services.")
+		return u, errors.New("Check the reserved Docker configuration path before continuing.")
 	}
 	_, err := os.Lstat(coreDir)
 	routing := !errors.Is(err, os.ErrNotExist)
@@ -212,10 +221,11 @@ func readInstallation(ctx context.Context, s discovery.Snapshot) (Upgrade, error
 	if err != nil {
 		return u, errors.New("Check the protected /etc/stacksmith/status-url left by host setup.")
 	}
-	u.Server, err = recovery.ObserveServer(ctx, s)
+	u.target, err = recovery.ReadStatusTarget(s)
 	if err != nil {
 		return u, err
 	}
+	u.Server.Host = u.target.Host()
 	if strings.TrimSpace(string(status)) != u.Server.StatusURL() {
 		return u, errors.New("The installed Server changed. Check host settings before continuing.")
 	}
@@ -258,6 +268,7 @@ func readInstallation(ctx context.Context, s discovery.Snapshot) (Upgrade, error
 				files = append(files, sum(logo))
 			}
 			if path == coreDir+"/.env" {
+				u.loginURL = u.target.LoginURL(data)
 				for line := range strings.SplitSeq(string(data), "\n") {
 					if ip, ok := strings.CutPrefix(line, "TRAEFIK_TAILSCALE_IP="); ok {
 						addr, parseErr := netip.ParseAddr(ip)
@@ -288,13 +299,45 @@ func readInstallation(ctx context.Context, s discovery.Snapshot) (Upgrade, error
 		u.SecretDigest = sum([]byte(strings.TrimSpace(string(secret))))
 	}
 	if u.SecretDigest == "" {
-		return u, errors.New("Check the installed management credentials before upgrading.")
+		return u, errors.New("Check the installed management credentials before continuing.")
 	}
 	owner, err := scheduler(ctx, s, u.Config)
 	if err != nil {
 		return u, err
 	}
 	u.Settings = plan.Digest(append(files, owner, s.Maintenance.ScriptSHA256))
+	return u, ctx.Err()
+}
+
+// Retained identifies a reviewed local project across a pause at the
+// terminal. The binding covers credentials without keeping their contents.
+type Retained struct {
+	Target   recovery.StatusTarget
+	LoginURL string
+	binding  string
+}
+
+func Recognize(ctx context.Context, s discovery.Snapshot) (Retained, error) {
+	u, err := readProject(ctx, s)
+	if err != nil {
+		return Retained{}, err
+	}
+	if s.Role != "agent" && u.loginURL == "" {
+		return Retained{}, errors.New("Check the installed Portainer hostname and sign-in route in the protected project.")
+	}
+	return Retained{Target: u.target, LoginURL: u.loginURL, binding: plan.Digest(u.Upgrade)}, nil
+}
+
+func readInstallation(ctx context.Context, s discovery.Snapshot) (Upgrade, error) {
+	project, err := readProject(ctx, s)
+	u := project.Upgrade
+	if err != nil {
+		return u, err
+	}
+	u.Server, err = project.target.Observe(ctx)
+	if err != nil {
+		return u, err
+	}
 	for i := range u.Services {
 		c := &u.Services[i]
 		switch c.Name {

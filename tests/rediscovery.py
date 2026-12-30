@@ -1,0 +1,214 @@
+"""Exercise reinstall in the network-disabled release fixture.
+
+Use the real launcher and CLI. Docker's read-only API, the prior Agent
+installation and tailnet are synthetic. A loopback workload stays up.
+"""
+
+import hashlib
+from http.server import BaseHTTPRequestHandler, HTTPServer
+import json
+import os
+from pathlib import Path
+import runpy
+import shutil
+import socket
+from socketserver import UnixStreamServer
+import threading
+from urllib.request import urlopen
+
+
+def run(case):
+    settings = Path("/etc/stacksmith")
+    state = Path("/var/lib/stacksmith")
+    sock = Path("/var/run/docker.sock")
+    live = Path("/usr/local/bin/stacksmith")
+    systemctl = Path("/usr/bin/systemctl")
+    tailscale = Path("/usr/bin/tailscale")
+    unit = Path("/etc/systemd/system/stacksmith-filter.socket")
+    if (Path(__file__) != Path("/fixture/rediscovery.py") or not Path("/.dockerenv").is_file()
+            or set(os.listdir("/sys/class/net")) != {"lo"} or os.geteuid() != 0
+            or any(p.exists() or p.is_symlink() for p in (settings, state, sock, live, systemctl, tailscale, unit))):
+        raise RuntimeError("needs an empty, isolated release fixture")
+
+    host, name = socket.gethostname(), "admin.mydomain.test"
+    secret = "private-fixture-never-print-this-value"
+    calls = []
+    agent = dict(Id="a"*64, Image="sha256:" + "b"*64, Name="/portainer_agent",
+                 Config=dict(Image="portainer/agent:2.33.1", Env=["AGENT_SECRET=" + secret],
+                             Labels={"io.stacksmith.managed": "true"}),
+                 HostConfig={"NetworkMode": "stacksmith_agent"}, State={"Status": "running"},
+                 NetworkSettings=dict(Networks={"stacksmith_agent": {}},
+                                      Ports={"9001/tcp": [dict(HostIp="127.0.0.1", HostPort="9001")]}),
+                 Mounts=[dict(Type="bind", Source=str(sock), Destination=str(sock))])
+    inventory = {
+        "/version": {"ApiVersion": "1.44"},
+        "/v1.44/containers/json?all=1": [{"Id": agent["Id"]}],
+        "/v1.44/containers/" + agent["Id"] + "/json": agent,
+    }
+
+    class Local(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path == "/workload":
+                value = "running"
+            else:
+                calls.append(self.path)
+                value = inventory[self.path]
+            body = json.dumps(value).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    case.addCleanup(sock.unlink, missing_ok=True)
+    engine = UnixStreamServer(str(sock), Local)
+    service = HTTPServer(("127.0.0.1", 0), Local)
+    for instance in (engine, service):
+        threading.Thread(target=instance.serve_forever, daemon=True).start()
+        case.addCleanup(instance.server_close)
+        case.addCleanup(instance.shutdown)
+
+    def check_workload():
+        with urlopen(f"http://127.0.0.1:{service.server_port}/workload", timeout=3) as r:
+            case.assertEqual(json.load(r), "running")
+
+    for path, command in (
+        (systemctl, r'''[ "$1" = show ] || exit 1
+printf 'LoadState=not-found\nActiveState=inactive\n'
+'''),
+        (tailscale, '''case "$*" in
+  "status --json --peers=false") echo '{"BackendState":"Running","TailscaleIPs":["100.64.0.9"]}' ;;
+  "serve status --json") echo '{}' ;;
+  *) exit 1 ;;
+esac
+'''),
+    ):
+        path.write_text("#!/bin/sh\n" + command)
+        path.chmod(0o755)
+        case.addCleanup(path.unlink)
+
+    def private(path, text):
+        path.write_text(text)
+        path.chmod(0o600)
+
+    case.install()
+    case.assertFalse(settings.exists() or state.exists(), "a fresh CLI install should leave no setup hints")
+    settings.mkdir(mode=0o700)
+    case.addCleanup(shutil.rmtree, settings)
+    private(settings / "bootstrap.yml", "server: " + name + "\n")
+    private(settings / "agent-secret", secret + "\n")
+    status = settings / "status-url"
+    private(status, "https://" + name + "/api/status\n")
+    state.mkdir(mode=0o700)
+    plans = state / "plans"
+    plans.mkdir(mode=0o700)
+    plan = dict(schemaVersion=1, id="", request=dict(action="join", target=name), host=host,
+                created="2026-01-01T00:00:00Z", expires="2026-01-01T00:15:00Z", fingerprint="b"*64,
+                impact=dict(changes=[], preserves=[], restarts=[], downtime="", recovery="", backupRequired=False,
+                            verification=[]))
+    plan["id"] = hashlib.sha256(json.dumps(plan, separators=(",", ":")).encode()).hexdigest()
+    receipt = dict(schemaVersion=1, id=plan["id"], action="join", target=name,
+                   host=host, status="started", time="2026-01-01T00:01:00Z")
+    start = json.dumps(receipt) + "\n"
+    end = json.dumps(dict(receipt, time="2026-01-01T00:02:00Z", status="applied")) + "\n"
+    private(plans / (plan["id"] + ".json"), json.dumps(plan))
+    private(plans / (plan["id"] + ".used"), start)
+    journal = state / "operations.jsonl"
+    private(journal, start + end)
+    case.assertEqual(case.cli("work")["items"][0]["status"], "applied")
+
+    def snapshot():
+        paths = [*settings.iterdir(), *plans.glob(plan["id"] + ".*"), Path("/etc/machine-id")]
+        return {p: (p.stat().st_ino, p.stat().st_mode, p.stat().st_uid,
+                    hashlib.sha256(p.read_bytes()).hexdigest()) for p in paths}
+
+    before = snapshot()
+    check_workload()
+    unit.parent.mkdir(parents=True, exist_ok=True)
+    unit.touch()
+    case.addCleanup(unit.unlink, missing_ok=True)
+    with case.terminal([live, "uninstall", "cli"]) as term:
+        term.finish()
+        view = " ".join(term.transcript[term.stdout].decode().split())
+        for part in (unit.name, "Services keep running", "Keep the CLI installed", "sudo stacksmith work removal"):
+            case.assertIn(part, view)
+        case.assertNotIn("> ", view)
+    case.cli("uninstall", "cli", ok=False)
+    unit.unlink()
+    removal = case.cli("uninstall", "cli")["id"]
+    case.assertEqual(case.cli("apply", "--plan", removal)["status"], "applied")
+    case.assertFalse(live.exists())
+    check_workload()
+    case.install()
+    for command in ([], ["setup", "--help"], ["--version"]):
+        with case.terminal([live, *command]) as term:
+            term.finish()
+            case.assertNotIn(b"> ", term.transcript[term.stdout])
+    terminal = runpy.run_path("/fixture/terminal.py")["Terminal"]
+    env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "TERM": "dumb"}
+    for answer, code in (("\n", 0), ("y\n", 1)):
+        with terminal([live, "setup"], env, 44, uid=65534) as term:
+            case.assertIn("Check it with sudo? [y/N]", term.question())
+            term.send(answer)
+            term.finish(code)
+            if code:
+                case.assertIn("sudo program is missing", " ".join(term.transcript[term.stderr].decode().split()))
+    case.assertEqual(calls, [])
+    for width in (44, 80):
+        with case.terminal([live, "setup"], width=width) as term:
+            prompt = term.question()
+            for part in (host, name, "Agent is already running", "Resume managing it here? [y/N]"):
+                case.assertIn(part, prompt)
+            term.send("\n")
+            term.finish()
+            text = " ".join(term.transcript[term.stdout].decode().split())
+            case.assertIn("No Server contacted. Nothing changed.", text)
+            case.assertNotIn(secret, text)
+    case.assertTrue(calls)
+    case.assertEqual(snapshot(), before)
+    check_workload()
+    case.assertTrue(journal.read_text().startswith(start + end))
+    case.assertEqual(len(list(plans.glob("*.used"))), 2)
+    # Mutate the fixture at the confirmation. The old answer cannot follow it.
+    with case.terminal([live, "setup"]) as term:
+        case.assertIn(name, term.question())
+        private(status, "https://changed.mydomain.test/api/status\n")
+        term.send("y\n")
+        term.finish(1)
+        case.assertIn("approved Agent destination", " ".join(term.transcript[term.stderr].decode().split()))
+    private(status, "https://" + name + "/api/status\n")
+
+    for path in (settings / "agent-secret", Path("/etc/machine-id")):
+        original = path.read_bytes()
+        try:
+            with case.terminal([live, "setup"]) as term:
+                case.assertIn(name, term.question())
+                path.write_bytes(b"0123456789abcdef" * 3 + b"\n")
+                term.send("y\n")
+                term.finish(1)
+                text = " ".join(term.transcript[term.stderr].decode().split())
+                case.assertIn("installation changed during review", text)
+                case.assertIn("No Server contacted.", text)
+        finally:
+            path.write_bytes(original)
+
+    def blocked(expected):
+        with case.terminal([live, "setup"]) as term:
+            term.finish(1)
+            case.assertNotIn(b"> ", term.transcript[term.stdout])
+            case.assertIn(expected, " ".join(term.transcript[term.stderr].decode().split()))
+
+    inventory["/version"] = {}
+    blocked("Cannot verify Docker")
+    inventory["/version"] = {"ApiVersion": "1.44"}
+    agent["Config"]["Labels"] = {}
+    blocked("ownership")
+    agent["Config"]["Labels"] = {"io.stacksmith.managed": "true"}
+    journal.write_text(start)
+    blocked("sudo stacksmith work")
+    journal.write_text('{"schemaVersion":999}\n')
+    blocked("sudo stacksmith work")
+    case.assertEqual(snapshot(), before)
+    check_workload()

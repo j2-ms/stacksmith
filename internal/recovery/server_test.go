@@ -30,6 +30,15 @@ func TestBackupRoutesUseOnlyTheInstalledAdministrativeListener(t *testing.T) {
 		{device, "100.64.0.9:443", deviceEnv, loopbackEnv},
 		{device + ":9443", base.AdminListener, loopbackEnv, deviceEnv},
 	} {
+		target := StatusTarget{host: endpoint.Host, local: endpoint.Address}
+		if got := target.LoginURL([]byte(tc.valid)); got != tc.origin {
+			t.Errorf("wrong installed sign-in route %q", got)
+		}
+		agent := target
+		agent.remote = true
+		if agent.LoginURL([]byte(tc.valid)) != "" {
+			t.Error("assumed the login port of an Agent's remote Server")
+		}
 		a, err := adminRoute(endpoint, tc.origin)
 		if err != nil || a.Listener != tc.want || !a.matchesAccess([]byte(tc.valid)) || a.matchesAccess([]byte(tc.other)) {
 			t.Fatal("wrong administration listener", err)
@@ -38,9 +47,10 @@ func TestBackupRoutesUseOnlyTheInstalledAdministrativeListener(t *testing.T) {
 			tc.valid + "PORTAINER_HOSTNAME=other.mydomain.test\n",
 			strings.Replace(tc.valid, "100.64.0.9", "100.64.0.3", 1),
 			strings.Replace(tc.valid, "PORTAINER_ADMIN_RANGES=", "IGNORED=", 1),
+			strings.Replace(tc.valid, "PORTAINER_ADMIN_RANGES=", "PORTAINER_ADMIN_RANGES=100.64.0.0/10,", 1),
 			strings.ReplaceAll(tc.valid, "admin.mydomain.test", "other.mydomain.test"),
 		} {
-			if a.matchesAccess([]byte(bad)) {
+			if a.matchesAccess([]byte(bad)) || target.LoginURL([]byte(bad)) != "" {
 				t.Error("unsafe management settings accepted")
 			}
 		}

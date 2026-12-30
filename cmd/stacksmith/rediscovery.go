@@ -1,0 +1,169 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"os"
+	"strings"
+
+	"github.com/j2-ms/stacksmith/internal/control"
+	"github.com/j2-ms/stacksmith/internal/discovery"
+	"github.com/j2-ms/stacksmith/internal/progress"
+)
+
+// Only an explicit setup in a local Linux terminal looks for private state.
+// A new host keeps the normal choice of roles before any access request.
+func (g *guide) rediscover(o options) (bool, error) {
+	if !g.local {
+		return false, nil
+	}
+	if !control.SetupEvidence() {
+		if g.child {
+			g.diag.warn("I can no longer find the saved work. Check this host before continuing.")
+			return true, applyFailed
+		}
+		return false, nil
+	}
+	if os.Geteuid() != 0 {
+		host, err := discovery.LocalHostname()
+		if err != nil {
+			return true, g.taskError(o, err)
+		}
+		yes, err := g.confirmReturn([]string{
+			"I found saved work on " + host + ".",
+			"sudo may ask for your password. Nothing will be installed yet.",
+		}, "Check it with sudo?")
+		if err != nil || !yes {
+			g.p.text("Saved work unchecked. Nothing changed.")
+			return true, err
+		}
+		err = g.requestAccess(o)
+		if err != nil && !errors.Is(err, applyFailed) && !errors.Is(err, quit) {
+			g.diag.warn("I couldn't confirm the result on " + host + ".")
+			g.diag.text(explanation(err.Error()))
+			g.diag.shell("stacksmith setup")
+			return true, applyFailed
+		}
+		return true, err
+	}
+	g.diag.text("Checking saved work and local services.")
+	x, err := control.InspectSetup(g.returnContext())
+	if err != nil {
+		return true, g.returnProblem(err)
+	}
+	switch {
+	case x.Installed.Target.Host() != "":
+		return true, g.resumeManagement(x.Host, x.Role, x.Installed.Target.Host(), x.Installed.LoginURL, x.Reconnect)
+	case len(x.Pending) > 1:
+		g.p.text("I found several setup plans. Open the one you want to check.")
+		return true, g.chooseWork(control.WorkReport{Host: x.Host, Items: x.Pending})
+	case len(x.Pending) == 1:
+		return true, g.resumeSetup(x.Pending[0])
+	case x.Role == "agent":
+		g.p.text("Found private Agent settings. I'll keep them.")
+		return true, g.task([]string{"join"})
+	case x.Role == "server" || x.Role == "combined":
+		g.p.text("Found private Server settings. I'll keep them.")
+		return true, g.task([]string{"init", x.Role, "--setup"})
+	default:
+		g.p.text("No prior Portainer setup in the saved work.")
+		return false, nil
+	}
+}
+
+func (g *guide) returnContext() context.Context {
+	if g.defaults.verbose {
+		return g.ctx
+	}
+	return progress.With(g.ctx, func(string) {})
+}
+
+func (g *guide) returnProblem(err error) error {
+	g.diag.warn(explanation(err.Error()))
+	g.diag.text("Keep the current services and settings in place.")
+	if errors.Is(err, control.ErrSetupHistory) {
+		g.diag.raw(sudoCLI + "work")
+	} else {
+		g.diag.raw(sudoCLI + "doctor")
+	}
+	return applyFailed
+}
+
+func (g *guide) confirmReturn(lines []string, question string) (bool, error) {
+	var view bytes.Buffer
+	p := g.p
+	p.out = &view
+	for _, line := range lines {
+		p.text(line)
+	}
+	for {
+		p.raw("")
+		p.title(question + " [y/N]")
+		s, err := g.readDecision(&view)
+		if err != nil {
+			return false, err
+		}
+		switch strings.ToLower(s) {
+		case "", "n", "no":
+			return false, nil
+		case "y", "yes":
+			return true, nil
+		}
+		g.diag.warn("Type y for yes or press Enter for no.")
+	}
+}
+
+func (g *guide) resumeSetup(item control.WorkItem) error {
+	if item.Action == "join" {
+		var view bytes.Buffer
+		p := g.p
+		p.out = &view
+		p.title("Saved Agent setup on " + item.Host)
+		p.text("The Agent would let " + item.Target + " manage Docker on this host.")
+		return g.offerRecheck(&view, item)
+	}
+	// A saved Server plan checks local readiness and management DNS only.
+	// It still requires a fresh, separate decision before installation.
+	return g.recheckPlan(item)
+}
+
+func (g *guide) resumeManagement(host, role, server, login string, reconnect func(context.Context) (string, error)) error {
+	service := "Portainer"
+	switch role {
+	case "combined":
+		service = "Portainer with a local Agent"
+	case "agent":
+		service = "The Portainer Agent"
+	}
+	yes, err := g.confirmReturn([]string{
+		service + " is already running on " + host + ".",
+		"I'll keep its settings, identity and access rules.",
+		"This checks " + server + " over HTTPS without credentials. No services will restart.",
+	}, "Resume managing it here?")
+	if err != nil || !yes {
+		g.p.text("No Server contacted. Nothing changed.")
+		return err
+	}
+	g.diag.text("Rechecking the installation and Portainer status.")
+	observed, err := reconnect(g.returnContext())
+	if err != nil {
+		return g.returnProblem(err)
+	}
+	g.p.title(host + g.p.sep() + "Portainer " + observed + " answered over HTTPS")
+	if role == "agent" {
+		g.p.text("Sign in to " + server + " using your usual administrator address.")
+	} else {
+		if strings.HasSuffix(login, ":9443") {
+			g.p.text("For remote sign-in, verify your restricted forward to 127.0.0.1:9443 first.")
+		} else {
+			g.p.text("Use your existing account on an allowed device.")
+		}
+		g.p.raw(login)
+	}
+	g.p.text("In Portainer, open the existing environment and check the containers on " + host + ".")
+	g.p.text("Sign-in and access from other devices still need checking.")
+	g.p.text("To check local health")
+	g.p.raw(sudoCLI + "doctor")
+	return nil
+}

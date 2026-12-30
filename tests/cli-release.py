@@ -326,6 +326,9 @@ class Release(unittest.TestCase):
         self.install()
         runpy.run_path(str(fixtures / "operator-session.py"))["run"](self, old, new)
 
+    def test_agent_reinstall_and_rediscovery(self):
+        runpy.run_path(str(fixtures / "rediscovery.py"))["run"](self)
+
     def test_work_history_and_removal_readiness(self):
         runpy.run_path(str(fixtures / "work.py"))["run"](self)
 

@@ -56,6 +56,10 @@ stacksmith setup
 
 ## Already running containers?
 
+After a disconnect or [CLI reinstall](docs/release.md#verify-removal-and-reinstall),
+run `stacksmith setup` on the same host. It looks for saved settings and
+unfinished work, then asks before resuming management of existing services.
+
 Inspect this host without changing it.
 
 ```sh

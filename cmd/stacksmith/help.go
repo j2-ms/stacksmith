@@ -66,7 +66,7 @@ var topics = map[string]topic{
 		"stacksmith adopt --component maintenance --plan"},
 	"setup": {
 		"setup",
-		"Sign in to Portainer over HTTPS on your own Linux host. Have Docker with Compose, systemd and Tailscale ready. This setup uses a hostname and a Cloudflare DNS token for Traefik. Run it from your usual login in a private terminal. Stacksmith checks the host before asking for credentials. Review the settings before saving them, then decide whether to start services.",
+		"Sign in to Portainer over HTTPS on your own Linux host. Run setup from your usual login in a private terminal. After a disconnect or CLI reinstall, setup checks for saved work and asks before resuming management. For a new Server, have Docker with Compose, systemd and Tailscale ready. Traefik needs a hostname and a Cloudflare DNS token. Stacksmith checks the host before asking for credentials. Review the settings before saving them, then decide whether to start services.",
 		"stacksmith setup"},
 	"init": {
 		"init [server | combined | filter]",
@@ -245,9 +245,9 @@ func (p printer) gettingStarted(workstation bool) {
 		p.raw("stacksmith setup")
 	} else {
 		if narrow {
-			p.title("Portainer over HTTPS")
+			p.title("Set up or return")
 		} else {
-			p.title("Set up Portainer with HTTPS on Linux")
+			p.title("Set up Portainer or return to this host")
 		}
 		p.shell("stacksmith setup")
 		p.title("Check this host")
@@ -307,7 +307,7 @@ func (p printer) commandIndex(verbose bool) {
 		}
 	}
 	section("Set up a Linux host")
-	entry("setup", "Set up Portainer and Traefik for HTTPS sign-in.")
+	entry("setup", "Set up Portainer or find an existing installation.")
 	entry("init", "Choose a Server, a combined host or a socket filter.")
 	entry("join", "Connect this host to an existing Portainer Server.")
 	entry("adopt", "Record a baseline without changing ownership.")

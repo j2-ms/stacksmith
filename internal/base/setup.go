@@ -39,6 +39,40 @@ func (s *ServerSetup) HasConfig() bool    { return s.saved.config != "" }
 func (s *ServerSetup) HasToken() bool     { return s.saved.token != "" }
 func (s *ServerSetup) HasDirectory() bool { return s.saved.directory }
 
+// SavedSetup distinguishes settings from installation artifacts. Never use
+// the bootstrap file as a login destination once provisioning has begun.
+// The selected setup task validates any credential and the host again.
+func SavedSetup() (role string, installed bool, err error) {
+	if err := state.CheckPath(root, false); errors.Is(err, os.ErrNotExist) {
+		return "", false, nil
+	} else if err != nil {
+		return "", false, errors.New("Cannot check /etc/stacksmith. Preserve the directory and check its owner and permissions.")
+	}
+	if !vacant(core) || !vacant(root+"/status-url") {
+		return "", true, nil
+	}
+	data, err := state.Read(SetupFile)
+	if errors.Is(err, os.ErrNotExist) {
+		switch {
+		case !vacant(root + "/agent-secret"):
+			return "agent", false, nil
+		case !vacant(TokenFile):
+			return "server", false, nil
+		default:
+			return "", false, nil
+		}
+	}
+	if err == nil {
+		if _, err = parse(data, "server"); err == nil {
+			return "server", false, nil
+		}
+		if _, err = parse(data, "join"); err == nil {
+			return "agent", false, nil
+		}
+	}
+	return "", false, errors.New("Cannot reuse the protected bootstrap settings. Preserve /etc/stacksmith/bootstrap.yml and check its format, owner and permissions.")
+}
+
 // Guided setup has fixed destinations. Existing inputs must meet the same
 // exact mode contract as the files we create. Never repair or replace them.
 func setupFile(path string) (string, error) {

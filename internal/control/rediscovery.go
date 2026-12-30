@@ -1,0 +1,162 @@
+package control
+
+import (
+	"context"
+	"errors"
+	"os"
+	"slices"
+
+	"github.com/j2-ms/stacksmith/internal/base"
+	"github.com/j2-ms/stacksmith/internal/discovery"
+	"github.com/j2-ms/stacksmith/internal/maintenance"
+	"github.com/j2-ms/stacksmith/internal/plan"
+	"github.com/j2-ms/stacksmith/internal/state"
+)
+
+// SetupEvidence is a hint for an ordinary login. It reads no private files,
+// makes no requests and never interprets a permission error as an empty host.
+func SetupEvidence() bool {
+	for _, dir := range []string{base.SetupDir, state.Home} {
+		if _, err := os.Lstat(dir); !errors.Is(err, os.ErrNotExist) {
+			return true
+		}
+	}
+	return false
+}
+
+// SetupState has three possible ways back. A running installation wins over
+// an unused plan, and an unused plan wins over collecting missing settings.
+// A failed check never becomes an invitation to start over.
+type SetupState struct {
+	Host, Role       string
+	Installed        maintenance.Retained
+	Pending          []WorkItem
+	receipt, machine string
+}
+
+var ErrSetupHistory = errors.New("Cannot confirm earlier work. Check the operation journal before continuing. Do not replay a change.")
+
+func setupRole(item WorkItem) string {
+	switch {
+	case item.Action == "init" && (item.Target == "server" || item.Target == "combined"):
+		return item.Target
+	case item.Action == "join" && base.ValidServer(item.Target):
+		return "agent"
+	}
+	return ""
+}
+
+func setupHistory(work WorkReport) (SetupState, WorkItem, error) {
+	x := SetupState{Host: work.Host}
+	var applied WorkItem
+	if work.Incomplete() || work.Host == "" {
+		return x, applied, ErrSetupHistory
+	}
+	// inspectHistory returns newest first, including old completed plans.
+	// A CLI reinstall or many subsequent updates must not hide the setup.
+	for _, item := range work.Items {
+		role := setupRole(item)
+		if role == "" {
+			continue
+		}
+		if item.Host != x.Host {
+			return x, applied, ErrSetupHistory
+		}
+		switch item.Status {
+		case "applied":
+			x.receipt = item.ID
+			return x, item, nil
+		case "failed":
+			if item.StoppedBefore != "dispatch" {
+				return x, applied, ErrSetupHistory
+			}
+		case "unused":
+			x.Pending = append(x.Pending, item)
+		case "expired":
+			if x.Role == "" {
+				x.Role = role
+			}
+		}
+	}
+	return x, applied, nil
+}
+
+func readSetup(ctx context.Context, host string) (SetupState, error) {
+	x, applied, err := setupHistory(inspectHistory(ctx, host, "").WorkReport)
+	if err != nil {
+		return x, err
+	}
+	role, artifacts, err := base.SavedSetup()
+	if err != nil {
+		return x, err
+	}
+	if !artifacts && applied.ID == "" {
+		// Both Server roles use the same settings. Keep a previous explicit
+		// choice of a local Agent, but don't use an expired plan as settings.
+		if role != "server" || x.Role != "combined" {
+			x.Role = role
+		}
+		return x, ctx.Err()
+	}
+	if !artifacts || applied.ID == "" {
+		return x, errors.Join(errors.New("Setup files and receipts disagree."), ErrSetupHistory)
+	}
+	machine, err := machineIdentity()
+	if err != nil {
+		return x, errors.New("Cannot verify this host's identity. Check /etc/machine-id before continuing.")
+	}
+	x.machine = plan.Digest(machine)
+	s, err := discovery.Collect(ctx)
+	if err != nil {
+		return x, err
+	}
+	if !s.Docker || s.Host != host {
+		return x, errors.New("Cannot verify Docker on this host. Check local Docker access and try setup again.")
+	}
+	if s.Role != setupRole(applied) {
+		return x, errors.New("The Docker services differ from the completed setup. Check the existing containers and volumes with their owner.")
+	}
+	x.Role, x.Pending = s.Role, nil
+	x.Installed, err = maintenance.Recognize(ctx, s)
+	if err != nil {
+		return x, err
+	}
+	if s.Role == "agent" && x.Installed.Target.Host() != applied.Target {
+		return x, errors.New("The installed Server differs from the approved Agent destination. Check the settings and the operation journal.")
+	}
+	return x, ctx.Err()
+}
+
+// InspectSetup reads local evidence only. Never hold a lock across a prompt.
+func InspectSetup(ctx context.Context) (SetupState, error) {
+	host, err := localOperator()
+	if err != nil {
+		return SetupState{}, err
+	}
+	var x SetupState
+	if lockErr := state.ReadLocked(func() { x, err = readSetup(ctx, host) }); lockErr != nil {
+		return SetupState{}, errors.Join(errors.New(stateProblem(lockErr)), ErrSetupHistory)
+	}
+	if err != nil {
+		return SetupState{}, err
+	}
+	return x, nil
+}
+
+// Reconnect is a credential-free check of the exact reviewed installation.
+// Neither accepting nor declining changes ownership or persists a permission.
+func (x SetupState) Reconnect(ctx context.Context) (string, error) {
+	current, err := InspectSetup(ctx)
+	if err != nil {
+		return "", err
+	}
+	if x.receipt == "" || x.machine != current.machine || !slices.Contains([]string{"server", "agent", "combined"}, x.Role) ||
+		x.Host != current.Host || x.Role != current.Role || x.receipt != current.receipt || x.Installed != current.Installed {
+		return "", errors.New("The installation changed during review. Check the host and run setup again. No Server contacted.")
+	}
+	server, err := current.Installed.Target.Observe(ctx)
+	if err != nil {
+		return "", err
+	}
+	return server.Version, nil
+}
