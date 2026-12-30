@@ -41,7 +41,7 @@ func (g *guide) hiddenInput() (answer string, err error) {
 		return "", unavailable
 	}
 	reader := *g
-	ctx, stop := signal.NotifyContext(g.ctx, syscall.SIGHUP, syscall.SIGTERM, syscall.SIGQUIT, syscall.SIGTSTP)
+	ctx, stop := signal.NotifyContext(g.ctx, syscall.SIGQUIT, syscall.SIGTSTP)
 	defer stop()
 	reader.ctx = ctx
 	hidden := before

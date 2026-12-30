@@ -2,6 +2,7 @@ package base
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/netip"
@@ -10,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -30,6 +32,11 @@ func TestManagementRoutes(t *testing.T) {
 	for _, address := range []string{"127.0.0.2:80", "127.0.0.2:443", "127.0.0.2:8082", "127.0.0.5:80", "127.0.0.5:443", "127.0.0.5:9443", adminListener} {
 		endpoint := netip.MustParseAddrPort(address)
 		if err := probeTCP(endpoint.Addr(), int(endpoint.Port())); err != nil {
+			// The test driver is an ordinary user. The actual Traefik process
+			// can bind privileged ports and must still pass every HTTPS check.
+			if endpoint.Port() < 1024 && errors.Is(err, syscall.EACCES) {
+				continue
+			}
 			t.Fatalf("fixture needs free TCP %s: %v", address, err)
 		}
 	}

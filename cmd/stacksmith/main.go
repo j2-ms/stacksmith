@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 
 	"github.com/j2-ms/stacksmith"
 	"github.com/j2-ms/stacksmith/internal/adopt"
@@ -211,6 +212,16 @@ func main() {
 func execute(ctx context.Context, args []string, out, errOut io.Writer) int {
 	o, err := parse(args)
 	p, interactive := console(out, errOut, o)
+	// Let a disconnected operator's command cancel its subprocesses and
+	// remove private staging files. Keep normal service signals for the
+	// separately socket-activated filter.
+	menu := interactive && len(o.args) == 0
+	change := o.id != "" || len(o.args) > 0 && isChange(o.args[0])
+	if err == nil && runtime.GOOS == "linux" && (menu || change) {
+		var stop context.CancelFunc
+		ctx, stop = signal.NotifyContext(ctx, syscall.SIGHUP, syscall.SIGTERM)
+		defer stop()
+	}
 	diag := p
 	diag.out = errOut
 	if interactive {

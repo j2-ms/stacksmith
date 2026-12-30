@@ -160,6 +160,21 @@ class Setup(ServerFixture):
                            (STATE, 0o700), (STATE / "lock", 0o600)]:
             self.assertEqual(stat.S_IMODE(path.stat().st_mode), mode)
 
+    def test_refuses_unsupported_terminal_without_requesting_a_token(self):
+        with self.terminal() as term:
+            self.prompt(term, "Management hostname", HOST)
+            self.prompt(term, "ACME contact email", "ops@mydomain.test")
+            self.prompt(term, "Admin device addresses", "100.64.0.2")
+            self.prompt(term, "Status-only peers")
+            attrs = termios.tcgetattr(term.stdout)
+            attrs[3] &= ~termios.ICANON
+            termios.tcsetattr(term.stdout, termios.TCSANOW, attrs)
+            term.send("\n")
+            term.expect("hidden terminal", error=True)
+            term.finish(1)
+            self.assertNotIn(b"(hidden)", term.transcript[term.stdout])
+            self.assertFalse(ROOT.exists() or STATE.exists())
+
     def test_paste_cannot_approve_the_review(self):
         with self.terminal() as term:
             self.config(term)

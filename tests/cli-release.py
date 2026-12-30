@@ -580,7 +580,8 @@ exit 1
     def test_interrupt_during_resolver_or_private_cosign_download(self):
         self.install()
         self.without_system_cosign()
-        for marker in (Path("/hold-api"), Path("/hold")):
+        for marker, interrupt in ((Path("/hold-api"), signal.SIGINT), (Path("/hold"), signal.SIGINT),
+                                  (Path("/hold"), signal.SIGHUP), (Path("/hold"), signal.SIGTERM)):
             marker.touch()
             with subprocess.Popen([live, "update", "cli"], stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
                 try:
@@ -589,9 +590,10 @@ exit 1
                             break
                         time.sleep(0.05)
                     self.assertTrue(Path("/downloading").exists())
-                    process.send_signal(signal.SIGINT)
+                    process.send_signal(interrupt)
                     process.communicate(timeout=5)
                     self.assertEqual(process.returncode, 1)
+                    self.assertFalse(list(state.glob(".release-*")))
                 finally:
                     marker.unlink(missing_ok=True)
                     Path("/downloading").unlink(missing_ok=True)
