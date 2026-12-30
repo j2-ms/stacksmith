@@ -177,6 +177,10 @@ class Docs(unittest.TestCase):
             self.assertEqual((result.returncode, result.stderr), (0, b""))
             notes = (Path(work) / "notes.md").read_text(encoding="utf-8")
         self.check_command_names(notes, tag)
+        if operation == "stable":
+            self.assertTrue(notes.startswith("Set up Portainer over HTTPS"))
+        else:
+            self.assertIn("first.\n\nSet up Portainer over HTTPS", notes)
         for example in ("`stacksmith inspect operator@compute`", "`status --fleet`", "`discover --fleet`",
                         "exit 1", "exit 2", "unknown role", "Other hosts' results"):
             self.assertIn(example, notes)

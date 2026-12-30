@@ -4,12 +4,64 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"go/token"
+	"go/types"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
+
+// These conditions use only boolean operators and exact comparisons of known
+// values. Evaluate that subset as Go constants, without executing any scripts.
+func TestReleaseJobConditions(t *testing.T) {
+	jobs := releaseJobs(t)
+	const repo = "j2-ms/stacksmith"
+	for _, tc := range []struct {
+		job, operation, previous string
+		want                     bool
+	}{
+		{"build", "stable", "", true},
+		{"build", "candidate", "", true},
+		{"build", "promote", "", false},
+		{"verify", "stable", "success", false},
+		{"verify", "candidate", "success", true},
+		{"verify", "candidate", "failure", false},
+		{"verify", "candidate", "skipped", false},
+		{"verify", "promote", "skipped", true},
+		{"verify", "promote", "success", false},
+		{"verify", "promote", "failure", false},
+		{"promote", "candidate", "success", false},
+		{"promote", "stable", "success", false},
+		{"promote", "promote", "skipped", false},
+		{"promote", "promote", "failure", false},
+		{"promote", "promote", "success", true},
+	} {
+		job := jobs[tc.job]
+		for _, source := range []struct {
+			repo, ref string
+			cancelled bool
+		}{{repo, "tag", false}, {"other/fork", "tag", false}, {repo, "branch", false}, {repo, "tag", true}} {
+			// Build uses Actions' implicit success condition.
+			if tc.job == "build" && source.cancelled {
+				continue
+			}
+			expr := strings.NewReplacer(
+				"'", `"`, "github.repository", strconv.Quote(source.repo),
+				"github.ref_type", strconv.Quote(source.ref), "inputs.operation", strconv.Quote(tc.operation),
+				"needs."+fmt.Sprint(job.Needs)+".result", strconv.Quote(tc.previous),
+				"cancelled()", strconv.FormatBool(source.cancelled),
+			).Replace(job.If)
+			want := tc.want && source.repo == repo && source.ref == "tag" && !source.cancelled
+			got, err := types.Eval(token.NewFileSet(), nil, token.NoPos, expr)
+			if err != nil || got.Value == nil || got.Value.ExactString() != strconv.FormatBool(want) {
+				t.Errorf("%s condition %q = %v (%v), want %t", tc.job, expr, got.Value, err, want)
+			}
+		}
+	}
+}
 
 // The release fixtures exercise the real resolver and signature policy separately.
 // Here the verifier's output and GitHub responses are independent so we can change
@@ -32,22 +84,18 @@ python3() {
      "$(cat)" == "stable checked" && -f assets/install.sh ]] || return 1
   echo "$RECORD"
 }
+sleep() {
+  [[ "$1" == 2 || "$1" == 4 || "$1" == 8 ]] || return 1
+  AFTER=${AFTER_WAIT:-$AFTER}
+}
 `
 
 func TestCandidatePromotion(t *testing.T) {
 	jobs := releaseJobs(t)
 	verify, promote := jobs["verify"], jobs["promote"]
-	for _, job := range []string{"build", "verify", "promote"} {
-		if !strings.Contains(jobs[job].If, "github.repository == 'j2-ms/stacksmith'") ||
-			!strings.Contains(jobs[job].If, "github.ref_type == 'tag'") {
-			t.Fatalf("%s must reject a branch or fork dispatch", job)
-		}
-	}
-	if !strings.Contains(jobs["build"].If, "inputs.operation != 'promote'") ||
-		verify.Needs != "publish" || !strings.Contains(verify.If, "needs.publish.result == 'skipped'") ||
+	if verify.Needs != "publish" ||
 		verify.Permissions["contents"] != "read" || verify.Permissions["id-token"] != "" ||
-		promote.Needs != "verify" || !strings.Contains(promote.If, "inputs.operation == 'promote'") ||
-		!strings.Contains(promote.If, "needs.verify.result == 'success'") ||
+		promote.Needs != "verify" ||
 		promote.Permissions["contents"] != "write" || promote.Permissions["id-token"] != "" ||
 		promote.Env["PINNED_TAG_SHA"] != "${{ needs.verify.outputs.tag_sha }}" ||
 		len(promote.Steps) != 3 || promote.Steps[2].Env["MANIFEST"] != "${{ needs.verify.outputs.manifest }}" {
@@ -98,7 +146,8 @@ func TestCandidatePromotion(t *testing.T) {
 		"tag": tag, "commit": commit, "tagObject": commit, "releaseID": 43, "assets": files, "publishedAt": timestamp,
 		"stable": "v0.6.0", "stableTagObject": stable, "stableCommit": stable, "stableReleaseID": 42,
 	})
-	inventory := fmt.Sprintf("%x", sha256.Sum256([]byte(record+"\n")))
+	checksum := func(s string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(s+"\n"))) }
+	inventory := checksum(record)
 	candidate := encode(map[string]any{
 		"id": 43, "tag_name": tag, "target_commitish": "main", "published_at": timestamp,
 		"draft": false, "prerelease": true, "immutable": true, "assets": assets,
@@ -154,6 +203,9 @@ sha256sum stacksmith-linux-amd64 stacksmith-linux-arm64 > SHA256SUMS
 			if write && string(writes) != "PATCH\n" || !write && len(writes) != 0 {
 				t.Fatalf("unexpected promotion requests %q", writes)
 			}
+			if unknown, _ := os.ReadFile(filepath.Join(dir, "unexpected-ref")); len(unknown) != 0 {
+				t.Fatalf("unexpected tag lookup %q", unknown)
+			}
 			create, _ := os.ReadFile(filepath.Join(dir, "create"))
 			if job == "publish" && success {
 				for _, flag := range []string{"--verify-tag", "--prerelease", "--latest=false"} {
@@ -185,8 +237,16 @@ sha256sum stacksmith-linux-amd64 stacksmith-linux-arm64 > SHA256SUMS
 	run("different approval", "verify", false, false, "INVENTORY="+strings.Repeat("1", 64))
 	run("failed signature", "verify", false, false, "SIGNATURES=invalid")
 	run("same files", "promote", true, true)
+	run("different approval before patch", "promote", false, false, "INVENTORY="+strings.Repeat("1", 64))
+	invalid := strings.Replace(record, "v0.6.0", "v0.06.0", 1)
+	run("invalid stable tag", "promote", false, false, "MANIFEST="+invalid, "INVENTORY="+checksum(invalid))
+	other := strings.Replace(latest, `"id":42`, `"id":77`, 1)
+	run("stable release ID changed", "promote", false, false, "LATEST="+other)
+	run("stable tag moved", "promote", false, false, `PREVIOUS={"ref":"refs/tags/v0.6.0","object":{"sha":"`+commit+`"}}`)
 	run("interrupted after patch", "promote", false, true, "INTERRUPT=yes")
 	run("latest still stale", "promote", false, true, "AFTER="+latest)
+	run("latest briefly stale", "promote", true, true, "AFTER="+latest, "AFTER_WAIT="+promoted)
+	run("unrelated latest", "promote", false, true, "AFTER="+other, "AFTER_WAIT="+promoted)
 	run("withdrawn", "promote", false, false, "RELEASES=["+latest+"]")
 	run("already stable", "promote", false, false, "RELEASES=["+latest+","+promoted+"]")
 	run("different signed download", "verify", false, false, "OPERATION=candidate", "CONSENT="+consent, "INVENTORY=", "CHANGED=yes")

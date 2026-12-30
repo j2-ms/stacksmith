@@ -80,6 +80,8 @@ gh workflow run release.yml --repo j2-ms/stacksmith --ref "$tag" \
 
 `gh release create` [uploads the files to a draft before publication](https://cli.github.com/manual/gh_release_create). Wait for the read-only verification job. It downloads all six files and six verification bundles from the public release, checks every signature, compares both binaries with the signed checksums and records a candidate inventory. If anything fails, stop and inspect the draft or prerelease. Never recreate the tag.
 
+The `verify` job uses the same public endpoints as ordinary clients. If a GitHub API rate limit interrupts verification **after candidate publication**, confirm that the prerelease and signed workflow artifact are intact. Wait for the limit to reset, then rerun only `verify` on that candidate run. Do not repeat signing or publication. On a promotion run, rerunning `verify` can also start the write job.
+
 Independently [verify all downloads](release.md#operator-verification). From trusted source with trial support, set `assets` to the directory containing exactly the twelve verified files. Compute the same inventory with the [resolver used by the updater](../scripts/candidate.py).
 
 ```bash
@@ -107,7 +109,9 @@ gh workflow run release.yml --repo j2-ms/stacksmith --ref "$tag" \
 
 This dispatch skips build, signing and upload. It repeats the public verification and compares the approved inventory. A separate runner checks main, CI, both release identities and the complete asset list again. It stops if main has advanced, stable has changed, a higher release exists, or the candidate has changed or disappeared. GitHub [locks the assets and tag but allows channel changes](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases). A single [update by release ID](https://docs.github.com/en/rest/releases/releases#update-a-release) clears the prerelease flag and marks the same release latest. Installation remains a separate choice.
 
-**On interruption**, preserve the inventory and inspect the approved release ID and `releases/latest` before any further write. A lost response can mean promotion succeeded. Confirm the same twelve asset IDs, sizes and digests and run `bash -p scripts/start --resolve` to check what ordinary clients will see. If still a prerelease, investigate the failed check before another decision. If missing, inconsistent or superseded, stop. Never retry blindly, rebuild under that tag or move it. The workflow serializes its runs but cannot prevent a concurrent manual edit between API requests.
+Promotion leaves the notes unchanged. The **While marked Pre-release** notice applies only until promotion. If `releases/latest` still shows the previous stable release, the workflow checks again after 2, 4 and 8 seconds. It never repeats the promotion request.
+
+**On interruption or unconfirmed discovery**, preserve the inventory and inspect the approved release ID and `releases/latest` before any further write. A lost response or stale result can mean promotion succeeded. Confirm the same twelve asset IDs, sizes and digests and run `bash -p scripts/start --resolve` to check what ordinary clients will see. If still a prerelease, investigate the failed check before another decision. If missing, inconsistent or superseded, stop. Never retry blindly, rebuild under that tag or move it. The workflow serializes its runs but cannot prevent a concurrent manual edit between API requests.
 
 ## Maintain the verifier pins
 

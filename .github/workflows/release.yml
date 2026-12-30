@@ -323,14 +323,12 @@ jobs:
             stable) ;;
             candidate)
               flags=(--prerelease --latest=false)
-              channel="**While marked Pre-release**, this CLI is for an explicitly approved, one-time trial on an existing installation. Keep ordinary installs and updates on stable. Read the [trial and recovery instructions]($guide#try-one-cli-candidate) first."
+              channel="**While marked Pre-release**, this CLI is for an explicitly approved, one-time trial on an existing installation. Keep ordinary installs and updates on stable. Read the [trial and recovery instructions]($guide#try-one-cli-candidate) first."$'\n\n'
               ;;
             *) exit 1 ;;
           esac
           cat > "$RUNNER_TEMP/notes.md" <<EOF
-          $channel
-
-          Set up Portainer over HTTPS on your own Linux host. Stacksmith prepares and maintains the host. Use Portainer to deploy your apps.
+          ${channel}Set up Portainer over HTTPS on your own Linux host. Stacksmith prepares and maintains the host. Use Portainer to deploy your apps.
 
           From your workstation, try an existing Tailscale SSH login such as \`stacksmith inspect operator@compute\`. A result like **12 containers seen** can still exit 2 because credentials and journals are unchecked.
 
@@ -445,12 +443,16 @@ jobs:
           id=$(jq -er 'select(.tag == env.GITHUB_REF_NAME and .commit == env.GITHUB_SHA and
             .tagObject == env.PINNED_TAG_SHA) | .releaseID' <<< "$MANIFEST")
           [[ "$id" =~ ^[1-9][0-9]{0,19}$ ]]
-          stable=$(jq -er '.stable' <<< "$MANIFEST")
+          stable=$(jq -er '.stable | select(type == "string" and length <= 64 and
+            test("^v(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)\\z"))' <<< "$MANIFEST") ||
+            { echo "::error::Invalid stable tag in the reviewed inventory."; exit 1; }
           gh api "$api/git/ref/tags/$stable" |
             jq -e --argjson m "$MANIFEST" '.ref == ("refs/tags/" + $m.stable) and .object.sha == $m.stableTagObject'
-          gh api "$api/releases/latest" |
+          check_stable() {
             jq -e --argjson m "$MANIFEST" '.id == $m.stableReleaseID and .tag_name == $m.stable and
               .draft == false and .prerelease == false and .immutable == true'
+          }
+          gh api "$api/releases/latest" | check_stable
           check_release() {
             jq -e --argjson m "$MANIFEST" --argjson candidate "$1" '
               .id == $m.releaseID and .tag_name == $m.tag and .immutable == true and
@@ -464,4 +466,12 @@ jobs:
           # One mutation, no automatic retry. A lost response can mean success.
           echo "If interrupted, inspect release $id and releases/latest before any further decision."
           gh api --method PATCH "$api/releases/$id" -F prerelease=false -f make_latest=true | check_release false
-          gh api "$api/releases/latest" | check_release false
+          # Retry only the read, and only while it still shows the previous stable release.
+          latest=$(gh api "$api/releases/latest")
+          for delay in 2 4 8; do
+            check_stable <<< "$latest" >/dev/null || break
+            sleep "$delay"
+            latest=$(gh api "$api/releases/latest")
+          done
+          check_release false <<< "$latest" ||
+            { echo "::error::Promotion returned successfully but releases/latest does not confirm release $id. Inspect both before taking action."; exit 1; }

@@ -40,6 +40,7 @@ gh() {
     repos/j2-ms/stacksmith/branches/main) echo "$MAIN" ;;
     "repos/j2-ms/stacksmith/git/matching-refs/heads/$GITHUB_REF_NAME") echo "$BRANCHES" ;;
     "repos/j2-ms/stacksmith/git/ref/tags/$GITHUB_REF_NAME") echo "$REF" ;;
+    repos/j2-ms/stacksmith/git/ref/tags/*) echo "$2" >> unexpected-ref; return 1 ;;
     "repos/j2-ms/stacksmith/git/tags/$ANNOTATION") echo "$TAG" ;;
     *) return 1 ;;
   esac
