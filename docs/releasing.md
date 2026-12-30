@@ -14,7 +14,9 @@ GitHub appends a change list for the selected release tag to this introduction u
 
 ## Maintainer procedure
 
-A maintainer may explicitly delegate tagging and publication for one named version and reviewed commit. Confirm both values and consent to public Sigstore logging before proceeding. A merge or a green CI run alone does not authorize publication. Keep the approval record independent of the release.
+A maintainer may explicitly delegate tagging and publication for one named version and independently reviewed commit. Confirm both values, the channel and consent to public Sigstore logging before proceeding. A merge or a green CI run alone does not authorize publication. Keep the approval record independent of the release.
+
+Ship trial support through a regular stable release first. A trial requires an immutable stable version for rollback. Confirm immutability **before publishing that stable release**. For a later [candidate and its promotion](#try-a-candidate-then-decide-on-promotion), use the same tagging checks but different dispatches. Each is a separate decision.
 
 **Who can publish.** A repository writer who can create tags and dispatch workflows can publish the current green `main` commit. There is no second administrator approval or personal signing key requirement. The workflow checks the supplied values against GitHub but cannot establish who granted approval. A GitHub-verified signature on an annotated tag does not establish that its signer was authorized to release.
 
@@ -44,16 +46,72 @@ A maintainer may explicitly delegate tagging and publication for one named versi
 ```
 
 3. Stop if any check failed. A signed annotated tag is also supported when GitHub verifies the signature and the tag directly names the approved commit. Always supply the **commit SHA** as `reviewed_commit`. The workflow pins the exact Git object behind the tag and rechecks it and the current `main` tip before signing and again before publication.
-4. Dispatch **Release Core** from the exact tag. Before signing, the build fetches the launcher's public README URL and compares the bytes with `scripts/start` from the approved commit. Core CI checks that file against the pins in both guides. If the download fails or differs, stop and check the URL, tag and pins. The following command authorizes signing, public transparency logging and publication.
+4. For a **new stable release**, dispatch **Release Core** from the exact tag. Before signing, the build fetches the launcher's public README URL and compares the bytes with `scripts/start` from the approved commit. Core CI checks that file against the pins in both guides. If the download fails or differs, stop and check the URL, tag and pins. The following command authorizes signing, public transparency logging and immediate stable publication.
 
 ```bash
 gh workflow run release.yml --repo j2-ms/stacksmith --ref "$tag" \
-  -f reviewed_commit="$commit" -f publish="publish $tag with public Sigstore metadata"
+  -f operation=stable -f reviewed_commit="$commit" -f publish="publish $tag with public Sigstore metadata"
 ```
 
 5. Review all jobs and independently [download and verify the release](release.md#operator-verification) with `--download-all` and `--verify-all` using a trusted verifier. Check all six signed files and their bundles. Investigate any failed run before retrying. Signing can leave permanent public evidence even if publication subsequently fails. Inspect incomplete GitHub drafts separately. If the approved revision changes, obtain fresh approval for a new release.
 
-The workflow builds on a read-only runner, signs on a separate OIDC-enabled runner, and grants release write access only in the final job. Each job refuses an existing release for the tag. [Drafts are visible only with push access](https://docs.github.com/en/rest/releases/releases#list-releases), so a draft can still block publication after signing. Signing and publication download the preceding job's exact artifact ID with digest verification enabled. Neither job checks out the project or executes the new binaries.
+The workflow builds on a read-only runner, signs on a separate OIDC-enabled runner and grants release write access only to publish or promote. Build, sign and publish each refuse an existing release for the tag. [Drafts are visible only with push access](https://docs.github.com/en/rest/releases/releases#list-releases), so a draft can still block publication after signing. Signing and publication download the preceding job's exact artifact ID with digest verification enabled. Neither job checks out the project or executes the new binaries.
+
+## Try a candidate, then decide on promotion
+
+Use one fresh numeric tag for the entire trial. For example, a candidate for `v0.7.0` reports `v0.7.0` even before promotion. The public GitHub release shows **Pre-release**. The tag, release ID, embedded version, commit, signing workflow identity and twelve uploaded files stay the same on promotion. Any correction needs a higher version, a new tag, fresh approval and another trial.
+
+### Before publishing
+
+1. Check that the latest stable release is immutable, includes trial support and is at least v0.6.0. Demonstrate offline recovery to this stable version on a disposable installation. Include an interrupted replacement, an unusable candidate and retained settings and journals. Stop if the stable version cannot read the resulting state.
+2. Include `.github/trial-base` in the candidate's reviewed source. Put the exact compatible stable tag followed by one LF in that file. It records the compatibility decision at the commit verified by every signature. It cannot prove compatibility by itself. Remove it in a reviewed change before a future direct stable release, or update it for the next trial.
+3. Have a repository administrator confirm [immutable releases are enabled](https://docs.github.com/en/rest/repos/repos#check-if-immutable-releases-are-enabled-for-a-repository) before granting publication approval. The setting can change after a previous release. The workflow lacks administration access. It requires your confirmation and checks the published release itself. If immutability is missing, the prerelease can be public but verification, trial and promotion stop.
+4. Review the public notes and notification impact. [Creating a release triggers notifications](https://docs.github.com/en/rest/releases/releases#create-a-release), including a public prerelease. Do not rely on a second announcement when its channel changes. Ordinary installs and updates ignore prereleases. Older strict verifiers accept independently specified numeric tags and commits without checking the channel. Never approve that override for a trial.
+
+### Publish one candidate
+
+With explicit candidate approval, follow [steps 1–3](#maintainer-procedure). Choose a tag higher than every published version. Dispatch from that tag.
+
+```bash
+gh workflow run release.yml --repo j2-ms/stacksmith --ref "$tag" \
+  -f operation=candidate -f reviewed_commit="$commit" \
+  -f publish="publish candidate $tag with public Sigstore metadata (immutable releases confirmed)"
+```
+
+`gh release create` [uploads the files to a draft before publication](https://cli.github.com/manual/gh_release_create). Wait for the read-only verification job. It downloads all six files and six verification bundles from the public release, checks every signature, compares both binaries with the signed checksums and records a candidate inventory. If anything fails, stop and inspect the draft or prerelease. Never recreate the tag.
+
+The `verify` job uses the same public endpoints as ordinary clients. If a GitHub API rate limit interrupts verification **after candidate publication**, confirm that the prerelease and signed workflow artifact are intact. Wait for the limit to reset, then rerun only `verify` on that candidate run. Do not repeat signing or publication. On a promotion run, rerunning `verify` can also start the write job.
+
+Independently [verify all downloads](release.md#operator-verification). From trusted source with trial support, set `assets` to the directory containing exactly the twelve verified files. Compute the same inventory with the [resolver used by the updater](../scripts/candidate.py).
+
+```bash
+(
+  set -euo pipefail
+  inventory=$(mktemp)
+  bash -p scripts/start --resolve |
+    python3 -ISB scripts/candidate.py --resolve "$tag" "$assets" > "$inventory"
+  cat "$inventory"
+  sha256sum "$inventory"
+)
+```
+
+Compare that SHA-256 with the workflow result and the [one-installation trial](release.md#try-one-cli-candidate). Retain the exact JSON including the final LF. It binds both release IDs, versions, tag objects, commits, candidate publication time and each asset's ID, name, size and digest. Keep host details private. A returning operator's trial cannot establish unaided first use.
+
+### Promote those files
+
+Review the trial and recovery results before deciding. If approved, take `tag`, `commit` and `inventory_sha256` from the independent promotion approval. Use the existing tag.
+
+```bash
+gh workflow run release.yml --repo j2-ms/stacksmith --ref "$tag" \
+  -f operation=promote -f reviewed_commit="$commit" \
+  -f inventory_sha256="$inventory_sha256" -f publish="promote $tag to stable"
+```
+
+This dispatch skips build, signing and upload. It repeats the public verification and compares the approved inventory. A separate runner checks main, CI, both release identities and the complete asset list again. It stops if main has advanced, stable has changed, a higher release exists, or the candidate has changed or disappeared. GitHub [locks the assets and tag but allows channel changes](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases). A single [update by release ID](https://docs.github.com/en/rest/releases/releases#update-a-release) clears the prerelease flag and marks the same release latest. Installation remains a separate choice.
+
+Promotion leaves the notes unchanged. The **While marked Pre-release** notice applies only until promotion. If `releases/latest` still shows the previous stable release, the workflow checks again after 2, 4 and 8 seconds. It never repeats the promotion request.
+
+**On interruption or unconfirmed discovery**, preserve the inventory and inspect the approved release ID and `releases/latest` before any further write. A lost response or stale result can mean promotion succeeded. Confirm the same twelve asset IDs, sizes and digests and run `bash -p scripts/start --resolve` to check what ordinary clients will see. If still a prerelease, investigate the failed check before another decision. If missing, inconsistent or superseded, stop. Never retry blindly, rebuild under that tag or move it. The workflow serializes its runs but cannot prevent a concurrent manual edit between API requests.
 
 ## Maintain the verifier pins
 
