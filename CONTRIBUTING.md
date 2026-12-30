@@ -81,9 +81,9 @@ Use a **disposable Linux runner** for [Core CI](.github/workflows/ci.yml). Never
 
 - The Linux job checks privileged catalogue ownership, Docker adoption, refusal on drift and replay, encrypted recovery, Traefik routing, timer preservation and observer permissions. Some scripts create services, bind ports, manipulate accounts or start containers. [Portainer access](internal/base/access_linux_test.go) uses disposable TLS, local addresses and a simulated operator-controlled forward. A [separate namespace](internal/base/ports_linux_test.go) checks that a nonroot process without capabilities cannot bind a free low port, then connects to Traefik on 80 and 443 on both aliases and forces a known collision. It publishes no ports and changes no host settings. The [image check](internal/maintenance/registry_linux_test.go) compares current public Docker manifests and version tags with local Docker metadata without starting the containers.
 - [Maintenance](tests/live-maintenance.sh) checks real systemd timers, including a pause while an updater is running. A [separate boot test](tests/boot-maintenance.sh) starts a network-isolated systemd guest twice with the same private filesystem. It checks that a timer paused through the CLI stays disabled after the second boot. The runner itself never reboots.
-- The native AMD64 and ARM64 jobs [rebuild v0.1.0 through v0.4.0](docs/releasing.md#reproduction-and-tests) and exercise the README installer, upgrade to the v0.5.0 candidate, offline recovery and rollback. Two additional builds from the current checkout cover interruption, refusal, removal and reinstall. `tests/cli-release.py` writes system paths inside a network-disabled disposable container with simulated downloads and signatures. Run it through the job, never directly on a host. The [operator session test](tests/operator-session.py) simulates sign-in under an ordinary UID. A separate administrator process checks the exact request. Neither modifies sudo policy.
+- The native AMD64 and ARM64 jobs [rebuild v0.1.0 through v0.5.0](docs/releasing.md#reproduction-and-tests) and exercise the README installer, upgrades to v0.6.0, offline recovery and rollback. Three synthetic versions cover a stable installation, a one-time CLI trial and a later stable update. `tests/cli-release.py` writes system paths inside a network-disabled disposable container with simulated downloads and signatures. Run it through the job, never directly on a host. The [operator session test](tests/operator-session.py) simulates sign-in under an ordinary UID. A separate administrator process checks the exact request. Neither modifies sudo policy.
 - Both architectures run [readiness](tests/readiness.py) and [guided setup](tests/setup.py) with the release candidate in network-disabled containers. These tests use synthetic inventories, real socket binds and pseudoterminals. Check that the token never appears on either output stream and that signals during hidden input restore terminal echo.
-- Fresh containers on each architecture download and verify signed v0.3.0 and v0.4.0 in strict mode, compare installed bytes with the recorded digests and check temporary Cosign cleanup. Each needs public HTTPS access to GitHub and Sigstore and the distribution's curl package. It has no credentials, writable host paths or Docker socket.
+- Fresh containers on each architecture download and verify signed v0.3.0, v0.4.0 and v0.5.0 in strict mode, compare installed bytes with the recorded digests and check temporary Cosign cleanup. Each needs public HTTPS access to GitHub and Sigstore and the distribution's curl package. It has no credentials, writable host paths or Docker socket.
 - For changes to the operator path, check the [terminal walkthrough](tests/terminal.py) and [documentation tests](tests/docs.py). Feedback from operators and contributors after release informs subsequent versions. Public signing, real DNS, tailnet access, authenticated Portainer rollout and recovery cutover remain separate operator decisions.
 
 ## Try it with a new operator
@@ -96,17 +96,27 @@ time without naming a command.
 | Goal for the participant | What to watch for |
 | --- | --- |
 | Sign in to Portainer on this host over HTTPS. | Can they distinguish installing the CLI, saving settings and starting services? Can they find the sign-in address and identify the right Docker host? |
+| Manage this Docker host from the Portainer Server you already use. | Can they keep the existing Server, check private access, register this host and recognize its workloads? |
 | Keep a record of what’s running without changing who manages it. | Can they see which components were detected and correct a choice? |
 | Find out which services would restart. Leave them running. | Can they stop after review and confirm the schedule stayed in place? |
 | Update only the tool. Pause at the decision and return later. | Can they find the original plan, tell whether it is still usable and verify the active version? |
 
 Start each goal from a known state. Supply test-only DNS, credentials
-and devices for the sign-in exercise. Stop at any missing prerequisite
-or uncertain result. Pause observation during private input. Keep only
-the goal, first wrong turn, and whether the person finished, stopped
-safely or needed help. Exclude names, commands containing private data,
-IDs and recordings. Fix the first confusing step and repeat with someone
-new. Keep these observations separate from automated test results.
+and devices for sign-in. For the second goal, provide a separate test
+Server and authorization for a restricted private connection. Give the
+two setup goals to different newcomers. Stop at a missing prerequisite
+or uncertain result. Pause observation during private input.
+
+Keep the goal, first hesitation, counts of lookups, repeated decisions
+and interruptions, and whether the person finished, stopped safely or
+needed help. Exclude names, commands containing private data, IDs and
+recordings. Fix the first confusing step and repeat with someone new.
+
+Record returning operators separately. After a disconnect or an eligible
+CLI reinstall, can they recognize their saved work, decline management
+and confirm the same services and settings remain? A CLI trial on an
+existing installation also counts as returning use. Keep scripted
+checks separate from both kinds of operator experience.
 
 ## Submit a pull request
 
