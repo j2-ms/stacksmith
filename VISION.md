@@ -46,6 +46,11 @@ to answer a question when the answer affects the work.
 
 ## Coming back
 
+I can remove and reinstall the CLI without losing my services or settings.
+It shows me what it recognizes, what it can reuse and what I need to decide.
+If a service still depends on the CLI, I find out before removal. When I
+return, Stacksmith asks before managing my existing installation again.
+
 I can see which host I’m on, what Stacksmith verified and what still needs
 attention. On a host that already runs services, I can record a baseline
 without changing who manages them. I can update the CLI without touching
