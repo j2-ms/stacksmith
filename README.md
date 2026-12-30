@@ -5,90 +5,118 @@
 
 # Stacksmith Core
 
-> [!WARNING]
-> Stacksmith Core is in v0. Expect breaking changes until v1.
-> [Check what to do before upgrading](docs/release.md#before-upgrading).
+Stacksmith helps you run Docker apps on your own Linux host. It sets up
+**Portainer** so you can deploy and manage apps in a browser, and **Traefik**
+so you can reach them over HTTPS. The CLI handles the Docker network,
+Compose files and service checks. Later you can use it to back up Portainer,
+upgrade services or connect another host.
 
-Inspect Linux Docker hosts, spot gaps in their setup and review one change at a time. Stacksmith can prepare a new host or help look after an existing one. **Portainer keeps deploying your applications.**
+<a id="first-five-minutes"></a>
 
-**First install on Linux AMD64 or ARM64** · Use a trusted copy of this README and an administrator account with sudo, Bash, GNU coreutils, system curl, `cmp`, CA certificates and Python 3.10+. No Go or system Cosign required. In a terminal, review the version, architecture and commit, then type `install` once to create `/usr/local/bin/stacksmith`. Enter cancels.
+## Install the CLI
+
+On the Linux host, use your usual login with sudo. You’ll need AMD64 or
+ARM64, Bash, curl, Python 3.10+ and [standard system tools](docs/release.md#first-install).
+Already have Stacksmith? [Check before updating](#update-or-remove-the-cli).
+
+Use the same command for every stable release. It checks the launcher,
+shows the version and asks before installing the CLI. No services start.
 
 ```bash
-sudo /bin/bash -pec 'PATH=/usr/bin:/bin; f=$(mktemp /root/ss.XXXXXXXX); trap "rm -f $f" EXIT; curl -qfsm60 --max-filesize 65536 -o "$f" https://raw.githubusercontent.com/j2-ms/stacksmith/v0.4.0/scripts/start 2>/dev/null || { echo "Check curl and GitHub access" >&2; exit 1; }; echo "315c9ef4cf135c75e9e93c880ee8ea6ad0b3f7e5216c1fa970b8f68464169439  $f" | sha256sum -c --quiet -; /bin/bash -p "$f" --start'
+sudo /bin/bash -pec 'PATH=/usr/bin:/bin; f=$(mktemp /root/ss.XXXXXXXX); trap "rm -f $f" EXIT; curl -qfsm60 --max-filesize 65536 -o "$f" https://raw.githubusercontent.com/j2-ms/stacksmith/main/scripts/start 2>/dev/null || { echo "Check curl and GitHub access" >&2; exit 1; }; echo "3dbcf68579315df79baeb2c27624ccb001beaf41be4edef37e82ec1a02eed68e  $f" | sha256sum -c --quiet -; /bin/bash -p "$f" --start'
 ```
 
-**Published stable** trusts the Stacksmith publisher to choose the latest release. For **[strict selection](docs/release.md#strict-selection)**, add `--strict` after `--start` inside the final quote and enter an independently approved tag and full commit. Both paths check the pinned launcher, verify the installer before execution, then verify both signed binaries and the exact checksum list. A [temporary pinned Cosign](docs/release.md#first-install) is used if needed. No services start.
+Review the [signed release](docs/release.md#first-install) and type
+`install`. Enter cancels. Follow the installer’s instructions to
+[check which copy runs](docs/release.md#find-the-active-copy).
+If the installer doesn’t suggest `setup`, see [earlier versions](docs/bootstrap.md#earlier-versions).
 
-**Already on v0.3.0?** Its updater still needs [system Cosign](docs/release.md#system-cosign-for-v030). A user Go install or package symlink can fail its checks even when `cosign version` works.
+## Sign in to Portainer
 
-## First five minutes
+On a new host, have Docker Engine with Compose, systemd and Tailscale ready.
+Connect your browser device to Tailscale too. For HTTPS, the current setup
+uses [a hostname and a Cloudflare DNS token](docs/bootstrap.md#management-dns-and-credentials).
 
-On Linux, make sure your shell finds the verified installation. Before using `sudo stacksmith`, [check that sudo finds the same copy](docs/release.md#find-the-active-copy).
+```sh
+stacksmith setup
+```
 
-As your usual user, try a read-only check.
+1. Create a DNS-only A record for your hostname using the Tailscale
+   address Stacksmith shows. Enter the hostname, certificate contact email
+   and the Tailscale address of your browser device. Give the token only
+   at the hidden prompt.
+2. Review the private settings and type `save`. Review the services and
+   type `install` when you want them to start.
+3. Open the HTTPS address Stacksmith prints. Sign in as `admin` using the
+   private password file it identifies. Change the password and check that
+   Portainer shows your Docker host.
+
+[Walk through setup](docs/bootstrap.md#guided-server-setup) ·
+[Connect to an existing Portainer](docs/bootstrap.md#join-an-agent)
+
+## Already running containers?
+
+Inspect this host without changing it.
 
 ```sh
 stacksmith status
 ```
 
-Look for the host name and what Stacksmith could read. **Exit 2** means some evidence is missing. You can start here without adopting anything. Run `stacksmith` in a terminal for the menu, `stacksmith inspect --help` for one task or use [`--json` for scripts](docs/operators.md#agent-contract).
+Look for the hostname and what Stacksmith could read. Exit 2 means there’s
+more to check. You can [record a baseline](docs/operators.md#baseline-a-host)
+and keep managing your services as you do now.
 
-### Update or remove the CLI
+### Find a task
 
-[Save the recovery tool](docs/release.md#save-the-recovery-tool) before changing the installation. On an installed Linux host, open the trusted copy in a terminal.
+Run `stacksmith` for the version and common tasks. Add `--help` to a
+command for examples. Use `--verbose` for full details.
 
 ```sh
-sudo stacksmith
+stacksmith setup --help
+stacksmith --help --verbose
 ```
 
-Choose **11** to [update Stacksmith](docs/release.md#update-the-cli) or **12** to [remove it](docs/release.md#uninstall-the-cli). Check the host, what will change and how to recover. **Enter** at the decision saves the plan for later. **13** shows [saved work and removal blockers](docs/work.md) on v0.3.0 and newer.
-
-If you are authorized and ready to start now, answer **y** at the update question `[y/N]` or type **remove** to delete only the CLI. Press **Enter** to submit your answer. Services, credentials and workloads stay in place. Menus through v0.4.0 ask for `apply` and the full plan ID instead.
-
-[Find the active copy](docs/release.md#find-the-active-copy) · [Check after a disconnect](docs/release.md#check-the-installed-file) · [Roll back](docs/release.md#interruption-and-rollback) · [Reinstall](docs/release.md#verify-removal-and-reinstall) · [Get help](docs/release.md#troubleshooting)
+[Commands for scripts](docs/operators.md#agent-contract) · [Get help](docs/release.md#troubleshooting)
 
 ### Inspect from your workstation
 
-On Linux use a [signed release](https://github.com/j2-ms/stacksmith/releases). Windows and macOS support inspection and catalogue browsing with a [local workstation build](CONTRIBUTING.md#build-and-test).
-
-Use an existing Tailscale SSH login. Replace `operator@compute` with your destination. The Linux target needs Python 3 and access to Docker for a complete container inventory. This read-only probe installs nothing there.
+Use [a workstation build](CONTRIBUTING.md#build-and-test) on Windows or macOS,
+or the Linux CLI. Replace `operator@compute` with your Tailscale SSH login.
 
 ```sh
 stacksmith inspect operator@compute
 ```
 
-For example, a partial observation might show
+The [read-only probe](docs/operators.md#first-look-before-installation)
+uses Python 3 on the host and installs nothing. Private files and journals
+remain unchecked. Docker access determines how much inventory you can see.
 
-```text
-compute · Partial inspection (exit 2)
-12 containers seen
-Tailscale status unknown
-Credentials and journals unchecked
-Check journals directly on compute
+### Update or remove the CLI
 
-Review remote findings (shell command)
-stacksmith doctor operator@compute
-```
+Stacksmith is in v0. [Check for breaking changes](docs/release.md#before-upgrading)
+and [save the recovery tool](docs/release.md#save-the-recovery-tool) first.
 
-**Exit 2 means there is more to check.** Remote doctor uses the same limited evidence. Unavailable Docker inventory is different from a confirmed empty list. Check private state on the host. [Inspect a fleet](docs/operators.md#first-look-before-installation) with the same read-only probe or use `--verbose` for detail.
+| Goal | Command or guide |
+| --- | --- |
+| Update the CLI | [`stacksmith update`](docs/release.md#update-the-cli) |
+| Upgrade services on this host | [`stacksmith upgrade`](internal/maintenance/README.md) |
+| Continue a review | [`stacksmith resume`](docs/work.md) |
+| Recover or remove the CLI | [Rollback](docs/release.md#interruption-and-rollback) · [Removal](docs/release.md#uninstall-the-cli) · [Reinstall](docs/release.md#verify-removal-and-reinstall) |
 
-### On the Linux host
-
-For a new Server, [check reserved names and ports](docs/bootstrap.md#check-server-readiness) before configuring DNS. Once you have the management hostname and a dedicated Cloudflare token, [guided setup](docs/bootstrap.md#guided-server-setup) can save private settings. You decide whether to start services after reviewing the installation.
-
-```sh
-sudo stacksmith init server --check
-sudo stacksmith init server --setup
-```
-
-If you have authorized root access and want to [record an existing installation](docs/operators.md#baseline-a-host), inspect first and save a plan.
+**On v0.4.0 or earlier**, bare `update` meant service maintenance.
+[Migrate existing scripts](docs/release.md#migrate-service-commands-from-v040).
+Check [sudo’s search path](docs/release.md#find-the-active-copy) before
+opening the administrator menu.
 
 ```sh
-sudo stacksmith discover
-sudo stacksmith plan adopt --component maintenance
+sudo stacksmith
 ```
 
-Review the host, impact, recovery and expiry. If authorized, run the displayed apply command within 15 minutes. It starts the change without another prompt. Check `sudo stacksmith doctor` afterward. If you lose the result, check the host and journal before doing anything else. For a new deployment, follow [bootstrap](docs/bootstrap.md).
+Choose **11** to update the CLI or **12** to review removal.
+**On v0.3.0**, install [system Cosign](docs/release.md#system-cosign-for-v030)
+and use menu **11** or the [strict preview](docs/release.md#update-the-cli)
+with an independently approved tag and full commit. The separate
+**64-character plan ID** approves the reviewed change.
 
 ## Where things live
 
@@ -101,7 +129,7 @@ Review the host, impact, recovery and expiry. If authorized, run the displayed a
 
 ### Prepare an application
 
-Use a reviewed checkout of the catalogue at a revision with [service descriptors](internal/catalog/README.md). The CLI reads local files and never runs catalogue hooks. Repeat `--catalog` to search multiple sources. Use one source when an app ID is ambiguous.
+Use a reviewed checkout of the catalogue at a revision with [service descriptors](internal/catalog/README.md). The CLI reads local files and never runs catalogue hooks. Run `stacksmith catalog` to search, then type the app number to see its inputs. On Linux, you can review private file preparation for a new deployment. Repeat `--catalog` to search multiple sources. Use one source when an app ID is ambiguous.
 
 ```sh
 stacksmith catalog search paper --catalog /srv/catalogue
@@ -128,7 +156,7 @@ For an existing project, [record a baseline](docs/operators.md#baseline-a-host) 
 
 ## Contribute
 
-[Contributor guide](CONTRIBUTING.md#build-and-test) · [Report a problem safely](docs/release.md#report-a-problem)
+[Vision](VISION.md) · [Ubiquitous Language](UBIQUITOUS_LANGUAGE.md) · [Contributor guide](CONTRIBUTING.md#build-and-test) · [Report a problem safely](docs/release.md#report-a-problem)
 
 ## License
 

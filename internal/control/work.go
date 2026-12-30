@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/j2-ms/stacksmith/internal/discovery"
+	"github.com/j2-ms/stacksmith/internal/maintenance"
 	"github.com/j2-ms/stacksmith/internal/plan"
 	"github.com/j2-ms/stacksmith/internal/progress"
 	"github.com/j2-ms/stacksmith/internal/state"
@@ -28,22 +29,23 @@ type WorkReport struct {
 }
 
 type WorkItem struct {
-	ID            string       `json:"id"`
-	Status        string       `json:"status"`
-	Host          string       `json:"host,omitempty"`
-	Action        string       `json:"action,omitempty"`
-	Target        string       `json:"target,omitempty"`
-	Created       time.Time    `json:"created,omitzero"`
-	Expires       time.Time    `json:"expires,omitzero"`
-	Marker        string       `json:"marker"`
-	Journal       string       `json:"journal"`
-	Started       time.Time    `json:"started,omitzero"`
-	Finished      time.Time    `json:"finished,omitzero"`
-	StoppedBefore string       `json:"stoppedBefore,omitempty"`
-	Explanation   string       `json:"explanation,omitempty"`
-	Config        string       `json:"config,omitempty"`
-	Catalogs      []string     `json:"catalogs,omitempty"`
-	Impact        *plan.Impact `json:"impact,omitempty"`
+	ID            string               `json:"id"`
+	Status        string               `json:"status"`
+	Host          string               `json:"host,omitempty"`
+	Action        string               `json:"action,omitempty"`
+	Target        string               `json:"target,omitempty"`
+	Created       time.Time            `json:"created,omitzero"`
+	Expires       time.Time            `json:"expires,omitzero"`
+	Marker        string               `json:"marker"`
+	Journal       string               `json:"journal"`
+	Started       time.Time            `json:"started,omitzero"`
+	Finished      time.Time            `json:"finished,omitzero"`
+	StoppedBefore string               `json:"stoppedBefore,omitempty"`
+	Explanation   string               `json:"explanation,omitempty"`
+	Config        string               `json:"config,omitempty"`
+	Catalogs      []string             `json:"catalogs,omitempty"`
+	Impact        *plan.Impact         `json:"impact,omitempty"`
+	Components    []maintenance.Result `json:"components,omitempty"`
 }
 
 func (r WorkReport) Incomplete() bool {
@@ -52,7 +54,7 @@ func (r WorkReport) Incomplete() bool {
 
 func localOperator() (string, error) {
 	if runtime.GOOS != "linux" || os.Geteuid() != 0 {
-		return "", errors.New("private work checks require an authorized root operator on the Linux host")
+		return "", errors.New("Stacksmith needs administrator access on this Linux host to read private work. Ask an administrator to check the saved records.")
 	}
 	return discovery.LocalHostname()
 }
@@ -211,7 +213,7 @@ func inspectItem(id string, entry journalRecord, journalKnown bool, now time.Tim
 	if !errors.Is(err, os.ErrNotExist) {
 		item.Marker = "invalid"
 		if err == nil && json.Unmarshal(raw, &marker) == nil && marker.SchemaVersion == 1 &&
-			marker.Status == "started" && marker.StoppedBefore == "" && marker.ID == id && !marker.Time.IsZero() {
+			marker.Status == "started" && marker.validComponents() && marker.StoppedBefore == "" && marker.ID == id && !marker.Time.IsZero() {
 			item.Marker = "present"
 			item.Started = marker.Time
 		}
@@ -255,6 +257,9 @@ func inspectItem(id string, entry journalRecord, journalKnown bool, now time.Tim
 		return item, &marker
 	default:
 		item.Status = entry.final.Status
+		if detail {
+			item.Components = entry.final.Components
+		}
 		if entry.final.StoppedBefore != "" {
 			item.StoppedBefore = entry.final.StoppedBefore
 			item.Explanation = stopExplanation(item.StoppedBefore) + " Plan consumed. Do not replay."

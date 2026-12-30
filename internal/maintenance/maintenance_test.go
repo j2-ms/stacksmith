@@ -7,8 +7,11 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/j2-ms/stacksmith/internal/discovery"
+	"github.com/j2-ms/stacksmith/internal/plan"
+	"github.com/j2-ms/stacksmith/internal/recovery"
 )
 
 const status = "https://management.example.com/api/status"
@@ -84,6 +87,16 @@ func TestTargets(t *testing.T) {
 }
 
 func TestPreserveExistingJobs(t *testing.T) {
+	// Scheduler ownership compares the exact bytes installed before the
+	// manual Server expiry checks (1c53b9f). Preserve both variants.
+	for withAgent, want := range map[bool]string{
+		false: "e1ee61d85879cccdf5dfa4cddd11f7ec208ef0abd0f6a6e8e622b4915f90a906",
+		true:  "d538ecd953e1d2cc0d51e705a04ffa46938bbd8c0cb3b3824b606c3fe55a46e6",
+	} {
+		if sum(script(withAgent, "", "")) != want {
+			t.Fatal("installed scheduler changed")
+		}
+	}
 	s, cfg := example(t, "combined", true)
 	s.Maintenance.ScriptSHA256 = sum(lf(legacy))
 	cfg = bytes.Replace(cfg, []byte(": false"), []byte(": true"), 1)
@@ -109,22 +122,58 @@ func TestPreserveExistingJobs(t *testing.T) {
 
 func TestServerBackupGate(t *testing.T) {
 	s, cfg := example(t, "server", true)
-	for _, verify := range []func(string) (string, error){
-		func(string) (string, error) { return "", errors.New("missing") },
-		func(string) (string, error) { return "", nil },
+	proof := proofFixture()
+	for _, verify := range []func(string) (recovery.VerifiedBackup, error){
+		func(string) (recovery.VerifiedBackup, error) { return recovery.VerifiedBackup{}, errors.New("missing") },
+		func(string) (recovery.VerifiedBackup, error) {
+			return recovery.VerifiedBackup{Expires: proof.Expires}, nil
+		},
+		func(string) (recovery.VerifiedBackup, error) {
+			return recovery.VerifiedBackup{Digest: proof.Digest}, nil
+		},
+		func(string) (recovery.VerifiedBackup, error) {
+			return recovery.VerifiedBackup{Digest: proof.Digest, Expires: time.Now()}, nil
+		},
 	} {
 		if _, err := prepare(s, "update-server", cfg, verify); err == nil {
 			t.Fatal("accepted invalid receipt")
 		}
 	}
-	c, err := prepare(s, "update-server", cfg, func(got string) (string, error) {
+	c, err := prepare(s, "update-server", cfg, func(got string) (recovery.VerifiedBackup, error) {
 		if got != image {
 			t.Fatal("wrong image")
 		}
-		return "verified", nil
+		return proof, nil
 	})
-	if err != nil || !c.Impact.BackupRequired || c.Receipt != "verified" || len(c.Impact.Restarts) != 1 || c.Impact.Restarts[0] != "stacksmith_portainer" {
+	if err != nil || !c.Impact.BackupRequired || c.Receipt != proof.Digest || c.backupExpires != proof.Expires || len(c.Impact.Restarts) != 1 || c.Impact.Restarts[0] != "stacksmith_portainer" {
 		t.Fatal(c, err)
+	}
+	old := c
+	old.backupExpires = time.Time{}
+	if plan.Digest(old) != plan.Digest(c) || bytes.Equal(invocation(old), invocation(c)) {
+		t.Fatal("runtime deadline must affect only the invoked policy")
+	}
+}
+
+func TestServerUpdateBackupDeadline(t *testing.T) {
+	s, cfg := example(t, "combined", true)
+	proof := proofFixture()
+	proof.Expires = time.Unix(4_000_000_000, 123_456_789)
+	c, err := prepare(s, "update-server", cfg, func(string) (recovery.VerifiedBackup, error) { return proof, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	python := "python3"
+	if runtime.GOOS == "windows" {
+		python = "python"
+		if _, err := exec.LookPath(python); err != nil {
+			t.Skip("Python unavailable")
+		}
+	}
+	cmd := exec.CommandContext(t.Context(), python, "-I", "-B", "testdata/update_server.py")
+	cmd.Stdin = bytes.NewReader(invocation(c))
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v %s", err, out)
 	}
 }
 

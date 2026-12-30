@@ -67,7 +67,7 @@ func TestFocusedHelp(t *testing.T) {
 	for _, width := range []int{44, 80} {
 		for _, args := range [][]string{nil, {"inspect"}, {"doctor"}} {
 			var out bytes.Buffer
-			if err := (printer{out: &out, width: width}).help(args); err != nil {
+			if err := (printer{out: &out, width: width}).help(args, false); err != nil {
 				t.Fatal(err)
 			}
 			for _, line := range strings.Split(out.String(), "\n") {
@@ -83,7 +83,7 @@ func TestLinuxHelpKeepsWorkstationExecutableOutOfPrivilegedCommands(t *testing.T
 	for name, topic := range topics {
 		var out bytes.Buffer
 		p := printer{out: &out, width: 44, executable: func() string { return "./workstation" }}
-		if err := p.help(strings.Fields(name)); err != nil {
+		if err := p.help(strings.Fields(name), false); err != nil {
 			t.Fatal(err)
 		}
 		s := out.String()
@@ -91,7 +91,7 @@ func TestLinuxHelpKeepsWorkstationExecutableOutOfPrivilegedCommands(t *testing.T
 			t.Fatal(s)
 		}
 		// Some commands also work over SSH without local administrative access.
-		if name == "apply" || name == "plan" || name == "verify" || !strings.HasPrefix(topic.example, "sudo ") {
+		if name == "apply" || name == "plan" || name == "verify" || name == "init server" || name == "init combined" || !strings.HasPrefix(topic.example, "sudo ") {
 			continue
 		}
 		if strings.Contains(s, "./workstation") || !strings.Contains(s, "sudo stacksmith "+topic.usage+"\n") {
@@ -242,9 +242,9 @@ func TestFleetPrioritizesFailuresAndKeepsReadableHosts(t *testing.T) {
 		{Status: "passed", ID: "pass", Message: "All good"},
 		{Status: "unverified", ID: "gap", Message: "No access"},
 		{Status: "failed", ID: "urgent", Resource: "host\x1b\r\n\u202e", Message: "Review listeners."},
-	}}
+	}, nil}
 	partial, _ := json.Marshal(r)
-	good, _ := json.Marshal(report{1, "server", r.Findings[:1]})
+	good, _ := json.Marshal(report{1, "server", r.Findings[:1], nil})
 	rows := []fleet.Result{{Name: "server", Output: good}, {Name: "compute", Code: 2, Output: partial}, {Name: "lost", Code: 1, Error: "SSH failed"}}
 	o := options{args: []string{"doctor"}, verbose: true, inventory: "private fleet.yml", all: true}
 	var out bytes.Buffer
@@ -265,7 +265,7 @@ func TestFleetPrioritizesFailuresAndKeepsReadableHosts(t *testing.T) {
 	out.Reset()
 	o.verbose = false
 	p.render(rows[:2], o, 2)
-	if !strings.Contains(out.String(), "\nstacksmith doctor --verbose --host compute --inventory 'private fleet.yml'\n") ||
+	if !strings.Contains(out.String(), "\nstacksmith doctor --verbose --fleet --inventory 'private fleet.yml'\n") ||
 		strings.Contains(out.String(), "All good") {
 		t.Fatal(out.String())
 	}
@@ -308,7 +308,7 @@ func TestReviewAndFreshDecision(t *testing.T) {
 		{"apply " + strings.Repeat("a", 64) + "\nq\n", false, 0}, {"y\n1\nq\n", true, 1}, {"YeS\nq\n", true, 1},
 	} {
 		var out, diag bytes.Buffer
-		g := guide{ctx: t.Context(), input: bufio.NewReader(strings.NewReader("3\nmistake\nmaintenance\n" + tc.input)), p: printer{out: &out, width: 44, color: true}, diag: printer{out: &diag, width: 44}}
+		g := guide{ctx: t.Context(), input: bufio.NewReader(strings.NewReader("mistake\nmaintenance\n" + tc.input)), p: printer{out: &out, width: 44, color: true}, diag: printer{out: &diag, width: 44}}
 		stage, apply, prompts := 0, 0, 0
 		g.fresh = func() error {
 			prompts++
@@ -318,6 +318,9 @@ func TestReviewAndFreshDecision(t *testing.T) {
 			return nil
 		}
 		g.run = func(ctx context.Context, o options) (any, int, error) {
+			if slices.Equal(o.args, []string{"status"}) {
+				return discovery.Snapshot{Host: "test-host", Docker: true}, 0, nil
+			}
 			if o.id != "" {
 				apply++
 				if o.id != x.ID || !strings.Contains(out.String(), "\n"+x.ID+"\n") {
@@ -331,7 +334,7 @@ func TestReviewAndFreshDecision(t *testing.T) {
 			stage++
 			return x, 0, nil
 		}
-		if code := g.home(false); code != tc.code || stage != 1 || apply != 0 && !tc.applied || tc.applied && apply != 1 {
+		if code := g.startTask(options{args: []string{"adopt"}}, false); code != tc.code || stage != 1 || apply != 0 && !tc.applied || tc.applied && apply != 1 {
 			t.Fatal(tc, code, stage, apply, out.String(), diag.String())
 		}
 		if prompts == 0 || strings.Contains(out.String(), "apply --plan") {
@@ -362,8 +365,10 @@ func TestWorkstationCorrectionsAndDuplicateSource(t *testing.T) {
 		}
 	}
 	var out, diag bytes.Buffer
-	code := guided(t.Context(), strings.NewReader("typo\n1\n--fleet\nb\n5\nmissing\napp\n9\n2\nq\n"), printer{out: &out, width: 44}, printer{out: &diag, width: 44}, true, options{roots: roots})
-	if code != 0 || !strings.Contains(out.String(), "\nSource and Compose file\n"+roots[1]+"\n") || strings.Count(out.String(), "Application ID") != 2 || strings.Count(diag.String(), "Try again") != 3 {
+	o := options{args: []string{"catalog"}, roots: roots}
+	g := newGuide(t.Context(), strings.NewReader("typo\n*\n0\n9\n2\n\n"), printer{out: &out, width: 96}, printer{out: &diag, width: 96}, o)
+	code := g.startTask(o, true)
+	if code != 0 || !strings.Contains(out.String(), roots[1]) || !strings.Contains(out.String(), "Source and Compose file") || strings.Count(diag.String(), "Choose a listed") != 2 {
 		t.Fatal(code, out.String(), diag.String())
 	}
 	out.Reset()
@@ -388,7 +393,7 @@ func TestCommandsHonorScope(t *testing.T) {
 		t.Fatal(out.String())
 	}
 	out.Reset()
-	p.receipt(control.Receipt{Action: "prepare", Target: "app", Catalogs: []string{"/catalogue one", "/srv/other"}}, options{})
+	p.receipt(control.Receipt{Action: "prepare", Target: "app", Status: "applied", Catalogs: []string{"/catalogue one", "/srv/other"}}, options{})
 	if !strings.Contains(out.String(), "\nsudo stacksmith verify app --catalog '/catalogue one' --catalog /srv/other\n") {
 		t.Fatal(out.String())
 	}
@@ -407,7 +412,15 @@ func TestWorkstationPTY(t *testing.T) {
 	}
 	ctx, cancel := signal.NotifyContext(t.Context(), os.Interrupt)
 	defer cancel()
-	o := options{ascii: os.Getenv("STACKSMITH_TEST_ASCII") == "1"}
+	end := slices.Index(os.Args, "--")
+	if end < 0 {
+		t.Fatal("missing task")
+	}
+	o, err := parse(os.Args[end+1:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	o.ascii = o.ascii || os.Getenv("STACKSMITH_TEST_ASCII") == "1"
 	p, interactive := console(os.Stdout, os.Stderr, o)
 	if !interactive {
 		t.Fatal("expected a terminal")
@@ -415,7 +428,8 @@ func TestWorkstationPTY(t *testing.T) {
 	diag := p
 	diag.out = os.Stderr
 	ctx = progress.With(ctx, func(s string) { diag.text("Working" + diag.sep() + s) })
-	if code := guided(ctx, os.Stdin, p, diag, true, o); code != 0 {
+	g := newGuide(ctx, os.Stdin, p, diag, o)
+	if code := g.startTask(o, true); code != 0 {
 		t.Fatalf("guide exited %d", code)
 	}
 }
@@ -441,9 +455,38 @@ func TestPartialFleetExport(t *testing.T) {
 	}
 	var out bytes.Buffer
 	(printer{out: &out, width: 44, ascii: true}).fleet(rows, options{args: []string{"export"}, inventory: "work.yml", all: true, verbose: true})
-	for _, want := range []string{"Export incomplete", "other - Failed", "compute - agent", "\napp\n", "stacksmith status --host other --inventory work.yml"} {
+	for _, want := range []string{"Export incomplete", "other - Failed", "compute - agent", "\napp\n", "stacksmith status --fleet --inventory work.yml"} {
 		if !strings.Contains(out.String(), want) {
 			t.Fatal(want, out.String())
+		}
+	}
+}
+
+func TestFirstSignInHelpExplainsDnsAccessAndScriptAlternatives(t *testing.T) {
+	for _, flags := range []string{"setup --help", "setup --help --verbose", "setup --verbose -h"} {
+		var out, diag bytes.Buffer
+		if code := execute(t.Context(), strings.Fields(flags), &out, &diag); code != 0 || diag.Len() != 0 {
+			t.Fatal(flags, code, diag.String())
+		}
+		got := strings.Join(strings.Fields(out.String()), " ")
+		for _, part := range []string{"Docker with Compose", "systemd", "Tailscale", "Cloudflare DNS token", "sudo stacksmith init server --plan --json"} {
+			if !strings.Contains(got, part) {
+				t.Errorf("%s missing %s", flags, part)
+			}
+		}
+		if strings.Contains(got, "setup --json") || strings.Contains(got, "setup --plan") {
+			t.Fatal(got)
+		}
+		if !strings.Contains(flags, "--verbose") {
+			if !strings.Contains(out.String(), "\nstacksmith setup --help --verbose\n") {
+				t.Fatal(got)
+			}
+			continue
+		}
+		for _, part := range []string{"DNS-only A", "Zone / DNS / Edit", "hidden prompt", "stacksmith init server --check --verbose", "Sign in as admin", "/etc/stacksmith/core/admin-password", "Change the password"} {
+			if !strings.Contains(got, part) {
+				t.Errorf("%s missing %s", flags, part)
+			}
 		}
 	}
 }

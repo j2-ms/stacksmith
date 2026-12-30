@@ -55,6 +55,22 @@ class Docs(unittest.TestCase):
         self.assertIn(("sh", "stacksmith status"), examples)
         self.assertIn(("sh", "sudo stacksmith"), examples)
 
+    def test_first_session_goes_from_installer_to_portainer(self):
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        intro = readme.split("## Install the CLI", 1)[0]
+        for word in ("Portainer", "Traefik", "Docker", "HTTPS"):
+            self.assertIn(word, intro)
+        # Keep publishing, build instructions and legacy menus off the path
+        # between the installer and the first sign-in.
+        first = readme.split("## Already running containers?", 1)[0]
+        self.assertEqual([lang for lang, _ in BLOCK.findall(first)], ["bash", "sh"])
+        self.assertEqual(BLOCK.findall(first)[1][1], "stacksmith setup")
+        self.assertNotRegex(first, r"v\d+\.\d+\.\d+|(?i:menu|until publication)")
+        for word in ("Cloudflare", "Tailscale", "systemd", "hidden prompt", "Sign in as `admin`", "Change the password"):
+            self.assertIn(word, first)
+        for document in ("VISION.md", "UBIQUITOUS_LANGUAGE.md"):
+            self.assertIn(document, readme)
+
     def test_sudo_lookup_in_release_guide(self):
         guide = (ROOT / "docs/release.md").read_text(encoding="utf-8")
         active = guide.split("## Find the active copy\n", 1)[1].split("\n## ", 1)[0]
@@ -84,10 +100,13 @@ class Docs(unittest.TestCase):
         self.assertEqual(BLOCK.findall(guide)[0][1], command)
         self.assertEqual(BLOCK.findall(guide)[1][1], command[:-1] + " --save'")
         self.assertEqual(BLOCK.findall(guide)[2][1], command[:-1] + " --strict'")
-        self.assertIn(" https://raw.githubusercontent.com/j2-ms/stacksmith/v0.4.0/scripts/start ", command)
+        self.assertIn(" https://raw.githubusercontent.com/j2-ms/stacksmith/main/scripts/start ", command)
         self.assertTrue(command.endswith(" --start'"))
         self.assertLessEqual((ROOT / "scripts/start").stat().st_size, 65536)
         self.assertNotIn("/latest", command)
+        self.assertNotRegex(command, r"v[0-9]+\.[0-9]+\.[0-9]+")
+        for doc in (readme, guide):
+            self.assertNotRegex(doc, r"(?i)until (?:that release|publication)")
         pin = hashlib.sha256((ROOT / "scripts/start").read_bytes()).hexdigest()
         self.assertIn(pin, command)
         self.assertLess(command.index("sha256sum -c"), command.index('/bin/bash -p "$f"'))
@@ -168,14 +187,16 @@ class Docs(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("bash"), "Bash required to render the release introduction")
     def test_release_introduction(self):
-        current = self.render_introduction("v0.4.0")
-        for expected in ("New in v0.4.0", "temporary Cosign", "Upgrading from v0.3.0",
+        current = self.render_introduction("v0.5.0")
+        for expected in ("New in v0.5.0", "temporary Cosign", "Upgrading from v0.3.0",
                          "full plan ID", "save-the-recovery-tool", "Scripts", "guided-server-setup",
-                         "`sudo stacksmith maintenance disable --plan`", "separate-management-access", "init server --check",
+                         "`stacksmith setup`", "`stacksmith status`", "`stacksmith resume`", "`--verbose`",
+                         "`stacksmith update`", "`stacksmith upgrade`", "`sudo stacksmith plan update`",
+                         "`sudo stacksmith update cli --plan`", "migrate-service-commands-from-v040", "separate-management-access", "init server --check",
                          "check-the-installed-file", "docs/work.md", "CONTRIBUTING.md#build-and-test"):
             self.assertIn(expected, current)
-        later = self.render_introduction("v0.4.1")
-        self.assertNotIn("New in v0.4.0", later)
+        later = self.render_introduction("v0.5.1")
+        self.assertNotIn("New in v0.5.0", later)
         self.assertNotIn("Upgrading from v0.3.0", later)
 
     @unittest.skipUnless(shutil.which("bash"), "Bash required for syntax checks")

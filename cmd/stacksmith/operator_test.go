@@ -1,0 +1,134 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/j2-ms/stacksmith/internal/cliupdate"
+	"github.com/j2-ms/stacksmith/internal/control"
+)
+
+func TestUpdateRoutingKeepsExplicitServicesAndAutomationSeparate(t *testing.T) {
+	for _, tc := range []struct {
+		request     string
+		interactive bool
+		want        string
+	}{
+		{"update", true, "update cli"},
+		{"update", false, ""},
+		{"update --plan", true, ""},
+		{"update --json", true, ""},
+		{"update --host first", true, ""},
+		{"update --fleet", true, ""},
+		{"update --host first --plan", true, "plan update"},
+		{"plan update --host first", false, "plan update"},
+		{"plan update", true, "plan update"},
+		{"update server", true, "update server"},
+		{"update cli --plan", false, "update cli"},
+		{"maintenance update", true, "maintenance update"},
+		{"upgrade --plan", true, "upgrade"},
+		{"plan upgrade", false, "plan upgrade"},
+	} {
+		o, err := parse(strings.Fields(tc.request))
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = o.routeUpdate(tc.interactive)
+		if tc.want == "" {
+			if !errors.Is(err, errAmbiguousUpdate) {
+				t.Fatalf("%s: %v", tc.request, err)
+			}
+			continue
+		}
+		if err != nil || strings.Join(o.args, " ") != tc.want || o.host != "" && !slices.Equal(o.remote, o.args) {
+			t.Fatalf("%s: %v, %+v", tc.request, err, o)
+		}
+	}
+	for _, cmd := range []string{"upgrade agent", "upgrade --host first --plan", "plan upgrade --fleet", "upgrade --inventory hosts", "upgrade --config settings", "upgrade --catalog /apps"} {
+		if _, err := parse(strings.Fields(cmd)); err == nil {
+			t.Errorf("accepted %q", cmd)
+		}
+	}
+}
+
+func TestUpdateDiagnosticsUseAnExplicitTarget(t *testing.T) {
+	for _, cmd := range []string{"update cli v0.5.0", "update v0.5.0", "update cli --tag", "update cli --commit " + strings.Repeat("a", 40), "update cli --tag v0.5.0"} {
+		var out, diag bytes.Buffer
+		args := strings.Fields(cmd)
+		if code := execute(t.Context(), args, &out, &diag); code != 1 || out.Len() != 0 || !strings.Contains(diag.String(), "\nstacksmith update cli --tag vX.Y.Z --commit SHA --plan\n") || !strings.Contains(strings.Join(strings.Fields(diag.String()), " "), "independently approved 40-character commit") {
+			t.Fatalf("%s: %d %s %s", cmd, code, out.String(), diag.String())
+		}
+	}
+	for _, cmd := range []string{"update", "update --plan", "update --fleet", "update --host atlas"} {
+		var out, diag bytes.Buffer
+		if code := execute(t.Context(), append(strings.Fields(cmd), "--json"), &out, &diag); code != 1 || diag.Len() != 0 || !json.Valid(out.Bytes()) || !strings.Contains(out.String(), "plan update") || bytes.Contains(out.Bytes(), []byte("> ")) {
+			t.Fatalf("%s: %d %s %s", cmd, code, out.String(), diag.String())
+		}
+	}
+	var out, diag bytes.Buffer
+	args := []string{"update", "--host", "compute", "--inventory", "my hosts.yml"}
+	if code := execute(t.Context(), args, &out, &diag); code != 1 || out.Len() != 0 || !strings.Contains(diag.String(), "\nstacksmith plan update --host compute --inventory 'my hosts.yml'\n") || strings.Contains(diag.String(), "sudo stacksmith") {
+		t.Fatalf("lost the selected destination: %s", diag.String())
+	}
+}
+
+func TestOperatorHandoffForwardsOnlyOneCanonicalTask(t *testing.T) {
+	tag, sha := "v0.5.0", strings.Repeat("c", 40)
+	config := filepath.Join(t.TempDir(), "private settings")
+	roots := []string{filepath.Join(t.TempDir(), "O'Neil & Co")}
+	for _, input := range [][]string{
+		{"plan", "update"},
+		{"update", "cli", "--tag", tag, "--commit", sha, "--plan", "--ascii", "--verbose"},
+		{"upgrade", "--plan"},
+		{"join", "admin.mydomain.test", "--config", config},
+		{"prepare", "demo", "--catalog", roots[0]},
+		{"init", "combined", "--setup"},
+		{"work", "removal"},
+	} {
+		o, err := parse(input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		argv, err := o.operatorArgs(true)
+		if err != nil || !slices.Equal(argv, input) {
+			t.Fatalf("bad handoff for %v: %v %v", input, argv, err)
+		}
+	}
+	for _, input := range [][]string{
+		{"apply", "--plan", strings.Repeat("a", 64)},
+		{"update"}, {"version"}, {"status"}, {"doctor"}, {"work"},
+		{"upgrade", "--json"}, {"prepare", "demo", "--catalog", "relative"},
+		{"prepare", "bad;task", "--catalog", roots[0]},
+		{"join", "bad/name"}, {"join", "admin.mydomain.test", "--config", config + "\n"},
+		{"init", "server", "--check"}, {"plan", "adopt", "--host", "elsewhere"},
+		{"maintenance", "agent-v2.10.1"}, {"plan", "plan", "update"},
+		{"update", "cli", "--tag", tag}, {"uninstall", "cli", "--verbose", "extra"},
+	} {
+		o, err := parse(input)
+		if err != nil {
+			continue
+		}
+		if argv, err := o.operatorArgs(false); err == nil || len(argv) != 0 {
+			t.Fatalf("accepted a non-local or unsafe task %v as %v", input, argv)
+		}
+	}
+	if _, err := (options{args: []string{"update", "cli"}, tag: tag}).operatorArgs(false); !errors.Is(err, cliupdate.ErrReleaseSyntax) {
+		t.Fatal("incomplete selection could reach sudo", err)
+	}
+}
+
+func TestUnconfirmedReceiptNeverClaimsSuccess(t *testing.T) {
+	for _, task := range []string{"backup", "uninstall", "init", "prepare", "upgrade"} {
+		var out bytes.Buffer
+		(printer{out: &out, width: 44, ascii: true}).receipt(control.Receipt{Host: "compute", Action: task, Status: "failed"}, options{})
+		s := strings.Join(strings.Fields(out.String()), " ")
+		if !strings.Contains(s, "compute") || !strings.Contains(s, "Do not replay") || strings.Contains(s, "Backup verified") || strings.Contains(s, "Removed the CLI") || strings.Contains(s, "Preparation complete") {
+			t.Error(task, s)
+		}
+	}
+}

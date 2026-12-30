@@ -1,10 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/j2-ms/stacksmith/internal/control"
@@ -41,7 +43,20 @@ func work(ctx context.Context, o options) (any, int, error) {
 }
 
 func (p printer) work(x control.WorkReport, detail bool) {
-	p.title(x.Host + p.sep() + "Saved work (read only)")
+	p.workReport(x, detail, true)
+}
+
+func (p printer) workReport(x control.WorkReport, detail, verbose bool) {
+	if detail {
+		p.title(x.Host + p.sep() + "Saved record (read only)")
+	} else if p.guided {
+		p.title(x.Host + p.sep() + "Saved work")
+		if len(x.Items) > 0 {
+			p.text("Open a record first. You can recheck an eligible plan before you decide.")
+		}
+	} else {
+		p.title(x.Host + p.sep() + "Saved work (read only)")
+	}
 	if x.State == "absent" {
 		p.missingState()
 		return
@@ -58,12 +73,15 @@ func (p printer) work(x control.WorkReport, detail bool) {
 		if !detail {
 			label = fmt.Sprintf("%d  %s", i+1, label)
 		}
-		if item.Host != "" {
-			label += p.sep() + item.Host + p.sep() + item.Action + " " + item.Target
+		if item.Host != "" && (verbose || item.Host != x.Host) {
+			label += p.sep() + item.Host
+		}
+		if item.Action != "" {
+			label += p.sep() + taskName(item.Action, item.Target)
 		}
 		p.title(label)
 		p.raw(item.ID)
-		if !item.Created.IsZero() {
+		if verbose && !item.Created.IsZero() {
 			p.text("Saved " + item.Created.Format(time.RFC3339))
 			p.text("Approval expiry " + item.Expires.Format(time.RFC3339))
 		}
@@ -78,6 +96,7 @@ func (p printer) work(x control.WorkReport, detail bool) {
 			if !item.Finished.IsZero() {
 				p.text("Final receipt " + item.Finished.Format(time.RFC3339))
 			}
+			p.componentResults(item.Components)
 			if item.Impact != nil {
 				p.raw("")
 				p.title("Original plan")
@@ -93,7 +112,17 @@ func (p printer) work(x control.WorkReport, detail bool) {
 		p.raw("/var/lib/stacksmith/operations.jsonl")
 	}
 	if x.Omitted > 0 {
-		p.text(fmt.Sprintf("%d older records omitted. Use work --verbose to include them.", x.Omitted))
+		if x.Omitted == 1 {
+			p.text("1 older record omitted.")
+		} else {
+			p.text(fmt.Sprintf("%d older records omitted.", x.Omitted))
+		}
+		p.text("Show all records")
+		if p.guided {
+			p.shell("stacksmith resume --verbose")
+		} else {
+			p.raw(sudoCLI + "work --verbose")
+		}
 	}
 	if !detail && len(x.Items) > 0 {
 		if !p.guided {
@@ -115,7 +144,7 @@ func (p printer) removal(x control.RemovalReport) {
 	if x.State == "absent" {
 		p.missingState()
 	}
-	if x.LocalChecksPassed {
+	if x.LocalChecksPassed && x.Clear() {
 		p.text("No local blockers found. Preview and apply check again.")
 	} else {
 		p.warn("Resolve blockers before removal.")
@@ -134,32 +163,144 @@ func (p printer) removal(x control.RemovalReport) {
 		p.raw("")
 		p.title(section.name)
 		for _, reason := range section.items {
-			p.detail(reason)
+			p.detail(explanation(reason))
 		}
 	}
 }
 
-// Use the full ID from the list that was actually displayed. Never resolve
-// a row number against a fresh list, and never enter the approval flow.
+// Keep the original list even if another operator changes the order.
+// A number only opens a record. All later steps use its full saved ID.
 func (g *guide) chooseWork(x control.WorkReport) error {
-	g.p.raw("")
-	g.p.title("Menu")
-	if len(x.Items) > 0 {
-		g.p.text("Enter a listed number to read the original plan.")
+	g.p.workReport(x, false, g.defaults.verbose)
+	if len(x.Items) == 0 {
+		return nil
 	}
-	g.p.text("r  Check CLI removal blockers")
 	for {
-		s, err := g.read("Selection [Enter to go back]")
+		s, err := g.readLine("Enter a record number to read it, or press Enter to finish.")
 		if err != nil || s == "" {
 			return err
 		}
-		if s == "r" {
-			return g.task([]string{"work", "removal"})
+		n, err := strconv.Atoi(s)
+		if err != nil || n < 1 || n > len(x.Items) || strconv.Itoa(n) != s {
+			g.diag.warn("Use a number from the list.")
+			continue
 		}
-		index, err := strconv.Atoi(s)
-		if err == nil && index > 0 && index <= len(x.Items) {
-			return g.task([]string{"work", x.Items[index-1].ID})
+		return g.openWork(x, x.Items[n-1])
+	}
+}
+
+func (g *guide) openWork(list control.WorkReport, item control.WorkItem) error {
+	if !plan.ValidID.MatchString(item.ID) {
+		g.diag.warn("Invalid record ID. Check the host and its journal.")
+		return applyFailed
+	}
+	o := options{args: []string{"work", item.ID}, verbose: g.defaults.verbose}
+	result, _, err := g.run(g.ctx, o)
+	if err != nil {
+		g.diag.failure(o, err)
+		return applyFailed
+	}
+	detail, ok := result.(control.WorkReport)
+	if !ok || detail.Host != list.Host || len(detail.Items) != 1 || detail.Items[0].ID != item.ID {
+		g.diag.warn("Cannot confirm this record. Check the host and its journal before continuing.")
+		return applyFailed
+	}
+	current := detail.Items[0]
+	var view bytes.Buffer
+	p := g.p
+	p.out = &view
+	p.work(detail, true)
+	switch {
+	case current.Action == "maintenance" && strings.HasPrefix(current.Target, "agent-v"):
+		p.text("Resume an Agent rollout on its coordinator.")
+	case current.Status == "expired" || current.Status == "unused" && !time.Now().Before(current.Expires):
+		p.text("This plan has expired. Start the original task for a new review.")
+	case current.Status == "applied":
+		p.text("The final receipt confirms this change. Check its result on the host.")
+	case current.Status == "failed" || current.Status == "uncertain":
+		p.warn("Preserve the receipt and journal. Check the host with its owner.")
+	case list.Incomplete() || detail.Incomplete() || item.Status != "unused" || current.Status != "unused" ||
+		list.Host == "" || item.Host != list.Host || current.Host != list.Host || current.Impact == nil ||
+		!current.Created.Equal(item.Created) || !current.Expires.Equal(item.Expires) ||
+		current.Action != item.Action || current.Target != item.Target || current.Marker != "absent" || current.Journal != "absent":
+		p.warn("Check the host and its journal before continuing.")
+	default:
+		return g.offerRecheck(&view, current)
+	}
+	_, err = view.WriteTo(g.p.out)
+	return err
+}
+
+func (g *guide) offerRecheck(view *bytes.Buffer, item control.WorkItem) error {
+	p := g.p
+	p.out = view
+	switch {
+	case item.Action == "update" && item.Target == "cli":
+		p.text("Stacksmith will check the release and signatures on GitHub.")
+	case item.Action == "uninstall":
+		p.text("Stacksmith will check local dependencies and saved work again.")
+	default:
+		p.text("Checking the plan can contact services.")
+	}
+	p.text("You decide separately whether to start the change. Enter or n stops here.")
+	for {
+		p.title("Recheck this plan on " + item.Host + "? [y/N]")
+		s, err := g.readDecision(view)
+		if err != nil {
+			return err
 		}
-		g.diag.warn("Choose a listed option, b to go back or q to quit.")
+		answer := strings.ToLower(s)
+		if answer == "" || answer == "n" || answer == "no" {
+			g.p.text("No recheck or change started.")
+			return nil
+		}
+		if answer == "y" || answer == "yes" {
+			break
+		}
+		g.diag.warn("Answer y for yes or n for no. Enter means no.")
+	}
+	if g.recheck == nil {
+		return errors.New("Cannot recheck the saved plan here.")
+	}
+	if now := time.Now(); now.Before(item.Created) || !now.Before(item.Expires) {
+		g.diag.warn("This plan is outside its approval window. Review a new plan.")
+		return applyFailed
+	}
+	x, err := g.recheck(g.ctx, item.ID, version)
+	if err != nil {
+		g.diag.warn("Cannot resume this plan. No change started.")
+		g.diag.detail(err.Error())
+		return applyFailed
+	}
+	if !x.Matches(item.ID) || x.Host != item.Host || x.Request.Action != item.Action || x.Request.Target != item.Target {
+		g.diag.warn("The selected plan no longer matches. Check the host and saved work.")
+		return applyFailed
+	}
+	g.p.text("The host, executable and inputs still match the saved plan. They will be checked again before starting.")
+	return g.review(x)
+}
+
+// Only an interactive uninstall can offer to stage removal. The read-only
+// work removal command renders the same evidence without this decision.
+func (g *guide) checkRemoval(x control.RemovalReport) error {
+	if !x.LocalChecksPassed || !x.Clear() {
+		g.p.removal(x)
+		return nil
+	}
+	var view bytes.Buffer
+	p := g.p
+	p.out = &view
+	p.removal(x)
+	p.text("Hand off external jobs first. An unused plan can block removal for 15 minutes.")
+	for {
+		p.title("Type plan to save a removal for review. Press Enter to cancel.")
+		s, err := g.readDecision(&view)
+		if err != nil || s == "" {
+			return err
+		}
+		if s == "plan" {
+			return g.task([]string{"uninstall", "cli"})
+		}
+		g.diag.warn("Type plan or press Enter to cancel.")
 	}
 }

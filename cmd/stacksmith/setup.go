@@ -9,23 +9,28 @@ import (
 	"github.com/j2-ms/stacksmith/internal/base"
 )
 
-func (g *guide) serverSetup() error {
-	g.p.title("Set up a new Server")
+func (g *guide) serverSetup(role string) error {
+	title := "Set up Portainer and Traefik"
+	if role == "combined" {
+		title += " with a local Agent"
+	}
+	g.p.title(title)
 	g.p.text("Check this host and review the settings. Saving them does not start services. b goes back. q quits.")
-	s, err := base.ReadServerSetup(g.ctx)
+	s, err := base.ReadServerSetup(g.ctx, role)
 	if err != nil {
 		return err
 	}
 	g.p.title(s.Host + g.p.sep() + "Server " + s.Address)
 	if s.HasConfig() && s.HasToken() {
-		g.p.text("Both private inputs are already present. Keeping them and planning from the files.")
+		g.p.text("Both private inputs are already present. Keeping the existing files. Services have not started.")
+		g.ctx = s.Reviewed(g.ctx)
 		return nil
 	}
 	var fields []string
 	if s.HasConfig() {
 		g.p.text("Keeping the existing Server settings.")
 	} else {
-		fields = append(fields, "name", "email", "access", "peers")
+		fields = append(fields, "name", "email", "access")
 	}
 	if s.HasToken() {
 		g.p.text("Keeping the existing Cloudflare token.")
@@ -70,6 +75,12 @@ func (g *guide) serverSetup() error {
 		if choice == "save" {
 			break
 		}
+		if choice == "peers" && !s.HasConfig() {
+			if err := g.serverField(s, choice); err != nil && !errors.Is(err, back) {
+				return err
+			}
+			continue
+		}
 		field := slices.Index(fields, choice)
 		if field < 0 {
 			g.diag.warn("Type save, a listed field name or Enter to cancel.")
@@ -77,11 +88,23 @@ func (g *guide) serverSetup() error {
 		}
 		i, editing = field, true
 	}
+	hadDir, hadConfig, hadToken := s.HasDirectory(), s.HasConfig(), s.HasToken()
 	if err = s.Save(g.ctx); err != nil {
-		g.diag.warn("Save unconfirmed. No services started. Check the private files and run setup again to keep completed inputs.")
+		g.diag.warn("Save unconfirmed. No services started.")
+		switch {
+		case !hadToken && s.HasToken():
+			g.diag.text("The token write finished.")
+		case !hadConfig && s.HasConfig():
+			g.diag.text("The bootstrap settings write finished.")
+		case !hadDir && s.HasDirectory():
+			g.diag.text("The private directory was created.")
+		}
+		g.diag.text("Check the private files before continuing. Keep completed files and review unexpected ones privately.")
 		return err
 	}
-	g.p.text("Private inputs saved. Planning now. If planning fails, keep the files and resolve the reported issue.")
+	g.p.text("Private settings saved. Services have not started.")
+	g.p.text("Preparing the installation review. If it fails, keep the files and check the reported issue.")
+	g.ctx = s.Reviewed(g.ctx)
 	return nil
 }
 
@@ -89,17 +112,17 @@ func (g *guide) serverField(s *base.ServerSetup, field string) error {
 	cfg := &s.Config
 	switch field {
 	case "name":
-		g.p.text("Use the full private DNS name for the Portainer certificate and browser. It must resolve to this Server's Tailscale IPv4.")
+		g.p.text("Enter the name you want to open in your browser, such as admin.example.net. Use a DNS-only A record pointing to " + s.Address + ".")
 		name, err := g.ask(question{"Management hostname", cfg.Server, func(v string) error { return s.CheckName(g.ctx, v) }})
 		if err == nil {
 			cfg.Server = name
 		}
 		return err
 	case "email":
-		g.p.text("Traefik uses this contact for the ACME certificate account.")
+		g.p.text("Traefik uses this address for the HTTPS certificate account.")
 		email, err := g.ask(question{"ACME contact email", cfg.Email, func(v string) error {
 			if !base.ValidEmail(v) {
-				return errors.New("use an email address at your real domain")
+				return errors.New("Use an email address at your real domain.")
 			}
 			return nil
 		}})
@@ -108,9 +131,14 @@ func (g *guide) serverField(s *base.ServerSetup, field string) error {
 		}
 		return err
 	case "access":
-		g.p.text("Enter the Tailscale IPv4 of each device you browse from, separated by commas. Do not use the Server address or a network range.")
-		g.p.text("Only if you manage a restricted TCP forward, type loopback to keep login and API on 127.0.0.1:9443. Core cannot verify your access policy.")
-		initial := strings.Join(cfg.AdminIPs, ", ")
+		g.p.text("Which devices can reach the sign-in page? Enter their Tailscale IPv4 addresses, separated by commas.")
+		g.p.text("For local backups, add local. This also lets processes on this host reach sign-in and the API.")
+		g.p.text("If you manage a restricted TCP forward, type loopback instead. Sign-in stays on " + base.AdminListener + ".")
+		devices := slices.Clone(cfg.AdminIPs)
+		if i := slices.Index(devices, s.Address); i >= 0 {
+			devices[i] = "local"
+		}
+		initial := strings.Join(devices, ", ")
 		if cfg.AdminAccess == base.Loopback {
 			initial = base.Loopback
 		}
@@ -126,7 +154,7 @@ func (g *guide) serverField(s *base.ServerSetup, field string) error {
 		}})
 		return err
 	case "peers":
-		g.p.text("The Server can read its version. Optional peers can only GET /api/status without signing in. Enter their individual Tailscale IPv4 addresses or none.")
+		g.p.text("Each joining Agent needs GET /api/status. This grants no sign-in access. Enter individual Tailscale IPv4 addresses or none.")
 		initial := strings.Join(cfg.AgentIPs, ", ")
 		if initial == "" {
 			initial = "none"
@@ -156,12 +184,18 @@ func setDevices(s *base.ServerSetup, value string, admin bool) error {
 		for _, ip := range strings.Split(value, ",") {
 			ip = strings.TrimSpace(ip)
 			if ip == s.Address {
-				return errors.New("this is the Server address. Use another device's Tailscale IPv4")
+				return errors.New("This is the Server address. Use another device's Tailscale IPv4.")
+			}
+			if admin && ip == "local" {
+				ip = s.Address
 			}
 			ips = append(ips, ip)
 		}
 	}
 	if admin {
+		if len(ips) == 1 && ips[0] == s.Address {
+			return errors.New("Include a browser device with local so you can sign in.")
+		}
 		cfg.AdminAccess, cfg.AdminIPs = "", ips
 	} else {
 		cfg.AgentIPs = ips
@@ -194,4 +228,7 @@ func (p printer) reviewServer(s *base.ServerSetup) {
 		p.raw(file.path)
 	}
 	p.text("After you save these files, you can review the installation and decide whether to start services.")
+	if !s.HasConfig() {
+		p.text("Connecting other hosts later? Type peers to give those Agents status access only.")
+	}
 }

@@ -10,7 +10,7 @@ import (
 	"github.com/j2-ms/stacksmith/internal/plan"
 )
 
-// A direct, explicit preview always stops after saving the plan. The menu
+// A direct, explicit preview always stops after saving the plan. A guided task
 // uses the same planner but supplies its own decision after the review.
 func (o options) offerDecision() bool {
 	return len(o.args) > 0 && isChange(o.args[0]) && o.args[0] != "plan" &&
@@ -22,6 +22,14 @@ func (o options) offerDecision() bool {
 func decisionPrompt(x plan.Plan) (question, word string) {
 	r, host := x.Request, x.Host
 	switch r.Action {
+	case "upgrade":
+		if len(x.Impact.Changes) == 0 {
+			return "Check the installed services on " + host + "?", ""
+		}
+		if x.Impact.BackupRequired {
+			return "Upgrade services including Portainer Server on " + host + "?", "upgrade"
+		}
+		return "Upgrade the reviewed services on " + host + "?", ""
 	case "update", "maintenance":
 		switch r.Target {
 		case "cli":
@@ -119,6 +127,13 @@ func (g *guide) review(x plan.Plan) error {
 			return applyFailed
 		}
 	}
+	if step := g.backup; step != nil && !step.verified {
+		if x.Request.Action != "backup" || x.Request.Target != "portainer" || x.Host == "" {
+			g.diag.warn("Cannot confirm the Portainer backup plan. The upgrade has not started.")
+			return applyFailed
+		}
+		step.id, step.host = x.ID, x.Host
+	}
 	question, word := decisionPrompt(x)
 	if question == "" {
 		g.diag.warn("Cannot confirm this change here. The plan is saved. Nothing has started.")
@@ -141,7 +156,13 @@ func (g *guide) review(x plan.Plan) error {
 		answer := strings.ToLower(s)
 		if err != nil || answer == "" || answer == "n" || answer == "no" {
 			g.p.text("Plan saved. The change has not started.")
-			g.p.text(`In the Linux menu on this host, choose "` + savedWorkLabel + `".`)
+			g.p.text(x.Host + g.p.sep() + taskName(x.Request.Action, x.Request.Target))
+			g.p.expiry(x.Expires)
+			g.p.text("To review this plan later on the same host")
+			g.p.shell("stacksmith resume")
+			if err == nil || errors.Is(err, back) {
+				return nil
+			}
 			return err
 		}
 		if word == "" && answer != "y" && answer != "yes" {
@@ -163,9 +184,16 @@ func (g *guide) review(x plan.Plan) error {
 }
 
 func (g *guide) afterChange(x control.Receipt, o options) error {
+	step := g.backup
+	if step != nil && !step.verified && (x.ID != step.id || o.id != step.id || x.Host != step.host || x.Action != "backup" || x.Target != "portainer") {
+		g.diag.warn("Cannot confirm the backup receipt. Check saved work and the journal before continuing. The upgrade has not started.")
+		return applyFailed
+	}
 	var buf bytes.Buffer
 	p := g.p
 	p.out = &buf
+	// Each receipt includes the follow-up command before returning to the shell.
+	p.guided = false
 	p.receipt(x, o)
 	if _, err := buf.WriteTo(g.p.out); err != nil {
 		g.diag.warn("Could not display the result. Check the host and operation journal. Do not repeat the change.")
@@ -174,47 +202,24 @@ func (g *guide) afterChange(x control.Receipt, o options) error {
 	if x.Status != "applied" {
 		return applyFailed
 	}
-	if x.Target == "cli" && (x.Action == "update" || x.Action == "uninstall") {
-		// The running menu belongs to the replaced or unlinked executable.
-		return quit
-	}
-	if g.direct {
+	if step != nil && !step.verified {
+		step.verified = true
 		return nil
 	}
-	args := []string{"doctor"}
-	label := "Check health and access"
-	switch {
-	case x.Action == "prepare":
-		if len(x.Catalogs) == 0 {
-			return g.done()
-		}
-		args = withRoots([]string{"verify", x.Target}, x.Catalogs)
-		label = "Check managed files"
-	case x.Action == "maintenance" && x.Target == "disable":
-		args = []string{"status"}
-		label = "Check service status"
-	}
-	g.p.text("c  " + label)
-	s, err := g.ask(question{"Enter goes back. q quits.", "", func(s string) error {
-		if s != "" && s != "c" {
-			return errors.New("choose c to check, Enter to go back or q to quit")
-		}
-		return nil
-	}})
-	if err != nil || s != "c" {
-		return err
-	}
-	return g.task(args)
+	return nil
 }
 
 func (g *guide) directReview(x plan.Plan) int {
 	g.direct, g.p.guided = true, true
-	err := g.review(x)
+	return directExit(g.review(x), g.diag)
+}
+
+func directExit(err error, diag printer) int {
 	switch {
 	case err == nil, errors.Is(err, quit), errors.Is(err, back):
 		return 0
 	case !errors.Is(err, applyFailed):
-		g.diag.warn("The review was interrupted. No further action requested.")
+		diag.warn("The review was interrupted. No further action requested.")
 	}
 	return 1
 }

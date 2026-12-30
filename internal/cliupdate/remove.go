@@ -33,13 +33,8 @@ func PlanRemoval(ctx context.Context) (Removal, error) {
 	return r, checks.Err()
 }
 
-// Bind approval to this installation, even if a later reinstall has
-// identical bytes. Neither the executable nor its backups are edited.
-type Removal struct {
-	Digest        string
-	Device, Inode uint64
-	Changed       int64
-}
+// Removal binds approval to this installation. Keep its saved fields flat.
+type Removal Installation
 
 func (r Removal) Impact() plan.Impact {
 	return plan.Impact{

@@ -121,18 +121,85 @@ func TestEscapeControl(t *testing.T) {
 	}
 }
 
-func TestGuidedMenus(t *testing.T) {
-	for _, tc := range []struct {
-		workstation bool
-		choice      string
-		want        int
-	}{
-		{true, "6\nq", 0}, {true, "1\n--fleet", 1}, {true, "2\n", 1}, {false, "9\nq", 0}, {false, "8\ntypo", 1},
-	} {
-		var out, err bytes.Buffer
-		code := guided(context.Background(), strings.NewReader(tc.choice+"\n"), printer{out: &out, width: 44}, printer{out: &err, width: 44}, tc.workstation, options{})
-		if code != tc.want || !strings.Contains(out.String(), "Stacksmith") {
-			t.Fatal(tc, code, out.String())
+func TestBareCommandPrintsVersionAndHelpWithoutInspecting(t *testing.T) {
+	run := func(args ...string) string {
+		t.Helper()
+		var out, diag bytes.Buffer
+		if code := execute(t.Context(), args, &out, &diag); code != 0 || diag.Len() > 0 || strings.Contains(out.String(), "> ") {
+			t.Fatal(code, args, out.String(), diag.String())
+		}
+		return out.String()
+	}
+	if got, want := run(), run("--version")+run("--help"); got != want {
+		t.Fatal(got, want)
+	}
+	for _, width := range []int{20, 44, 80} {
+		var b bytes.Buffer
+		p := printer{width: width, out: &b, ascii: true}
+		p.version()
+		p.gettingStarted(false)
+		if rowsUsed(b.String(), width) > 23 {
+			t.Fatalf("first screen overflows at %d: %s", width, b.String())
+		}
+		for _, command := range []string{"setup", "status", "update", "upgrade", "resume", "--help --verbose"} {
+			if !strings.Contains(b.String(), "\nstacksmith "+command+"\n") {
+				t.Fatal(command, b.String())
+			}
+		}
+	}
+}
+
+func TestWorkstationHelpSeparatesLocalChecksFromLinuxSetup(t *testing.T) {
+	for _, width := range []int{20, 44, 80} {
+		var out bytes.Buffer
+		p := printer{width: width, out: &out, ascii: true, executable: func() string { return "./probe" }}
+		p.version()
+		p.gettingStarted(true)
+		text := out.String()
+		if rowsUsed(text, width) > 23 || strings.Contains(text, "./probe setup") {
+			t.Fatalf("workstation help at %d: %s", width, text)
+		}
+		for _, example := range []string{"./probe inspect operator@compute", "./probe doctor operator@compute", "stacksmith setup", "./probe --help --verbose"} {
+			if !strings.Contains(text, "\n"+example+"\n") {
+				t.Fatalf("missing %s at %d: %s", example, width, text)
+			}
+		}
+	}
+}
+
+func TestVerboseHelpShowsEffectsAndRecognizedCommands(t *testing.T) {
+	var full bytes.Buffer
+	if code := execute(t.Context(), []string{"--help", "--verbose"}, &full, &bytes.Buffer{}); code != 0 {
+		t.Fatal(code)
+	}
+	for _, args := range [][]string{{"--verbose", "-h"}, {"help", "--verbose"}, {"--verbose"}} {
+		var out, header bytes.Buffer
+		if len(args) == 1 {
+			(printer{out: &header, width: 80}).version()
+		}
+		if code := execute(t.Context(), args, &out, &bytes.Buffer{}); code != 0 || out.String() != header.String()+full.String() {
+			t.Fatal(args, code, out.String())
+		}
+	}
+	for _, width := range []int{20, 44, 80} {
+		var out bytes.Buffer
+		(printer{width: width, out: &out, ascii: true}).commandIndex(true)
+		text := strings.Join(strings.Fields(out.String()), " ")
+		for _, fact := range []string{
+			"setup Set up Portainer", "adopt Record a baseline",
+			"upgrade Upgrade managed services", "maintenance Check, pause or resume",
+			"update Check for a signed Stacksmith update", "apply Start a reviewed change without another prompt",
+			"--inventory FILE Use this inventory instead of " + defaultInventory, "--verbose Show full details",
+		} {
+			if !strings.Contains(text, fact) {
+				t.Fatalf("%d columns: missing %q", width, fact)
+			}
+		}
+		for name := range topics {
+			command, _, _ := strings.Cut(name, " ")
+			if command != "socket-filter" && command != "version" && !strings.Contains(text, " "+command+" ") {
+				t.Errorf("missing command %q at %d columns", command, width)
+			}
 		}
 	}
 }

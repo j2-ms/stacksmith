@@ -53,11 +53,15 @@ type Change struct {
 	Snapshot     string      `json:"snapshot,omitempty"`
 	ConfigDigest string      `json:"configDigest"`
 	Impact       plan.Impact `json:"impact"`
+	admin        administration
+	apiKeyDigest string
+	previous     string
 }
 
 type receipt struct {
 	Target, Host, Source, ContainerID, ImageID, RepoDigest, Version, Snapshot, Checksum string
 	Created                                                                             time.Time
+	InstanceID                                                                          string `json:",omitempty"`
 }
 
 func readJSON(path string, into any) error {
@@ -65,9 +69,33 @@ func readJSON(path string, into any) error {
 	if err != nil {
 		return err
 	}
+	return decodePrivate(b, into)
+}
+
+// encoding/json otherwise accepts duplicate keys and case variants.
+func uniqueFields(b []byte, rejectNull bool) bool {
+	keys := json.NewDecoder(bytes.NewReader(b))
+	if token, err := keys.Token(); err != nil || token != json.Delim('{') {
+		return false
+	}
+	seen := make(map[string]bool)
+	for keys.More() {
+		token, err := keys.Token()
+		key, ok := token.(string)
+		key = strings.ToLower(key)
+		var value json.RawMessage
+		if err != nil || !ok || seen[key] || keys.Decode(&value) != nil || rejectNull && bytes.Equal(value, []byte("null")) {
+			return false
+		}
+		seen[key] = true
+	}
+	return true // The caller decodes and validates the complete document.
+}
+
+func decodePrivate(b []byte, into any) error {
 	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.DisallowUnknownFields()
-	if dec.Decode(into) != nil || dec.Decode(&struct{}{}) != io.EOF {
+	if !uniqueFields(b, true) || dec.Decode(into) != nil || dec.Decode(&struct{}{}) != io.EOF {
 		return errors.New("invalid recovery settings or receipt")
 	}
 	return nil
@@ -119,7 +147,8 @@ func pendingReceipt(target string) (receipt, error) {
 	}
 	if r.Target != target || !sha.MatchString(r.Snapshot) || !sha.MatchString(r.Checksum) ||
 		!image.MatchString(r.ImageID) || !sha.MatchString(r.ContainerID) ||
-		!image.MatchString(r.RepoDigest) || !version.MatchString(r.Version) {
+		!image.MatchString(r.RepoDigest) || !version.MatchString(r.Version) || r.Created.IsZero() ||
+		r.InstanceID != "" && !version.MatchString(r.InstanceID) {
 		return r, errors.New("invalid recovery receipt")
 	}
 	return r, nil
@@ -149,12 +178,27 @@ func Plan(ctx context.Context, s discovery.Snapshot, action, target string) (Cha
 		if name == server {
 			c.Impact.Downtime = "No restart. Portainer may briefly delay writes while creating its archive."
 			container = "stacksmith_portainer"
-			if s.Maintenance.StatusURL != "" && s.Maintenance.StatusURL != c.Source+"/api/status" {
-				return Change{}, errors.New("backup origin differs from maintenance server")
+			if s.Role != "server" && s.Role != "combined" {
+				return Change{}, errors.New("Run the Portainer backup on the Server host.")
 			}
-			if err := state.CheckPath(configDir+"/portainer.api-key", true); err != nil {
+			endpoint, err := ObserveServer(ctx, s)
+			if err != nil {
 				return Change{}, err
 			}
+			c.admin, err = localAdministration(ctx, s, endpoint, c.Source)
+			if err != nil {
+				return Change{}, err
+			}
+			key, err := apiKey()
+			if err != nil {
+				return Change{}, err
+			}
+			c.apiKeyDigest = plan.Digest(key)
+			c.previous, err = previousReceipt()
+			if err != nil {
+				return Change{}, err
+			}
+			c.ConfigDigest = plan.Digest([]any{cfg, c.admin, c.apiKeyDigest, c.previous})
 		} else {
 			if strings.ContainsAny(cfg.Export, "\n\r\x1b") {
 				return Change{}, errors.New("invalid export path")
@@ -182,6 +226,9 @@ func Plan(ctx context.Context, s discovery.Snapshot, action, target string) (Cha
 			return Change{}, errors.New("missing matching local container and image identity")
 		}
 		c.Impact.Changes = []string{"Archive " + c.Source + " in " + cfg.Repository + " using restic", "Record snapshot, running version, image and archive digest"}
+		if name == server && c.previous != "" {
+			c.Impact.Changes = append(c.Impact.Changes, "After verification, mark the new backup as latest. Keep the previous snapshot and its receipt.")
+		}
 		c.Impact.Verification = []string{"Read back the exact encrypted snapshot and verify archive structure and checksum"}
 	case "restore", "recover":
 		if !explicit {
@@ -222,6 +269,9 @@ func Apply(ctx context.Context, c Change) error {
 	if err != nil {
 		return err
 	}
+	if c.Action == "backup" && c.Target == server && c.ConfigDigest != plan.Digest([]any{cfg, c.admin, c.apiKeyDigest, c.previous}) {
+		return progress.Failure("Backup settings changed. Review the destination again")
+	}
 	if err := state.PrivateDir(private); err != nil {
 		return err
 	}
@@ -256,6 +306,22 @@ func Apply(ctx context.Context, c Change) error {
 	}
 	r, err := repo.archive(ctx, c, cfg)
 	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if c.Target == server {
+			return progress.Failure("Could not create and verify a Portainer backup. Check the administration route, API key, repository and archive. Preserve any partial snapshot and the previous receipt")
+		}
+		return err
+	}
+	if c.Target == server {
+		previous, err := previousReceipt()
+		current, collectErr := discovery.Collect(ctx)
+		if err != nil || previous != c.previous || collectErr != nil || !matching(r, current, c.ImageID, c.Source, time.Now()) {
+			return progress.Failure("The Server or backup record changed. Preserve both snapshots and check the private receipts before proceeding")
+		}
+	}
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if err = state.WriteJSON(filepath.Join(dir, r.Snapshot+".json"), r); err != nil {
@@ -282,32 +348,6 @@ func publish(dir string, r receipt) error {
 	}
 	defer f.Close()
 	return f.Sync()
-}
-
-// VerifyServerBackup re-reads the complete snapshot, without creating locks,
-// writing cache data or relying on an application's claimed last-backup date.
-func VerifyServerBackup(ctx context.Context, imageID string) (string, error) {
-	cfg, err := readSettings(server)
-	if err != nil {
-		return "", err
-	}
-	r, err := pendingReceipt(server)
-	if err != nil {
-		return "", err
-	}
-	s, err := discovery.Collect(ctx)
-	if err != nil {
-		return "", err
-	}
-	if !matching(r, s, imageID, cfg.Server, time.Now()) ||
-		s.Maintenance.StatusURL != "" && s.Maintenance.StatusURL != cfg.Server+"/api/status" {
-		return "", errors.New("Portainer backup identity or age mismatch")
-	}
-	checksum, err := (repository{root: cfg.Repository, target: server}).verify(ctx, r.Snapshot, io.Discard)
-	if err != nil || checksum != r.Checksum {
-		return "", errors.New("Portainer snapshot integrity check failed")
-	}
-	return plan.Digest(r), nil
 }
 
 func matching(r receipt, s discovery.Snapshot, imageID, origin string, now time.Time) bool {

@@ -11,6 +11,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/j2-ms/stacksmith/internal/maintenance"
 	"github.com/j2-ms/stacksmith/internal/plan"
 	"github.com/j2-ms/stacksmith/internal/state"
 )
@@ -25,6 +26,24 @@ type journalRecord struct {
 func (r Receipt) sameOperation(other Receipt) bool {
 	return r.ID == other.ID && r.Host == other.Host && r.Action == other.Action &&
 		r.Target == other.Target && r.Tag == other.Tag && r.Commit == other.Commit && r.Previous == other.Previous
+}
+
+// A successful upgrade requires a result for each service in one supported
+// installation. An interrupted dispatch has no such evidence. Never accept
+// a skipped or unconfirmed service as part of an applied receipt.
+func (r Receipt) validComponents() bool {
+	if r.Action != "upgrade" || r.Status == "started" || r.StoppedBefore == "dispatch" {
+		return len(r.Components) == 0
+	}
+	if r.Target != "" || !maintenance.ValidResults(r.Components) {
+		return false
+	}
+	for _, c := range r.Components {
+		if c.Status != "current" && c.Status != "changed" {
+			return r.Status == "failed"
+		}
+	}
+	return r.Status == "applied"
 }
 
 // Stream the append-only journal once. An invalid sequence for a known
@@ -74,6 +93,8 @@ func scanJournal(ctx context.Context, journal io.Reader, requested string) (map[
 		entry := records[r.ID]
 		switch {
 		case r.SchemaVersion != 1 || r.Action == "" || r.Host == "" || r.Time.IsZero():
+			entry.conflict = true
+		case !r.validComponents():
 			entry.conflict = true
 		case r.StoppedBefore != "" && (r.Status != "failed" || r.StoppedBefore != "dispatch" && r.StoppedBefore != r.cliStep()):
 			entry.conflict = true

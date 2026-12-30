@@ -34,7 +34,7 @@ Expect `dev` for a local build. Use `./stacksmith` or `.\stacksmith.exe` in plac
 
 | Task | Start here | Focused check |
 | --- | --- | --- |
-| Commands, help, menus and reports | [CLI](cmd/stacksmith) | `go test ./cmd/stacksmith` |
+| Commands, help, prompts and reports | [CLI](cmd/stacksmith) | `go test ./cmd/stacksmith` |
 | Docker, Tailscale and pre-install probes | [Discovery](internal/discovery) | `go test ./internal/discovery` |
 | SSH, inventory and canary batches | [Fleet](internal/fleet) and [rollout](internal/rollout) | `go test ./internal/fleet ./internal/rollout` |
 | Approval, journal or host lock | [Control](internal/control), [plan](internal/plan) and [state](internal/state) | `go test ./internal/plan ./internal/control` |
@@ -47,7 +47,7 @@ Expect `dev` for a local build. Use `./stacksmith` or `.\stacksmith.exe` in plac
 
 Start with an ordinary account, a reviewed checkout and a dedicated branch. Use [CI's toolchain](.github/workflows/ci.yml) for reproducibility and the [workstation build](#build-and-test) for your OS. Avoid installing a development build over a signed executable.
 
-The first menu shows the build version and context in one heading. Check both contexts at 20, 44 and 80 columns, including plain output. The [artwork](assets/brand/README.md) ships with Core and [brand.go](brand.go) places the dark lockup in Portainer's 155 × 55 space. Check the logos in light and dark themes. When changing [the launcher](scripts/start), update the SHA-256 pins and versioned URLs in the [README](README.md) and [recovery guide](docs/release.md#save-the-recovery-tool) together.
+Use the [vision](VISION.md) and [shared vocabulary](UBIQUITOUS_LANGUAGE.md) when changing a task. Check that `stacksmith` shows the version and help and exits without starting an inspection. Check `--verbose` and plain output at 20, 44 and 80 columns. The [artwork](assets/brand/README.md) ships with Core and [brand.go](brand.go) places the dark lockup in Portainer's 155 × 55 space. Check the logos in light and dark themes. Keep the [install command](README.md#install-the-cli) stable across releases. Review [launcher trust and verifier changes](docs/releasing.md#maintain-the-verifier-pins) separately.
 
 For a small help change, edit [the command topics](cmd/stacksmith/help.go), add a transcript expectation and run the focused CLI tests. Inspect the result with `./stacksmith inspect --help`. No Docker, SSH or credentials are needed.
 
@@ -79,12 +79,34 @@ A reviewed catalogue can be checked with `STACKSMITH_TEST_CATALOG=/absolute/chec
 
 Use a **disposable Linux runner** for [Core CI](.github/workflows/ci.yml). Never run live scripts with access to a workstation, production Docker socket, real tailnet, production credentials or existing service state. Use only synthetic inventories, identities and data. Destroy the isolated environment after collecting sanitized results.
 
-- The Linux job checks privileged catalogue ownership, Docker adoption, refusal on drift and replay, encrypted recovery, Traefik routing, timer preservation and observer permissions. Some scripts create services, bind ports, manipulate accounts or start containers. [Portainer access](internal/base/access_linux_test.go) uses disposable TLS, local addresses and a simulated operator-controlled forward.
+- The Linux job checks privileged catalogue ownership, Docker adoption, refusal on drift and replay, encrypted recovery, Traefik routing, timer preservation and observer permissions. Some scripts create services, bind ports, manipulate accounts or start containers. [Portainer access](internal/base/access_linux_test.go) uses disposable TLS, local addresses and a simulated operator-controlled forward. A [separate namespace](internal/base/ports_linux_test.go) checks that a nonroot process without capabilities cannot bind a free low port, then connects to Traefik on 80 and 443 on both aliases and forces a known collision. It publishes no ports and changes no host settings. The [image check](internal/maintenance/registry_linux_test.go) compares current public Docker manifests and version tags with local Docker metadata without starting the containers.
 - [Maintenance](tests/live-maintenance.sh) checks real systemd timers, including a pause while an updater is running. A [separate boot test](tests/boot-maintenance.sh) starts a network-isolated systemd guest twice with the same private filesystem. It checks that a timer paused through the CLI stays disabled after the second boot. The runner itself never reboots.
-- The native AMD64 and ARM64 jobs [rebuild v0.1.0 through v0.3.0](docs/releasing.md#reproduction-and-tests) and exercise the README installer, upgrade to the v0.4.0 candidate, offline recovery and rollback. Two additional builds from the current checkout cover interruption, refusal, removal and reinstall. `tests/cli-release.py` writes system paths inside a network-disabled disposable container with simulated downloads and signatures. Run it through the job, never directly on a host.
+- The native AMD64 and ARM64 jobs [rebuild v0.1.0 through v0.4.0](docs/releasing.md#reproduction-and-tests) and exercise the README installer, upgrade to the v0.5.0 candidate, offline recovery and rollback. Two additional builds from the current checkout cover interruption, refusal, removal and reinstall. `tests/cli-release.py` writes system paths inside a network-disabled disposable container with simulated downloads and signatures. Run it through the job, never directly on a host. The [operator session test](tests/operator-session.py) simulates sign-in under an ordinary UID. A separate administrator process checks the exact request. Neither modifies sudo policy.
 - Both architectures run [readiness](tests/readiness.py) and [guided setup](tests/setup.py) with the release candidate in network-disabled containers. These tests use synthetic inventories, real socket binds and pseudoterminals. Check that the token never appears on either output stream and that signals during hidden input restore terminal echo.
-- A separate clean container on each architecture downloads and verifies the signed v0.3.0 release in strict mode, compares the installed bytes with the recorded digest and checks temporary Cosign cleanup. It needs public HTTPS access to GitHub and Sigstore and the distribution's curl package. It has no credentials, writable host paths or Docker socket.
+- Fresh containers on each architecture download and verify signed v0.3.0 and v0.4.0 in strict mode, compare installed bytes with the recorded digests and check temporary Cosign cleanup. Each needs public HTTPS access to GitHub and Sigstore and the distribution's curl package. It has no credentials, writable host paths or Docker socket.
 - For changes to the operator path, check the [terminal walkthrough](tests/terminal.py) and [documentation tests](tests/docs.py). Feedback from operators and contributors after release informs subsequent versions. Public signing, real DNS, tailnet access, authenticated Portainer rollout and recovery cutover remain separate operator decisions.
+
+## Try it with a new operator
+
+Give someone unfamiliar with Stacksmith a disposable host and the README.
+Use a separate test environment with no production data, accounts or
+access. Let them work from their usual terminal. Give them one goal at a
+time without naming a command.
+
+| Goal for the participant | What to watch for |
+| --- | --- |
+| Sign in to Portainer on this host over HTTPS. | Can they distinguish installing the CLI, saving settings and starting services? Can they find the sign-in address and identify the right Docker host? |
+| Keep a record of what’s running without changing who manages it. | Can they see which components were detected and correct a choice? |
+| Find out which services would restart. Leave them running. | Can they stop after review and confirm the schedule stayed in place? |
+| Update only the tool. Pause at the decision and return later. | Can they find the original plan, tell whether it is still usable and verify the active version? |
+
+Start each goal from a known state. Supply test-only DNS, credentials
+and devices for the sign-in exercise. Stop at any missing prerequisite
+or uncertain result. Pause observation during private input. Keep only
+the goal, first wrong turn, and whether the person finished, stopped
+safely or needed help. Exclude names, commands containing private data,
+IDs and recordings. Fix the first confusing step and repeat with someone
+new. Keep these observations separate from automated test results.
 
 ## Submit a pull request
 

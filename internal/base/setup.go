@@ -12,7 +12,7 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
-var ErrServerInputs = errors.New("missing Server inputs. Use init server --setup in a local terminal or supply the private bootstrap file and Cloudflare token")
+var ErrServerInputs = errors.New("Some Server settings are missing. Use guided setup on this host or supply the private bootstrap file and Cloudflare token.")
 
 const (
 	SetupDir  = root
@@ -25,6 +25,7 @@ const (
 type ServerSetup struct {
 	Host, Address string
 	Config        Config
+	role          string
 	saved         existingInputs
 	token         string
 }
@@ -68,7 +69,7 @@ func inspectInputs() (existingInputs, error) {
 		return files, nil
 	}
 	if err != nil || fi.Mode() != os.ModeDir|0700 || state.CheckPrivateDir(root) != nil {
-		return files, errors.New("check /etc/stacksmith. Use a real root-owned directory with mode 0700")
+		return files, errors.New("Check /etc/stacksmith. Use a root-owned directory with mode 0700 and no symbolic links.")
 	}
 	files.directory = true
 	for _, file := range []struct {
@@ -80,18 +81,21 @@ func inspectInputs() (existingInputs, error) {
 			continue
 		}
 		if err != nil {
-			return files, errors.New("preserve and check " + file.path + ". Expected a nonempty root-owned regular file with mode 0600")
+			return files, errors.New("Preserve and check " + file.path + ". Use a nonempty root-owned regular file with mode 0600.")
 		}
 		*file.data = value
 	}
 	return files, nil
 }
 
-func ReadServerSetup(ctx context.Context) (*ServerSetup, error) {
+func ReadServerSetup(ctx context.Context, role string) (*ServerSetup, error) {
 	if runtime.GOOS != "linux" || os.Geteuid() != 0 {
-		return nil, errors.New("guided Server setup requires authorized Linux root access on this host")
+		return nil, errors.New("Stacksmith needs administrator access on this Linux host to check and save the private settings.")
 	}
-	r, err := CheckServer(ctx)
+	if role != "server" && role != "combined" {
+		return nil, errors.New("Choose Server or Server with a local Agent.")
+	}
+	r, err := checkRoleReadiness(ctx, role)
 	if err != nil {
 		return nil, err
 	}
@@ -105,9 +109,9 @@ func ReadServerSetup(ctx context.Context) (*ServerSetup, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &ServerSetup{Host: r.Host, Address: r.Address, saved: files}
+	s := &ServerSetup{Host: r.Host, Address: r.Address, role: role, saved: files}
 	if s.HasConfig() {
-		if s.Config, err = parse([]byte(files.config), "server"); err != nil {
+		if s.Config, err = parse([]byte(files.config), role); err != nil {
 			return nil, err
 		}
 		if err = s.CheckName(ctx, s.Config.Server); err != nil {
@@ -120,34 +124,34 @@ func ReadServerSetup(ctx context.Context) (*ServerSetup, error) {
 		}
 	}
 	if s.HasToken() && !validToken(strings.TrimSpace(files.token)) {
-		return nil, errors.New("existing Cloudflare token is invalid. Check the protected file privately")
+		return nil, errors.New("The Cloudflare token is invalid. Check the protected file privately.")
 	}
 	return s, nil
 }
 
 func (s *ServerSetup) CheckName(ctx context.Context, host string) error {
 	if !ValidServer(host) {
-		return errors.New("use a real lowercase management hostname including the domain, without https:// or a port")
+		return errors.New("Use the full lowercase management name, including the domain, without https:// or a port.")
 	}
 	progress.Report(ctx, "Checking management DNS for this Server")
-	_, err := resolveServer(ctx, host, s.Address, false)
+	_, err := ResolveServer(ctx, host, s.Address, false)
 	return err
 }
 
 // SetToken treats the entire answer as private, including any source path.
 func (s *ServerSetup) SetToken(answer string) error {
 	if s.HasToken() {
-		return errors.New("an existing credential cannot be replaced during setup")
+		return errors.New("Setup cannot replace an existing credential.")
 	}
 	if strings.HasPrefix(answer, "/") {
 		data, err := setupFile(answer)
 		if err != nil {
-			return errors.New("use a protected absolute path to a root-owned regular file with mode 0600 and safe parents")
+			return errors.New("Use an absolute path to a root-owned regular file with mode 0600 and protected parent directories.")
 		}
 		answer = strings.TrimSpace(data)
 	}
 	if !validToken(answer) {
-		return errors.New("expected a dedicated token of 32–256 letters, digits, underscores or hyphens")
+		return errors.New("Use a dedicated token of 32 to 256 letters, digits, underscores or hyphens.")
 	}
 	s.token = answer
 	return nil
@@ -165,20 +169,20 @@ func (s *ServerSetup) Save(ctx context.Context) error {
 		return err
 	}
 	defer unlock()
-	current, err := ReadServerSetup(ctx)
+	current, err := ReadServerSetup(ctx, s.role)
 	if err != nil {
 		return err
 	}
 	if current.Host != s.Host || current.Address != s.Address || current.saved != s.saved {
-		return errors.New("Server or private inputs changed during review. Start setup again")
+		return errors.New("The Server or its private inputs changed during review. Check the settings and start setup again.")
 	}
 	var config []byte
 	if !s.HasConfig() {
 		config, err = yaml.Marshal(s.Config)
 		if err != nil {
-			return errors.New("cannot prepare Server settings")
+			return errors.New("Could not prepare the Server settings. Check the answers.")
 		}
-		if _, err = parse(config, "server"); err != nil {
+		if _, err = parse(config, s.role); err != nil {
 			return err
 		}
 		if err = s.CheckName(ctx, s.Config.Server); err != nil {
@@ -191,46 +195,61 @@ func (s *ServerSetup) Save(ctx context.Context) error {
 		}
 	}
 	if !s.HasToken() && !validToken(s.token) {
-		return errors.New("missing or invalid Cloudflare token")
+		return errors.New("The Cloudflare token is missing or invalid. Check the protected file privately.")
 	}
-	if err = ctx.Err(); err != nil {
+	return s.publish(ctx, config, createInput, inspectInputs)
+}
+
+func createInput(path string, data []byte) error {
+	if path == root {
+		return state.NewPrivateDir(root)
+	}
+	if err := state.CheckPrivateDir(root); err != nil {
 		return err
+	}
+	return state.WriteNew(path, data)
+}
+
+// Advance the recorded state only after each exclusive write and directory
+// sync. A failed sync can leave a file on disk. Never retry it here.
+func (s *ServerSetup) publish(ctx context.Context, config []byte, create func(string, []byte) error, inspect func() (existingInputs, error)) error {
+	write := func(path string, data []byte) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		progress.Report(ctx, "Saving "+path)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := create(path, data); err != nil {
+			return errors.New("Could not confirm the write to " + path + ". Keep any file there for review.")
+		}
+		return nil
 	}
 	if !s.HasDirectory() {
-		if err = state.NewPrivateDir(root); err != nil {
-			return errors.New("cannot create a new private /etc/stacksmith directory. Check for changes")
+		if err := write(root, nil); err != nil {
+			return err
 		}
-	}
-	if err = state.CheckPrivateDir(root); err != nil {
-		return err
+		s.saved.directory = true
 	}
 	if !s.HasConfig() {
-		if err = state.WriteNew(SetupFile, config); err != nil {
+		if err := write(SetupFile, config); err != nil {
 			return err
 		}
-	}
-	if err = ctx.Err(); err != nil {
-		return err
+		s.saved.config = string(config)
 	}
 	if !s.HasToken() {
-		if err = state.WriteNew(TokenFile, []byte(s.token+"\n")); err != nil {
+		if err := write(TokenFile, []byte(s.token+"\n")); err != nil {
 			return err
 		}
+		s.saved.token = s.token + "\n"
 	}
-	verified, err := inspectInputs()
+	verified, err := inspect()
 	if err != nil {
 		return err
 	}
-	want := s.saved
-	want.directory = true
-	if !s.HasConfig() {
-		want.config = string(config)
+	if verified != s.saved {
+		return errors.New("The saved settings differ from the review. Check the private files before planning.")
 	}
-	if !s.HasToken() {
-		want.token = s.token + "\n"
-	}
-	if verified != want {
-		return errors.New("saved Server inputs could not be confirmed. Check the private files before planning")
-	}
-	return nil
+	return ctx.Err()
 }

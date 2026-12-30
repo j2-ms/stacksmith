@@ -58,11 +58,11 @@ func TestPortainerRequest(t *testing.T) {
 	data := archiveFixture(t, "portainer.db")
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/api/status":
+		case "/api/system/status":
 			if r.Header.Get("X-API-Key") != "" {
 				t.Error("status received administrator key")
 			}
-			io.WriteString(w, `{"Version":"2.33.1"}`)
+			io.WriteString(w, `{"Version":"2.33.1","InstanceID":"portainer-local"}`)
 		case "/api/backup":
 			if r.Method != "POST" || r.Header.Get("X-API-Key") != "fixture" {
 				http.Error(w, "denied", 403)
@@ -75,15 +75,16 @@ func TestPortainerRequest(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
-	if _, _, err := requestArchive(t.Context(), srv.Client(), srv.URL, "wrong"); err == nil {
+	a := administration{Origin: srv.URL, Server: Server{Version: "2.33.1", InstanceID: "portainer-local"}}
+	if _, err := a.requestArchive(t.Context(), srv.Client(), "wrong"); err == nil {
 		t.Fatal("accepted missing credentials")
 	}
-	body, v, err := requestArchive(t.Context(), srv.Client(), srv.URL, "fixture")
+	body, err := a.requestArchive(t.Context(), srv.Client(), "fixture")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer body.Close()
-	if _, err := checkArchive(body, io.Discard, true); err != nil || v != "2.33.1" {
+	if _, err := checkArchive(body, io.Discard, true); err != nil {
 		t.Fatal("backup not returned")
 	}
 }
@@ -108,12 +109,13 @@ func TestBackupGate(t *testing.T) {
 	}
 }
 
-func TestRestic(t *testing.T) {
+func fixtureRepository(t *testing.T) (context.Context, repository) {
+	t.Helper()
 	if _, err := os.Stat("/usr/bin/restic"); err != nil {
 		t.Skip("install restic for encrypted repository smoke test")
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
-	defer cancel()
+	t.Cleanup(cancel)
 	dir := t.TempDir()
 	repo := repository{root: filepath.Join(dir, "repository"), target: server, password: filepath.Join(dir, "password")}
 	random := make([]byte, 32)
@@ -124,6 +126,11 @@ func TestRestic(t *testing.T) {
 	if out, err := repo.restic(ctx, "init").CombinedOutput(); err != nil {
 		t.Fatalf("init %s: %v", out, err)
 	}
+	return ctx, repo
+}
+
+func TestRestic(t *testing.T) {
+	ctx, repo := fixtureRepository(t)
 	data := archiveFixture(t, "portainer.db")
 	r, err := repo.save(ctx, receipt{Target: server, Version: "2.33.1", RepoDigest: "sha256:" + strings.Repeat("a", 64)}, bytes.NewReader(data))
 	if err != nil {

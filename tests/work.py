@@ -158,34 +158,68 @@ printf 'LoadState=not-found\\nActiveState=inactive\\n'
 
     terminal = runpy.run_path("/fixture/terminal.py")["Terminal"]
     before = snapshot()
-    for width in (44, 80):
-        with terminal([live], {"TERM": "dumb", "PATH": "/usr/local/bin:/usr/bin:/bin"}, width) as term:
-            term.expect("> ")
-            term.send("13\n")
+    env = {"TERM": "dumb", "PATH": "/usr/local/bin:/usr/bin:/bin"}
+    with terminal([live, "resume"], env, 80) as term:
+        case.assertIn(original, term.expect("> "))
+        term.send("\n")
+        term.finish()
+        case.assertNotIn(b"Single-use plan ID", term.transcript[term.stdout])
+    for width in (20, 44, 80):
+        with terminal([live, "resume"], env, width) as term:
             case.assertIn(original, term.expect("> "))
-            term.send("1\n")
-            review = term.expect("> ")
+            term.send("1\nyes\n")
+            review = " ".join(term.expect("> ").split())
             case.assertIn("Original plan", review)
             case.assertIn(original, review)
-            case.assertNotIn("Decision", review)
-            case.assertNotIn("Choose [1]", review)
+            case.assertIn("Enter or n stops here.", review)
+            case.assertIn("Recheck this plan on " + saved["host"] + "? [y/N]", review)
+            case.assertNotIn("Single-use plan ID", review)
             term.send("\n")
-            term.expect("> ")
-            term.send("13\n")
-            term.expect("> ")
-            term.send("r\n")
-            case.assertIn("Confirmed blockers", term.expect("> "))
-            term.send("q\n")
             term.finish()
+            case.assertIn("No recheck or change started.", " ".join(term.transcript[term.stdout].decode().split()))
+        with terminal([live, "work", "removal"], env, width) as term:
+            term.finish(2)
+            checks = " ".join(term.transcript[term.stdout].decode().split())
+            case.assertIn("Confirmed blockers", checks)
+            case.assertNotIn("Type plan", checks)
+            case.assertNotIn("> ", checks)
     case.assertEqual(before, snapshot())
 
-    # A valid older plan expires without editing or deleting the live plan.
-    expired = dict(saved, id="", created="2020-01-01T00:00:00Z", expires="2020-01-01T00:15:00Z")
-    canonical = json.dumps(expired, separators=(",", ":"), ensure_ascii=False)
-    for ch in "<>&":
-        canonical = canonical.replace(ch, f"\\u{ord(ch):04x}")
-    expired["id"] = hashlib.sha256(canonical.encode()).hexdigest()
-    private(plans / (expired["id"] + ".json"), json.dumps(expired))
+    def expired_plan(day):
+        date = f"2020-01-{day:02d}"
+        entry = dict(saved, id="", created=date+"T00:00:00Z", expires=date+"T00:15:00Z")
+        canonical = json.dumps(entry, separators=(",", ":"), ensure_ascii=False)
+        for ch in "<>&":
+            canonical = canonical.replace(ch, f"\\u{ord(ch):04x}")
+        entry["id"] = hashlib.sha256(canonical.encode()).hexdigest()
+        private(plans / (entry["id"] + ".json"), json.dumps(entry))
+        return entry
+
+    # Eleven expired records exceed the recent limit. The active plan
+    # stays first, even when the complete report includes older records.
+    expired = expired_plan(1)
+    extra = [expired_plan(day) for day in range(2, 12)]
+    before = snapshot()
+    with terminal([live, "resume"], env, 80) as term:
+        summary = term.expect("> ")
+        case.assertIn(original, summary)
+        case.assertNotIn(expired["id"], summary)
+        case.assertIn("stacksmith resume --verbose", summary)
+        term.send("\n")
+        term.finish()
+    with terminal([live, "resume", "--verbose"], env, 80) as term:
+        summary = term.expect("> ")
+        case.assertIn("Approval expiry", summary)
+        case.assertIn(expired["id"], summary)
+        case.assertEqual(summary.count(original), 1)
+        term.send("12\n")
+        term.finish()
+        output = term.transcript[term.stdout].decode()
+        case.assertIn("This plan has expired.", output)
+        case.assertNotIn("Recheck this plan", output)
+    case.assertEqual(before, snapshot())
+    for entry in extra:
+        (plans / (entry["id"] + ".json")).unlink()
     detail, text = read(expired["id"])
     case.assertEqual(detail["items"][0]["status"], "expired")
     case.assertNotIn("apply --plan", text)

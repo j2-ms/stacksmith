@@ -57,27 +57,83 @@ func fileDigest(path string) (string, error) {
 		return "", err
 	}
 	defer f.Close()
+	return hashFile(f)
+}
+
+func hashFile(f *os.File) (string, error) {
 	h := sha256.New()
-	if _, err = io.Copy(h, f); err != nil {
+	if _, err := io.Copy(h, f); err != nil {
 		return "", err
 	}
 	return fmt.Sprintf("%x", h.Sum(nil)), nil
 }
 
 func installed() (string, error) {
+	id, err := InstalledIdentity()
+	return id.Digest, err
+}
+
+// InstalledIdentity hashes the same file descriptor it identifies. Check
+// the live name after hashing in case another process replaced it meanwhile.
+func InstalledIdentity() (Installation, error) {
 	if err := state.CheckPath(filepath.Dir(binary), false); err != nil {
-		return "", err
+		return Installation{}, err
+	}
+	f, err := os.Open("/proc/self/exe")
+	if err != nil {
+		return Installation{}, err
+	}
+	defer f.Close()
+	digest, err := hashFile(f)
+	if err != nil {
+		return Installation{}, err
+	}
+	running, err := f.Stat()
+	if err != nil {
+		return Installation{}, err
 	}
 	fi, err := os.Lstat(binary)
 	if err != nil || !trustedExecutable(fi) {
-		return "", errors.New("expected a protected root-owned executable at " + binary)
+		return Installation{}, errors.New("expected a protected root-owned executable at " + binary)
 	}
-	// A process waiting for the lock can already be running a replaced inode.
-	running, err := os.Stat("/proc/self/exe")
-	if err != nil || !os.SameFile(fi, running) {
-		return "", errors.New("run the currently installed " + binary)
+	if !os.SameFile(fi, running) {
+		return Installation{}, errors.New("run the currently installed " + binary)
 	}
-	return fileDigest(binary)
+	stat := running.Sys().(*syscall.Stat_t)
+	return Installation{digest, uint64(stat.Dev), stat.Ino, stat.Ctim.Nano()}, nil
+}
+
+// CheckStable uses the embedded resolver only. No private state, service
+// probes, installer downloads or temporary files are needed for comparison.
+func CheckStable(ctx context.Context, version string) (Change, error) {
+	c := Change{Current: version}
+	before, err := installed()
+	if err != nil {
+		return c, err
+	}
+	if ValidateTag(version) != nil {
+		return c, errUnknownVersion
+	}
+	c.Before = before
+	err = c.resolve(ctx)
+	if err == nil || errors.Is(err, ErrLatest) {
+		if current, check := installed(); check != nil || current != before {
+			return c, errors.New("The installed Stacksmith changed during the check. Confirm the active copy before starting again.")
+		}
+	}
+	return c, err
+}
+
+func (c *Change) resolve(ctx context.Context) error {
+	progress.Report(ctx, "Checking the published stable release and exact Git tag")
+	result, err := verifier(ctx, "/", "--resolve").Output()
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return fmt.Errorf("%w the stable release. Check trusted Python 3, GitHub API access, rate limits and publication metadata", ErrVerification)
+	}
+	return c.selectStable(result)
 }
 
 // Run the installed policy with no inherited shell or tool configuration.
@@ -115,15 +171,11 @@ func Plan(ctx context.Context, r plan.Request, version string) (Change, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 	if r.PublishedStable {
-		progress.Report(ctx, "Checking the published stable release and exact Git tag")
-		result, err := verifier(ctx, work, "--resolve").Output()
-		if err != nil {
-			if ctx.Err() != nil {
-				return c, ctx.Err()
-			}
-			return c, fmt.Errorf("%w the stable release. Check trusted Python 3, GitHub API access, rate limits and publication metadata", ErrVerification)
+		c.Before = before
+		if err := c.resolve(ctx); err != nil {
+			return c, err
 		}
-		if err := c.selectStable(result); err != nil {
+		if err := c.checkSelection(ctx); err != nil {
 			return c, err
 		}
 	}
@@ -141,6 +193,20 @@ func Plan(ctx context.Context, r plan.Request, version string) (Change, error) {
 			return c, verificationFailure(c.Tag, exit.Stderr)
 		}
 		return c, fmt.Errorf("%w %s: local verifier could not start. Check /bin/bash and the private staging directory", ErrVerification, c.Tag)
+	}
+	if r.PublishedStable {
+		// Fetches and signatures can take minutes. A reissued release or
+		// moved tag must invalidate the plan even if the version is unchanged.
+		release, object := c.ReleaseID, c.TagObject
+		if err := c.resolve(ctx); err != nil {
+			return c, err
+		}
+		if c.ReleaseID != release || c.TagObject != object {
+			return c, errors.New("The published release changed during verification. Review a new plan.")
+		}
+	}
+	if current, err := installed(); err != nil || current != before {
+		return c, errors.New("The installed Stacksmith changed during verification. Check the active copy.")
 	}
 	manifest, err := os.ReadFile(filepath.Join(dir, "SHA256SUMS"))
 	if err != nil {
@@ -246,6 +312,16 @@ func (c Change) Apply(ctx context.Context) error {
 	}
 	if err = dir.Sync(); err != nil {
 		return progress.Failure("CLI replaced but directory sync failed. Inspect the installed path and the recovery copy")
+	}
+	// The staged probe established the version. Confirm the active path
+	// points at those exact bytes, without executing a possibly different file.
+	progress.Report(ctx, "Checking the active Stacksmith executable")
+	active, err := os.Lstat(binary)
+	if err != nil || !trustedExecutable(active) || !os.SameFile(fi, active) {
+		return progress.Failure("Could not confirm the active CLI after replacement. Check the installed file and the recovery copy")
+	}
+	if digest, err := fileDigest(binary); err != nil || digest != c.After {
+		return progress.Failure("Could not confirm the installed CLI checksum. Preserve the recovery copy and check the host")
 	}
 	return nil
 }

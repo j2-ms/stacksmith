@@ -100,7 +100,7 @@ jobs:
           set -euo pipefail
           # Core CI checked both guides' SHA-256 pins against this file.
           # Compare the public bytes without executing the download.
-          url=$(grep -Eo 'https://raw\.githubusercontent\.com/j2-ms/stacksmith/v[0-9]+\.[0-9]+\.[0-9]+/scripts/start' README.md)
+          url=$(grep -Eo 'https://raw\.githubusercontent\.com/j2-ms/stacksmith/main/scripts/start' README.md)
           curl -qfsS --max-time 60 --max-filesize 65536 "$url" | cmp - scripts/start || {
             echo "::error::Cannot verify the README launcher against the approved scripts/start"
             exit 1
@@ -225,21 +225,21 @@ jobs:
           sha256sum stacksmith-linux-amd64 stacksmith-linux-arm64 | cmp - SHA256SUMS
           source="https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA"
           guide="$source/docs/release.md"
-          if [[ "$GITHUB_REF_NAME" == v0.4.0 ]]; then
-            highlights="**New in v0.4.0** — [Install on Linux]($source/README.md#stacksmith-core) with one command and one confirmation. The pinned launcher shows the publisher's stable version, architecture and commit. It can verify a temporary Cosign before use. Choose [strict mode]($guide#strict-selection) when your own approval specifies a tag and full commit.
+          if [[ "$GITHUB_REF_NAME" == v0.5.0 ]]; then
+            highlights="**New in v0.5.0** — Run \`stacksmith\` for the version and common tasks. Use \`stacksmith setup\` to prepare a Linux host for Portainer over HTTPS. Run \`stacksmith update\` to review a signed stable CLI update. For services on that host, use \`stacksmith upgrade\`. A one-time upgrade checks managed images and can offer a separately approved [Portainer backup]($source/internal/recovery/README.md#operation-and-verification) before Server replacement. Applications and schedules stay in place.
 
-          **Upgrading from v0.3.0** — The installed verifier still requires a compatible system Cosign and an independently approved tag and commit. [Save offline recovery]($guide#save-the-recovery-tool), [check pending work]($source/docs/work.md) and follow the [upgrade steps]($guide#update-the-cli). Review the host and both hashes before approving the full plan ID.
+          **Scripts** — Use \`stacksmith status\` for a host check. With no arguments, \`stacksmith\` now prints version and help even in a pipe. In v0.4.0, bare \`update\` meant routine service maintenance. Use \`sudo stacksmith plan update\` to keep that scope, or \`sudo stacksmith update cli --plan\` for a CLI preview. Ambiguous scripted requests stop. Review the [migration table]($guide#migrate-service-commands-from-v040) before switching versions. Allow for component results. Before replacing a Server, make a backup with v0.5.0 to record its instance ID. Keep a compatible reader for those receipts.
 
-          **New Servers** — [Check reserved names and ports]($source/docs/bootstrap.md#check-server-readiness) before setting up DNS. [Guided setup]($source/docs/bootstrap.md#guided-server-setup) saves missing private inputs after review. A separate apply starts services. Keep individual admin addresses or [isolate management on loopback]($source/docs/bootstrap.md#separate-management-access) behind your own restricted TCP forward. Existing routes stay in place.
+          **Review and recovery** — [Save the recovery tool]($guide#save-the-recovery-tool) before updating. System sudo may ask you to sign in for a local task. Review the change separately. Enter saves it for later. Use \`stacksmith resume\` to [recheck saved work]($source/docs/work.md). Add \`--verbose\` to inspect a host and read its findings in one connection. Use \`stacksmith catalog\` to choose an app and see its inputs.
 
-          **Maintenance** — Check scheduling separately from the last service result. Preview \`sudo stacksmith maintenance disable --plan\` to pause a recognized timer. [Retirement]($source/internal/maintenance/README.md#retire-a-legacy-updater) is separate. Keep completed history and resolve pending recovery before rebuilding.
+          **Upgrading from v0.3.0** — The installed verifier still needs system Cosign, a separately approved tag and full commit. Use menu 11 or a [strict preview]($guide#update-the-cli). Through v0.4.0, approval still requires the full plan ID. A [first install]($guide#first-install) can use a pinned temporary Cosign.
 
-          **Scripts** — \`init server --check\` exits 2 for blocked or unchecked resources. Guided input requires a terminal. File-based plans and explicit release pins remain supported. Review the [v1 contract]($source/docs/operators.md#agent-contract) and [report problems safely]($guide#report-a-problem)."
+          **New Servers and Agents** — [Check readiness]($source/docs/bootstrap.md#check-server-readiness) with \`stacksmith init server --check\`, then use [guided Server setup]($source/docs/bootstrap.md#guided-server-setup). Review [management access]($source/docs/bootstrap.md#separate-management-access) and confirm the configured Server before connecting an Agent."
           else
-            highlights="Run \`stacksmith\` in a terminal for guided choices or \`stacksmith inspect --help\` for one task. On an installed Linux host you can preview a signed CLI update or check what would block removal."
+            highlights="Run \`stacksmith\` in a terminal for the version and common tasks or \`stacksmith inspect --help\` for one task. On an installed Linux host you can preview a signed CLI update or check what would block removal."
           fi
           cat > "$RUNNER_TEMP/notes.md" <<EOF
-          Inspect Docker hosts and review infrastructure changes. Portainer keeps deploying application stacks.
+          Set up Portainer over HTTPS on your own Linux host. Stacksmith prepares and maintains the host. Use Portainer to deploy your apps.
 
           From your workstation, try an existing Tailscale SSH login such as \`stacksmith inspect operator@compute\`. A result like **12 containers seen** can still exit 2 because credentials and journals are unchecked.
 

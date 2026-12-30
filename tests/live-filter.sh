@@ -121,3 +121,6 @@ docker rm -fv "$proxy" >/dev/null
 proxy=
 docker pull portainer/portainer-ce:latest
 STACKSMITH_ACCESS_NETWORK="$network" go test -count=1 -timeout 3m -v -run '^TestManagementRoutes$' ./internal/base
+
+echo "Checking the published Server, matching Agent and Traefik images against local Docker metadata"
+STACKSMITH_TEST_UPGRADE_IMAGES="$network" go test -count=1 -timeout 7m -v -run '^TestPublishedUpgradeTargets$' ./internal/maintenance

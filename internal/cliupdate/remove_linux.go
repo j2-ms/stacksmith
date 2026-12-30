@@ -65,24 +65,11 @@ func inspectRemoval(ctx context.Context) (Removal, RemovalChecks, func()) {
 			checks.Unavailable = append(checks.Unavailable, "unreadable "+name+" maintenance journal. Check recovery before removal")
 		}
 	}
-	r, err := installation()
+	id, err := InstalledIdentity()
 	if err != nil {
 		checks.Unavailable = append(checks.Unavailable, "cannot confirm the active, protected installation at "+binary)
 	}
-	return r, checks, unlock
-}
-
-func installation() (Removal, error) {
-	digest, err := installed()
-	if err != nil {
-		return Removal{}, err
-	}
-	fi, err := os.Lstat(binary)
-	if err != nil {
-		return Removal{}, err
-	}
-	stat := fi.Sys().(*syscall.Stat_t)
-	return Removal{digest, uint64(stat.Dev), stat.Ino, stat.Ctim.Nano()}, nil
+	return Removal(id), checks, unlock
 }
 
 func dependencies(ctx context.Context) RemovalChecks {

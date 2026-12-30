@@ -6,13 +6,27 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 
+	"github.com/j2-ms/stacksmith/internal/adopt"
 	"github.com/j2-ms/stacksmith/internal/discovery"
 	"github.com/j2-ms/stacksmith/internal/fleet"
 	"github.com/j2-ms/stacksmith/internal/progress"
 )
+
+const defaultInventory = "fleet.yml"
+
+// Doctor and verbose inspection diagnose the same observation. Only a local
+// host can compare private adoption records. Keep the observation out of JSON.
+func observedReport(s discovery.Snapshot, local bool) report {
+	findings := discovery.Diagnose(s)
+	if local {
+		findings = append(findings, adopt.Drift(s)...)
+	}
+	return report{SchemaVersion: 1, Host: s.Host, Findings: findings, snapshot: &s}
+}
 
 // Report the operator's chosen file, never its contents or a tool diagnostic.
 type inventoryError struct{ problem, path string }
@@ -44,6 +58,44 @@ func readInventory(path string) (fleet.Inventory, error) {
 		problem = "Could not read inventory"
 	}
 	return fleet.Inventory{}, inventoryError{problem, path}
+}
+
+// Require an explicit scope. Check for edits while announcing the selection,
+// then use only the original mapping throughout inspection and rendering.
+func (o options) selectedInventory(ctx context.Context) (fleet.Inventory, error) {
+	inv, err := readInventory(o.inventory)
+	if err != nil {
+		return fleet.Inventory{}, err
+	}
+	if o.host == "" && !o.all {
+		return fleet.Inventory{}, inventoryError{"Select --host or --fleet", o.inventory}
+	}
+	if _, ok := inv.Hosts[o.host]; o.host != "" && !ok {
+		return fleet.Inventory{}, inventoryError{"Unknown inventory host", o.inventory}
+	}
+	if safeInventoryPath(o.inventory) {
+		progress.Report(ctx, "Inventory "+o.inventory+" for "+o.scope(len(inv.Hosts)))
+	}
+	if len(o.args) != 0 && o.args[0] == "inspect" {
+		current, err := readInventory(o.inventory)
+		if err != nil {
+			return fleet.Inventory{}, err
+		}
+		if !reflect.DeepEqual(current, inv) {
+			return fleet.Inventory{}, inventoryError{"The inventory changed. No connection started. Check the selected hosts", o.inventory}
+		}
+	}
+	return inv, nil
+}
+
+func (o options) scope(total int) string {
+	if o.host != "" {
+		return "host " + o.host
+	}
+	if total == 1 {
+		return "the whole fleet (1 host)"
+	}
+	return fmt.Sprintf("all %d hosts", total)
 }
 
 // Only a destination selected for a single direct inspection can be reused
@@ -86,7 +138,7 @@ func inspectFleet(ctx context.Context, inv fleet.Inventory, only string, observe
 		if e == nil {
 			r.Output, _ = json.Marshal(s)
 			if s.Host != n || h.Role != s.Role {
-				r.Error = "observed hostname or role differs from inventory. Check the selected address and expected role."
+				r.Error = "The reported hostname or role differs from the inventory. Check the selected address and expected role."
 			}
 		}
 		if r.Error != "" {
