@@ -1,10 +1,37 @@
 package adopt
 
 import (
-	"github.com/j2-ms/stacksmith/internal/discovery"
 	"os"
 	"testing"
+
+	"github.com/j2-ms/stacksmith/internal/discovery"
 )
+
+func TestMaintenanceHistoryIsNotAnUpdater(t *testing.T) {
+	s := discovery.Snapshot{Host: "worker", Docker: true, Maintenance: discovery.Maintenance{
+		History: []string{"agent"}, TimerKnown: true, TimerState: "absent", ServiceState: "absent", NextRunKnown: true,
+	}}
+	missing := func(string) (Baseline, error) { return Baseline{}, os.ErrNotExist }
+	if b := selectComponent(s, "maintenance"); b.Maintenance != nil {
+		t.Fatal("retained records were offered for adoption")
+	}
+	if _, err := prepare(s, "maintenance", missing); err == nil {
+		t.Fatal("adopted a retired updater")
+	}
+	m := discovery.Maintenance{Installed: true, ConfigKnown: true, TimerKnown: true, ScriptSHA256: "test", Enabled: true, Active: true}
+	prior := func(string) (Baseline, error) {
+		return Baseline{Host: s.Host, Component: "maintenance", Maintenance: &m}, nil
+	}
+	s.Maintenance = m
+	s.Maintenance.TimerState = "active"
+	s.Maintenance.TimerFileState = "enabled"
+	s.Maintenance.NextRunKnown, s.Maintenance.NextRun = true, "2026-12-30T04:02:00Z"
+	s.Maintenance.History = []string{"agent"}
+	s.Maintenance.ServiceState, s.Maintenance.ServiceResult = "failed", "exit-code"
+	if c, err := prepare(s, "maintenance", prior); err != nil || len(c.Items) != 0 {
+		t.Fatalf("new observations broke an existing v1 baseline: %+v %v", c, err)
+	}
+}
 
 func TestPartial(t *testing.T) {
 	s := discovery.Snapshot{Host: "atlas", Docker: true, Containers: []discovery.Container{{Kind: "portainer", ID: "aa", State: "running"}, {Kind: "other", Owner: "unknown"}}, Issues: []string{"maintenance.timer-unknown"}}

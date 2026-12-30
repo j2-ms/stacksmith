@@ -1,6 +1,8 @@
 # Bring up a new host
 
-Run `sudo /usr/local/bin/stacksmith status` and `sudo /usr/local/bin/stacksmith doctor` first. If a host already runs Portainer, owns a maintenance timer, or has configuration to preserve, start with `sudo /usr/local/bin/stacksmith adopt --plan`. Keep the existing updater in charge until a separate maintenance handoff. Bootstrap refuses to replace existing resources.
+For a new Server, [check the host](#check-server-readiness), [set up DNS](#management-dns-and-credentials) and [walk through setup](#guided-server-setup). You can reach a plan without writing YAML or starting any service.
+
+Inspect existing installations with `sudo /usr/local/bin/stacksmith status` and `sudo /usr/local/bin/stacksmith doctor`. To keep managing one, [review adoption](operators.md#baseline-a-host). To repurpose a former Agent, [retire its legacy updater](../internal/maintenance/README.md#retire-a-legacy-updater) separately. Pausing or adopting it leaves the installation in place. Bootstrap never replaces it.
 
 | Choose | Local Docker administration | HTTPS |
 | --- | --- | --- |
@@ -11,15 +13,73 @@ Run `sudo /usr/local/bin/stacksmith status` and `sudo /usr/local/bin/stacksmith 
 
 ## Before a plan
 
-Use Linux with systemd, a [verified root-owned CLI](release.md#first-install) at `/usr/local/bin/stacksmith`, Docker Engine and Tailscale. Agent hosts need Engine 28 or later and standard storage at `/var/lib/docker`. Routing needs Compose v2 with `up --wait` and `systemd-analyze`. Reserve TCP 80 and 443 on the host's Tailscale address and 127.0.0.2, plus 127.0.0.2 TCP 8082 for Traefik health. Review other host processes separately. Bootstrap checks published Docker ports, existing Serve listeners and containers with Traefik enable labels.
+Use Linux with systemd, a [verified root-owned CLI](release.md#first-install) at `/usr/local/bin/stacksmith`, Docker Engine and Tailscale. Agent hosts need Engine 28 or later and standard storage at `/var/lib/docker`. Routing needs Compose v2 with `up --wait` and `systemd-analyze`.
 
-Set a DNS-only A record for the management FQDN to the Server's Tailscale IPv4 address. Ensure the FQDN resolves to exactly this address from every host. For each router, supply a dedicated Cloudflare token scoped to DNS editing and zone reading for its managed zones only. Keep all other DNS records and public proxying separate.
+### Check Server readiness
 
-Create `/etc/stacksmith` if missing with owner root and mode 0700. Use a trusted editor or secret manager to create root-owned files with mode 0600. Stacksmith rejects symlinks, writable ancestors and exposed files. Never use command arguments, Git, shell history or agent transcripts to transport credentials. Only a trusted principal should authorize changes that grant Docker access.
+Before setting up DNS or credentials, you can check the new Server's local resources in one step. Run this on the intended host.
+
+```sh
+sudo /usr/local/bin/stacksmith init server --check
+```
+
+No bootstrap file is needed. The check saves no plan and starts or stops no service. Planning runs the same checks automatically. Use `doctor` for the health of an existing installation.
+
+- Even with no containers, the volumes `stacksmith_traefik-certificates` and `stacksmith_portainer-data` or the network `stacksmith_management` may still exist. Preserve them and establish ownership before any migration.
+- Traefik needs TCP 80 and 443 on the Server's Tailscale IPv4 and `127.0.0.2`, plus `127.0.0.2:8082` for health checks. Core briefly binds and releases each address without listening or connecting. A wildcard or dual-stack listener that occupies the address blocks setup. A listener on a different specific address can coexist.
+- Core also checks Docker's published ports and Traefik labels, Tailscale Serve, maintenance and reserved paths. Docker wildcard publications are treated conservatively even when a host listener is absent. Planning checks any additional ports required by the selected role or access policy.
+
+The report lists all **blocked** resources and **unchecked** evidence. Add `--verbose` to include clear checks. Exit 0 means local checks passed at that moment. Exit 2 means at least one check was blocked or unchecked. Exit 1 means the request failed. Planning and apply refuse conflicts or incomplete evidence with exit 1.
+
+For automation, add `--json`. Read `schemaVersion: 1`, `host`, the detected `address` when available and `checks[]`. Each check has an `id`, `resource`, `status` (`clear`, `blocked` or `unchecked`) and an optional `message`. Keep host details private.
+
+Apply checks again before making changes. No port stays reserved. If another listener appears later, [check for a partial installation](#filter-only-and-partial-failures) and identify its owner before acting. Never stop a service just to clear a check.
+
+### Management DNS and credentials
+
+Choose the full hostname you will use in the browser. A **DNS-only A** record at that name is the simplest option. A **DNS-only CNAME** pointing to a DNS-only host A works too. For example, with a Server at `100.64.0.1`, choose **one** of these configurations. Replace the example domain and addresses with your own.
+
+| Choice | Management name | Host record |
+| --- | --- | --- |
+| Direct | `admin.example.net A 100.64.0.1` | No second record needed |
+| Alias | `admin.example.net CNAME host.example.net` | `host.example.net A 100.64.0.1` |
+
+Check from the Server, browser device and joining Agents. On Linux, run the following with the real management name.
+
+```sh
+getent ahostsv4 admin.example.net
+```
+
+The same address may appear on multiple lines. Expect just one distinct IPv4, here `100.64.0.1`. The planner checks the final IPv4 result. It must match this host for Server or Combined and a different host for join. Keep the [entire chain DNS-only](https://developers.cloudflare.com/dns/proxy-status/#cname-records). Check clients for conflicting IPv6 or split DNS answers separately.
+
+In both cases enter **`admin.example.net`** for `server`, joining Agents, HTTPS and the certificate. Traefik requests that name via ACME DNS-01. The host record just supplies the address. Check whether publishing the hostname and address in DNS and the name in certificate transparency logs is appropriate for your environment.
+
+Give each router its own [Cloudflare API token](https://go-acme.github.io/lego/dns/cloudflare/#api-tokens) with **Zone / Zone / Read** and **Zone / DNS / Edit** for only the zones it manages. Keep it out of command arguments, Git, history, recordings and support transcripts. Core checks the input format locally. The token's permissions and certificate issuance remain unverified until deployment.
+
+## Guided Server setup
+
+On the intended Linux Server, with its management name, certificate contact email and token ready, open a private terminal. Use menu **6**, then **setup**, or run this directly.
+
+```sh
+sudo /usr/local/bin/stacksmith init server --setup
+```
+
+1. Check the displayed host and Tailscale IPv4. Setup checks local readiness and the installed filter prerequisites. Use the management hostname without a scheme, path or port. The email is for the ACME account.
+2. Enter the individual Tailscale IPv4 addresses of your **browser devices**, separated by commas. The Server already has status access. Keep the default of **none** for additional status-only peers unless another host needs to check the version. If you operate your own restricted forward, read [separate management access](#separate-management-access) before choosing `loopback`.
+3. Wait for **(hidden)**. Enter the token or the absolute path of a protected root-owned file containing it. Neither is shown as you type. Existing valid inputs at the default paths are reused. Use **b** to go back or **q** to leave.
+4. Review the access list, certificate contact and each **Create** or **Keep** path. Type a field name to correct just that answer. Enter cancels. Only **save** creates the missing inputs and continues to the ordinary plan. Saving grants no permission to apply.
+
+Setup uses a root-owned `/etc/stacksmith` (0700) and root-owned `bootstrap.yml` and `cloudflare-token` (0600). It refuses unsafe ownership, links or modes and never overwrites an input. Before confirmation nothing is saved. After a disconnect, run setup again to reuse any completed files. Leave unexpected or incomplete files private for administrator review. If planning fails after saving, fix the reported problem and repeat `init server --plan`.
+
+The direct command finishes with a single-use plan and starts no services. In the menu, Enter at the plan defers it. Exit 1 means the direct setup did not finish, including cancellation. Redirected input or output, `--json`, remote targets and custom paths cannot start setup. Use the file path below for automation.
 
 ## Server or combined
 
-Save the following as `/etc/stacksmith/bootstrap.yml` with real addresses. Give each administrative device its own Tailscale IPv4 address in `adminIPs`. List additional hosts in `agentIPs` for GET access to `/api/status` only. The Server includes itself for local version checks. Restrict the same paths at the network level where possible, allowing management HTTPS from these devices only.
+For file-based setup or Combined, use a secret manager or trusted editor. Create the root-owned directory and files with the modes above. Keep their parent directories root-owned and protected against group or other writes.
+
+By default, Traefik restricts Portainer's login page and API at `https://admin.example.net` to individual Tailscale IPv4 addresses in `adminIPs`. The list is required unless you explicitly isolate the management listener. Networks are refused. Existing explicit lists still work. Reaching login permits a sign-in attempt. Portainer still requires authentication to administer Docker.
+
+Save the following as `/etc/stacksmith/bootstrap.yml`. Optional `agentIPs` adds peers to the Server's version check. On the management hostname at TCP 443 they can only **GET** `/api/status` without authentication. Administrators on the default list can also make this request.
 
 ```yaml
 server: admin.example.net
@@ -28,13 +88,44 @@ adminIPs: [100.64.0.2]
 agentIPs: [100.64.0.3, 100.64.0.4]
 ```
 
-Replace placeholder domains before planning. Save the raw token in `/etc/stacksmith/cloudflare-token`. Choose the role in the plan command and review the proposed access.
+### Separate management access
+
+When you already control who can connect, you can keep that decision in your own policy. A network rule on a shared IP and TCP port cannot separate the management UI from another app at that endpoint. A second DNS name alone does not help. Use the default route restriction above or choose a **separately controlled endpoint**.
+
+For a new Server or Combined host, replace `adminIPs` with the single explicit setting below. Omitting both or combining the two is an error.
+
+```yaml
+server: admin.example.net
+email: ops@example.net
+adminAccess: loopback
+```
+
+Core puts Portainer's login and API on a dedicated [Traefik entry point](https://doc.traefik.io/traefik/reference/install-configuration/entrypoints/#asdefault) at `127.0.0.1:9443` and [allows only the loopback source](https://doc.traefik.io/traefik/reference/routing-configuration/http/middlewares/ipallowlist/). Local processes can reach it. **Check every existing local proxy, tunnel and forward before approval.** The shared app listener at TCP 443 carries only the restricted Portainer status route for the Server and any `agentIPs`. Apps keep their own routes.
+
+For remote login, your own policy must restrict a private TCP forward from the Server's Tailscale IPv4 on **9443** to `127.0.0.1:9443`. Pass TLS through unchanged. Use `https://admin.example.net:9443` for the browser and any authorized rollout coordinator. Leave public forwarding off. Without a forward there is no remote management path through Core. Anyone allowed through a forward can reach login and the API. Core neither provisions the forward nor reads, verifies or edits your external policy. No identity tags, policy credentials or admin device list are needed.
+
+These restrictions protect the routes Core creates. Trust and isolate the host and its Docker administrators. Keep unrelated containers off `stacksmith_management`. A container on that bridge can reach the backend directly.
+
+Both modes apply only to new installations. Editing bootstrap inputs, adopting or replacing the CLI does not reconfigure live routes. Preserve existing routes and plan any migration separately.
+
+### Plan and verify
+
+Replace placeholder domains before planning. For the file-based path, save the raw token in `/etc/stacksmith/cloudflare-token`. Choose the role in the plan command and review the proposed access.
 
 ```sh
 sudo /usr/local/bin/stacksmith init server --plan
 ```
 
 Use the displayed apply command only after approval on this host. It starts the systemd socket filter, Traefik and Portainer. It verifies Docker discovery, Traefik's private ping and HTTPS listener, container metadata and the Server version through trusted HTTPS.
+
+Test access with fresh connections before relying on the installation. Avoid printing response bodies, tokens, headers or private policy. Record only the test role and pass or fail.
+
+| Test client | Expected result |
+| --- | --- |
+| Permitted administrator | Trusted HTTPS reaches login on the chosen endpoint. A protected operation still requires authentication. |
+| Another device allowed to use an app | The app still works. The device cannot reach the Portainer login or API, including through the app listener. |
+| Status-only peer | GET `https://admin.example.net/api/status` works. The login page, other API paths and POST to the status path stay denied. |
+| Revoked administrator | After withdrawing access in your policy and closing existing connections, try again. Login and management API access must fail. Verify unrelated app access again. No Core list changes are needed in loopback mode. |
 
 New Server and combined installations display the [Stacksmith logo](../assets/brand/README.md) on Portainer's login screen and sidebar. Portainer serves it from the same private HTTPS address using [its custom logo setting](https://docs.portainer.io/advanced/cli#using-your-own-logo). Keep the read-only source file `/etc/stacksmith/core/stacksmith.svg` with the Compose configuration. Adoption and CLI updates leave existing branding alone.
 
@@ -67,4 +158,4 @@ Review the proposed permissions and forwarding. Only after approval use the disp
 
 Use `sudo /usr/local/bin/stacksmith init filter --plan` and review before applying the returned plan. The socket is `/run/stacksmith/docker.sock`. Mount the dedicated parent directory read-only into Traefik, remove its raw Docker socket mount and point the provider at `unix:///run/stacksmith/docker.sock`. Filter installation leaves running containers untouched.
 
-On failure, preserve the plan ID, inspect the local services and use `sudo /usr/local/bin/stacksmith status` again. A late DNS, certificate, permission or connectivity failure can leave fresh resources running. Avoid repeated provisioning and volume deletion. Resolve the underlying problem, verify the deployment manually and review adoption. The bootstrap does not tear down services or transfer timer ownership.
+On failure, preserve the plan ID, inspect the local services and use `sudo /usr/local/bin/stacksmith status` again. Check the [operation journal and saved work](work.md) before trying another change. A late port conflict, DNS, certificate, permission or connectivity failure can leave new units, private files or containers in place. Avoid repeated provisioning and volume deletion. Resolve the underlying problem, verify the deployment manually and review adoption. Bootstrap leaves existing services and timer ownership in place.

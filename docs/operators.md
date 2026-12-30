@@ -6,7 +6,7 @@ Start on one host. Keep Portainer in charge of its Git stacks and keep its exist
 
 Use a trusted operator workstation. Tailscale SSH must already work, and the remote Linux host needs Python 3 and the Docker CLI for a container inventory.
 
-Run `stacksmith` in a terminal for the menu. The little anvil appears once on a color terminal. Use `stacksmith --ascii` or set `NO_COLOR` to skip it. Choose **Inspect a host over Tailscale** and enter your destination. On Linux, **Check local health and access** stays on your current machine.
+Run `stacksmith` in a terminal for the menu. The first heading shows the build version and whether you are on a Linux host or an operator workstation. Use `stacksmith --ascii` for plain labels or set `NO_COLOR` to turn off color. Choose **Inspect a host over Tailscale** and enter your destination. On Linux, **Check local health and access** stays on your current machine.
 
 After inspection, press **r** to review findings for the same destination. This makes a second read-only connection, even if the host reported a different name. Enter or **b** goes back. **q** quits. To run the printed shell command, leave the menu first. It uses the executable you started, including a local build such as `./stacksmith` or `.\stacksmith.exe`. If the path cannot be displayed safely, choose your trusted copy and supply the indicated arguments.
 
@@ -51,6 +51,26 @@ Review the host, components, existing owners, storage, current images, listener 
 
 Adoption records an initial comparison point under `/var/lib/stacksmith/baseline`. It leaves containers, credentials, projects, routes, volumes, timers and the original script untouched. Baselines are write-once and include container and image IDs. After an update, doctor can still report drift and adopting all components can fail with "baseline differs". Use `stacksmith plan adopt --component maintenance` to adopt just maintenance, or specify another component that has no baseline. Existing baselines remain unchanged. Investigate drift before changing anything. Preserve project names and volume identities. Never run a fresh bootstrap over an existing deployment.
 
+## Will maintenance run again?
+
+On the Linux host, check scheduling and any recovery work before a rebuild or maintenance window.
+
+```sh
+sudo /usr/local/bin/stacksmith status
+```
+
+Read **Timer now**, **Next run** and **Maintenance timer at boot** together. An active timer can still fire after boot scheduling is disabled. An inactive but enabled timer can return on reboot. A configured calendar and random delay describe the schedule even when there is no next run. An unknown next run needs a local systemd check.
+
+The **last maintenance service result** belongs to the updater. A failed service can have a waiting timer. A running service can finish after the timer stops. Review any pending transaction or unreadable journal with the owner before resuming.
+
+To prevent the next run, choose **8**, then **disable** in the Linux menu or request a preview.
+
+```sh
+sudo /usr/local/bin/stacksmith maintenance disable --plan
+```
+
+Review the host, timer, Core or legacy identity and preserved resources. Use the returned apply command only after approval. Check `status` again after apply and on the next boot. Expect **disabled**, **inactive** and **No next run scheduled**. See [resume or recover after interruption](../internal/maintenance/README.md#pause-and-resume) or [retire a legacy updater](../internal/maintenance/README.md#retire-a-legacy-updater) before reusing a host.
+
 ## Before taking over updates
 
 1. Confirm a fresh [backup and isolated restore](../internal/recovery/README.md), with independent recovery credentials, image digests, mount inventory and application exports. An existing updater can still replace the server without that check.
@@ -69,6 +89,21 @@ Use explicit arguments and `--json`. The CLI returns one JSON value and never pr
 | 0 | Command succeeded. Always review recommendations, expected role and postconditions. |
 | 1 | Request refused or failed. Preserve evidence, especially after an attempted apply. |
 | 2 | Partial observation or failed or unverified check. Parse the result and resolve uncertainties before acting. |
+
+For a new Server, [check local resources before DNS or credentials](bootstrap.md#check-server-readiness) with `sudo /usr/local/bin/stacksmith init server --check --json`. Check every `checks[].status` for `blocked` or `unchecked` on exit 2. This read-only check saves no plan. Use `doctor` for current health.
+
+In `status --json`, v1 retains `maintenance.timerKnown`, `enabled`, `active`, `schedule`, `randomDelay`, `serviceResult` and `pending`. Use these additional fields when present.
+
+| Field under `maintenance` | Meaning |
+| --- | --- |
+| `timerFileState`, `timerState` | Boot enablement and current state. `enabled-runtime` lasts for this boot only, even though `enabled` is true. A missing unit reports `timerState: absent`. |
+| `nextRunKnown`, `nextRun` | If known, a UTC RFC3339 timestamp gives the scheduled time. Known with no timestamp means none is currently scheduled. False or missing means unknown. |
+| `serviceState`, `serviceResult` | Current service state and last observed result. A oneshot can be running while `activating`. An absent result does not establish success. |
+| `history` | Component names with completed records. These records alone leave `installed` false. Check `pending` and `issues` separately. |
+
+Treat missing fields from older installations as unknown. Check observations even on exit 0. An observed service failure or pending transaction is a failed `doctor` check (exit 2). Missing evidence such as `maintenance.journal-unreadable` also makes `status` partial (exit 2). A refused plan or unverified apply exits 1.
+
+Approval distinguishes a scheduled run, no next run and unknown scheduling. A change between these states requires a fresh plan. The exact timestamp can move with randomized delay and is excluded from approval fingerprints and adoption baselines.
 
 A host plan includes `id`, `host`, `request`, `created`, `expires`, `fingerprint` and `impact`. Review changes, preserved resources, restarts, downtime, backup requirements and recovery. A plan ID is a consistency check. Whoever has unrestricted root can produce and apply a plan. Keep authorization outside the agent.
 

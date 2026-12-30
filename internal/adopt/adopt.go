@@ -35,7 +35,13 @@ func selectComponent(s discovery.Snapshot, k string) Baseline {
 	if k == "maintenance" {
 		if s.Maintenance.Installed {
 			m := s.Maintenance
+			// Keep v1 baselines comparable across upgrades. The additional
+			// systemd and journal observations are operational detail.
 			m.Pending = nil
+			m.History = nil
+			m.TimerFileState, m.TimerState = "", ""
+			m.NextRun, m.NextRunKnown = "", false
+			m.ServiceState = ""
 			m.ServiceResult = ""
 			b.Maintenance = &m
 		}

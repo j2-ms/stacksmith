@@ -14,7 +14,16 @@ func Diagnose(s Snapshot) []Finding {
 		findings = append(findings, Finding{ID: id, Severity: severity, Status: status, Resource: resource, Message: message})
 	}
 	for _, issue := range s.Issues {
-		add(issue, "medium", "unverified", s.Host, "Local evidence is incomplete. Check platform, permissions and service availability before making changes.")
+		message := "Local evidence is incomplete. Check platform, permissions and service availability before making changes."
+		switch issue {
+		case "maintenance.partial":
+			message = "Incomplete maintenance installation. Inspect remaining units, configuration and script with the owner before completing retirement."
+		case "maintenance.journal-unreadable":
+			message = "Maintenance recovery status unknown. Preserve the private journal and any interrupted writes for review."
+		case "maintenance.lock-unavailable":
+			message = "The maintenance lock is busy or unavailable. Check for a running updater before setup."
+		}
+		add(issue, "medium", "unverified", s.Host, message)
 	}
 	if !s.Docker {
 		add("inventory.docker", "high", "unverified", s.Host, "Cannot establish a complete Docker inventory. Do not initialize or adopt from this snapshot.")
@@ -32,21 +41,21 @@ func Diagnose(s Snapshot) []Finding {
 		add("network.agent.funnel", "critical", "failed", s.Host, "Funnel is enabled for TCP 9001. Restrict access to the private management path.")
 	}
 	m := s.Maintenance
+	for _, name := range m.Pending {
+		add("maintenance.pending", "high", "failed", name, "A maintenance journal contains a pending transaction. Preserve the journal and resolve recovery before further updates.")
+	}
+	if m.ServiceResult != "" && m.ServiceResult != "success" {
+		add("maintenance.service-result", "high", "failed", s.Host, "systemd reports a maintenance service failure. Review its journal before retrying.")
+	}
 	if m.Installed {
 		if m.Core && m.ProjectAccess != "protected" {
 			add("maintenance.project-ownership", "high", "recommendation", s.Host, "Core project ownership could not be established as root-only for writes. Preserve the current updater and secure the deployment inputs before privileged updates.")
 		}
-		for _, name := range m.Pending {
-			add("maintenance.pending", "high", "failed", name, "A maintenance journal contains a pending transaction. Preserve the journal and resolve recovery before changes.")
+		if m.TimerKnown && m.TimerState != "absent" && (!m.Enabled || !m.Active) {
+			add("maintenance.timer-inactive", "medium", "recommendation", s.Host, "The maintenance timer is inactive or disabled. Check status for boot and current scheduling before changing it.")
 		}
-		if m.TimerKnown && (!m.Enabled || !m.Active) {
-			add("maintenance.timer-inactive", "medium", "recommendation", s.Host, "Maintenance artifacts exist but the timer is inactive or disabled. Confirm the intended schedule before changing it.")
-		}
-		if !m.ConfigKnown || m.ScriptSHA256 == "" {
+		if !hasIssue(s, "maintenance.partial") && (!m.ConfigKnown || m.ScriptSHA256 == "") {
 			add("maintenance.partial", "medium", "unverified", s.Host, "The legacy maintenance installation could not be fully identified. Check the installed script and configuration.")
-		}
-		if m.ServiceResult != "" && m.ServiceResult != "success" {
-			add("maintenance.service-result", "high", "failed", s.Host, "systemd reports a maintenance failure. Review its journal before retrying.")
 		}
 		if m.PortainerAutoUpdate {
 			add("maintenance.portainer-without-backup", "high", "recommendation", s.Host, "The updater configuration allows Portainer replacement without an updater-managed backup. Confirm a separate recoverable backup and image record.")

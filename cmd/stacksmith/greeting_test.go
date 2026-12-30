@@ -2,40 +2,35 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"strings"
 	"testing"
 )
 
-func TestFirstMenuMark(t *testing.T) {
+func TestFirstMenuTitle(t *testing.T) {
+	saved := version
+	t.Cleanup(func() { version = saved })
+	version = "v0.4.0"
 	for _, location := range []string{"Operator workstation", "Linux host"} {
-		for _, p := range []printer{
-			{color: true, width: 44}, {color: true, width: 80},
-			{color: true, width: 20}, {ascii: true, width: 80}, {width: 44},
-		} {
-			var out bytes.Buffer
-			p.out = &out
-			p.greeting(t.Context(), location)
-			s := out.String()
-			plain := strings.NewReplacer("\x1b[1m", "", "\x1b[0m", "").Replace(s)
-			if !strings.Contains(strings.Join(strings.Fields(plain), " "), location) || strings.Count(s, "Stacksmith") != 1 {
-				t.Fatal(s)
-			}
-			if !p.color || p.width == 20 {
-				if strings.Contains(s, "===") || !p.color && strings.Contains(s, "\x1b") {
-					t.Fatalf("unexpected decoration %q", s)
+		for _, width := range []int{20, 44, 80} {
+			for _, p := range []printer{{color: true}, {ascii: true}, {}} {
+				var out bytes.Buffer
+				p.out, p.width = &out, width
+				p.greeting(location)
+				sep := " · "
+				if p.ascii {
+					sep = " - "
 				}
-			} else if !strings.Contains(s, "\\========]") || strings.Count(s, "\n") != 3 ||
-				!strings.Contains(s, version) || strings.Contains(s, "\r") {
-				t.Fatalf("unexpected greeting %q", s)
+				if width == 20 {
+					sep = "\n"
+				}
+				got := out.String()
+				if p.color {
+					got = strings.NewReplacer("\x1b[1m", "", "\x1b[0m", "").Replace(got)
+				}
+				if want := "Stacksmith v0.4.0" + sep + location + "\n"; got != want {
+					t.Errorf("%d columns: got %q, want %q", width, got, want)
+				}
 			}
 		}
-	}
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	var out bytes.Buffer
-	printer{out: &out, color: true, width: 44}.greeting(ctx, "Linux host")
-	if strings.Count(out.String(), "\n") > 1 {
-		t.Fatalf("kept animating after cancellation %q", out.String())
 	}
 }

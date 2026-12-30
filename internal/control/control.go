@@ -38,13 +38,18 @@ type operation struct {
 }
 
 func prepare(ctx context.Context, s discovery.Snapshot, r plan.Request) (operation, error) {
-	if !s.Docker || s.OS != "linux" {
+	// Server readiness reports incomplete inventory alongside any known
+	// conflicts and refuses planning before reading bootstrap credentials.
+	server := r.Action == "init" && r.Target == "server"
+	if s.OS != "linux" || !s.Docker && !server && !r.PausesMaintenance() {
 		return operation{}, errors.New("complete local Linux Docker inventory required")
 	}
 	// Restore and recover only stage private archives for isolated verification.
+	// A timer-only pause can prevent another run during recovery. It never
+	// invokes the service, writes updater state or resolves the transaction.
 	pending := len(s.Maintenance.Pending) > 0 || slices.Contains(s.Issues, "maintenance.journal-unreadable")
-	if pending && r.Action != "restore" && r.Action != "recover" {
-		return operation{}, errors.New("resolve maintenance recovery before further operations")
+	if pending && !r.PausesMaintenance() && r.Action != "restore" && r.Action != "recover" {
+		return operation{}, errors.New("resolve maintenance recovery before further operations. Preserve the private journal, images and rollback containers")
 	}
 	switch r.Action {
 	case "adopt":
@@ -91,7 +96,7 @@ func prepare(ctx context.Context, s discovery.Snapshot, r plan.Request) (operati
 	return operation{}, errors.New("unsupported planning operation")
 }
 
-func build(ctx context.Context, now time.Time, r plan.Request, current string) (plan.Plan, operation, error) {
+func build(ctx context.Context, now time.Time, r plan.Request, current, version string) (plan.Plan, operation, error) {
 	var p plan.Plan
 	var op operation
 	var s discovery.Snapshot
@@ -112,7 +117,7 @@ func build(ctx context.Context, now time.Time, r plan.Request, current string) (
 		}
 		s = discovery.Snapshot{SchemaVersion: 1, Host: host, OS: runtime.GOOS, Arch: runtime.GOARCH}
 		if r.Action == "uninstall" {
-			if r.Tag != "" || r.Commit != "" {
+			if r.Tag != "" || r.Commit != "" || r.PublishedStable {
 				return p, op, errors.New("unexpected release inputs for removal")
 			}
 			progress.Report(ctx, "Checking outstanding work and CLI dependencies")
@@ -131,17 +136,29 @@ func build(ctx context.Context, now time.Time, r plan.Request, current string) (
 			}
 			op = operation{impact, []any{c, history}, func() error { return c.Apply(ctx) }}
 		} else {
-			c, err := cliupdate.Plan(ctx, r.Tag, r.Commit)
+			// Resolve only a fresh, unpinned request. A saved approval always
+			// names the selected tag and commit, including on the stable channel.
+			if current == "" {
+				r.PublishedStable = r.Tag == "" && r.Commit == ""
+			} else if err := cliupdate.Validate(r.Tag, r.Commit); err != nil {
+				return p, op, err
+			}
+			c, err := cliupdate.Plan(ctx, r, version)
 			if err != nil {
 				return p, op, err
 			}
+			r.Tag, r.Commit = c.Tag, c.Commit
 			op = operation{c.Impact(), c, func() error { return c.Apply(ctx) }}
 		}
 	} else {
-		if r.Tag != "" || r.Commit != "" {
+		if r.Tag != "" || r.Commit != "" || r.PublishedStable {
 			return p, op, errors.New("release inputs require update cli")
 		}
-		s, err = discovery.Collect(ctx)
+		collect := discovery.Collect
+		if r.PausesMaintenance() {
+			collect = discovery.CollectMaintenance
+		}
+		s, err = collect(ctx)
 		if err != nil {
 			return p, op, err
 		}
@@ -200,7 +217,7 @@ func authorized() error {
 }
 
 // Stage writes only the nonsecret plan to the root-private spool.
-func Stage(ctx context.Context, r plan.Request) (plan.Plan, error) {
+func Stage(ctx context.Context, r plan.Request, version string) (plan.Plan, error) {
 	var p plan.Plan
 	if e := authorized(); e != nil {
 		return p, e
@@ -213,7 +230,7 @@ func Stage(ctx context.Context, r plan.Request) (plan.Plan, error) {
 	if e = state.PrivateDir(plans); e != nil {
 		return p, e
 	}
-	p, _, e = build(ctx, time.Now(), r, "")
+	p, _, e = build(ctx, time.Now(), r, "", version)
 	if e != nil {
 		return p, e
 	}
@@ -331,7 +348,7 @@ func applyFailure(r Receipt, err error) *ApplyError {
 	return &ApplyError{Host: r.Host, Dispatched: r.StoppedBefore != "dispatch", StoppedBefore: r.StoppedBefore, step: step, cause: err}
 }
 
-func Apply(ctx context.Context, id string) (Receipt, error) {
+func Apply(ctx context.Context, id, version string) (Receipt, error) {
 	var rec Receipt
 	if e := authorized(); e != nil {
 		return rec, e
@@ -368,7 +385,7 @@ func Apply(ctx context.Context, id string) (Receipt, error) {
 		return rec, verification
 	}
 	progress.Report(ctx, "Rechecking the approved plan on "+p.Host)
-	fresh, op, e := build(ctx, p.Created, p.Request, id)
+	fresh, op, e := build(ctx, p.Created, p.Request, id, version)
 	if e != nil {
 		return rec, e
 	}

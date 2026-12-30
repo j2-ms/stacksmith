@@ -1,7 +1,7 @@
 services:
   portainer:
     image: portainer/portainer-ce:latest
-    command: --http-enabled --admin-password-file /run/secrets/bootstrap --logo https://${PORTAINER_HOSTNAME:?Set a private management hostname}/stacksmith.svg
+    command: --http-enabled --admin-password-file /run/secrets/bootstrap --logo https://${PORTAINER_ADMIN_AUTHORITY:?Set management host and optional port}/stacksmith.svg
     container_name: stacksmith_portainer
     restart: unless-stopped
     environment:
@@ -28,18 +28,18 @@ services:
       - "traefik.enable=true"
       - "traefik.docker.network=stacksmith_management"
       - "traefik.http.routers.portainer.rule=Host(`${PORTAINER_HOSTNAME:?Set a private management hostname}`)"
-      - "traefik.http.routers.portainer.entrypoints=websecure-tailscale"
+      - "traefik.http.routers.portainer.entrypoints=${PORTAINER_ADMIN_ENTRYPOINT:?Set the management listener}"
       - "traefik.http.routers.portainer.tls.certresolver=stacksmith"
       - "traefik.http.services.portainer.loadbalancer.server.port=9000"
       - "traefik.http.routers.portainer.middlewares=admin-access@docker,secure-headers@docker"
-      - "traefik.http.middlewares.admin-access.ipallowlist.sourcerange=${PORTAINER_ADMIN_RANGES:?Set administrator IPs or CIDRs}"
+      - "traefik.http.middlewares.admin-access.ipallowlist.sourcerange=${PORTAINER_ADMIN_RANGES:?Set administrator addresses}"
       # The host-local updater needs GET /api/status without an interactive login.
       - "traefik.http.routers.portainer-status.rule=Host(`${PORTAINER_HOSTNAME}`) && Path(`/api/status`) && Method(`GET`)"
       - "traefik.http.routers.portainer-status.entrypoints=websecure-tailscale"
       - "traefik.http.routers.portainer-status.tls.certresolver=stacksmith"
       - "traefik.http.routers.portainer-status.service=portainer"
       - "traefik.http.routers.portainer-status.middlewares=status-access@docker,secure-headers@docker"
-      - "traefik.http.middlewares.status-access.ipallowlist.sourcerange=${PORTAINER_ADMIN_RANGES},${PORTAINER_STATUS_RANGES:?Set maintenance host CIDRs}"
+      - "traefik.http.middlewares.status-access.ipallowlist.sourcerange=${PORTAINER_STATUS_RANGES:?Set status clients}"
 
 networks:
   management-web:

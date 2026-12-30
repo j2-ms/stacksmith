@@ -60,7 +60,7 @@ func fixture(t *testing.T) probes {
 				return []byte("PRIVATE"), nil
 			case stateDir + "portainer.json":
 				return []byte(`{"pending":{"token":"PRIVATE"}}`), nil
-			case stateDir + "agent.json", stateDir + "traefik.json":
+			case stateDir + "agent.json", stateDir + "traefik.json", stateDir + "agent.new", stateDir + "portainer.new", stateDir + "traefik.new":
 				return nil, fs.ErrNotExist
 			default:
 				t.Fatalf("unexpected filesystem read %s", path)
@@ -69,14 +69,16 @@ func fixture(t *testing.T) probes {
 		},
 		run: func(_ context.Context, cmd string, args ...string) ([]byte, error) {
 			switch cmd + " " + strings.Join(args, " ") {
-			case "systemctl show --no-pager --property=LoadState,UnitFileState,ActiveState,TimersCalendar,RandomizedDelayUSec stacksmith-maintenance.timer":
+			case "systemctl show --no-pager --all --property=" + timerFields + " " + TimerName:
 				return []byte(`LoadState=loaded
 ActiveState=active
 UnitFileState=enabled
+NextElapseUSecRealtime=Wed 2026-12-30 04:09:45 UTC
+NextElapseUSecMonotonic=infinity
 TimersCalendar={ OnCalendar=*-*-* 04:00:00 UTC ; next_elapse=PRIVATE }
 RandomizedDelayUSec=15min`), nil
-			case "systemctl show --no-pager --property=LoadState,Result stacksmith-maintenance.service":
-				return []byte("LoadState=loaded\nResult=success"), nil
+			case "systemctl show --no-pager --all --property=" + serviceFields + " " + ServiceName:
+				return []byte("LoadState=loaded\nActiveState=inactive\nResult=success\nExecMainExitTimestampMonotonic=350000"), nil
 			case "tailscale status --json --peers=false":
 				return []byte(`{"BackendState":"Running","TailscaleIPs":["fd7a:115c:a1e0::1","100.64.0.1"],"User":"PRIVATE"}`), nil
 			case "tailscale serve status --json":

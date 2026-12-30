@@ -4,7 +4,7 @@
 set -euo pipefail
 export LC_ALL=C
 umask 077
-verify="$PWD/scripts/verify-release.sh"
+verify="$PWD/scripts/start"
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 target="$work/download space"
@@ -15,6 +15,10 @@ export PATH="$work:$PATH"
 cat > "$work/cosign" <<'MOCK'
 #!/usr/bin/env bash
 set -euo pipefail
+if [[ "$*" == 'verify-blob --help' ]]; then
+  echo '--bundle FILE --rekor-threshold int --certificate-identity NAME --certificate-oidc-issuer NAME --certificate-github-workflow-sha SHA --certificate-github-workflow-trigger EVENT'
+  exit
+fi
 if [[ -f ../cosign-failure ]]; then
   printf 'untrusted tool stderr\033[31m https://example.invalid/private\n' >&2
   exit "$(cat ../cosign-failure)"

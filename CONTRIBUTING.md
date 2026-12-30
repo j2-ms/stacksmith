@@ -41,13 +41,13 @@ Expect `dev` for a local build. Use `./stacksmith` or `.\stacksmith.exe` in plac
 | Bootstrap, adoption and socket access | [Base](internal/base), [adoption](internal/adopt), [filter](internal/filter) | `go test ./internal/base ./internal/adopt ./internal/filter` |
 | Local descriptors and private preparation | [Catalogue](internal/catalog) | `go test ./internal/catalog` |
 | Backups, updates or egress | [Recovery](internal/recovery), [maintenance](internal/maintenance), [Iron](internal/egress) | `go test ./internal/recovery ./internal/maintenance ./internal/egress` |
-| Installer, CLI replacement and removal | [Verifier](scripts/verify-release.sh), [CLI lifecycle](internal/cliupdate), [release fixtures](tests/cli-release.py) | `bash tests/verify-release.sh` and `go test ./internal/cliupdate ./tests` |
+| Installer, CLI replacement and removal | [Launcher and verifier](scripts/start), [CLI lifecycle](internal/cliupdate), [release fixtures](tests/cli-release.py) | `bash tests/verify-release.sh` and `go test ./internal/cliupdate ./tests` |
 
 ## Safe tests
 
 Start with an ordinary account, a reviewed checkout and a dedicated branch. Use [CI's toolchain](.github/workflows/ci.yml) for reproducibility and the [workstation build](#build-and-test) for your OS. Avoid installing a development build over a signed executable.
 
-The [artwork](assets/brand/README.md) ships with Core. The terminal greeting uses the three slabs of the mark and [brand.go](brand.go) places the dark lockup in Portainer's 155 × 55 space. Check each in light and dark themes. When changing [the launcher](scripts/start), update the SHA-256 pins and versioned URLs in the [README](README.md) and [recovery guide](docs/release.md#save-the-recovery-tool) together.
+The first menu shows the build version and context in one heading. Check both contexts at 20, 44 and 80 columns, including plain output. The [artwork](assets/brand/README.md) ships with Core and [brand.go](brand.go) places the dark lockup in Portainer's 155 × 55 space. Check the logos in light and dark themes. When changing [the launcher](scripts/start), update the SHA-256 pins and versioned URLs in the [README](README.md) and [recovery guide](docs/release.md#save-the-recovery-tool) together.
 
 For a small help change, edit [the command topics](cmd/stacksmith/help.go), add a transcript expectation and run the focused CLI tests. Inspect the result with `./stacksmith inspect --help`. No Docker, SSH or credentials are needed.
 
@@ -68,7 +68,7 @@ python3 tests/docs.py
 python3 -m unittest discover -s internal/discovery -v
 python3 -m unittest discover -s internal/maintenance/assets -v
 bash tests/verify-release.sh
-shellcheck scripts/start scripts/verify-release.sh tests/verify-release.sh
+shellcheck scripts/start tests/verify-release.sh
 ```
 
 ## Integration tests
@@ -79,8 +79,11 @@ A reviewed catalogue can be checked with `STACKSMITH_TEST_CATALOG=/absolute/chec
 
 Use a **disposable Linux runner** for [Core CI](.github/workflows/ci.yml). Never run live scripts with access to a workstation, production Docker socket, real tailnet, production credentials or existing service state. Use only synthetic inventories, identities and data. Destroy the isolated environment after collecting sanitized results.
 
-- The Linux job checks privileged catalogue ownership, Docker adoption, refusal on drift and replay, encrypted recovery, Traefik routing, timer preservation and observer permissions. Some scripts create services, bind ports, manipulate accounts or start containers.
-- The native AMD64 and ARM64 jobs [rebuild v0.1.0 and v0.2.0](docs/releasing.md#reproduction-and-tests) and exercise the README installer, upgrade to the v0.3.0 candidate, offline recovery and rollback. Two additional builds from the current checkout cover interruption, refusal, removal and reinstall. `tests/cli-release.py` writes system paths inside a network-disabled disposable container with simulated downloads and signatures. Run it through the job, never directly on a host.
+- The Linux job checks privileged catalogue ownership, Docker adoption, refusal on drift and replay, encrypted recovery, Traefik routing, timer preservation and observer permissions. Some scripts create services, bind ports, manipulate accounts or start containers. [Portainer access](internal/base/access_linux_test.go) uses disposable TLS, local addresses and a simulated operator-controlled forward.
+- [Maintenance](tests/live-maintenance.sh) checks real systemd timers, including a pause while an updater is running. A [separate boot test](tests/boot-maintenance.sh) starts a network-isolated systemd guest twice with the same private filesystem. It checks that a timer paused through the CLI stays disabled after the second boot. The runner itself never reboots.
+- The native AMD64 and ARM64 jobs [rebuild v0.1.0 through v0.3.0](docs/releasing.md#reproduction-and-tests) and exercise the README installer, upgrade to the v0.4.0 candidate, offline recovery and rollback. Two additional builds from the current checkout cover interruption, refusal, removal and reinstall. `tests/cli-release.py` writes system paths inside a network-disabled disposable container with simulated downloads and signatures. Run it through the job, never directly on a host.
+- Both architectures run [readiness](tests/readiness.py) and [guided setup](tests/setup.py) with the release candidate in network-disabled containers. These tests use synthetic inventories, real socket binds and pseudoterminals. Check that the token never appears on either output stream and that signals during hidden input restore terminal echo.
+- A separate clean container on each architecture downloads and verifies the signed v0.3.0 release in strict mode, compares the installed bytes with the recorded digest and checks temporary Cosign cleanup. It needs public HTTPS access to GitHub and Sigstore and the distribution's curl package. It has no credentials, writable host paths or Docker socket.
 - For changes to the operator path, check the [terminal walkthrough](tests/terminal.py) and [documentation tests](tests/docs.py). Feedback from operators and contributors after release informs subsequent versions. Public signing, real DNS, tailnet access, authenticated Portainer rollout and recovery cutover remain separate operator decisions.
 
 ## Submit a pull request

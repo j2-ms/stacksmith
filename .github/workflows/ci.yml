@@ -34,11 +34,19 @@ jobs:
           ref: 99ece1bc6ac97f94bd927827b4d2157dea56422b
           path: .v0.2.0
           persist-credentials: false
+      - name: Check out the published v0.3.0 source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: j2-ms/stacksmith
+          ref: 0e948a9e6a46b6af091b187ab25b85f57ff8f98e
+          path: .v0.3.0
+          persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
         with:
           go-version: '1.27.5'
           cache: false
       - name: Exercise the signed CLI lifecycle without a checkout
+        id: native
         env:
           CGO_ENABLED: '0'
           GOTOOLCHAIN: local
@@ -48,14 +56,18 @@ jobs:
           python3 tests/verify-licenses.py
           fixture=$(mktemp -d "$RUNNER_TEMP/stacksmith.XXXXXXXX")
           sha256sum LICENSE NOTICE > "$fixture/licenses.sha256"
-          # Use both released CLIs and this checkout for the upgrades.
+          # Rebuild all three published versions before exercising upgrades.
           # Retain the synthetic pair for destructive and failure-path tests.
-          for tag in v0.1.0 v0.2.0 v0.3.0 v1.2.3 v1.2.4; do
+          for tag in v0.1.0 v0.2.0 v0.3.0 v0.4.0 v1.2.3 v1.2.4; do
             src=.
-            if [[ "$tag" == v0.1.0 || "$tag" == v0.2.0 ]]; then src=".$tag"; fi
+            installer=scripts/start
+            if [[ "$tag" =~ ^v0\.[123]\.0$ ]]; then
+              src=".$tag"
+              installer="$src/scripts/verify-release.sh"
+            fi
             git -C "$src" rev-parse HEAD > "$fixture/$tag.commit"
             mkdir "$fixture/$tag"
-            cp "$src/scripts/verify-release.sh" "$fixture/$tag/install.sh"
+            cp "$installer" "$fixture/$tag/install.sh"
             cp "$src/LICENSE" "$src/NOTICE" "$fixture/$tag/"
             for arch in amd64 arm64; do
               GOARCH="$arch" go -C "$src" build -trimpath -buildvcs=false -ldflags "-buildid= -X main.version=$tag" \
@@ -64,11 +76,48 @@ jobs:
           done
           (cd "$fixture/v0.1.0" && sha256sum --strict -c "$GITHUB_WORKSPACE/tests/v0.1.0.sha256")
           (cd "$fixture/v0.2.0" && sha256sum --strict -c "$GITHUB_WORKSPACE/tests/v0.2.0.sha256")
+          (cd "$fixture/v0.3.0" && sha256sum --strict -c "$GITHUB_WORKSPACE/tests/v0.3.0.sha256")
           cp README.md docs/release.md scripts/start tests/cli-release.py tests/terminal.py tests/work.py "$fixture/"
           docker run --rm --network none --security-opt no-new-privileges \
             --mount "type=bind,src=$fixture,dst=/fixture,readonly" \
             python:3.13-slim@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f \
             python3 -IS /fixture/cli-release.py
+          echo "candidate=$fixture/v0.4.0/stacksmith-linux-$(dpkg --print-architecture)" >> "$GITHUB_OUTPUT"
+      - name: Exercise Server readiness and guided setup without a network
+        env:
+          CANDIDATE: ${{ steps.native.outputs.candidate }}
+        run: |
+          set -euo pipefail
+          fixture=$(mktemp -d "$RUNNER_TEMP/server.XXXXXXXX")
+          cp "$CANDIDATE" "$fixture/stacksmith"
+          cp tests/{readiness,setup,terminal}.py "$fixture/"
+          # Only this network namespace may bind the simulated Tailscale address.
+          for script in readiness setup; do
+            docker run --rm --network none --security-opt no-new-privileges \
+              --sysctl net.ipv4.ip_nonlocal_bind=1 \
+              --mount "type=bind,src=$fixture,dst=/fixture,readonly" \
+              python:3.13-slim@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f \
+              python3 -IS "/fixture/$script.py"
+          done
+      - name: Install the signed v0.3.0 release using the new launcher and real temporary Cosign
+        run: |
+          set -euo pipefail
+          # No checkout, keys, tokens, Docker socket or writable host paths.
+          # Keep the online check separate from the network-disabled fixtures.
+          docker run --rm -i --security-opt no-new-privileges \
+            --mount "type=bind,src=$PWD/scripts/start,dst=/launcher,readonly" \
+            --mount "type=bind,src=$PWD/tests/v0.3.0.sha256,dst=/published.sha256,readonly" \
+            python:3.13-slim@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f \
+            /bin/bash -euo pipefail <<'GUEST'
+          apt-get update -qq
+          apt-get install -qqy --no-install-recommends curl ca-certificates
+          if command -v cosign || command -v go; then exit 1; fi
+          printf '%s\n' v0.3.0 0e948a9e6a46b6af091b187ab25b85f57ff8f98e install | /bin/bash -p /launcher --start --strict
+          expected=$(awk -v name="stacksmith-linux-$(dpkg --print-architecture)" '$2 == name {print $1}' /published.sha256)
+          echo "$expected  /usr/local/bin/stacksmith" | sha256sum --strict -c -
+          /usr/local/bin/stacksmith --version | grep -Fx 'Stacksmith v0.3.0'
+          if command -v cosign || compgen -G '/root/.stacksmith-cosign.*'; then exit 1; fi
+          GUEST
 
   linux:
     runs-on: ubuntu-latest
@@ -85,7 +134,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          shellcheck scripts/start scripts/verify-release.sh tests/verify-release.sh
+          shellcheck scripts/start tests/verify-release.sh tests/live-maintenance.sh tests/boot-maintenance.sh tests/live-filter.sh
           tools=$(mktemp -d "$RUNNER_TEMP/actionlint.XXXXXXXX")
           curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 \
             https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz \
@@ -93,10 +142,10 @@ jobs:
           echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  $tools/actionlint.tar.gz" | sha256sum -c -
           tar -xzf "$tools/actionlint.tar.gz" -C "$tools" actionlint
           "$tools/actionlint" -shellcheck "$(command -v shellcheck)" .github/workflows/*.yml
-      - name: Install recovery test dependencies
+      - name: Install recovery and guest boot test dependencies
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends restic
+          sudo apt-get install -y --no-install-recommends restic systemd-container
       - name: Validate and test
         run: |
           go mod verify
@@ -114,6 +163,7 @@ jobs:
           go test -c -o "$RUNNER_TEMP/catalog.test" ./internal/catalog
           sudo "$RUNNER_TEMP/catalog.test" -test.v -test.run '^TestDirectories$'
       - name: Build both architectures
+        id: binaries
         run: |
           CGO_ENABLED=0 GOARCH=amd64 go build -trimpath -o stacksmith ./cmd/stacksmith
           CGO_ENABLED=0 GOARCH=arm64 go build -trimpath -o stacksmith-arm64 ./cmd/stacksmith
@@ -125,5 +175,10 @@ jobs:
         run: bash tests/live-filter.sh
       - name: Adopt an existing management host without changing its controller
         run: bash tests/live-adoption.sh
+      - name: Pause Core and legacy timers and check the next boot transaction
+        run: bash tests/live-maintenance.sh
       - name: Confirm observer access without Docker permissions
         run: bash tests/observer.sh
+      - name: Check the paused timer across two isolated systemd boots
+        if: ${{ !cancelled() && steps.binaries.outcome == 'success' }}
+        run: bash tests/boot-maintenance.sh

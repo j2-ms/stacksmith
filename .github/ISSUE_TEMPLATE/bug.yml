@@ -9,12 +9,12 @@ body:
 
         Use fictional names. Raw commands, screenshots, JSON, fleet results (even `brief`), logs, private URLs, journals and real approval IDs can reveal hosts, people, credentials or pending work. Leave them out of the title and report. No uploads, administrator checks or working CLI needed. Never repeat a change to recover a missing receipt.
 
-        **Fictional example** · v0.3.0, Linux ARM64, ordinary user. I inspected two hosts. One answered. I expected both results. The second was unavailable and the command exited 1.
+        **Fictional example** · v0.4.0, Linux ARM64, ordinary user. I inspected two hosts. One answered. I expected both results. The second was unavailable and the command exited 1.
   - type: input
     id: build
     attributes:
       label: Build or intended release
-      placeholder: "v0.3.0, dev or unknown"
+      placeholder: "v0.4.0, dev or unknown"
     validations:
       required: true
   - type: input

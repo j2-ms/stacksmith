@@ -3,5 +3,5 @@ package scripts
 
 import _ "embed"
 
-//go:embed verify-release.sh
+//go:embed start
 var VerifyRelease string

@@ -21,13 +21,13 @@ import unittest
 class Terminal:
     """Separate PTYs let the test distinguish prompts/results from progress."""
 
-    def __init__(self, argv, env, width):
+    def __init__(self, argv, env, width, *, umask=-1):
         self.stdout, out = os.openpty()
         self.stderr, err = os.openpty()
         for fd in (out, err):
             fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 24, width, 0, 0))
         try:
-            self.process = subprocess.Popen(argv, stdin=out, stdout=out, stderr=err, env=env)
+            self.process = subprocess.Popen(argv, stdin=out, stdout=out, stderr=err, env=env, umask=umask)
         finally:
             os.close(out)
             os.close(err)
@@ -65,6 +65,19 @@ class Terminal:
 
     def finish(self, code=0):
         actual = self.process.wait(timeout=10)
+        # Include the last lines on both channels in transcript checks, even
+        # when a caller has already seen the expected prompt or result.
+        for fd in list(self.open_fds):
+            while select.select([fd], [], [], 0)[0]:
+                try:
+                    part = os.read(fd, 8192)
+                except OSError as exc:
+                    if exc.errno != errno.EIO:
+                        raise
+                    break
+                if not part:
+                    break
+                self.transcript[fd] += part
         if actual != code:
             raise AssertionError((actual, code, self.transcript))
 
@@ -169,12 +182,14 @@ sys.exit(2)
                     self.log.write_text("")
                     with Terminal(argv, env, width) as term:
                         home = term.expect("> ")
-                        self.assertIn("Operator workstation" if workstation else "Linux host", home)
+                        location = "Operator workstation" if workstation else "Linux host"
+                        separator = " - " if ascii_only else " · "
+                        plain = re.sub(r"\033\[[0-9;]+m", "", home)
+                        self.assertTrue(plain.startswith(f"\nStacksmith dev{separator}{location}\n1 "), home)
                         self.assertEqual("\033[" in home, color)
-                        self.assertEqual("Stacksmith dev" in home, color)
                         if ascii_only:
                             self.assertTrue(home.isascii())
-                        for line in re.sub(r"\033\[[0-9;]+m", "", home).splitlines():
+                        for line in plain.splitlines():
                             self.assertLessEqual(len(line), width)
                         self.assertEqual(self.log.read_text(), "")
                         term.send("bad\n")
@@ -211,6 +226,16 @@ sys.exit(2)
                     calls = self.log.read_text().splitlines()
                     self.assertEqual(len(calls), 2)
                     self.assertTrue(all("operator@alias" in call for call in calls))
+
+    def test_narrow_first_menu(self):
+        for argv, location in (([self.cli], "Linux host"),
+                               ([self.helper, "-test.run=^TestWorkstationPTY$"], "Operator workstation")):
+            with Terminal(argv, {**self.env, "STACKSMITH_TEST_WORKSTATION": "1", "NO_COLOR": ""}, 20) as term:
+                home = term.expect("> ")
+                self.assertTrue(home.startswith(f"\nStacksmith dev\n{location}\n1 "), home)
+                self.assertTrue(all(len(line) <= 20 for line in home.splitlines()))
+                term.send("q\n")
+                term.finish()
 
     def test_leaving_the_review_prompt_never_reconnects(self):
         for answer in ("b\n", "\n", "q\n", "\x04"):

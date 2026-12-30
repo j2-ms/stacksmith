@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -183,49 +182,50 @@ func checkAgent(ctx context.Context) error {
 	return nil
 }
 
-func checkRouting(ctx context.Context, server bool) error {
-	if _, e := run(ctx, "docker", "compose", "version"); e != nil {
-		return e
+func (r *Readiness) dockerResources(ctx context.Context, server bool, invoke func(context.Context, string, ...string) (string, error)) {
+	docker := func(args ...string) (string, error) {
+		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		return invoke(ctx, "docker", args...)
+	}
+	if _, err := docker("compose", "version"); err != nil {
+		r.add("docker.compose", "Docker Compose", "unchecked", "Check that Compose v2 is available")
+	} else {
+		r.add("docker.compose", "Docker Compose", "clear", "")
 	}
 	// Existing opt-in labels would become live when this provider starts.
-	labels, e := run(ctx, "docker", "ps", "-aq", "--filter", "label=traefik.enable")
-	if e != nil || labels != "" {
-		return errors.New("cannot establish an empty Traefik provider; inspect existing container labels before migration")
+	labels, err := docker("ps", "-aq", "--filter", "label=traefik.enable")
+	switch {
+	case err != nil:
+		r.add("docker.labels", "Traefik provider", "unchecked", "Check access to container labels")
+	case labels != "":
+		r.add("docker.labels", "Traefik provider", "blocked", "Inspect existing traefik.enable labels before migration")
+	default:
+		r.add("docker.labels", "Traefik provider", "clear", "")
 	}
-	checks := map[string][]string{"volume": {"stacksmith_traefik-certificates"}}
+	reserved := func(kind string, names ...string) {
+		out, err := docker(kind, "ls", "--format", "{{.Name}}")
+		list := strings.Split(out, "\n")
+		for _, name := range names {
+			id, resource := "docker."+kind+"."+name, kind+" "+name
+			switch {
+			case err != nil:
+				r.add(id, resource, "unchecked", "Check access to the Docker "+kind+" list")
+			case slices.Contains(list, name):
+				r.add(id, resource, "blocked", "Already exists. Preserve it and confirm its owner")
+			default:
+				r.add(id, resource, "clear", "")
+			}
+		}
+	}
+	volumes := []string{"stacksmith_traefik-certificates"}
 	if server {
-		checks["volume"] = append(checks["volume"], "stacksmith_portainer-data")
-		checks["network"] = []string{"stacksmith_management"}
+		volumes = append(volumes, "stacksmith_portainer-data")
 	}
-	for kind, names := range checks {
-		out, e := run(ctx, "docker", kind, "ls", "--format", "{{.Name}}")
-		if e != nil {
-			return e
-		}
-		for _, n := range names {
-			if slices.Contains(strings.Fields(out), n) {
-				return fmt.Errorf("refusing to reuse existing %s", n)
-			}
-		}
+	reserved("volume", volumes...)
+	if server {
+		reserved("network", "stacksmith_management")
 	}
-	return nil
-}
-
-func checkBindings(s discovery.Snapshot, c Change) error {
-	for _, v := range s.Containers {
-		for _, p := range v.Ports {
-			if p.Protocol != "tcp" {
-				continue
-			}
-			all := p.HostIP == "" || p.HostIP == "::" || p.HostIP == "0.0.0.0"
-			if c.agent() && p.HostPort == 9001 && (all || p.HostIP == "127.0.0.1") ||
-				c.routing() && (p.HostPort == 80 || p.HostPort == 443) && (all || p.HostIP == c.Address || p.HostIP == "127.0.0.2") ||
-				c.routing() && p.HostPort == 8082 && (all || p.HostIP == "127.0.0.2") {
-				return fmt.Errorf("preserve existing Docker listener on TCP %d", p.HostPort)
-			}
-		}
-	}
-	return nil
 }
 
 func checkCoreState(s discovery.Snapshot, role string) bool {

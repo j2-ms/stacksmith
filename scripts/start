@@ -1,69 +1,685 @@
-#!/bin/bash
+#!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-# The README checks this small launcher against a pinned digest before use.
-# It is separate from install.sh so even the installer is verified first.
+# Published as install.sh and embedded in the CLI. Verify this script first.
+# The SHA-256-pinned --start path authenticates the signed installer before
+# execution. --offline does not need Cosign, network access or a working CLI.
 set -euo pipefail
-umask 077
-export PATH=/usr/bin:/bin LC_ALL=C
+export LC_ALL=C
 unset CDPATH
-stop() { printf '%s\n' "$*" >&2; exit 1; }
-phase() { if [[ -t 1 && -t 2 ]]; then printf 'Working - %s\n' "$*" >&2; fi; }
-[[ $# == 0 || ( $# == 1 && $1 == --save ) ]] || stop 'Use start or start --save.'
-[[ $EUID == 0 ]] || stop 'Ask an authorized Linux administrator to install the CLI.'
-for tool in stat mktemp rm timeout; do
-  type -P "$tool" >/dev/null || stop "Provision trusted $tool first."
-done
-for dir in / /root /usr /usr/local /usr/local/bin; do
-  [[ -d $dir && ! -L $dir && $(stat -c %u "$dir") == 0 ]] ||
-    stop "Have an administrator check $dir."
-  mode=$(stat -c %a "$dir")
-  (( (8#$mode & 0022) == 0 )) || stop "Unsafe write access on $dir."
-done
-export PATH=/usr/local/bin:/usr/bin:/bin
-for tool in curl cosign cmp sha256sum; do
-  type -P "$tool" >/dev/null || stop "Provision trusted $tool first."
-done
-verifier=$(type -P cosign)
-[[ -f $verifier && ! -L $verifier && $(stat -c %u "$verifier") == 0 ]] ||
-  stop 'Check the root-owned Cosign executable.'
-mode=$(stat -c %a "$verifier")
-(( (8#$mode & 06022) == 0 )) || stop 'Check Cosign permissions.'
-if [[ $# == 0 && ( -e /usr/local/bin/stacksmith || -L /usr/local/bin/stacksmith ) ]]; then
-  stop 'An installation already exists at /usr/local/bin/stacksmith. Check the active copy before using update cli.'
+umask 077
+
+phase() {
+  if [[ -t 1 && -t 2 ]]; then printf 'Working - %s\n' "$*" >&2; fi
+}
+die() {
+  # The embedded verifier reads only this last, bounded diagnostic.
+  if [[ $# == 2 ]]; then printf '%s\n' "$2" >&2; fi
+  printf 'Verification failed: %s\n' "$1" >&2
+  exit 1
+}
+need() {
+  local tool
+  for tool in "$@"; do
+    type -P "$tool" >/dev/null || die "missing tool $tool" 'Ask an administrator to provision it from a trusted source.'
+  done
+}
+trusted() {
+  local permissions
+  [[ ! -L $1 && $(stat -c %u "$1") == 0 ]] || return 1
+  permissions=$(stat -c %a "$1") || return 1
+  (( (8#$permissions & $2) == 0 ))
+}
+
+# Keep recovery inside the signed installer. No working Stacksmith binary,
+# verifier, network or checkout is needed after saving this file.
+offline() {
+  [[ $# == 0 ]] || die 'use --offline and enter the retained review details when prompted'
+  [[ $EUID == 0 ]] || die 'private evidence requires an authorized Linux administrator'
+  export PATH=/usr/bin:/bin:/usr/local/bin
+  need python3
+  python3 -ISB - 3<&0 <<'PY'
+from datetime import datetime, timedelta
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import sys
+
+live = Path("/usr/local/bin/stacksmith")
+state = Path("/var/lib/stacksmith")
+plans = state / "plans"
+limit = 8 << 20
+
+
+def stop(reason):
+    sys.exit("Stop. " + reason + " Preserve the files and journal. Never replay a plan.")
+
+
+def check(condition, reason="Conflicting review, plan, marker or journal evidence."):
+    if not condition:
+        stop(reason)
+
+
+def protected(path, *, directory=False, private=True, optional=False):
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        if optional:
+            return False
+        stop("Required evidence is missing.")
+    kind = stat.S_ISDIR if directory else stat.S_ISREG
+    mask = 0o6077 if private else 0o6022
+    check(kind(info.st_mode) and info.st_uid == 0 and not info.st_mode & mask,
+          "Unsafe ownership, permissions or file type.")
+    return True
+
+
+def digest(path):
+    if not protected(path, private=False, optional=True):
+        return None
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def unique(pairs):
+    obj = dict(pairs)
+    check(len(obj) == len(pairs), "Duplicate fields in private evidence.")
+    return obj
+
+
+def document(data):
+    check(len(data) <= limit and data.endswith(b"\n"), "Incomplete or oversized private record.")
+    obj = json.loads(data, object_pairs_hook=unique)
+    check(isinstance(obj, dict))
+    return obj
+
+
+def read(path):
+    with path.open("rb") as f:
+        return document(f.read(limit + 1))
+
+
+def version_one(record):
+    # JSON true and 1.0 also compare equal to Python's integer 1.
+    return type(record["schemaVersion"]) is int and record["schemaVersion"] == 1
+
+
+def instant(value):
+    # Stacksmith writes UTC RFC3339. Keep all nine Go fractional digits
+    # when checking the approval boundary and the order of the receipts.
+    stamp = re.fullmatch(r"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(?:\.([0-9]{1,9}))?Z", value)
+    check(stamp)
+    return datetime.fromisoformat(stamp[1]), (stamp[2] or "").ljust(9, "0")
+
+
+def evidence(plan_id, old, new):
+    path = plans / (plan_id + ".json")
+    protected(path)
+    plan = read(path)
+    check(plan["id"] == plan_id and version_one(plan) and plan["host"] == os.uname().nodename)
+    created, expires = instant(plan["created"]), instant(plan["expires"])
+    check(expires == (created[0] + timedelta(minutes=15), created[1]))
+    # Recreate plan.Digest using the key order written by state.WriteJSON.
+    # Go escapes HTML and the two JavaScript line separators in JSON strings.
+    plan["id"] = ""
+    encoded = json.dumps(plan, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    for c in "<>&\u2028\u2029":
+        encoded = encoded.replace(c, "\\u%04x" % ord(c))
+    check(hashlib.sha256(encoded.encode()).hexdigest() == plan_id, "Saved plan differs from its reviewed ID.")
+    request = plan["request"]
+    changes = plan["impact"]["changes"]
+    action = "uninstall" if new == "-" else "update"
+    check(request["target"] == "cli" and request["action"] == action)
+    expected = dict(schemaVersion=1, id=plan_id, host=plan["host"], action=action, target="cli")
+    previous = live.with_name("stacksmith.previous-" + old)
+    if action == "update":
+        check(changes[-4:] == ["Current SHA-256", old, "Proposed SHA-256", new]
+              or changes[-1] == "SHA256 " + old + " -> " + new, "Check the two reviewed digests.")
+        check(plan["impact"]["recovery"].endswith(str(previous)))
+        expected.update(tag=request["tag"], commit=request["commit"], previous=str(previous))
+    else:
+        check(changes[-3:] == [str(live), "Installed SHA-256", old], "Check the reviewed removal digest.")
+
+    marker_path = path.with_suffix(".used")
+    marker = read(marker_path) if protected(marker_path, optional=True) else None
+    if marker is not None:
+        check(version_one(marker) and marker == dict(expected, time=marker["time"], status="started"))
+        check(created <= instant(marker["time"]) < expires, "Start outside the approval window.")
+    records = []
+    stopped = None
+    journal = state / "operations.jsonl"
+    if protected(journal, optional=True):
+        with journal.open("rb") as f:
+            while line := f.readline(limit + 1):
+                rec = document(line)
+                if rec.get("action") == "rollout" and "id" not in rec:
+                    check(version_one(rec["progress"]) and rec["progress"]["status"])
+                    continue
+                check(re.fullmatch("[a-f0-9]{64}", rec["id"]))
+                if rec["id"] == plan_id:
+                    if "stoppedBefore" in rec:
+                        stopped = rec.pop("stoppedBefore")
+                        check(len(records) == 1 and rec["status"] == "failed" and
+                              stopped in ("dispatch", "rename" if action == "update" else "unlink"))
+                    check(len(records) < 2 and version_one(rec) and
+                          rec == dict(expected, time=rec["time"], status=rec["status"]))
+                    records.append(rec)
+    if records:
+        check(records[0] == marker)
+    if len(records) == 2:
+        check(records[1]["status"] in ("applied", "failed") and
+              instant(records[1]["time"]) >= instant(marker["time"]))
+    result = records[-1]["status"] if records else "marker only" if marker else "no marker or receipt"
+    print("Reviewed plan and host match. Operation:", action, "cli")
+    print("Consumed marker:", "present" if marker else "absent")
+    print("Journal:", result if records else "no receipt for this ID")
+    current = digest(live)
+    label = {old: "old", new: "new", None: "absent"}.get(current, "unknown")
+    print("Live file:", label, "-", live)
+    if action == "update":
+        saved = digest(previous)
+        print("Recovery copy:", "absent" if saved is None else "old" if saved == old else "unknown", "-", previous)
+        check(saved in (None, old), "Recovery copy differs from the reviewed file.")
+        check(saved == old or label != "new", "Recovery copy is missing after replacement.")
+    else:
+        print("Removal creates no recovery copy. Earlier backups were not checked.")
+    check(label != "unknown", "Live bytes match neither reviewed file.")
+    check(action != "update" or label != "absent", "The installed path is unexpectedly absent.")
+    changed = label == ("absent" if action == "uninstall" else "new")
+    if result == "applied":
+        check(changed, "Live file disagrees with the applied receipt. Check for later changes.")
+        print("Applied receipt agrees with disk. Directory sync reported successful.")
+        return
+    check(marker is not None or not changed, "Path changed without a consumed marker.")
+    print("Outcome:", result)
+    if stopped:
+        check(not changed, "Live file disagrees with the recorded stop. Check for later changes.")
+        print("Stopped before", stopped + ". The original file is live. Plan consumed. Do not replay.")
+        print("Durability unconfirmed. No change to the live path was attempted by this operation.")
+        raise SystemExit(2)
+    if result == "failed":
+        print("A failed operation can still change the path.")
+    print("Durability unconfirmed. Check the filesystem and reconcile privately before further work.")
+    raise SystemExit(2)
+
+
+def main():
+    print("Offline evidence only. Signatures unavailable. No approval granted.")
+    answers = os.fdopen(3)
+    def ask(label):
+        if answers.isatty():
+            print(label, end=" ", flush=True, file=sys.stderr)
+        value = answers.readline(67)
+        check(value.endswith("\n"), "Incomplete review input.")
+        return value[:-1]
+    plan_id = ask("Reviewed plan ID")
+    old = ask("Original SHA-256")
+    new = ask("Replacement SHA-256 or - for removal")
+    check(all(re.fullmatch("[a-f0-9]{64}", v) for v in (plan_id, old)) and
+          (new == "-" or re.fullmatch("[a-f0-9]{64}", new)) and old != new,
+          "Use the full independently retained ID and SHA-256 values.")
+    for parent in (Path("/"), Path("/var"), Path("/var/lib"), Path("/usr"), Path("/usr/local"), live.parent):
+        protected(parent, directory=True, private=False)
+    protected(state, directory=True)
+    protected(plans, directory=True)
+    protected(state / "lock")
+    with (state / "lock").open("rb") as lock:
+        fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        evidence(plan_id, old, new)
+
+
+try:
+    main()
+except BlockingIOError:
+    stop("Another operation is active.")
+except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError, RecursionError, OverflowError):
+    stop("Cannot confirm the private evidence.")
+PY
+}
+if [[ ${1:-} == --offline ]]; then
+  shift
+  offline "$@"
+  exit
 fi
-read -r -p 'Approved release tag ' tag || stop 'Cancelled before download.'
-read -r -p 'Approved commit SHA ' commit || stop 'Cancelled before download.'
-[[ $tag =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] ||
-  stop 'Check the independently approved vX.Y.Z tag.'
-if [[ $# == 1 && $tag =~ ^v0\.[012]\. ]]; then
-  stop 'Recovery checks require an approved v0.3.0 or newer installer.'
-fi
-[[ $commit =~ ^[0-9a-f]{40}$ ]] || stop 'Use the full lowercase approved commit SHA.'
-work=$(mktemp -d /root/stacksmith.XXXXXXXX) || stop 'Check space and permissions under /root.'
-trap 'rm -rf -- "$work"' EXIT
-cd "$work"
-for item in install.sh install.sh.sigstore.json; do
-  phase "Downloading $item"
+
+# Used by both the pinned launcher and the installed CLI. Cross-check the
+# public channel and the exact Git ref. Neither release notes nor a moving
+# branch can supply the commit. Never print untrusted API text or URLs.
+resolve_stable() {
+  need python3 curl timeout
+  # Stay in the CLI's process group so cancellation reaches Python and curl.
+  if timeout --foreground -k 5 90 python3 -ISB - <<'PY'
+import json
+import re
+import subprocess
+import sys
+
+api = "https://api.github.com/repos/j2-ms/stacksmith/"
+stable = re.compile(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
+sha = re.compile("[0-9a-f]{40}")
+
+
+def require(condition):
+    if not condition:
+        raise ValueError
+
+
+def unique(pairs):
+    fields = dict(pairs)
+    require(len(fields) == len(pairs))
+    return fields
+
+
+def get(path):
+    result = subprocess.run([
+        "curl", "-q", "--proto", "=https", "--fail", "--silent",
+        "--connect-timeout", "10", "--max-time", "20", "--max-filesize", "8388608",
+        "--header", "Accept: application/vnd.github+json", "--header", "Cache-Control: no-cache",
+        "--write-out", "\n%{http_code}", api + path
+    ], check=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    body, _, status = result.stdout.rpartition(b"\n")
+    require(status == b"200" and len(body) <= 8388608)
+    return json.loads(body.decode("utf-8"), object_pairs_hook=unique)
+
+
+def version(tag):
+    match = stable.fullmatch(tag)
+    require(match and len(tag) <= 64)
+    return tuple(map(int, match.groups()))
+
+
+def release(item):
+    require(item["draft"] is False and item["prerelease"] is False)
+    require(type(item["id"]) is int and item["id"] > 0)
+    require(re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", item["published_at"]))
+    return item["tag_name"], item["id"], item["target_commitish"], item["published_at"]
+
+
+def resolve():
+    latest = release(get("releases/latest"))
+    tag, release_id, target, _ = latest
+    selected = version(tag)
+    # This launcher first ships in v0.4.0. Never auto-select an older release.
+    require(selected >= (0, 4, 0))
+    seen, ids = {}, set()
+    for page in range(1, 11):
+        rows = get("releases?per_page=100&page=" + str(page))
+        require(type(rows) is list and len(rows) <= 100)
+        for row in rows:
+            if row["draft"] is True or row["prerelease"] is True:
+                continue
+            info = release(row)
+            require(version(info[0]) <= selected and info[0] not in seen and info[1] not in ids)
+            seen[info[0]] = info
+            ids.add(info[1])
+        if len(rows) < 100:
+            break
+    else:
+        raise ValueError
+    require(seen.get(tag) == latest)
+    heads = get("git/matching-refs/heads/" + tag)
+    require(type(heads) is list and all(row["ref"].startswith("refs/heads/" + tag) and
+                                       row["ref"] != "refs/heads/" + tag for row in heads))
+    ref = get("git/ref/tags/" + tag)
+    require(ref["ref"] == "refs/tags/" + tag)
+    obj = ref["object"]
+    ref_sha = obj["sha"]
+    require(sha.fullmatch(ref_sha))
+    if obj["type"] == "tag":
+        annotation = get("git/tags/" + ref_sha)
+        require(annotation["sha"] == ref_sha and annotation["tag"] == tag and
+                annotation["verification"]["verified"] is True)
+        obj = annotation["object"]
+    require(obj["type"] == "commit" and sha.fullmatch(obj["sha"]))
+    require(target in ("main", obj["sha"]))
+    print(tag, obj["sha"], release_id, ref_sha)
+
+
+try:
+    resolve()
+except (OSError, subprocess.SubprocessError):
+    sys.exit("Verification failed: cannot read the stable channel. Check GitHub API access and rate limits.")
+except (ValueError, KeyError, TypeError, AttributeError, RecursionError, OverflowError):
+    sys.exit("Verification failed: conflicting or incomplete stable release metadata. Stop and check the publication.")
+PY
+  then
+    return 0
+  else
+    local status=$?
+    if [[ $status == 124 ]]; then die 'stable release lookup timed out. Check GitHub API access'; fi
+    return "$status"
+  fi
+}
+
+# An installed verifier must be a protected executable with all the flags we
+# need. Check capability before any signature attempt. Once chosen, a failed
+# check is final, even if another verifier is available.
+suitable() {
+  local candidate=$1 options flag
+  [[ $candidate == /* && -f $candidate && ! -L $candidate && -x $candidate ]] || return 1
+  if [[ $EUID == 0 ]]; then
+    trusted "$candidate" 06022 || return 1
+    case "$candidate" in
+      /usr/local/bin/cosign|/usr/bin/cosign) ;;
+      /root/.stacksmith-cosign.????????/cosign)
+        trusted /root 0022 && trusted "${candidate%/*}" 0077 || return 1 ;;
+      *) return 1 ;;
+    esac
+  fi
+  options=$(timeout --foreground -k 5 15 "$candidate" verify-blob --help 2>/dev/null) || return 1
+  # Older Cosign also accepts --bundle, but can expect the legacy format.
+  # Check for modern Rekor support without overriding any verification defaults.
+  for flag in bundle rekor-threshold certificate-identity certificate-oidc-issuer certificate-github-workflow-sha certificate-github-workflow-trigger; do
+    # v3.1.7 prints --flag=value at runtime. Generated help can use a space.
+    [[ $options =~ (^|[[:space:]])--$flag(=|[[:space:]]) ]] || return 1
+  done
+}
+
+platform() {
+  case $(uname -sm) in
+    'Linux x86_64') arch=amd64 ;;
+    'Linux aarch64'|'Linux arm64') arch=arm64 ;;
+    *) die 'only Linux amd64 and arm64 releases are supported' ;;
+  esac
+}
+
+choose_verifier() {
+  local candidate pin computed
+  if [[ -n $launcher_verifier ]]; then
+    suitable "$launcher_verifier" || die 'launcher verifier changed. Stop and check the installation'
+    cosign_path=$launcher_verifier
+    return
+  fi
+  candidate=$(type -P cosign || :)
+  if suitable "$candidate"; then
+    cosign_path=$candidate
+    return
+  fi
+  if [[ $EUID == 0 && $candidate != /usr/bin/cosign ]] && suitable /usr/bin/cosign; then
+    cosign_path=/usr/bin/cosign
+    return
+  fi
+  need curl mktemp rm sha256sum chmod uname
+  platform
+  # Review both pins together with the maintenance instructions in docs/releasing.md.
+  case $arch in
+    amd64) pin=51c91de4d1a42872db0067b48518175e8cb08f6c1d53c21bdc8cb1c552f53afe ;;
+    arm64) pin=c84ae4e7cf6e53144927a255cc74f160d737d916332d2e78eec681ec33b90977 ;;
+  esac
+  local base=${TMPDIR:-/tmp}
+  if [[ $EUID == 0 ]]; then
+    # The installed CLI runs in its private staging directory. Keep its
+    # download there so even a killed subprocess is covered by Go cleanup.
+    if [[ $mode == download && $base =~ ^/var/lib/stacksmith/\.release-[0-9]+$ ]]; then
+      for parent in /var /var/lib /var/lib/stacksmith "$base"; do
+        trusted "$parent" 0022 || die 'unsafe temporary verifier directory'
+      done
+    else
+      trusted /root 0022 || die 'check ownership and permissions under /root'
+      base=/root
+    fi
+  fi
+  [[ $base == /* ]] || die 'use an absolute temporary directory for Cosign'
+  if [[ -z $verifier_work ]]; then
+    verifier_work=$(mktemp -d "$base/.stacksmith-cosign.XXXXXXXX") ||
+      die 'cannot stage temporary Cosign' 'Check private temporary storage and available space.'
+  fi
+  cosign_path="$verifier_work/cosign"
+  phase "Downloading temporary Cosign v3.1.7 for Linux $arch"
   curl -q --proto '=https' --proto-redir '=https' --fail --silent --location \
-    --connect-timeout 15 --max-time 90 --max-filesize 4194304 --output "$item" \
-    "https://github.com/j2-ms/stacksmith/releases/download/$tag/$item" 2>/dev/null || {
-      [[ $? != 28 ]] || stop "Download timed out for $item. Check HTTPS access."
-      stop "Cannot download $item. Check the tag, network, CA certificates and disk space."
+    --connect-timeout 15 --max-time 180 --max-filesize 201326592 --output "$cosign_path" \
+    "https://github.com/sigstore/cosign/releases/download/v3.1.7/cosign-linux-$arch" 2>/dev/null ||
+    die 'cannot download temporary Cosign' 'Check HTTPS access to GitHub and available space.'
+  phase 'Checking Cosign against its pinned SHA-256'
+  [[ -s $cosign_path && -f $cosign_path && ! -L $cosign_path ]] &&
+    computed=$(sha256sum -b -- "$cosign_path") && [[ ${computed%% *} == "$pin" ]] ||
+    die 'temporary Cosign checksum mismatch' 'Stop. Report the discrepancy privately.'
+  chmod 0700 "$cosign_path" || die 'cannot prepare temporary Cosign'
+}
+
+cleanup() {
+  if [[ -n $verifier_work ]]; then rm -rf -- "$verifier_work"; fi
+  if [[ -n $stage ]]; then rm -rf -- "$stage"; fi
+  if [[ -n $work ]]; then rm -rf -- "$work"; fi
+}
+
+verify_file() {
+  local file=$1 item limit
+  for item in "$file" "$file.sigstore.json"; do
+    if [[ $mode != verify ]]; then
+      case $item in
+        SHA256SUMS) limit=1024 ;;
+        *.sigstore.json|install.sh|LICENSE|NOTICE) limit=4194304 ;;
+        *) limit=67108864 ;;
+      esac
+      phase "Downloading $item"
+      curl -q --proto '=https' --proto-redir '=https' --fail --silent --location \
+        --connect-timeout 15 --max-time 90 --max-filesize "$limit" --output "$item" \
+        "https://github.com/j2-ms/stacksmith/releases/download/$tag/$item" 2>/dev/null || {
+          [[ $? != 28 ]] || die "download timed out for $item" 'Check HTTPS access and the network.'
+          die "cannot download $item" 'Check the approved tag, HTTPS access, CA certificates and free space.'
+        }
+    fi
+    [[ -f "$item" && ! -L "$item" && -s "$item" ]] || die "missing or unsafe file $item"
+  done
+  phase "Verifying $file"
+  timeout --foreground -k 5 90 "$cosign_path" verify-blob --bundle "$file.sigstore.json" \
+    --certificate-identity "$identity" \
+    --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+    --certificate-github-workflow-sha "$commit" \
+    --certificate-github-workflow-trigger workflow_dispatch "$file" >/dev/null 2>&1 || {
+      [[ $? != 124 ]] || die "signature check timed out for $file" 'Stop and check Sigstore access.'
+      die "cannot confirm signature for $file" 'Stop. Recheck approval and Sigstore access. Never skip verification.'
     }
-  [[ -f $item && ! -L $item && -s $item ]] || stop "Missing or unsafe $item. Stop and check the release."
-done
-phase 'Verifying the installer against the approved release'
-timeout -k 5 90 "$verifier" verify-blob --bundle install.sh.sigstore.json \
-  --certificate-identity "https://github.com/j2-ms/stacksmith/.github/workflows/release.yml@refs/tags/$tag" \
-  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  --certificate-github-workflow-sha "$commit" \
-  --certificate-github-workflow-trigger workflow_dispatch install.sh >/dev/null 2>&1 || {
-    [[ $? != 124 ]] || stop 'Installer signature check timed out. Stop and check Sigstore access.'
-    stop 'Installer verification failed. Could not confirm the signature. Stop and check approval and Sigstore access.'
-  }
-if [[ $# == 1 ]]; then
-  trap - EXIT
-  printf 'Verified %s installer and bundle saved under\n%s\nNo installation requested.\n' "$tag" "$work"
+}
+
+verify_assets() {
+  local files=(SHA256SUMS stacksmith-linux-amd64 stacksmith-linux-arm64) file binary sum
+  if $all; then files+=(install.sh LICENSE NOTICE); fi
+  for file in "${files[@]}"; do verify_file "$file"; done
+  # Hash bytes in binary mode, even on a workstation where sha256sum defaults
+  # to a '*' marker. Rebuild exactly the two Linux lines, including separators.
+  phase 'Comparing both binaries with the signed checksum list'
+  for binary in stacksmith-linux-amd64 stacksmith-linux-arm64; do
+    sum=$(sha256sum -b "$binary") || exit 1
+    printf '%s  %s\n' "${sum%% *}" "$binary"
+  done | cmp -s - SHA256SUMS ||
+    die 'unexpected file list or checksum mismatch' 'Stop. Keep the current CLI and report the discrepancy privately.'
+  printf 'Verified Stacksmith Core %s, commit %s.\n' "$tag" "$commit"
+  printf 'Signed files and bundles: %s\n' "${files[*]}"
+  printf 'Exact SHA256SUMS match for Linux amd64 and arm64.\n'
+}
+
+# Discovery alone never executes a download. The CLI calls only this and
+# --download from its own embedded copy, never a proposed release's script.
+if [[ $# == 1 && $1 == --resolve ]]; then
+  resolve_stable
+  exit
+fi
+
+mode=verify
+all=false
+strict=false
+case ${1:-} in
+  --start)
+    mode=launch
+    shift
+    if [[ ${1:-} == --save ]]; then mode=save; shift; fi
+    if [[ ${1:-} == --strict ]]; then strict=true; shift; fi
+    [[ $# == 0 ]] || die 'use --start [--save] [--strict]'
+    ;;
+  --install) mode=install; shift ;;
+  --check-installed) mode=check; shift ;;
+  --download) mode=download; shift ;;
+  --download-all) mode=download; all=true; shift ;;
+  --verify-all) all=true; shift ;;
+esac
+destination=/usr/local/bin/stacksmith
+launcher_verifier=
+case $mode in
+  launch|save|install)
+    [[ $EUID == 0 ]] || die 'ask an authorized Linux administrator to run this command'
+    ;;
+esac
+if [[ $EUID == 0 || $mode == check ]]; then
+  first=${PATH%%:*}
+  export PATH=/usr/bin:/bin
+  need stat uname mktemp timeout rm
+  for parent in / /usr /usr/bin /usr/local /usr/local/bin; do
+    if [[ ! -d $parent || ! -x $parent ]] || ! trusted "$parent" 0022; then
+      die "unsafe installation directory $parent" 'Have an administrator check ownership and write access. Do not relax permissions.'
+    fi
+  done
+  export PATH=/usr/local/bin:/usr/bin:/bin
+  if [[ $mode == download && $first =~ ^/root/\.stacksmith-cosign\.[a-zA-Z0-9]{8}$ ]]; then
+    # A launcher may have already selected and checked a temporary verifier.
+    # Trust only a private, protected directory within the root home.
+    launcher_verifier=$first/cosign
+  fi
+fi
+if [[ $mode == launch || $mode == install || $mode == save ]]; then
+  trusted /root 0022 || die 'check ownership and permissions under /root'
+  if [[ $mode != save ]]; then
+    need chown chmod sync ln
+    [[ ! -e $destination && ! -L $destination ]] ||
+      die 'installation already exists at /usr/local/bin/stacksmith' 'Check ownership and the active version. Use update cli for a trusted installation.'
+  fi
+fi
+if [[ $mode == launch || $mode == save || $mode == check || $mode == install ]]; then
+  platform
+fi
+selection=
+directory=
+if [[ $mode == launch || $mode == save ]]; then
+  if $strict; then
+    read -r -p 'Independently approved release tag ' tag || die 'cancelled before download'
+    read -r -p 'Approved commit SHA ' commit || die 'cancelled before download'
+  else
+    [[ -t 0 && -t 1 && -t 2 ]] || die 'review the published stable release in an interactive terminal'
+    phase 'Checking the published stable release and exact Git tag'
+    selection=$(resolve_stable)
+    read -r tag commit _ <<< "$selection"
+    printf 'Published stable. You trust the Stacksmith publisher to select this revision.\n'
+  fi
 else
-  /bin/bash -p ./install.sh --install "$tag" "$commit"
+  if [[ $mode == install || $mode == check ]]; then
+    [[ $# == 2 ]] || die 'usage: install.sh --install|--check-installed vX.Y.Z REVIEWED_COMMIT'
+  else
+    [[ $# == 3 ]] || die 'usage: install.sh [--download|--download-all|--verify-all] vX.Y.Z REVIEWED_COMMIT DIRECTORY'
+    directory=$3
+  fi
+  tag=$1
+  commit=$2
+fi
+[[ "$tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || die 'expected a stable vX.Y.Z tag'
+[[ "$commit" =~ ^[0-9a-f]{40}$ ]] || die 'expected the full lowercase commit SHA'
+identity="https://github.com/j2-ms/stacksmith/.github/workflows/release.yml@refs/tags/$tag"
+if [[ $mode == launch || $mode == save ]]; then
+  if [[ $mode == save && $tag =~ ^v0\.[012]\. ]]; then
+    die 'recovery checks require a v0.3.0 or newer installer'
+  fi
+  printf 'Stacksmith %s for Linux %s\nSource commit\n%s\n' "$tag" "$arch" "$commit"
+  printf 'Root uses a trusted system Cosign or a pinned temporary copy to verify the installer.\n'
+  if [[ $mode == save ]]; then
+    action=save
+    printf 'Save only the installer and its bundle under /root. No installation or service changes.\n'
+  else
+    action=install
+    printf 'Root runs the verified installer and native version check, then creates\n%s\nNo services start.\n' "$destination"
+  fi
+  printf 'Type %s to continue. Enter cancels.\n' "$action"
+  IFS= read -r answer && [[ $answer == "$action" ]] || die 'cancelled before installation'
+fi
+
+work=
+stage=
+verifier_work=
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+need sha256sum cmp timeout
+if [[ $mode != verify ]]; then need curl; fi
+if [[ $mode == launch || $mode == save || $mode == install ]]; then
+  # Isolate Sigstore's metadata cache from any inherited home directory.
+  verifier_work=$(mktemp -d /root/.stacksmith-cosign.XXXXXXXX) || die 'cannot stage temporary Cosign'
+  export HOME=$verifier_work
+fi
+choose_verifier
+if [[ $mode == launch || $mode == save ]]; then
+  work=$(mktemp -d /root/stacksmith.XXXXXXXX) || die 'cannot create a private installer directory under /root'
+  cd "$work"
+  verify_file install.sh
+  if ! $strict; then
+    phase 'Rechecking the selected stable release'
+    confirmed=$(resolve_stable)
+    [[ $confirmed == "$selection" ]] || die 'published stable release changed. Stop and review a fresh selection'
+  fi
+  if [[ $mode == save ]]; then
+    printf 'Verified %s installer and bundle saved under\n%s\nNo installation requested.\n' "$tag" "$work"
+    work=
+    exit
+  fi
+fi
+if [[ $mode == install || $mode == launch ]]; then
+  stage=$(mktemp -d /usr/local/bin/.stacksmith-install.XXXXXXXX) ||
+    die 'cannot stage the CLI' 'Check free space and write access to /usr/local/bin.'
+  directory=$stage
+elif [[ $mode == check ]]; then
+  stage=$(mktemp -d /tmp/stacksmith.XXXXXXXX) || die 'cannot create a private verification directory'
+  directory=$stage
+elif [[ $mode == download ]]; then
+  mkdir -m 0700 -- "$directory" || die 'choose a new download directory under a trusted parent'
+fi
+[[ -d "$directory" && ! -L "$directory" ]] || die 'use a real download directory'
+if [[ $mode == launch ]]; then
+  # Every signed installer including v0.1.0 supports --download. Supply the
+  # verifier we already checked, and keep publication of the live name here.
+  PATH="${cosign_path%/*}:$PATH" /bin/bash -p ./install.sh --download "$tag" "$commit" "$stage/assets"
+  cd "$stage/assets"
+  mode=install
+else
+  cd -- "$directory"
+  verify_assets
+fi
+
+if [[ $mode == check ]]; then
+  printf 'Comparing %s with %s without running either file.\n' "$destination" "stacksmith-linux-$arch"
+  [[ -e $destination || -L $destination ]] || die 'installed path absent' 'Check the operation journal before reinstalling.'
+  if [[ ! -f $destination ]] || ! trusted "$destination" 06022; then
+    die 'unsafe installed file' 'Stop and check the path and permissions.'
+  fi
+  cmp -s -- "stacksmith-linux-$arch" "$destination" ||
+    die 'installed bytes differ or cannot be read' 'Stop and check the reviewed hashes and operation journal.'
+  printf 'Installed bytes match %s for Linux %s. Startup and durability remain unchecked.\n' "$tag" "$arch"
+fi
+if [[ $mode == install ]]; then
+  binary=./stacksmith-linux-$arch
+  phase 'Checking the verified native CLI version'
+  expected=$(sha256sum "$binary")
+  chown 0:0 "$binary"
+  chmod 0755 "$binary"
+  version=$(timeout --foreground -k 5 15 "$binary" --json --version 2>/dev/null) || {
+    [[ $? != 124 ]] || die 'release version check timed out' 'Stop and check host health.'
+    die 'release binary did not start' 'Check the architecture and executable mount permissions.'
+  }
+  [[ "$version" == "{\"schemaVersion\":1,\"version\":\"$tag\"}" ]] ||
+    die 'unexpected release version' 'Stop and check the approved build privately.'
+  [[ -f $binary && ! -L $binary && $(sha256sum "$binary") == "$expected" ]] || die 'staged binary changed'
+  # Same filesystem, no overwrite, even if another installation won the race.
+  sync "$binary"
+  phase 'Installing the CLI without overwriting an existing path'
+  ln -T -- "$binary" "$destination" ||
+    die 'cannot install without overwriting' 'Check the destination, permissions and hard link support.'
+  if ! sync /usr/local/bin; then
+    printf 'Installed %s at %s, but directory sync is unconfirmed.\n' "$tag" "$destination" >&2
+    printf 'Check the filesystem and installed digest before continuing. Do not rerun the installer.\n' >&2
+    exit 1
+  fi
+  printf 'Installed %s\n%s\n\nConfirm the version\n%s --version\n' "$tag" "$destination" "$destination"
+  printf '\nRead this Linux host without changing it\n%s status\n' "$destination"
 fi

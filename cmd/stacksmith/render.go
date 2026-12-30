@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/j2-ms/stacksmith/internal/base"
 	"github.com/j2-ms/stacksmith/internal/catalog"
 	"github.com/j2-ms/stacksmith/internal/cliupdate"
 	"github.com/j2-ms/stacksmith/internal/control"
@@ -43,6 +44,11 @@ func (p printer) render(result any, o options, code int) {
 	case report:
 		p.findings(x, o)
 		p.followUp(o)
+		if len(o.args) == 1 && o.args[0] == "doctor" {
+			p.next("Before fresh Server setup on Linux", "sudo", installedCLI, "init", "server", "--check")
+		}
+	case base.Readiness:
+		p.readiness(x, o.verbose)
 	case brief:
 		p.brief(x, o.verbose)
 		p.followUp(o)
@@ -86,6 +92,11 @@ func (p printer) failure(o options, err error) {
 	}
 	if errors.Is(err, cliupdate.ErrVerification) {
 		p.text(err.Error())
+		return
+	}
+	if errors.Is(err, base.ErrServerInputs) && helpTopic(o.args) == "init server" {
+		p.text("Server inputs are missing. Keep using protected files for automation.")
+		p.next("Review and save missing inputs on this host", "sudo", installedCLI, "init", "server", "--setup")
 		return
 	}
 	if errors.Is(err, errRolloutPending) {
@@ -291,6 +302,14 @@ func (p printer) receipt(x control.Receipt, o options) {
 		p.raw(x.Previous)
 		p.text("Review fresh plans for outstanding work.")
 		p.next("Confirm "+x.Tag, installedCLI, "--version")
+	case x.Action == "maintenance" && x.Target == "disable":
+		p.text("Verified stacksmith-maintenance.timer is inactive, disabled at boot and has no next run.")
+		p.text("A service already in progress can still finish. Review recovery before resuming. A missed run may start immediately.")
+		if o.host == "" {
+			p.next("Check the service and private journals", "sudo", installedCLI, "status")
+		} else {
+			p.next("Check the service and private journals", o.command("status")...)
+		}
 	case x.Action == "prepare":
 		if len(x.Catalogs) == 0 {
 			p.text("Use the reviewed catalogue to check any managed files on that host.")

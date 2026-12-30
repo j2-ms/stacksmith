@@ -45,6 +45,7 @@ func TestRemotePlanScope(t *testing.T) {
 		{"adopt", plan.Request{Action: "update"}, false},
 		{"adopt", plan.Request{Action: "adopt", Tag: "v1.2.3"}, false},
 		{"adopt", plan.Request{Action: "adopt", Commit: "unexpected"}, false},
+		{"adopt", plan.Request{Action: "adopt", PublishedStable: true}, false},
 		{"adopt", plan.Request{Action: "adopt", Reconciled: []string{"unexpected"}}, false},
 		{"adopt", plan.Request{Action: "adopt", Catalogs: []string{"/other"}}, false},
 		{"init server --config /a", plan.Request{Action: "init", Target: "server", Config: "/a"}, true},

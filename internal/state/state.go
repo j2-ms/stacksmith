@@ -39,14 +39,32 @@ func CheckPath(path string, file bool) error {
 	}
 }
 
-func PrivateDir(path string) error {
+// NewPrivateDir requires a vacant path. Set the exact private mode on a
+// newly created directory even with a restrictive umask. Never change the
+// permissions of a directory that already existed.
+func NewPrivateDir(path string) error {
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
 		return errors.New("invalid directory")
 	}
 	if err := CheckPath(filepath.Dir(path), false); err != nil {
 		return err
 	}
-	if err := os.Mkdir(path, 0700); err != nil && !errors.Is(err, os.ErrExist) {
+	if err := os.Mkdir(path, 0700); err != nil {
+		return err
+	}
+	dir, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	if err = dir.Chmod(0700); err != nil {
+		return err
+	}
+	return syncDir(filepath.Dir(path))
+}
+
+func PrivateDir(path string) error {
+	if err := NewPrivateDir(path); err != nil && !errors.Is(err, os.ErrExist) {
 		return err
 	}
 	return CheckPrivateDir(path)
@@ -102,6 +120,9 @@ func WriteNew(path string, data []byte) error {
 	}
 	defer os.Remove(f.Name())
 	defer f.Close()
+	if err = f.Chmod(0600); err != nil {
+		return err
+	}
 	if _, err = f.Write(data); err != nil {
 		return err
 	}

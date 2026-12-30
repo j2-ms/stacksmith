@@ -2,8 +2,8 @@
 // remote probes, making changes or reading application configuration files.
 package discovery
 
-// Snapshot intentionally omits timestamps, process arguments, raw labels,
-// environment, log lines, peers, credentials and bind source paths.
+// Snapshot omits process arguments, raw labels, environment, log lines, peers,
+// credentials and bind source paths. The next timer run is for display only.
 type Snapshot struct {
 	SchemaVersion int         `json:"schemaVersion"`
 	Host          string      `json:"host"`
@@ -57,8 +57,13 @@ type Maintenance struct {
 	TimerKnown          bool     `json:"timerKnown"`
 	Enabled             bool     `json:"enabled"`
 	Active              bool     `json:"active"`
+	TimerFileState      string   `json:"timerFileState,omitempty"`
+	TimerState          string   `json:"timerState,omitempty"`
+	NextRunKnown        bool     `json:"nextRunKnown"`
+	NextRun             string   `json:"nextRun,omitempty"` // UTC, RFC3339. Empty and known means none.
 	Schedule            string   `json:"schedule,omitempty"`
 	RandomDelay         string   `json:"randomDelay,omitempty"`
+	ServiceState        string   `json:"serviceState,omitempty"`
 	ServiceResult       string   `json:"serviceResult,omitempty"`
 	ScriptSHA256        string   `json:"scriptSha256,omitempty"`
 	ConfigKnown         bool     `json:"configKnown"`
@@ -68,6 +73,7 @@ type Maintenance struct {
 	StatusURL           string   `json:"statusUrl,omitempty"`
 	PortainerAutoUpdate bool     `json:"portainerAutoUpdate"`
 	Pending             []string `json:"pending"`
+	History             []string `json:"history,omitempty"` // Components with completed records only.
 }
 
 type Tailscale struct {

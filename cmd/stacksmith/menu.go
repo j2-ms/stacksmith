@@ -203,17 +203,26 @@ func (g *guide) application(task string) ([]string, error) {
 }
 
 func (g *guide) release() ([]string, error) {
-	g.p.text("Finish pending work. Use the stable tag and full commit from independent approval.")
+	g.p.text("Finish pending work. Stable trusts the publisher's choice. Strict requires an independently approved tag and commit. Both preview a signed update.")
 	for {
-		tag, err := g.ask(question{"Approved release tag", "", cliupdate.ValidateTag})
-		if err != nil {
-			return nil, err
+		channel, err := g.ask(question{"Release selection (stable, strict)", "stable", oneOf("stable", "strict")})
+		if err != nil || channel == "stable" {
+			return []string{"update", "cli"}, err
 		}
-		commit, err := g.ask(question{"Approved commit SHA", "", func(s string) error { return cliupdate.Validate(tag, s) }})
-		if errors.Is(err, back) {
-			continue
+		for {
+			tag, err := g.ask(question{"Approved release tag", "", cliupdate.ValidateTag})
+			if errors.Is(err, back) {
+				break
+			}
+			if err != nil {
+				return nil, err
+			}
+			commit, err := g.ask(question{"Approved commit SHA", "", func(s string) error { return cliupdate.Validate(tag, s) }})
+			if errors.Is(err, back) {
+				continue
+			}
+			return []string{"update", "cli", "--tag", tag, "--commit", commit}, err
 		}
-		return []string{"update", "cli", "--tag", tag, "--commit", commit}, err
 	}
 }
 
@@ -253,7 +262,15 @@ func (g *guide) selectTask(workstation bool, choice int) ([]string, error) {
 		g.p.text("For a new deployment only. If migrating, preserve credentials and volumes. Adoption records a baseline only.")
 		return g.application("prepare")
 	case 6:
-		role, err := g.ask(question{"Role (server, combined, filter)", "", oneOf("server", "combined", "filter")})
+		roles := []string{"server", "combined", "filter"}
+		if g.defaults.config == "" {
+			g.p.text("Choose setup for guided Server settings, or a role to plan from existing files.")
+			roles = append(roles, "setup")
+		}
+		role, err := g.ask(question{"Role (" + strings.Join(roles, ", ") + ")", "", oneOf(roles...)})
+		if role == "setup" {
+			return []string{"init", "server", "--setup"}, err
+		}
 		return []string{"plan", "init", role}, err
 	case 7:
 		host, err := g.ask(question{"Management hostname", "", func(s string) error {
@@ -264,8 +281,11 @@ func (g *guide) selectTask(workstation bool, choice int) ([]string, error) {
 		}})
 		return []string{"plan", "join", host}, err
 	case 8:
-		g.p.text("Routine covers Traefik or Agent. Server requires a verified Portainer backup.")
-		kind, err := g.ask(question{"Service update", "routine", oneOf("routine", "server")})
+		g.p.text("Routine covers Traefik or Agent. Server requires a verified Portainer backup. Disable pauses only the maintenance timer.")
+		kind, err := g.ask(question{"Service update (routine, server, disable)", "routine", oneOf("routine", "server", "disable")})
+		if kind == "disable" {
+			return []string{"plan", "maintenance", "disable"}, err
+		}
 		if kind == "server" {
 			return []string{"plan", "update", "server"}, err
 		}
@@ -325,6 +345,20 @@ func (g *guide) task(args []string) error {
 	if o.args[0] == "help" {
 		return g.p.help(nil)
 	}
+	if o.setup {
+		if err := g.serverSetup(); err != nil {
+			if errors.Is(err, quit) || errors.Is(err, back) {
+				g.p.text("Setup cancelled. No files saved.")
+				return err
+			}
+			if errors.Is(err, io.EOF) || errors.Is(err, context.Canceled) {
+				return err
+			}
+			g.diag.failure(o, err)
+			return back
+		}
+		o.setup = false
+	}
 	result, code, err := g.run(g.ctx, o)
 	if err != nil {
 		g.diag.failure(o, err)
@@ -378,7 +412,7 @@ func (g *guide) home(workstation bool) int {
 	for first := true; ; first = false {
 		g.p.raw("")
 		if first {
-			g.p.greeting(g.ctx, title)
+			g.p.greeting(title)
 		} else {
 			g.p.title("Stacksmith" + g.p.sep() + title)
 		}
@@ -417,7 +451,10 @@ func (g *guide) home(workstation bool) int {
 	}
 }
 
+func newGuide(ctx context.Context, in io.Reader, p, diag printer, defaults options) *guide {
+	return &guide{ctx: ctx, input: bufio.NewReader(in), p: p, diag: diag, defaults: defaults, run: dispatch}
+}
+
 func guided(ctx context.Context, in io.Reader, p, diag printer, workstation bool, defaults options) int {
-	g := guide{ctx, bufio.NewReader(in), p, diag, defaults, dispatch}
-	return g.home(workstation)
+	return newGuide(ctx, in, p, diag, defaults).home(workstation)
 }

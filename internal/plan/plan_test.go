@@ -1,10 +1,44 @@
 package plan
 
 import (
-	"github.com/j2-ms/stacksmith/internal/discovery"
 	"testing"
 	"time"
+
+	"github.com/j2-ms/stacksmith/internal/discovery"
 )
+
+func TestTimerPredictionDoesNotExpireApproval(t *testing.T) {
+	now := time.Now()
+	r := Request{Action: "maintenance", Target: "disable"}
+	s := discovery.Snapshot{Host: "spark", Maintenance: discovery.Maintenance{
+		Installed: true, TimerKnown: true, TimerFileState: "enabled", TimerState: "active",
+		NextRunKnown: true, NextRun: "2026-12-30T04:02:00Z", Schedule: "*-*-* 04:00:00 UTC",
+	}}
+	build := func() Plan { return New(now, r, s, "v1", Impact{}) }
+	p := build()
+	s.Maintenance.NextRun = "2026-12-30T04:07:30Z"
+	if p.Verify(now, p.ID, build()) != nil || s.Maintenance.NextRun == "" {
+		t.Fatal("volatile next-run prediction invalidated the plan or was lost from status")
+	}
+	for _, modify := range []func(*discovery.Maintenance){
+		func(m *discovery.Maintenance) { m.TimerFileState = "disabled" },
+		func(m *discovery.Maintenance) { m.TimerState = "inactive" },
+		func(m *discovery.Maintenance) { m.NextRun = "" },
+		func(m *discovery.Maintenance) { m.NextRunKnown = false },
+		func(m *discovery.Maintenance) { m.Schedule = "daily" },
+		func(m *discovery.Maintenance) { m.RandomDelay = "5min" },
+		func(m *discovery.Maintenance) { m.ServiceState = "activating" },
+		func(m *discovery.Maintenance) { m.ScriptSHA256 = "changed" },
+		func(m *discovery.Maintenance) { m.Pending = []string{"agent"} },
+	} {
+		before := s.Maintenance
+		modify(&s.Maintenance)
+		if p.Verify(now, p.ID, build()) == nil {
+			t.Fatalf("accepted state change %+v", s.Maintenance)
+		}
+		s.Maintenance = before
+	}
+}
 
 func TestFreshness(t *testing.T) {
 	now := time.Now()

@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/j2-ms/stacksmith/internal/plan"
 	"github.com/j2-ms/stacksmith/internal/progress"
 	"github.com/j2-ms/stacksmith/internal/state"
 	"github.com/j2-ms/stacksmith/scripts"
@@ -25,7 +26,7 @@ import (
 var diagnosis = regexp.MustCompile(`(?:^|\n)Verification failed: (cannot download|download timed out for|cannot confirm signature for|signature check timed out for|missing or unsafe file) ((?:SHA256SUMS|stacksmith-linux-(?:amd64|arm64))(?:\.sigstore\.json)?)\n$`)
 
 func verificationFailure(tag string, stderr []byte) error {
-	reason := "check the trusted Bash, curl and Cosign installation"
+	reason := "check trusted Bash, curl, executable temporary storage and Sigstore access"
 	if m := diagnosis.FindSubmatch(stderr); m != nil {
 		action := "Check the approved tag, network and free space"
 		switch string(m[1]) {
@@ -37,6 +38,10 @@ func verificationFailure(tag string, stderr []byte) error {
 		reason = fmt.Sprintf("%s %s. %s", m[1], m[2], action)
 	} else if bytes.HasSuffix(stderr, []byte("Verification failed: unexpected file list or checksum mismatch\n")) {
 		reason = "unexpected file list or checksum mismatch. Stop and report the discrepancy privately"
+	} else if bytes.HasSuffix(stderr, []byte("Verification failed: temporary Cosign checksum mismatch\n")) {
+		reason = "temporary Cosign checksum mismatch. Stop and report the discrepancy privately"
+	} else if bytes.HasSuffix(stderr, []byte("Verification failed: cannot download temporary Cosign\n")) {
+		reason = "cannot download temporary Cosign. Check HTTPS access to GitHub and available space"
 	}
 	return fmt.Errorf("%w %s: %s", ErrVerification, tag, reason)
 }
@@ -75,10 +80,24 @@ func installed() (string, error) {
 	return fileDigest(binary)
 }
 
-func Plan(ctx context.Context, tag, commit string) (Change, error) {
-	var c Change
-	if err := Validate(tag, commit); err != nil {
-		return c, err
+// Run the installed policy with no inherited shell or tool configuration.
+// A canceled request also terminates downloads and verifier subprocesses.
+func verifier(ctx context.Context, work string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, "/bin/bash", append([]string{"-p", "-c", scripts.VerifyRelease, "start"}, args...)...)
+	cmd.Dir = work
+	cmd.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=" + work, "TMPDIR=" + work}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	cmd.WaitDelay = 2 * time.Second
+	return cmd
+}
+
+func Plan(ctx context.Context, r plan.Request, version string) (Change, error) {
+	c := Change{Tag: r.Tag, Commit: r.Commit, Current: version}
+	if !r.PublishedStable {
+		if err := Validate(c.Tag, c.Commit); err != nil {
+			return c, err
+		}
 	}
 	if runtime.GOARCH != "amd64" && runtime.GOARCH != "arm64" {
 		return c, errors.New("CLI replacement requires Linux amd64 or arm64")
@@ -95,27 +114,33 @@ func Plan(ctx context.Context, tag, commit string) (Change, error) {
 	dir := filepath.Join(work, "assets")
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
-	// Use our embedded verifier, never a script from the proposed release.
-	// Pass data as positional arguments, with no inherited shell or tool config.
-	cmd := exec.CommandContext(ctx, "/bin/bash", "-p", "-c", scripts.VerifyRelease,
-		"verify-release.sh", "--download", tag, commit, dir)
-	cmd.Dir = work
-	cmd.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=" + work, "TMPDIR=" + work}
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
-	progress.Report(ctx, "Downloading and verifying "+tag+" and signed checksums")
+	if r.PublishedStable {
+		progress.Report(ctx, "Checking the published stable release and exact Git tag")
+		result, err := verifier(ctx, work, "--resolve").Output()
+		if err != nil {
+			if ctx.Err() != nil {
+				return c, ctx.Err()
+			}
+			return c, fmt.Errorf("%w the stable release. Check trusted Python 3, GitHub API access, rate limits and publication metadata", ErrVerification)
+		}
+		if err := c.selectStable(result); err != nil {
+			return c, err
+		}
+	}
+	cmd := verifier(ctx, work, "--download", c.Tag, c.Commit, dir)
+	progress.Report(ctx, "Downloading and verifying "+c.Tag+" and signed checksums with system or pinned temporary Cosign")
 	if _, err = cmd.Output(); err != nil {
 		if ctx.Err() == context.DeadlineExceeded {
-			return c, fmt.Errorf("%w %s: release verification timed out. Check network and Sigstore access", ErrVerification, tag)
+			return c, fmt.Errorf("%w %s: release verification timed out. Check network and Sigstore access", ErrVerification, c.Tag)
 		}
 		if ctx.Err() != nil {
 			return c, ctx.Err()
 		}
 		// Output retains a bounded prefix and suffix of stderr on failure.
 		if exit, ok := err.(*exec.ExitError); ok {
-			return c, verificationFailure(tag, exit.Stderr)
+			return c, verificationFailure(c.Tag, exit.Stderr)
 		}
-		return c, fmt.Errorf("%w %s: local verifier could not start. Check /bin/bash and the private staging directory", ErrVerification, tag)
+		return c, fmt.Errorf("%w %s: local verifier could not start. Check /bin/bash and the private staging directory", ErrVerification, c.Tag)
 	}
 	manifest, err := os.ReadFile(filepath.Join(dir, "SHA256SUMS"))
 	if err != nil {
@@ -129,8 +154,8 @@ func Plan(ctx context.Context, tag, commit string) (Change, error) {
 	if before == after {
 		return c, errors.New("the verified release is already installed")
 	}
-	return Change{Tag: tag, Commit: commit, Before: before, After: after,
-		Manifest: fmt.Sprintf("%x", sha256.Sum256(manifest)), payload: data}, nil
+	c.Before, c.After, c.Manifest, c.payload = before, after, fmt.Sprintf("%x", sha256.Sum256(manifest)), data
+	return c, nil
 }
 
 // A retry may find the very same inode. Returning to a previously installed

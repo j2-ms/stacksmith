@@ -37,14 +37,32 @@ func Collect(ctx context.Context) (Snapshot, error) {
 	return collect(ctx, Snapshot{Host: host, OS: runtime.GOOS, Arch: runtime.GOARCH}, localProbes())
 }
 
+// CollectMaintenance is enough to pause the timer. That should still be
+// possible while Docker is stopped or the host is disconnected for a rebuild.
+func CollectMaintenance(ctx context.Context) (Snapshot, error) {
+	host, err := LocalHostname()
+	if err != nil {
+		return Snapshot{}, err
+	}
+	s := Snapshot{SchemaVersion: 1, Host: host, OS: runtime.GOOS, Arch: runtime.GOARCH}
+	if s.OS != "linux" {
+		return s, errors.New("maintenance requires a Linux host")
+	}
+	progress.Report(ctx, "Checking the maintenance timer and service on "+s.Host)
+	observeMaintenance(ctx, &s, localProbes())
+	sort.Strings(s.Issues)
+	return s, ctx.Err()
+}
+
 type probes struct {
-	docker func(context.Context, string, any) error
-	run    func(context.Context, string, ...string) ([]byte, error)
-	read   func(string) ([]byte, error)
+	docker           func(context.Context, string, any) error
+	run              func(context.Context, string, ...string) ([]byte, error)
+	read             func(string) ([]byte, error)
+	maintenancePaths func(*Snapshot)
 }
 
 func localProbes() probes {
-	return probes{docker: dockerReader(), run: command, read: readFile}
+	return probes{docker: dockerReader(), run: command, read: readFile, maintenancePaths: checkMaintenancePaths}
 }
 
 func collect(ctx context.Context, s Snapshot, p probes) (Snapshot, error) {
@@ -86,7 +104,7 @@ func command(ctx context.Context, exe string, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "/usr/bin/"+exe, args...)
-	cmd.Env = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL=C", "SYSTEMD_COLORS=0"}
+	cmd.Env = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL=C", "TZ=UTC", "SYSTEMD_COLORS=0"}
 	cmd.Dir = "/"
 	cmd.WaitDelay = time.Second
 	var out cappedBuffer
