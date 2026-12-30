@@ -20,10 +20,12 @@ fixtures = Path("/fixture")
 releases = Path("/releases")
 live = Path("/usr/local/bin/stacksmith")
 state = Path("/var/lib/stacksmith")
-legacy, previous, recent, current, candidate = "v0.1.0", "v0.2.0", "v0.3.0", "v0.4.0", "v0.5.0"
+legacy, previous, recent, current, candidate = "v0.1.0", "v0.2.0", "v0.3.0", "v0.4.0", "v0.6.0"
+v050 = "v0.5.0"
 # Synthetic releases built from current source exercise feature and failure cases.
 old, new, successor = "v1.2.3", "v1.2.4", "v1.2.5"
-commits = {old: "1" * 40, new: "2" * 40, successor: "3" * 40}
+commits = {v050: "d983222b1b629685a3774759fdda77025118535e",
+           old: "1" * 40, new: "2" * 40, successor: "3" * 40}
 names = ["stacksmith-linux-amd64", "stacksmith-linux-arm64"]
 native, other = names if platform.machine() == "x86_64" else names[::-1]
 api = Path("/api")
@@ -459,7 +461,7 @@ class Release(unittest.TestCase):
     def test_same_readme_command_follows_stable_across_the_release(self):
         # Change only the published records, as on two fresh hosts on either
         # side of publication. A v0.4.0 CLI does not have a setup command.
-        for tag in (current, candidate):
+        for tag in (current, v050, candidate):
             with self.subTest(tag=tag):
                 self.publish(tag)
                 with self.launcher() as term:
@@ -762,7 +764,7 @@ exec /usr/bin/sync "$@"
             self.assertNotIn(new, review)
             term.send("\n")
             term.finish(1)
-        previous_clients = (current,)
+        previous_clients = (current, v050)
         for tag in previous_clients:
             with self.subTest(tag=tag):
                 self.assertEqual(self.run_installer(tag, commits[tag]).returncode, 0)
@@ -1021,8 +1023,11 @@ exec /usr/bin/sync "$@"
         self.assertEqual(installed.returncode, 0)
         self.assertIn("Installed Stacksmith " + tag, installed.stdout)
         self.assertIn(str(live), installed.stdout)
-        self.assertIn("\nstacksmith --version\nstacksmith status\n", installed.stdout)
-        self.assertNotIn("stacksmith setup", installed.stdout)
+        if tag == v050:
+            self.assertIn("\nstacksmith setup\n", installed.stdout)
+        else:
+            self.assertIn("\nstacksmith --version\nstacksmith status\n", installed.stdout)
+            self.assertNotIn("stacksmith setup", installed.stdout)
         self.check_live(tag)
 
     def test_published_v020_rechecks_candidate_signature_on_apply(self):
@@ -1040,7 +1045,7 @@ exec /usr/bin/sync "$@"
         self.assertFalse(self.prev.exists())
         self.check_live(previous)
 
-    def test_upgrade_from_published_v010_to_v050_and_rollback(self):
+    def test_upgrade_from_published_v010_to_v060_and_rollback(self):
         self.install_previous(legacy)
         before, after = (digest(fixtures / tag / native) for tag in (legacy, candidate))
         review = self.guide_step(self.upgrade, f"{candidate}\n{commits[candidate]}\n").stdout
@@ -1168,6 +1173,30 @@ exec /usr/bin/sync "$@"
         self.cli("apply", "--plan", plan, ok=False)
         self.guide_step(self.rollback, f"{before}\n{after}\n{plan}\n")
         self.check_live(current)
+        self.cli("apply", "--plan", plan, ok=False)
+
+    def test_published_v050_ordinary_update_ignores_prerelease_and_rolls_back(self):
+        self.assertEqual((fixtures / (v050 + ".commit")).read_text().strip(), commits[v050])
+        self.install_previous(v050)
+        before, after = (digest(fixtures / tag / native) for tag in (v050, candidate))
+        self.publish(candidate)
+        stable = json.loads((api / "latest").read_bytes())
+        trial = dict(stable, id=77, tag_name=new, prerelease=True)
+        (api / "list").write_text(json.dumps([trial, stable]))
+        with self.terminal([live, "update"], width=80) as term:
+            plan, review = self.expect_decision(term, version=candidate)
+            for value in (before, after, commits[candidate], str(self.prev)):
+                self.assertIn("\n" + value + "\n", review)
+            self.assertNotIn(new, review)
+            self.check_live(v050)
+            term.send("y\n")
+            term.expect("Installed Stacksmith " + candidate)
+            term.finish()
+        self.check_live(candidate)
+        self.assertEqual(self.cli("work", plan)["items"][0]["status"], "applied")
+        self.check_evidence(self.save_tool(), plan, before, after)
+        self.guide_step(self.rollback, f"{before}\n{after}\n{plan}\n")
+        self.check_live(v050)
         self.cli("apply", "--plan", plan, ok=False)
 
     def test_upgrade_from_published_v030_still_needs_its_system_verifier(self):
@@ -1412,7 +1441,7 @@ exec /usr/bin/sync "$@"
         for path, expected in retained.items():
             self.assertEqual((path.stat().st_ino, digest(path)), expected)
 
-    def expect_decision(self, term, *, removal=False):
+    def expect_decision(self, term, *, removal=False, version=new):
         review = term.expect("> ")
         self.assertNotIn("apply --plan", review)
         prompt = " ".join(review.split())
@@ -1425,7 +1454,7 @@ exec /usr/bin/sync "$@"
             self.assertIn(f"Remove the Stacksmith CLI from {host}? Type remove to continue.", prompt)
             self.assertNotIn("[y/N]", prompt)
         else:
-            self.assertIn(f"Update Stacksmith to {new} on {host}? [y/N]", prompt)
+            self.assertIn(f"Update Stacksmith to {version} on {host}? [y/N]", prompt)
         self.assertFalse((state / "plans" / (plan + ".used")).exists())
         return plan, review
 
