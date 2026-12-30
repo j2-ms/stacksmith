@@ -49,7 +49,7 @@ def executable(path, source):
 
 
 def setUpModule():
-    prepare_releases((old, new, legacy, previous, recent, current, candidate))
+    prepare_releases((*commits, legacy, previous, recent, current, candidate))
 
 
 def prepare_releases(tags):
