@@ -29,6 +29,9 @@ type WorkReport struct {
 }
 
 type WorkItem struct {
+	// Preserve this distinction for setup without exposing a custom path
+	// in the normal list of saved work.
+	customConfig  bool
 	ID            string               `json:"id"`
 	Status        string               `json:"status"`
 	Host          string               `json:"host,omitempty"`
@@ -202,6 +205,7 @@ func inspectItem(id string, entry journalRecord, journalKnown bool, now time.Tim
 	if planKnown {
 		item.Host, item.Action, item.Target = p.Host, p.Request.Action, p.Request.Target
 		item.Created, item.Expires = p.Created, p.Expires
+		item.customConfig = p.Request.Config != ""
 		if detail {
 			item.Config, item.Catalogs = p.Request.Config, p.Request.Catalogs
 			item.Impact = &p.Impact

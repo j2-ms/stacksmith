@@ -9,6 +9,9 @@ import (
 func TestSetupHistoryDistinguishesDeferredAndInterruptedWork(t *testing.T) {
 	join := WorkItem{Action: "join", Target: "admin.mydomain.test", Host: "cedar", Status: "unused", ID: "joining"}
 	server := WorkItem{Action: "init", Target: "server", Host: "cedar", Status: "unused", ID: "starting"}
+	older, custom := server, server
+	older.ID = "obsolete"
+	custom.ID, custom.customConfig = "custom", true
 	applied := join
 	applied.Status = "applied"
 	expired := server
@@ -25,6 +28,8 @@ func TestSetupHistoryDistinguishesDeferredAndInterruptedWork(t *testing.T) {
 		{"empty", nil, nil, "", ""},
 		{"unrelated", []WorkItem{other, filter}, nil, "", ""},
 		{"single plan", []WorkItem{other, join}, []string{join.ID}, "", ""},
+		{"revised list", []WorkItem{server, older}, []string{server.ID}, "", ""},
+		{"different inputs", []WorkItem{custom, server, older}, []string{custom.ID, server.ID}, "", ""},
 		{"several", []WorkItem{server, join}, []string{server.ID, join.ID}, "", ""},
 		{"completed before reinstall", []WorkItem{other, applied, server}, nil, join.ID, ""},
 		{"preserve combined", []WorkItem{expired}, nil, "", "combined"},

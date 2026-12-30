@@ -113,8 +113,10 @@ class Setup(ServerFixture):
     def test_agent_goal_can_go_back_and_decline_contact(self):
         with self.terminal(command=("setup",)) as term:
             self.prompt(term, "Choose 1 or 2", "1")
-            self.prompt(term, "Portainer hostname", "b")
-            self.prompt(term, "Choose 1 or 2", "2")
+            self.prompt(term, "Portainer hostname", "b\n1")
+            self.prompt(term, "Choose 1 or 2")
+            agent_start = len(term.transcript[term.stdout])
+            term.send("2\n")
             self.prompt(term, "Portainer hostname", "remote.mydomain.test")
             self.prompt(term, "Shared Agent secret", SECRET)
             self.assertFalse(ROOT.exists() or STATE.exists())
@@ -122,7 +124,8 @@ class Setup(ServerFixture):
             self.prompt(term, "Check remote.mydomain.test? [y/N]", "")
             term.expect("No Server contacted.")
             term.finish()
-            self.assertNotIn(b"Cloudflare", term.transcript[term.stdout])
+            self.assertNotIn(b"Cloudflare", term.transcript[term.stdout][agent_start:])
+            self.assertNotIn(b"Cloudflare token", term.transcript[term.stdout])
         self.assertEqual(AGENT_SECRET.read_text(), SECRET + "\n")
         self.assertEqual(stat.S_IMODE(AGENT_SECRET.stat().st_mode), 0o600)
         self.assertFalse(TOKEN.exists())
@@ -131,6 +134,12 @@ class Setup(ServerFixture):
         # Restore just the missing input without rewriting the destination.
         original = CONFIG.stat().st_ino
         AGENT_SECRET.unlink()
+        with self.terminal(command=("setup",)) as term:
+            self.prompt(term, "Shared Agent secret", "b")
+            term.expect("Kept the saved settings.")
+            term.finish()
+            self.assertNotIn(b"Choose 1 or 2", term.transcript[term.stdout])
+        self.assertFalse(AGENT_SECRET.exists())
         with self.terminal(command=("join",)) as term:
             self.prompt(term, "Shared Agent secret", SECRET)
             self.prompt(term, SAVE, "y")
@@ -210,6 +219,26 @@ class Setup(ServerFixture):
         self.assertEqual(token, (TOKEN.stat().st_ino, TOKEN.read_bytes()))
         self.assertEqual(CONFIG.read_bytes(), original.replace(b"100.64.0.3", b"100.64.0.30"))
         self.run_cli("apply", "--plan", plan["id"], "--json", code=1)
+        # Returning again should find the newer review, not ask the operator
+        # to distinguish two plans for the same settings file.
+        with self.terminal(command=("setup",)) as term:
+            again = self.expect_plan(term)
+            self.assertEqual(again["id"], fresh["id"])
+            term.finish()
+        # Recreate a disconnect *between* saving the correction and staging
+        # the new plan. Only the obsolete review would exist on that host.
+        (STATE / "plans" / (fresh["id"] + ".json")).unlink()
+        with self.terminal(command=("setup",)) as term:
+            self.prompt(term, "Review a new installation", "")
+            term.finish()
+        self.assertEqual(len(list((STATE / "plans").glob("*.json"))), 1)
+        with self.terminal(command=("setup",)) as term:
+            self.prompt(term, "Review a new installation", "y")
+            replacement = self.expect_plan(term)
+            term.finish()
+            self.assertNotIn(b"(hidden)", term.transcript[term.stdout])
+        self.assertNotEqual(plan["id"], replacement["id"])
+        self.assertFalse(any((STATE / "plans").glob("*.used")))
 
     def test_long_access_list_keeps_decisions_visible_without_color(self):
         self.tailnet(extra=25)

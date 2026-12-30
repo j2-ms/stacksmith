@@ -84,9 +84,11 @@ func (p Plan) Matches(id string) bool {
 	return Digest(p) == id
 }
 
+var ErrChanged = errors.New("approval does not match current observation, executable or inputs; generate a fresh plan")
+
 func (p Plan) Verify(now time.Time, id string, rebuilt Plan) error {
 	if !p.Matches(id) || !rebuilt.Matches(id) {
-		return errors.New("approval does not match current observation, executable or inputs; generate a fresh plan")
+		return ErrChanged
 	}
 	if now.Before(p.Created) || !now.Before(p.Expires) {
 		return errors.New("plan outside its 15 minute window; generate a fresh plan")

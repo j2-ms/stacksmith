@@ -37,6 +37,12 @@ func (cfg Config) CheckAccess() error {
 	default:
 		return errors.New("Unknown adminAccess setting. Use adminIPs or adminAccess: loopback.")
 	}
+	if cfg.AccessHost != "" {
+		addr, err := netip.ParseAddr(cfg.AccessHost)
+		if err != nil || !tailnet.Contains(addr) || cfg.AdminAccess == Loopback {
+			return errors.New("Check the Server address saved with the browser list.")
+		}
+	}
 	seen := map[string]bool{}
 	for _, ip := range slices.Concat(cfg.AdminIPs, cfg.AgentIPs) {
 		a, err := netip.ParseAddr(ip)
@@ -47,7 +53,7 @@ func (cfg Config) CheckAccess() error {
 	}
 	names, ids := map[string]bool{}, map[string]bool{}
 	for _, d := range cfg.Devices {
-		if !d.Valid() || !seen[d.Address] || !slices.Contains(cfg.AdminIPs, d.Address) || names[d.Name] || ids[d.ID] {
+		if !d.Valid() || d.Address == cfg.AccessHost || !seen[d.Address] || !slices.Contains(cfg.AdminIPs, d.Address) || names[d.Name] || ids[d.ID] {
 			return errors.New("Check the saved browser devices. Each name and identity must match a distinct administrator address.")
 		}
 		delete(seen, d.Address)
@@ -58,9 +64,14 @@ func (cfg Config) CheckAccess() error {
 
 var ErrDNSTimeout = errors.New("The DNS check timed out. Check the resolver on this host.")
 
-var ErrDevicesChanged = errors.New("A browser device is missing, offline or changed. Check Tailscale and choose devices again before installation.")
+var ErrDevicesChanged = errors.New("A device is missing, offline or changed. Check the Server address and choose devices again before installation.")
 
 func (cfg Config) verifyDevices(ctx context.Context, address string) error {
+	// The Server cannot inherit a browser's grant or leave its own local
+	// backup grant behind when its Tailscale address changes.
+	if cfg.AccessHost != "" && cfg.AccessHost != address {
+		return ErrDevicesChanged
+	}
 	if len(cfg.Devices) == 0 {
 		return nil
 	}
@@ -110,14 +121,14 @@ func (cfg Config) AccessSummary(address string) []string {
 		lines = append(lines, "Sign-in and API access by IP")
 		for _, ip := range cfg.AdminIPs {
 			name := "Manual"
-			if ip == address {
-				name = "This host (local backups)"
-			}
 			for _, d := range cfg.Devices {
 				if d.Address == ip {
 					name = d.Name
 					break
 				}
+			}
+			if ip == address {
+				name = "This host (local backups)"
 			}
 			lines = append(lines, name+"  "+ip)
 		}

@@ -31,7 +31,7 @@ func (g *guide) browserAccess(s *base.Setup, peers []discovery.Device) error {
 			if err := base.CheckLoopback(g.ctx); err != nil {
 				return err
 			}
-			s.Config.AdminAccess, s.Config.AdminIPs, s.Config.Devices = base.Loopback, nil, nil
+			s.Config.AdminAccess, s.Config.AdminIPs, s.Config.Devices, s.Config.AccessHost = base.Loopback, nil, nil, ""
 			return nil
 		}
 		return chooseDevices(s, peers, value)
@@ -45,21 +45,23 @@ func deviceAnswer(s *base.Setup, peers []discovery.Device) string {
 	if s.Config.AdminAccess == base.Loopback {
 		return base.Loopback
 	}
+	if s.Config.AccessHost != "" && s.Config.AccessHost != s.Address {
+		return ""
+	}
 	var names []string
 	for _, ip := range s.Config.AdminIPs {
-		if ip == s.Address {
-			continue
-		}
 		name := ip
 		for _, selected := range s.Config.Devices {
 			if selected.Address == ip {
-				if !slices.Contains(peers, selected) {
+				if ip == s.Address || !slices.Contains(peers, selected) {
 					return ""
 				}
 				name = selected.Name
 			}
 		}
-		names = append(names, name)
+		if ip != s.Address {
+			names = append(names, name)
+		}
 	}
 	return strings.Join(names, ", ")
 }
@@ -90,7 +92,8 @@ func chooseDevices(s *base.Setup, peers []discovery.Device, answer string) error
 		cfg.AdminIPs = append(cfg.AdminIPs, d.Address)
 		cfg.Devices = append(cfg.Devices, d)
 	}
-	if slices.Contains(s.Config.AdminIPs, s.Address) {
+	cfg.AccessHost = s.Address
+	if s.Config.AccessHost == s.Address && slices.Contains(s.Config.AdminIPs, s.Address) {
 		cfg.AdminIPs = append(cfg.AdminIPs, s.Address)
 	}
 	if err := cfg.CheckAccess(); err != nil {

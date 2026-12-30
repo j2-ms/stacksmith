@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
@@ -109,12 +110,16 @@ func (g *guide) firstUse(o options) error {
 		return err
 	}
 	for {
-		g.p.title("How do you want to manage Docker on " + host + "?")
-		g.p.raw("")
-		g.p.text("1. Run Portainer here. Open it over HTTPS.")
-		g.p.text("2. Connect to Portainer elsewhere. Install only the Agent here.")
-		g.p.raw("")
-		choice, err := g.read("Choose 1 or 2. Enter quits.")
+		var view bytes.Buffer
+		p := g.p
+		p.out = &view
+		p.title("How do you want to manage Docker on " + host + "?")
+		p.raw("")
+		p.text("1. Run Portainer here. Open it over HTTPS.")
+		p.text("2. Connect to Portainer elsewhere. Install only the Agent here.")
+		p.raw("")
+		p.title("Choose 1 or 2. Enter quits.")
+		choice, err := g.readDecision(&view)
 		if err != nil {
 			return err
 		}

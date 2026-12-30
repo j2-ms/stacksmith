@@ -35,7 +35,11 @@ func (g *guide) collectInputs(s *base.Setup, agent bool) error {
 	if s.NeedsDevices() {
 		g.diag.warn(base.ErrDevicesChanged.Error())
 		g.p.text("Previously saved for " + s.Config.Server)
-		for _, line := range s.Config.AccessSummary(s.Address) {
+		previous := s.Config.AccessHost
+		if previous != "" && previous != s.Address {
+			g.p.text("Server address changed from " + previous + " to " + s.Address + ".")
+		}
+		for _, line := range s.Config.AccessSummary(previous) {
 			g.p.text(line)
 		}
 		fields = append(fields, "access")
@@ -54,12 +58,15 @@ func (g *guide) collectInputs(s *base.Setup, agent bool) error {
 		fields = append(fields, "token")
 	}
 	var err error
-	localAnswered := s.HasConfig()
+	localAnswered := s.HasConfig() && s.Config.AccessHost == s.Address
 	details := g.defaults.verbose
 	// On first entry, ask in order. From the review, edit just one answer.
 	for i, editing := 0, false; ; {
 		if i < len(fields) {
 			err = g.setupField(s, fields[i])
+			if err == nil && fields[i] == "access" && s.Config.AdminAccess == base.Loopback {
+				localAnswered = false
+			}
 			if err == nil && fields[i] == "access" && s.Config.AdminAccess != base.Loopback && !localAnswered {
 				err = g.backupAccess(s)
 				if errors.Is(err, back) {

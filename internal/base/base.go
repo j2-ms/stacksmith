@@ -42,10 +42,11 @@ type Config struct {
 	AdminAccess string   `yaml:"adminAccess,omitempty"`
 	AdminIPs    []string `yaml:"adminIPs,omitempty"`
 	// Private setup evidence only. Traefik receives just the address list.
-	Devices  []discovery.Device `yaml:"browserDevices,omitempty"`
-	AgentIPs []string           `yaml:"agentIPs,omitempty"`
-	Forward  bool               `yaml:"forwardAgent,omitempty"`
-	Routing  bool               `yaml:"routing,omitempty"`
+	AccessHost string             `yaml:"accessHost,omitempty"`
+	Devices    []discovery.Device `yaml:"browserDevices,omitempty"`
+	AgentIPs   []string           `yaml:"agentIPs,omitempty"`
+	Forward    bool               `yaml:"forwardAgent,omitempty"`
+	Routing    bool               `yaml:"routing,omitempty"`
 }
 type Change struct {
 	Impact                                                        plan.Impact
@@ -69,7 +70,7 @@ func parse(b []byte, mode string) (Config, error) {
 		return cfg, errors.New("Check the bootstrap settings. Use one YAML document with the full lowercase Server name in server, without a scheme, path or port.")
 	}
 	if mode == "join" {
-		if cfg.AdminAccess != "" || len(cfg.AdminIPs) != 0 || len(cfg.Devices) != 0 || len(cfg.AgentIPs) != 0 || cfg.Routing != (cfg.Email != "") || cfg.Routing && !ValidEmail(cfg.Email) {
+		if cfg.AdminAccess != "" || len(cfg.AdminIPs) != 0 || cfg.AccessHost != "" || len(cfg.Devices) != 0 || len(cfg.AgentIPs) != 0 || cfg.Routing != (cfg.Email != "") || cfg.Routing && !ValidEmail(cfg.Email) {
 			return cfg, errors.New("Check the Agent settings. Use server and optional forwardAgent. For local routing, set routing to true and supply an ACME email.")
 		}
 		return cfg, nil

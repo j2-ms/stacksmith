@@ -279,11 +279,23 @@ func (g *guide) recheckPlan(item control.WorkItem) error {
 		return g.recheckProblem(item)
 	}
 	x, err := g.recheck(g.ctx, item.ID, version)
-	if errors.Is(err, base.ErrDevicesChanged) && canReselect(x.Request) && x.Matches(item.ID) &&
-		x.Host == item.Host && x.Request.Action == item.Action && x.Request.Target == item.Target && item.Config == "" {
-		// Recheck rejected the unused plan. Only a fresh review may change
-		// its device list and stage a different plan.
-		return g.task([]string{"init", item.Target, "--setup"})
+	if canReselect(x.Request) && x.Matches(item.ID) && x.Host == item.Host &&
+		x.Request.Action == item.Action && x.Request.Target == item.Target && item.Config == "" {
+		switch {
+		case errors.Is(err, base.ErrDevicesChanged):
+			return g.task([]string{"init", item.Target, "--setup"})
+		case errors.Is(err, plan.ErrChanged):
+			// A disconnect can leave corrected settings beside an older
+			// plan. Never apply it or carry approval across that boundary.
+			yes, askErr := g.confirmReturn([]string{
+				"The saved plan no longer matches this host or its inputs.",
+				"Nothing started. A new review checks the current settings and saves a new plan.",
+			}, "Review a new installation on "+item.Host+"?")
+			if askErr != nil || !yes {
+				return askErr
+			}
+			return g.task([]string{"init", item.Target, "--setup"})
+		}
 	}
 	if err != nil {
 		g.diag.warn("Cannot resume this plan. No change started.")

@@ -291,7 +291,7 @@ func (s *Setup) Save(ctx context.Context) error {
 
 func (s *Setup) checkCorrection(old Config) error {
 	b, err := yaml.Marshal(old)
-	if err != nil || len(old.Devices) == 0 || string(b) != s.saved.config {
+	if err != nil || (len(old.Devices) == 0 && old.AccessHost == "") || string(b) != s.saved.config {
 		return errors.New("Preserve the custom bootstrap file. Review browserDevices and adminIPs privately before trying again.")
 	}
 	if old.Server != s.Config.Server || old.Email != s.Config.Email || old.Routing != s.Config.Routing ||

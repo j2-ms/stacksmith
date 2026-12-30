@@ -108,6 +108,29 @@ func TestBrowserCorrectionNeverRebindsASavedChoice(t *testing.T) {
 	}
 }
 
+func TestChangedServerAddressCannotTransferLocalAccess(t *testing.T) {
+	desk := discovery.Device{Name: "desk", Address: "100.64.0.2", ID: "desk-id"}
+	tablet := discovery.Device{Name: "tablet", Address: "100.64.0.3", ID: "tablet-id"}
+	peers := []discovery.Device{desk, tablet}
+	for _, backups := range []bool{true, false} {
+		s := &base.Setup{Address: "100.64.0.1"}
+		if err := chooseDevices(s, peers, "desk,tablet"); err != nil {
+			t.Fatal(err)
+		}
+		if backups {
+			s.Config.AdminIPs = append(s.Config.AdminIPs, s.Address)
+		}
+		s.Address = desk.Address
+		if deviceAnswer(s, peers[1:]) != "" {
+			t.Fatal("stale peer became a local default")
+		}
+		if err := chooseDevices(s, peers[1:], "tablet"); err != nil ||
+			!slices.Equal(s.Config.AdminIPs, []string{tablet.Address}) || s.Config.AccessHost != s.Address {
+			t.Fatal("Server must neither inherit browser access nor leave its own IP in the device list")
+		}
+	}
+}
+
 func TestBrowserAccessWithoutAnInventory(t *testing.T) {
 	s := &base.Setup{Address: "100.64.0.1"}
 	var out bytes.Buffer

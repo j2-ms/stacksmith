@@ -33,8 +33,9 @@ func TestFirstHostAsksBeforeAnyServerChecks(t *testing.T) {
 	}
 	for _, width := range []int{20, 44, 80} {
 		var out, diag bytes.Buffer
-		g := newGuide(t.Context(), strings.NewReader("1\n"), printer{out: &out, width: width}, printer{out: &diag, width: width}, o)
-		g.direct = true
+		g := simulatedTask(t, &out, "2\n", freshAnswer{"Enter", "1\n"})
+		g.defaults, g.direct, g.p.width = o, true, width
+		g.diag = printer{out: &diag, width: width}
 		checked := false
 		g.run = func(_ context.Context, op options) (any, int, error) {
 			if checked || !op.check || op.setup || !slices.Equal(op.args, []string{"init", "server"}) {

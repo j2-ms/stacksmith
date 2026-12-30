@@ -215,6 +215,7 @@ func (g *guide) perform(o options) error {
 			return g.taskError(o, err)
 		}
 	}
+	guidedSetup := o.setup
 	if o.setup {
 		if _, err := g.setupInputs(o.args[1]); err != nil {
 			if errors.Is(err, changeGoal) {
@@ -236,6 +237,15 @@ func (g *guide) perform(o options) error {
 	}
 	result, code, err := g.run(g.ctx, o)
 	if err != nil {
+		if guidedSetup && errors.Is(err, base.ErrDevicesChanged) {
+			// Peer state changed between the save and the initial plan.
+			// Require a fresh choice even if the peer comes back immediately.
+			yes, askErr := g.confirmReturn([]string{err.Error()}, "Check the saved devices again?")
+			if askErr != nil || !yes {
+				return askErr
+			}
+			return g.task([]string{"init", o.args[1], "--setup"})
+		}
 		// A failed sync or audit may follow a successful commit. Stop here,
 		// including when the old executable may already have been replaced.
 		if o.id != "" {

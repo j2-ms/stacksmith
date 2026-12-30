@@ -58,6 +58,18 @@ func TestBrowserBindingsStayPrivateAndRevalidate(t *testing.T) {
 	}
 }
 
+func TestServerAddressIsPartOfTheDeviceDecision(t *testing.T) {
+	cfg := Config{AccessHost: "100.64.0.1", AdminIPs: []string{"100.64.0.1", "100.64.0.2"}}
+	if cfg.CheckAccess() != nil || cfg.verifyDevices(t.Context(), cfg.AccessHost) != nil ||
+		!errors.Is(cfg.verifyDevices(t.Context(), "100.64.0.2"), ErrDevicesChanged) {
+		t.Fatal("an address change must invalidate the earlier backup decision even for manual IPs")
+	}
+	cfg.Devices = []discovery.Device{{Name: "desk", ID: "desk-id", Address: cfg.AccessHost}}
+	if cfg.CheckAccess() == nil {
+		t.Fatal("a browser selection cannot be local")
+	}
+}
+
 func TestBrowserBindingsRequireDistinctAdministratorAddresses(t *testing.T) {
 	desk := discovery.Device{Name: "desk", Address: "100.64.0.2", ID: "private-desk-id"}
 	cfg := Config{AdminIPs: []string{desk.Address, "100.64.0.3"}, AgentIPs: []string{"100.64.0.4"}}
