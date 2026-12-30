@@ -756,7 +756,7 @@ func (o options) remotePlan(r fleet.Result) (plan.Plan, bool) {
 	req := x.Request
 	if !isChange(req.Action) || req.Action == "plan" || req.Action != o.args[1] ||
 		req.Target != target || req.Config != o.config || req.ChangesCLI() ||
-		req.Tag != "" || req.Commit != "" || req.PublishedStable || len(req.Reconciled) != 0 {
+		req.Tag != "" || req.Commit != "" || req.PublishedStable || req.Candidate || len(req.Reconciled) != 0 {
 		return plan.Plan{}, false
 	}
 	// With no explicit catalogue the remote Linux CLI selects its own cwd.
