@@ -131,10 +131,18 @@ esac
     case.assertFalse(settings.exists() or state.exists(), "a fresh CLI install should leave no setup hints")
     settings.mkdir(mode=0o700)
     case.addCleanup(shutil.rmtree, settings)
-    private(settings / "bootstrap.yml", "server: " + name + "\n")
-    private(settings / "agent-secret", secret + "\n")
     status = settings / "status-url"
     private(status, "https://" + name + "/api/status\n")
+    # A maintenance endpoint alone says nothing about setup ownership.
+    with case.terminal([live, "setup"], width=44) as term:
+        term.finish(1)
+        message = " ".join(term.transcript[term.stderr].decode().split())
+        case.assertIn("stacksmith status", message)
+        case.assertNotIn("journal", message)
+        case.assertNotIn(b"> ", term.transcript[term.stdout])
+    case.assertFalse(state.exists() or calls)
+    private(settings / "bootstrap.yml", "server: " + name + "\n")
+    private(settings / "agent-secret", secret + "\n")
     state.mkdir(mode=0o700)
     plans = state / "plans"
     plans.mkdir(mode=0o700)

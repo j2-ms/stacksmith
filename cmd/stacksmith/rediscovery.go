@@ -61,7 +61,11 @@ func (g *guide) rediscover(o options) (bool, error) {
 	case len(x.Pending) == 1:
 		return true, g.resumeSetup(x.Pending[0])
 	case x.Role == "agent":
-		g.p.text("Found private Agent settings. I'll keep them.")
+		if x.SecretOnly {
+			g.p.text("Found an Agent secret. I'll keep it. The Server settings file is missing.")
+		} else {
+			g.p.text("Found private Agent settings. I'll keep them.")
+		}
 		return true, g.task([]string{"join"})
 	case x.Role == "server" || x.Role == "combined":
 		g.p.text("Found private Server settings. I'll keep them.")
@@ -82,9 +86,12 @@ func (g *guide) returnContext() context.Context {
 func (g *guide) returnProblem(err error) error {
 	g.diag.warn(explanation(err.Error()))
 	g.diag.text("Keep the current services and settings in place.")
-	if errors.Is(err, control.ErrSetupHistory) {
+	switch {
+	case errors.Is(err, control.ErrStatusOnly):
+		g.diag.shell("stacksmith status")
+	case errors.Is(err, control.ErrSetupHistory):
 		g.diag.raw(sudoCLI + "work")
-	} else {
+	default:
 		g.diag.raw(sudoCLI + "doctor")
 	}
 	return applyFailed

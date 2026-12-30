@@ -1,0 +1,54 @@
+package base
+
+import (
+	"os"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func TestSavedSetupDistinguishesMaintenanceAndPartialInputs(t *testing.T) {
+	const status, secret = root + "/status-url", root + "/agent-secret"
+	const agent = "server: admin.orchard.test\n"
+	const server = agent + "email: mira@orchard.test\nadminIPs: [100.64.0.21]\n"
+	for _, tc := range []struct {
+		name      string
+		paths     []string
+		bootstrap string
+		want      SetupFiles
+		fail      bool
+	}{
+		{"empty", nil, "", SetupFiles{}, false},
+		{"maintenance", []string{status}, "", SetupFiles{StatusOnly: true}, false},
+		{"project", []string{core}, "", SetupFiles{Project: true}, false},
+		{"project with URL", []string{core, status}, "", SetupFiles{Project: true}, false},
+		{"Agent with URL", []string{secret, status}, "", SetupFiles{Project: true}, false},
+		{"URL and token", []string{TokenFile, status}, "", SetupFiles{Project: true}, false},
+		{"leftover bootstrap", []string{SetupFile, status}, "invalid", SetupFiles{Project: true}, false},
+		{"secret alone", []string{secret}, "", SetupFiles{Role: "agent", SecretOnly: true}, false},
+		{"token alone", []string{TokenFile}, "", SetupFiles{Role: "server"}, false},
+		{"Agent settings", []string{SetupFile}, agent, SetupFiles{Role: "agent"}, false},
+		{"Server settings", []string{SetupFile}, server, SetupFiles{Role: "server"}, false},
+		{"invalid", []string{SetupFile}, "invalid", SetupFiles{}, true},
+		{"unreadable", []string{SetupFile, secret}, "", SetupFiles{}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			absent := func(path string) bool { return !slices.Contains(tc.paths, path) }
+			files, err := savedSetup(absent, func(path string) ([]byte, error) {
+				if path != SetupFile || tc.want.Project || tc.want.StatusOnly {
+					t.Fatal("unexpected read", path)
+				}
+				if absent(path) {
+					return nil, os.ErrNotExist
+				}
+				if tc.bootstrap == "" {
+					return nil, os.ErrPermission
+				}
+				return []byte(tc.bootstrap), nil
+			})
+			if files != tc.want || (err != nil) != tc.fail || err != nil && !strings.Contains(err.Error(), SetupFile) {
+				t.Fatal(files, err)
+			}
+		})
+	}
+}

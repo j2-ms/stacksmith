@@ -3,6 +3,7 @@ package control
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"slices"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/j2-ms/stacksmith/internal/discovery"
 	"github.com/j2-ms/stacksmith/internal/maintenance"
 	"github.com/j2-ms/stacksmith/internal/plan"
+	"github.com/j2-ms/stacksmith/internal/recovery"
 	"github.com/j2-ms/stacksmith/internal/state"
 )
 
@@ -29,12 +31,15 @@ func SetupEvidence() bool {
 // A failed check never becomes an invitation to start over.
 type SetupState struct {
 	Host, Role       string
+	SecretOnly       bool
 	Installed        maintenance.Retained
 	Pending          []WorkItem
 	receipt, machine string
+	hasSetupRecord   bool
 }
 
 var ErrSetupHistory = errors.New("Cannot confirm earlier work. Check the operation journal before continuing. Do not replay a change.")
+var ErrStatusOnly = errors.New("Found a Portainer status file but no Stacksmith setup record. This host may use Stacksmith only for maintenance.")
 
 func setupRole(item WorkItem) string {
 	switch {
@@ -59,6 +64,7 @@ func setupHistory(work WorkReport) (SetupState, WorkItem, error) {
 		if role == "" {
 			continue
 		}
+		x.hasSetupRecord = true
 		if item.Host != x.Host {
 			return x, applied, ErrSetupHistory
 		}
@@ -81,25 +87,29 @@ func setupHistory(work WorkReport) (SetupState, WorkItem, error) {
 	return x, applied, nil
 }
 
-func readSetup(ctx context.Context, host string) (SetupState, error) {
-	x, applied, err := setupHistory(inspectHistory(ctx, host, "").WorkReport)
+func readSetup(ctx context.Context, work WorkReport, saved func() (base.SetupFiles, error)) (SetupState, error) {
+	x, applied, err := setupHistory(work)
 	if err != nil {
 		return x, err
 	}
-	role, artifacts, err := base.SavedSetup()
+	files, err := saved()
 	if err != nil {
 		return x, err
 	}
-	if !artifacts && applied.ID == "" {
+	if files.StatusOnly && !x.hasSetupRecord {
+		return x, ErrStatusOnly
+	}
+	if (files.Project || files.StatusOnly) != (applied.ID != "") {
+		return x, fmt.Errorf("Setup files and receipts disagree. %w", ErrSetupHistory)
+	}
+	if applied.ID == "" {
 		// Both Server roles use the same settings. Keep a previous explicit
 		// choice of a local Agent, but don't use an expired plan as settings.
-		if role != "server" || x.Role != "combined" {
-			x.Role = role
+		if files.Role != "server" || x.Role != "combined" {
+			x.Role = files.Role
 		}
+		x.SecretOnly = files.SecretOnly
 		return x, ctx.Err()
-	}
-	if !artifacts || applied.ID == "" {
-		return x, errors.Join(errors.New("Setup files and receipts disagree."), ErrSetupHistory)
 	}
 	machine, err := machineIdentity()
 	if err != nil {
@@ -110,7 +120,7 @@ func readSetup(ctx context.Context, host string) (SetupState, error) {
 	if err != nil {
 		return x, err
 	}
-	if !s.Docker || s.Host != host {
+	if !s.Docker || s.Host != x.Host {
 		return x, errors.New("Cannot verify Docker on this host. Check local Docker access and try setup again.")
 	}
 	if s.Role != setupRole(applied) {
@@ -134,8 +144,10 @@ func InspectSetup(ctx context.Context) (SetupState, error) {
 		return SetupState{}, err
 	}
 	var x SetupState
-	if lockErr := state.ReadLocked(func() { x, err = readSetup(ctx, host) }); lockErr != nil {
-		return SetupState{}, errors.Join(errors.New(stateProblem(lockErr)), ErrSetupHistory)
+	if lockErr := state.ReadLocked(func() {
+		x, err = readSetup(ctx, inspectHistory(ctx, host, "").WorkReport, base.SavedSetup)
+	}); lockErr != nil {
+		return SetupState{}, fmt.Errorf("%s. %w", stateProblem(lockErr), ErrSetupHistory)
 	}
 	if err != nil {
 		return SetupState{}, err
@@ -150,11 +162,15 @@ func (x SetupState) Reconnect(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if x.receipt == "" || x.machine != current.machine || !slices.Contains([]string{"server", "agent", "combined"}, x.Role) ||
+	return x.reconnect(ctx, current, current.Installed.Target.Observe)
+}
+
+func (x SetupState) reconnect(ctx context.Context, current SetupState, observe func(context.Context) (recovery.Server, error)) (string, error) {
+	if x.receipt == "" || x.machine == "" || x.machine != current.machine || !slices.Contains([]string{"server", "agent", "combined"}, x.Role) ||
 		x.Host != current.Host || x.Role != current.Role || x.receipt != current.receipt || x.Installed != current.Installed {
 		return "", errors.New("The installation changed during review. Check the host and run setup again. No Server contacted.")
 	}
-	server, err := current.Installed.Target.Observe(ctx)
+	server, err := observe(ctx)
 	if err != nil {
 		return "", err
 	}

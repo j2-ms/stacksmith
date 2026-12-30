@@ -1,10 +1,95 @@
 package control
 
 import (
+	"context"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
+
+	"github.com/j2-ms/stacksmith/internal/base"
+	"github.com/j2-ms/stacksmith/internal/maintenance"
+	"github.com/j2-ms/stacksmith/internal/recovery"
 )
+
+func TestReadSetupMatchesFilesToSetupHistory(t *testing.T) {
+	status := base.SetupFiles{StatusOnly: true}
+	project := base.SetupFiles{Project: true}
+	server := base.SetupFiles{Role: "server"}
+	secret := base.SetupFiles{Role: "agent", SecretOnly: true}
+	job := WorkItem{Host: "cedar", ID: "job", Action: "maintenance", Target: "install", Status: "applied"}
+	combined := func(status string) WorkItem {
+		return WorkItem{Host: "cedar", ID: "plan", Action: "init", Target: "combined", Status: status}
+	}
+	for _, tc := range []struct {
+		name     string
+		files    base.SetupFiles
+		records  []WorkItem
+		wantRole string
+		wantErr  error
+	}{
+		{"clean", base.SetupFiles{}, nil, "", nil},
+		{"maintenance only", status, []WorkItem{job}, "", ErrStatusOnly},
+		{"URL before maintenance", status, nil, "", ErrStatusOnly},
+		{"project without receipt", project, []WorkItem{job}, "", ErrSetupHistory},
+		{"URL and unused plan", status, []WorkItem{combined("unused")}, "", ErrSetupHistory},
+		{"URL and expired plan", status, []WorkItem{combined("expired")}, "", ErrSetupHistory},
+		{"receipt without project", server, []WorkItem{combined("applied")}, "", ErrSetupHistory},
+		{"settings only", server, nil, "server", nil},
+		{"preserve combined choice", server, []WorkItem{combined("expired")}, "combined", nil},
+		{"missing Agent hostname", secret, nil, "agent", nil},
+		{"no settings from expired plan", base.SetupFiles{}, []WorkItem{combined("expired")}, "", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			work := WorkReport{Host: "cedar", Items: tc.records}
+			x, err := readSetup(t.Context(), work, func() (base.SetupFiles, error) { return tc.files, nil })
+			if !errors.Is(err, tc.wantErr) || err == nil && (x.Role != tc.wantRole || x.SecretOnly != tc.files.SecretOnly) {
+				t.Fatal(x, err)
+			}
+		})
+	}
+	_, err := readSetup(t.Context(), WorkReport{Host: "cedar", Unavailable: []string{"incomplete"}}, func() (base.SetupFiles, error) {
+		t.Fatal("consulted settings despite incomplete history")
+		return status, nil
+	})
+	if !errors.Is(err, ErrSetupHistory) {
+		t.Fatal(err)
+	}
+}
+
+func TestReconnectRequiresTheSameReviewedInstallation(t *testing.T) {
+	for _, role := range []string{"server", "combined", "agent"} {
+		t.Run(role, func(t *testing.T) {
+			x := SetupState{Host: "cedar", Role: role, machine: "machine", receipt: "receipt"}
+			if role != "agent" {
+				x.Installed = maintenance.Retained{LoginURL: "https://admin.orchard.test"}
+			}
+			calls := 0
+			observe := func(context.Context) (recovery.Server, error) {
+				calls++
+				return recovery.Server{Version: "2.45.6"}, nil
+			}
+			for _, change := range []func(*SetupState){
+				func(y *SetupState) { y.Host = "other" },
+				func(y *SetupState) { y.Role = "unknown" },
+				func(y *SetupState) { y.receipt = "other" },
+				func(y *SetupState) { y.machine = "other" },
+				func(y *SetupState) { y.Installed.LoginURL = "https://changed.orchard.test" },
+			} {
+				current := x
+				change(&current)
+				value, err := x.reconnect(t.Context(), current, observe)
+				if err == nil || !strings.Contains(err.Error(), "No Server contacted") || value != "" || calls != 0 {
+					t.Fatal("accepted changed evidence", value, err)
+				}
+			}
+			value, err := x.reconnect(t.Context(), x, observe)
+			if err != nil || value != "2.45.6" || calls != 1 {
+				t.Fatal(value, calls, err)
+			}
+		})
+	}
+}
 
 func TestSetupHistoryDistinguishesDeferredAndInterruptedWork(t *testing.T) {
 	join := WorkItem{Action: "join", Target: "admin.mydomain.test", Host: "cedar", Status: "unused", ID: "joining"}

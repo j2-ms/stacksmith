@@ -9,9 +9,22 @@ import (
 	"testing"
 	"time"
 
+	"github.com/j2-ms/stacksmith/internal/control"
 	"github.com/j2-ms/stacksmith/internal/discovery"
 	"github.com/j2-ms/stacksmith/internal/plan"
 )
+
+func TestMaintenanceOnlyOffersUnprivilegedStatus(t *testing.T) {
+	for _, width := range []int{20, 44, 80} {
+		var out bytes.Buffer
+		g := guide{diag: printer{out: &out, width: width, ascii: true}}
+		err := g.returnProblem(control.ErrStatusOnly)
+		if !errors.Is(err, applyFailed) || !strings.HasSuffix(out.String(), "\nstacksmith status\n") ||
+			strings.Contains(out.String(), "sudo") || strings.Contains(out.String(), "journal") {
+			t.Fatal(err, out.String())
+		}
+	}
+}
 
 func TestReinstallNeedsFreshPermissionToContactTheExistingServer(t *testing.T) {
 	const name = "admin.mydomain.test"

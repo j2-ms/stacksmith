@@ -444,6 +444,9 @@ on the saved records and the state of this host.
   the installation decision. Check the Server name before allowing an
   Agent plan to contact it. Choose a plan if more than one is available.
   After expiry, review a new plan using the retained settings.
+- **Maintenance only.** Stacksmith may have a `status-url` file for
+  maintenance without a setup record. Keep the file and inspect the
+  existing deployment with `stacksmith status`.
 - **Unconfirmed work or incompatible files.** Preserve the services,
   files and journal. Use [`sudo stacksmith work`](work.md) for unfinished
   changes and `sudo stacksmith doctor` for local health. Resolve missing
