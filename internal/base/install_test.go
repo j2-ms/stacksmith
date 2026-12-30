@@ -55,7 +55,7 @@ func TestEveryInputWriteCanStopWithoutReplacement(t *testing.T) {
 	for _, stop := range paths {
 		for _, failedSync := range []bool{false, true} {
 			ctx, cancel := context.WithCancel(t.Context())
-			s := ServerSetup{token: fresh()}
+			s := Setup{token: fresh()}
 			var saved existingInputs
 			var calls []string
 			write := func(path string, data []byte) error {
@@ -90,7 +90,7 @@ func TestEveryInputWriteCanStopWithoutReplacement(t *testing.T) {
 			}
 		}
 	}
-	s := ServerSetup{saved: existingInputs{directory: true, config: "keep"}, token: fresh()}
+	s := Setup{saved: existingInputs{directory: true, config: "keep"}, token: fresh()}
 	if err := s.publish(t.Context(), nil, func(path string, _ []byte) error {
 		if path != TokenFile {
 			t.Fatal("attempted to replace an input", path)

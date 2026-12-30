@@ -3,6 +3,7 @@
 package state
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -110,6 +111,19 @@ func Read(path string) ([]byte, error) {
 
 // WriteNew publishes a fully synced file without replacing an existing path.
 func WriteNew(path string, data []byte) error {
+	return publish(path, data, nil)
+}
+
+// ReplaceReviewed is for an explicitly approved correction under the host
+// lock. Both the parent and the original file must still be private.
+func ReplaceReviewed(path string, before, after []byte) error {
+	if len(before) == 0 || len(after) == 0 {
+		return errors.New("missing reviewed file contents")
+	}
+	return publish(path, after, before)
+}
+
+func publish(path string, data, before []byte) error {
 	dir := filepath.Dir(path)
 	if err := CheckPath(dir, false); err != nil {
 		return err
@@ -132,7 +146,18 @@ func WriteNew(path string, data []byte) error {
 	if err = f.Close(); err != nil {
 		return err
 	}
-	if err = os.Link(f.Name(), path); err != nil {
+	if before != nil {
+		if err := CheckPrivateDir(dir); err != nil {
+			return err
+		}
+		old, err := Read(path)
+		if err != nil || !bytes.Equal(old, before) {
+			return errors.New("private file changed since review")
+		}
+		if err := os.Rename(f.Name(), path); err != nil {
+			return err
+		}
+	} else if err = os.Link(f.Name(), path); err != nil {
 		return err
 	}
 	return syncDir(dir)

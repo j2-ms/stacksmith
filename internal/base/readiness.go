@@ -45,11 +45,11 @@ func (r Readiness) Err() error {
 	var issues []string
 	for _, check := range r.Checks {
 		if check.Status != "clear" {
-			issues = append(issues, check.Resource+" "+check.Status+". "+check.Message)
+			issues = append(issues, check.Resource+" "+check.Status+". "+strings.TrimSuffix(check.Message, "."))
 		}
 	}
 	if len(issues) != 0 {
-		return progress.Failure(strings.Join(issues, ". "))
+		return progress.Failure(strings.Join(issues, ". ") + ".")
 	}
 	return nil
 }

@@ -46,11 +46,21 @@ func (j JoinSettings) Reviewed(ctx context.Context, host string) context.Context
 	return context.WithValue(ctx, selectionKey{}, j.selected)
 }
 
-func (s *ServerSetup) Reviewed(ctx context.Context) context.Context {
-	return context.WithValue(ctx, selectionKey{}, selectedInputs{
+func (s *Setup) selection() selectedInputs {
+	return selectedInputs{
 		role: s.role, path: SetupFile, host: s.Host, address: s.Address,
 		settings: plan.Digest([]byte(s.saved.config)), credential: plan.Digest(s.saved.token),
-	})
+	}
+}
+
+func (s *Setup) Reviewed(ctx context.Context) context.Context {
+	return context.WithValue(ctx, selectionKey{}, s.selection())
+}
+
+// Bind newly saved Agent inputs to the contact decision without rereading
+// the destination from a file that may have changed since saving.
+func (s *Setup) JoinSettings() JoinSettings {
+	return JoinSettings{Server: s.Config.Server, Routing: s.Config.Routing, Forward: s.Config.Forward, selected: s.selection()}
 }
 
 // CheckJoin runs before even the local inventory. Plan repeats this check
@@ -95,6 +105,9 @@ func (c *Change) checkServer(ctx context.Context, host, requested string, lookup
 		if reviewed && sel.host != host {
 			return errors.New("The local host name changed. No Server contacted. Check this host and review the destination again.")
 		}
+		if reviewed && (sel.address != "" && sel.address != c.Address || sel.credential != "" && sel.credential != c.Credential) {
+			return errors.New("The Agent address or secret changed after review. No Server contacted. Check this host and review the settings again.")
+		}
 	} else if reviewed &&
 		(sel.role != c.Target || sel.path != c.path || sel.settings != c.Settings ||
 			sel.credential != c.Credential || sel.host != host || sel.address != c.Address) {
@@ -121,6 +134,8 @@ func (c *Change) checkServer(ctx context.Context, host, requested string, lookup
 type FollowUp struct {
 	LoginURL, AgentAddress string
 	Loopback, Forwarded    bool
+	PasswordEntered        bool
+	Browsers               []string
 }
 
 func (c Change) FollowUp() FollowUp {
@@ -129,6 +144,9 @@ func (c Change) FollowUp() FollowUp {
 	case "server", "combined":
 		next.LoginURL = "https://" + c.ServerConfig.authority()
 		next.Loopback = c.ServerConfig.AdminAccess == Loopback
+		for _, d := range c.ServerConfig.Devices {
+			next.Browsers = append(next.Browsers, d.Name)
+		}
 		if c.Target == "combined" {
 			next.AgentAddress = "portainer_agent:9001"
 		}

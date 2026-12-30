@@ -125,7 +125,7 @@ func TestJoinChecksSelectionBeforeContact(t *testing.T) {
 }
 
 func TestReviewPinsServerInputsBeforeDNS(t *testing.T) {
-	s := ServerSetup{role: "server", Host: "compute", Address: "100.64.0.1",
+	s := Setup{role: "server", Host: "compute", Address: "100.64.0.1",
 		saved: existingInputs{directory: true, config: "approved", token: "approved token\n"}}
 	ctx := s.Reviewed(t.Context())
 	c := Change{Target: s.role, Address: s.Address, ServerConfig: Config{Server: "admin.mydomain.test"},

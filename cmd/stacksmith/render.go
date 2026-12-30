@@ -144,6 +144,11 @@ func (p printer) failure(o options, err error) {
 		p.text(explanation(err.Error()))
 		return
 	}
+	if errors.Is(err, base.ErrDevicesChanged) && o.id != "" && o.host == "" {
+		p.text(explanation(err.Error()))
+		p.next("To recheck the saved plan on this host", "stacksmith", "resume")
+		return
+	}
 	if errors.Is(err, base.ErrServerInputs) && (topic == "init server" || topic == "init combined") {
 		if o.config != "" {
 			p.text("Some Server settings are missing. Check the selected private file and its required inputs. No default settings were substituted.")
@@ -287,6 +292,14 @@ func (p printer) detail(s string) {
 	words := strings.Fields(s)
 	start := 0
 	for i, word := range words {
+		if word == "/api/status" && i > start && words[i-1] == "GET" {
+			if i-1 > start {
+				p.text(strings.Join(words[start:i-1], " "))
+			}
+			p.raw("GET /api/status")
+			start = i + 1
+			continue
+		}
 		if !strings.HasPrefix(word, "/") && !plan.ValidID.MatchString(word) {
 			continue
 		}

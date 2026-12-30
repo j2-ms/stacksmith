@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/j2-ms/stacksmith/internal/progress"
@@ -15,19 +16,21 @@ import (
 var ErrServerInputs = errors.New("Some Server settings are missing. Use guided setup on this host or supply the private bootstrap file and Cloudflare token.")
 
 const (
-	SetupDir  = root
-	SetupFile = bootstrapPath
-	TokenFile = root + "/cloudflare-token"
+	SetupDir        = root
+	SetupFile       = bootstrapPath
+	TokenFile       = root + "/cloudflare-token"
+	AgentSecretFile = root + "/agent-secret"
 )
 
-// ServerSetup holds answers in memory only. No credential or credential
+// Setup holds answers in memory only. No credential or credential
 // source path goes into the request, the review or the plan.
-type ServerSetup struct {
+type Setup struct {
 	Host, Address string
 	Config        Config
 	role          string
 	saved         existingInputs
 	token         string
+	reselect      bool
 }
 
 type existingInputs struct {
@@ -35,9 +38,23 @@ type existingInputs struct {
 	config, token string
 }
 
-func (s *ServerSetup) HasConfig() bool    { return s.saved.config != "" }
-func (s *ServerSetup) HasToken() bool     { return s.saved.token != "" }
-func (s *ServerSetup) HasDirectory() bool { return s.saved.directory }
+func (s *Setup) HasConfig() bool    { return s.saved.config != "" }
+func (s *Setup) HasToken() bool     { return s.saved.token != "" }
+func (s *Setup) HasDirectory() bool { return s.saved.directory }
+func (s *Setup) NeedsDevices() bool { return s.reselect }
+
+func (s *Setup) CredentialPath() string {
+	if s.role == "join" {
+		return AgentSecretFile
+	}
+	return TokenFile
+}
+
+// Only an interactive join using the standard paths can fill missing
+// inputs. An unreadable file or an explicit selection is never replaced.
+func AgentInputsMissing() bool {
+	return vacant(SetupFile) || vacant(AgentSecretFile)
+}
 
 // SetupFiles describes local hints only. The selected task still validates
 // the settings, credentials and host before using them.
@@ -56,14 +73,13 @@ func SavedSetup() (SetupFiles, error) {
 }
 
 func savedSetup(absent func(string) bool, read func(string) ([]byte, error)) (SetupFiles, error) {
-	const secret = root + "/agent-secret"
 	// Maintenance can use a status URL without owning an installation.
 	// Never infer a login destination from leftover bootstrap settings.
 	if !absent(core) {
 		return SetupFiles{Project: true}, nil
 	}
 	if !absent(root + "/status-url") {
-		if absent(SetupFile) && absent(secret) && absent(TokenFile) {
+		if absent(SetupFile) && absent(AgentSecretFile) && absent(TokenFile) {
 			return SetupFiles{StatusOnly: true}, nil
 		}
 		return SetupFiles{Project: true}, nil
@@ -71,7 +87,7 @@ func savedSetup(absent func(string) bool, read func(string) ([]byte, error)) (Se
 	data, err := read(SetupFile)
 	if errors.Is(err, os.ErrNotExist) {
 		switch {
-		case !absent(secret):
+		case !absent(AgentSecretFile):
 			return SetupFiles{Role: "agent", SecretOnly: true}, nil
 		case !absent(TokenFile):
 			return SetupFiles{Role: "server"}, nil
@@ -91,7 +107,7 @@ func savedSetup(absent func(string) bool, read func(string) ([]byte, error)) (Se
 }
 
 // Guided setup has fixed destinations. Existing inputs must meet the same
-// exact mode contract as the files we create. Never repair or replace them.
+// exact mode contract as the files we create. Never repair permissions.
 func setupFile(path string) (string, error) {
 	fi, err := os.Lstat(path)
 	if err != nil {
@@ -110,7 +126,7 @@ func setupFile(path string) (string, error) {
 	return string(b), nil
 }
 
-func inspectInputs() (existingInputs, error) {
+func (s *Setup) inspectInputs() (existingInputs, error) {
 	var files existingInputs
 	if err := state.CheckPath("/etc", false); err != nil {
 		return files, err
@@ -126,7 +142,7 @@ func inspectInputs() (existingInputs, error) {
 	for _, file := range []struct {
 		path string
 		data *string
-	}{{SetupFile, &files.config}, {TokenFile, &files.token}} {
+	}{{SetupFile, &files.config}, {s.CredentialPath(), &files.token}} {
 		value, err := setupFile(file.path)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
@@ -139,12 +155,12 @@ func inspectInputs() (existingInputs, error) {
 	return files, nil
 }
 
-func ReadServerSetup(ctx context.Context, role string) (*ServerSetup, error) {
+func ReadSetup(ctx context.Context, role string) (*Setup, error) {
 	if runtime.GOOS != "linux" || os.Geteuid() != 0 {
 		return nil, errors.New("Stacksmith needs administrator access on this Linux host to check and save the private settings.")
 	}
-	if role != "server" && role != "combined" {
-		return nil, errors.New("Choose Server or Server with a local Agent.")
+	if role != "server" && role != "combined" && role != "join" {
+		return nil, errors.New("Choose Server, Server with a local Agent or a standalone Agent.")
 	}
 	r, err := checkRoleReadiness(ctx, role)
 	if err != nil {
@@ -153,18 +169,27 @@ func ReadServerSetup(ctx context.Context, role string) (*ServerSetup, error) {
 	if err = r.Err(); err != nil {
 		return nil, err
 	}
-	if err = planFilter(ctx, &Change{}); err != nil {
-		return nil, err
-	}
-	files, err := inspectInputs()
+	s := &Setup{role: role}
+	files, err := s.inspectInputs()
 	if err != nil {
 		return nil, err
 	}
-	s := &ServerSetup{Host: r.Host, Address: r.Address, role: role, saved: files}
+	s.saved = files
 	if s.HasConfig() {
 		if s.Config, err = parse([]byte(files.config), role); err != nil {
 			return nil, err
 		}
+		if s.Config.Forward {
+			return nil, errors.New("The selected settings request Tailscale forwarding. No Server contacted. Review your policy and use a named join preview.")
+		}
+	}
+	s.Host, s.Address = r.Host, r.Address
+	if role != "join" {
+		if err = planFilter(ctx, &Change{}); err != nil {
+			return nil, err
+		}
+	}
+	if s.HasConfig() && role != "join" {
 		if err = s.CheckName(ctx, s.Config.Server); err != nil {
 			return nil, err
 		}
@@ -173,24 +198,34 @@ func ReadServerSetup(ctx context.Context, role string) (*ServerSetup, error) {
 				return nil, err
 			}
 		}
+		if err := s.Config.verifyDevices(ctx, s.Address); err != nil {
+			if !errors.Is(err, ErrDevicesChanged) {
+				return nil, err
+			}
+			s.reselect = true
+		}
 	}
 	if s.HasToken() && !validToken(strings.TrimSpace(files.token)) {
-		return nil, errors.New("The Cloudflare token is invalid. Check the protected file privately.")
+		return nil, errors.New("Check the private credential in " + s.CredentialPath() + ".")
 	}
 	return s, nil
 }
 
-func (s *ServerSetup) CheckName(ctx context.Context, host string) error {
+func (s *Setup) CheckName(ctx context.Context, host string) error {
 	if !ValidServer(host) {
-		return errors.New("Use the full lowercase management name, including the domain, without https:// or a port.")
+		return errors.New("Use the full lowercase name without https://, a path or a port.")
 	}
-	progress.Report(ctx, "Checking management DNS for this Server")
+	if s.role == "join" {
+		// A destination is not consent to resolve or contact it.
+		return nil
+	}
+	progress.Report(ctx, "Checking DNS for the Portainer hostname")
 	_, err := ResolveServer(ctx, host, s.Address, false)
 	return err
 }
 
 // SetToken treats the entire answer as private, including any source path.
-func (s *ServerSetup) SetToken(answer string) error {
+func (s *Setup) SetToken(answer string) error {
 	if s.HasToken() {
 		return errors.New("Setup cannot replace an existing credential.")
 	}
@@ -211,7 +246,7 @@ func (s *ServerSetup) SetToken(answer string) error {
 // Save is called only after a redacted review. Recheck under the host lock
 // after an arbitrary think time. Each complete file is published once, so an
 // interruption after the first file needs only the remaining answer.
-func (s *ServerSetup) Save(ctx context.Context) error {
+func (s *Setup) Save(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -220,18 +255,25 @@ func (s *ServerSetup) Save(ctx context.Context) error {
 		return err
 	}
 	defer unlock()
-	current, err := ReadServerSetup(ctx, s.role)
+	current, err := ReadSetup(ctx, s.role)
 	if err != nil {
 		return err
 	}
 	if current.Host != s.Host || current.Address != s.Address || current.saved != s.saved {
-		return errors.New("The Server or its private inputs changed during review. Check the settings and start setup again.")
+		return errors.New("The host or its private inputs changed during review. Check the settings and start setup again.")
 	}
 	var config []byte
-	if !s.HasConfig() {
+	if !s.HasConfig() || s.reselect {
+		if s.reselect {
+			// Only replace a generated, uninstalled device selection. Keep
+			// unrelated answers and refuse to rewrite custom YAML or comments.
+			if err := s.checkCorrection(current.Config); err != nil {
+				return err
+			}
+		}
 		config, err = yaml.Marshal(s.Config)
 		if err != nil {
-			return errors.New("Could not prepare the Server settings. Check the answers.")
+			return errors.New("Could not prepare private settings. Check the answers.")
 		}
 		if _, err = parse(config, s.role); err != nil {
 			return err
@@ -246,9 +288,33 @@ func (s *ServerSetup) Save(ctx context.Context) error {
 		}
 	}
 	if !s.HasToken() && !validToken(s.token) {
-		return errors.New("The Cloudflare token is missing or invalid. Check the protected file privately.")
+		return errors.New("The private credential is missing or invalid.")
 	}
-	return s.publish(ctx, config, createInput, inspectInputs)
+	if err := s.Config.verifyDevices(ctx, s.Address); err != nil {
+		return err
+	}
+	if s.reselect {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := state.ReplaceReviewed(SetupFile, []byte(s.saved.config), config); err != nil {
+			return errors.New("Could not confirm the revised browser devices. Check the private settings before continuing.")
+		}
+		s.saved.config, s.reselect = string(config), false
+	}
+	return s.publish(ctx, config, createInput, s.inspectInputs)
+}
+
+func (s *Setup) checkCorrection(old Config) error {
+	b, err := yaml.Marshal(old)
+	if err != nil || (len(old.Devices) == 0 && old.AccessHost == "") || string(b) != s.saved.config {
+		return errors.New("Preserve the custom bootstrap file. Review browserDevices and adminIPs privately before trying again.")
+	}
+	if old.Server != s.Config.Server || old.Email != s.Config.Email || old.Routing != s.Config.Routing ||
+		old.Forward != s.Config.Forward || !slices.Equal(old.AgentIPs, s.Config.AgentIPs) {
+		return errors.New("Only the reviewed browser access may change. Check the saved settings before continuing.")
+	}
+	return nil
 }
 
 func createInput(path string, data []byte) error {
@@ -263,7 +329,7 @@ func createInput(path string, data []byte) error {
 
 // Advance the recorded state only after each exclusive write and directory
 // sync. A failed sync can leave a file on disk. Never retry it here.
-func (s *ServerSetup) publish(ctx context.Context, config []byte, create func(string, []byte) error, inspect func() (existingInputs, error)) error {
+func (s *Setup) publish(ctx context.Context, config []byte, create func(string, []byte) error, inspect func() (existingInputs, error)) error {
 	write := func(path string, data []byte) error {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -290,7 +356,7 @@ func (s *ServerSetup) publish(ctx context.Context, config []byte, create func(st
 		s.saved.config = string(config)
 	}
 	if !s.HasToken() {
-		if err := write(TokenFile, []byte(s.token+"\n")); err != nil {
+		if err := write(s.CredentialPath(), []byte(s.token+"\n")); err != nil {
 			return err
 		}
 		s.saved.token = s.token + "\n"

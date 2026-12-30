@@ -25,7 +25,7 @@ type installStep struct {
 func install(ctx context.Context, steps []installStep) error {
 	last := "No installation step confirmed."
 	for _, step := range steps {
-		progress.Report(ctx, step.name)
+		progress.Step(ctx, step.name)
 		if ctx.Err() != nil {
 			return progress.Failure(last + " Stopped before " + step.name)
 		}

@@ -7,45 +7,82 @@ import (
 	"strings"
 
 	"github.com/j2-ms/stacksmith/internal/base"
+	"github.com/j2-ms/stacksmith/internal/discovery"
 )
 
-func (g *guide) serverSetup(role string) error {
-	title := "Set up Portainer and Traefik"
-	if role == "combined" {
-		title += " with a local Agent"
-	}
-	g.p.title(title)
-	g.p.text("Check this host and review the settings. Saving them does not start services. b goes back. q quits.")
-	s, err := base.ReadServerSetup(g.ctx, role)
+var errHiddenUnavailable = errors.New("cannot confirm hidden terminal input. Use a private Linux terminal")
+
+func (g *guide) setupInputs(role string) (*base.Setup, error) {
+	s, err := base.ReadSetup(g.ctx, role)
 	if err != nil {
-		return err
+		if g.ctx.Err() != nil {
+			return nil, g.ctx.Err()
+		}
+		g.diag.warn(explanation(err.Error()))
+		g.diag.next("After resolving this, continue with", installedCLI, "setup")
+		return nil, applyFailed
 	}
-	g.p.title(s.Host + g.p.sep() + "Server " + s.Address)
-	if s.HasConfig() && s.HasToken() {
-		g.p.text("Both private inputs are already present. Keeping the existing files. Services have not started.")
-		g.ctx = s.Reviewed(g.ctx)
-		return nil
+	if s.HasConfig() && s.HasToken() && !s.NeedsDevices() {
+		g.p.text("Both private inputs are present. Keeping them. Services have not started.")
+	} else if err := g.collectInputs(s, role == "join"); err != nil {
+		// The caller distinguishes deferring a partial setup from a
+		// refused correction. Only success may use the reviewed values.
+		return s, err
 	}
+	g.ctx = s.Reviewed(g.ctx)
+	return s, nil
+}
+
+func (g *guide) collectInputs(s *base.Setup, agent bool) error {
+	g.p.text("b goes back. q quits.")
 	var fields []string
-	if s.HasConfig() {
-		g.p.text("Keeping the existing Server settings.")
+	if s.NeedsDevices() {
+		g.diag.warn(base.ErrDevicesChanged.Error())
+		g.p.text("Previously saved for " + s.Config.Server)
+		previous := s.Config.AccessHost
+		if previous != "" && previous != s.Address {
+			g.p.text("Server address changed from " + previous + " to " + s.Address + ".")
+		}
+		g.p.setupLines(s.Config.AccessSummary(previous))
+		fields = append(fields, "access")
+	} else if s.HasConfig() {
+		g.p.text("Keeping the saved settings for " + s.Config.Server + ".")
+	} else if agent {
+		fields = append(fields, "server")
 	} else {
-		fields = append(fields, "name", "email", "access")
+		fields = append(fields, "hostname", "email", "access")
 	}
 	if s.HasToken() {
-		g.p.text("Keeping the existing Cloudflare token.")
+		g.p.text("Keeping the existing private credential.")
+	} else if agent {
+		fields = append(fields, "secret")
 	} else {
 		fields = append(fields, "token")
 	}
+	var err error
+	localAnswered := s.HasConfig() && s.Config.AccessHost == s.Address
+	details := g.defaults.verbose
 	// On first entry, ask in order. From the review, edit just one answer.
 	for i, editing := 0, false; ; {
 		if i < len(fields) {
-			err = g.serverField(s, fields[i])
+			err = g.setupField(s, fields[i])
+			if err == nil && fields[i] == "access" && s.Config.AdminAccess == base.Loopback {
+				localAnswered = false
+			}
+			if err == nil && fields[i] == "access" && s.Config.AdminAccess != base.Loopback && !localAnswered {
+				err = g.backupAccess(s)
+				if errors.Is(err, back) {
+					continue
+				}
+				localAnswered = err == nil
+			}
 			switch {
 			case errors.Is(err, back) && editing:
 				i = len(fields)
 			case errors.Is(err, back) && i > 0:
 				i--
+			case errors.Is(err, back):
+				return changeGoal
 			case err != nil:
 				return err
 			case editing:
@@ -58,9 +95,32 @@ func (g *guide) serverSetup(role string) error {
 		var view bytes.Buffer
 		p := g.p
 		p.out = &view
-		p.reviewServer(s)
-		p.text("To edit one answer, type " + strings.Join(fields, ", ") + ".")
-		p.title("Type save to write inputs and plan [Enter cancels]")
+		if agent {
+			p.title(s.Host + p.sep() + "Agent settings")
+			p.text("Portainer Server " + s.Config.Server)
+			p.text("Shared secret hidden. No Server contacted.")
+		} else {
+			p.reviewServer(s)
+		}
+		if details {
+			p.setupFiles(s)
+		}
+		edits := fields
+		if slices.Contains(fields, "access") && s.Config.AdminAccess != base.Loopback {
+			edits = append(slices.Clone(fields), "backups")
+		}
+		p.raw("")
+		p.text("To edit, type " + strings.Join(edits, ", ") + ".")
+		if !details {
+			p.text("Type details to inspect the files.")
+		}
+		p.raw("")
+		p.text("Services stay stopped. Enter cancels.")
+		if s.NeedsDevices() {
+			p.title("Replace the saved device list on " + s.Host + " and save missing settings? [y/N]")
+		} else {
+			p.title("Save private settings on " + s.Host + "? [y/N]")
+		}
 		choice, err := g.readDecision(&view)
 		if errors.Is(err, back) {
 			i, editing = len(fields)-1, true
@@ -69,31 +129,54 @@ func (g *guide) serverSetup(role string) error {
 		if err != nil {
 			return err
 		}
-		if choice == "" {
+		choice = strings.ToLower(choice)
+		if choice == "" || choice == "n" || choice == "no" {
 			return back
 		}
-		if choice == "save" {
-			break
+		if choice == "y" || choice == "yes" {
+			err := g.saveInputs(s, agent)
+			if field := slices.Index(fields, "access"); field >= 0 && errors.Is(err, base.ErrDevicesChanged) {
+				g.diag.warn(err.Error())
+				i, editing = field, true
+				continue
+			}
+			return err
 		}
-		if choice == "peers" && !s.HasConfig() {
-			if err := g.serverField(s, choice); err != nil && !errors.Is(err, back) {
+		if choice == "details" {
+			details = true
+			continue
+		}
+		if choice == "backups" && slices.Contains(edits, choice) {
+			if err := g.backupAccess(s); err != nil && !errors.Is(err, back) {
+				return err
+			}
+			continue
+		}
+		if choice == "peers" && !agent && !s.HasConfig() {
+			if err := g.setupField(s, choice); err != nil && !errors.Is(err, back) {
 				return err
 			}
 			continue
 		}
 		field := slices.Index(fields, choice)
 		if field < 0 {
-			g.diag.warn("Type save, a listed field name or Enter to cancel.")
+			g.diag.warn("Type y, a listed field name, details or Enter to cancel.")
 			continue
 		}
 		i, editing = field, true
 	}
+}
+
+func (g *guide) saveInputs(s *base.Setup, agent bool) error {
 	hadDir, hadConfig, hadToken := s.HasDirectory(), s.HasConfig(), s.HasToken()
-	if err = s.Save(g.ctx); err != nil {
+	if err := s.Save(g.ctx); err != nil {
+		if errors.Is(err, base.ErrDevicesChanged) {
+			return err
+		}
 		g.diag.warn("Save unconfirmed. No services started.")
 		switch {
 		case !hadToken && s.HasToken():
-			g.diag.text("The token write finished.")
+			g.diag.text("The private credential write finished.")
 		case !hadConfig && s.HasConfig():
 			g.diag.text("The bootstrap settings write finished.")
 		case !hadDir && s.HasDirectory():
@@ -103,24 +186,59 @@ func (g *guide) serverSetup(role string) error {
 		return err
 	}
 	g.p.text("Private settings saved. Services have not started.")
-	g.p.text("Preparing the installation review. If it fails, keep the files and check the reported issue.")
-	g.ctx = s.Reviewed(g.ctx)
+	if !agent {
+		g.p.text("Preparing the installation review.")
+	}
 	return nil
 }
 
-func (g *guide) serverField(s *base.ServerSetup, field string) error {
+func (g *guide) setupField(s *base.Setup, field string) error {
 	cfg := &s.Config
 	switch field {
-	case "name":
-		g.p.text("Enter the name you want to open in your browser, such as admin.example.net. Use a DNS-only A record pointing to " + s.Address + ".")
-		name, err := g.ask(question{"Management hostname", cfg.Server, func(v string) error { return s.CheckName(g.ctx, v) }})
+	case "server":
+		g.p.text("Enter the hostname of the Portainer Server you already use. You decide when to contact it.")
+		name, err := g.ask(question{"Portainer hostname", cfg.Server, func(v string) error { return s.CheckName(g.ctx, v) }})
 		if err == nil {
 			cfg.Server = name
 		}
 		return err
+	case "hostname":
+		g.p.text("Use an A record or CNAME that resolves to " + s.Address + ". In Cloudflare, turn off proxying.")
+		initial := cfg.Server
+		for {
+			label := "Portainer hostname"
+			if initial != "" {
+				label += " [Enter for " + initial + "]"
+			}
+			name, err := g.read(label)
+			if err != nil {
+				return err
+			}
+			if name == "" {
+				name = initial
+			}
+			if err := s.CheckName(g.ctx, name); err != nil {
+				if g.ctx.Err() != nil {
+					return g.ctx.Err()
+				}
+				if base.ValidServer(name) {
+					initial = name
+					if errors.Is(err, base.ErrDNSTimeout) {
+						g.diag.warn(err.Error())
+					} else {
+						g.diag.warn("Check DNS. " + name + " must resolve to " + s.Address + " only.")
+					}
+					g.diag.text("Edit the hostname or press Enter to retry.")
+				} else {
+					g.diag.warn("Try again" + g.p.sep() + err.Error())
+				}
+				continue
+			}
+			cfg.Server = name
+			return nil
+		}
 	case "email":
-		g.p.text("Traefik uses this address for the HTTPS certificate account.")
-		email, err := g.ask(question{"ACME contact email", cfg.Email, func(v string) error {
+		email, err := g.ask(question{"Certificate contact email", cfg.Email, func(v string) error {
 			if !base.ValidEmail(v) {
 				return errors.New("Use an email address at your real domain.")
 			}
@@ -131,40 +249,32 @@ func (g *guide) serverField(s *base.ServerSetup, field string) error {
 		}
 		return err
 	case "access":
-		g.p.text("Which devices can reach the sign-in page? Enter their Tailscale IPv4 addresses, separated by commas.")
-		g.p.text("For local backups, add local. This also lets processes on this host reach sign-in and the API.")
-		g.p.text("If you manage a restricted TCP forward, type loopback instead. Sign-in stays on " + base.AdminListener + ".")
-		devices := slices.Clone(cfg.AdminIPs)
-		if i := slices.Index(devices, s.Address); i >= 0 {
-			devices[i] = "local"
-		}
-		initial := strings.Join(devices, ", ")
-		if cfg.AdminAccess == base.Loopback {
-			initial = base.Loopback
-		}
-		_, err := g.ask(question{"Admin device addresses", initial, func(v string) error {
-			if v == base.Loopback {
-				if err := base.CheckLoopback(g.ctx); err != nil {
-					return err
-				}
-				cfg.AdminAccess, cfg.AdminIPs = base.Loopback, nil
-				return nil
-			}
-			return setDevices(s, v, true)
-		}})
-		return err
+		return g.browserAccess(s, discovery.BrowserDevices(g.ctx, s.Address))
 	case "peers":
 		g.p.text("Each joining Agent needs GET /api/status. This grants no sign-in access. Enter individual Tailscale IPv4 addresses or none.")
 		initial := strings.Join(cfg.AgentIPs, ", ")
 		if initial == "" {
 			initial = "none"
 		}
-		_, err := g.ask(question{"Status-only peers", initial, func(v string) error { return setDevices(s, v, false) }})
+		_, err := g.ask(question{"Status-only peers", initial, func(v string) error { return setStatusPeers(s, v) }})
 		return err
-	case "token":
-		g.p.text("Use a dedicated Cloudflare API token with Zone Read and DNS Edit only for the managed zones. Wait for the hidden prompt. You can also enter an absolute path to a protected root-owned token file.")
+	case "token", "secret":
+		label := "Cloudflare token"
+		if field == "secret" {
+			g.p.text("Use the existing Server's AGENT_SECRET. Get it privately from its administrator.")
+			label = "Shared Agent secret"
+		} else {
+			g.p.text("Allow Zone Read and DNS Edit only for the managed Cloudflare zones.")
+		}
 		for {
-			value, err := g.hiddenInput()
+			value, err := g.hiddenInput(label + " or protected file path")
+			if errors.Is(err, errHiddenUnavailable) {
+				g.diag.warn(explanation(err.Error()))
+				g.diag.text("Or have an administrator save the credential privately in this root-owned file with mode 0600, then try again.")
+				g.diag.raw(s.CredentialPath())
+				return applyFailed
+			}
+			value, err = navigation(strings.TrimSpace(value), err)
 			if err != nil {
 				return err
 			}
@@ -174,31 +284,20 @@ func (g *guide) serverField(s *base.ServerSetup, field string) error {
 			g.diag.warn("Try again" + g.p.sep() + err.Error())
 		}
 	}
-	return errors.New("unknown Server setup field")
+	return errors.New("unknown setup field")
 }
 
-func setDevices(s *base.ServerSetup, value string, admin bool) error {
+func setStatusPeers(s *base.Setup, value string) error {
 	cfg := s.Config
-	var ips []string
-	if admin || value != "none" {
+	cfg.AgentIPs = nil
+	if value != "none" {
 		for _, ip := range strings.Split(value, ",") {
 			ip = strings.TrimSpace(ip)
 			if ip == s.Address {
-				return errors.New("This is the Server address. Use another device's Tailscale IPv4.")
+				return errors.New("This host already has status access.")
 			}
-			if admin && ip == "local" {
-				ip = s.Address
-			}
-			ips = append(ips, ip)
+			cfg.AgentIPs = append(cfg.AgentIPs, ip)
 		}
-	}
-	if admin {
-		if len(ips) == 1 && ips[0] == s.Address {
-			return errors.New("Include a browser device with local so you can sign in.")
-		}
-		cfg.AdminAccess, cfg.AdminIPs = "", ips
-	} else {
-		cfg.AgentIPs = ips
 	}
 	if err := cfg.CheckAccess(); err != nil {
 		return err
@@ -207,28 +306,30 @@ func setDevices(s *base.ServerSetup, value string, admin bool) error {
 	return nil
 }
 
-func (p printer) reviewServer(s *base.ServerSetup) {
+func (p printer) reviewServer(s *base.Setup) {
 	p.raw("")
-	p.title(s.Host + p.sep() + "Review Server inputs")
-	p.text("Certificate name " + s.Config.Server)
-	p.text("ACME contact " + s.Config.Email)
-	for _, line := range s.Config.AccessSummary(s.Address) {
-		p.text(line)
+	p.title(s.Host + p.sep() + "Server settings")
+	p.text("Certificate contact " + s.Config.Email)
+	p.setupLines(s.Config.AccessSummary(s.Address))
+	p.text("Cloudflare token hidden. Scope unchecked.")
+	if !s.HasConfig() {
+		p.text("Type peers to grant Agents status access.")
 	}
-	p.text("Cloudflare token hidden. Token scope and external access unchecked.")
+}
+
+func (p printer) setupFiles(s *base.Setup) {
 	for _, file := range []struct {
 		path, mode string
 		keep       bool
-	}{{base.SetupDir, "0700", s.HasDirectory()}, {base.SetupFile, "0600", s.HasConfig()}, {base.TokenFile, "0600", s.HasToken()}} {
+	}{{base.SetupDir, "0700", s.HasDirectory()}, {base.SetupFile, "0600", s.HasConfig()}, {s.CredentialPath(), "0600", s.HasToken()}} {
 		action := "Create"
 		if file.keep {
 			action = "Keep"
 		}
+		if file.path == base.SetupFile && s.NeedsDevices() {
+			action = "Revise devices"
+		}
 		p.text(action + " (root, " + file.mode + ")")
 		p.raw(file.path)
-	}
-	p.text("After you save these files, you can review the installation and decide whether to start services.")
-	if !s.HasConfig() {
-		p.text("Connecting other hosts later? Type peers to give those Agents status access only.")
 	}
 }

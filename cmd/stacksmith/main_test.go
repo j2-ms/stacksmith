@@ -186,7 +186,7 @@ func TestVerboseHelpShowsEffectsAndRecognizedCommands(t *testing.T) {
 		(printer{width: width, out: &out, ascii: true}).commandIndex(true)
 		text := strings.Join(strings.Fields(out.String()), " ")
 		for _, fact := range []string{
-			"setup Set up Portainer", "adopt Record a baseline",
+			"setup Run Portainer", "adopt Record a baseline",
 			"upgrade Upgrade managed services", "maintenance Check, pause or resume",
 			"update Check for a signed Stacksmith update", "apply Start a reviewed change without another prompt",
 			"--inventory FILE Use this inventory instead of " + defaultInventory, "--verbose Show full details",

@@ -145,8 +145,8 @@ func parse(args []string) (options, error) {
 			return o, errors.New("Choose one local task in a terminal. For scripts, use work or catalog list.")
 		}
 	}
-	// The short first-run command only selects the existing local Server
-	// setup. Keep the same checks, privileged task and approval boundaries.
+	// The interactive goal is chosen before dispatch. The initial options
+	// constrain setup to the same local terminal as init server --setup.
 	if len(o.args) > 0 && o.args[0] == "setup" {
 		if len(o.args) != 1 || o.setup || o.preview || o.check || o.asJSON || o.all || o.host != "" ||
 			o.config != "" || len(o.roots) != 0 || seen["--inventory"] {
@@ -289,7 +289,14 @@ func execute(ctx context.Context, args []string, out, errOut io.Writer) int {
 	if err == nil && interactive && runtime.GOOS == "linux" && o.localChange() {
 		g := newGuide(ctx, os.Stdin, p, diag, o)
 		g.direct = true
-		return directExit(g.perform(o), diag)
+		err := g.perform(o)
+		// A sudo child can return Back to the original goal menu. An
+		// explicit init --setup has no menu to return to.
+		if o.setup && !o.firstHost && errors.Is(err, changeGoal) {
+			p.text("Setup cancelled. No services started.")
+			return 1
+		}
+		return directExit(err, diag)
 	}
 	if err == nil && o.setup && o.args[0] == "init" {
 		err = errors.New("Guided setup requires a local Linux terminal with private input and output. Use protected files and --plan for automation.")

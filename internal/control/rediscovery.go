@@ -77,6 +77,14 @@ func setupHistory(work WorkReport) (SetupState, WorkItem, error) {
 				return x, applied, ErrSetupHistory
 			}
 		case "unused":
+			// Correcting a device list leaves the original plan on disk for
+			// audit. Recheck only the latest plan for the same default setup.
+			// Different roles and custom paths still require a choice.
+			if item.Action == "init" && !item.customConfig && slices.ContainsFunc(x.Pending, func(newer WorkItem) bool {
+				return newer.Action == "init" && newer.Target == item.Target && !newer.customConfig
+			}) {
+				continue
+			}
 			x.Pending = append(x.Pending, item)
 		case "expired":
 			if x.Role == "" {

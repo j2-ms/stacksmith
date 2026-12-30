@@ -147,6 +147,17 @@ class Docs(unittest.TestCase):
         self.assertNotIn("apply --plan", plan)
         self.assertIn('sudo stacksmith apply --plan "$id"', apply)
 
+    @unittest.skipUnless(shutil.which("bash"), "Bash required to render the release introduction")
+    def test_setup_highlights_only_on_v060(self):
+        notes = self.render_introduction("v0.6.0")
+        for expected in ("New in v0.6.0", "`stacksmith setup`", "guided-server-setup", "join-an-agent",
+                         "Tailscale name", "Both default to no", "temporary password", "My account",
+                         "Docker hostname", "verify-removal-and-reinstall", "browserDevices", "accessHost"):
+            self.assertIn(expected, notes)
+        self.assertNotIn("New in v0.5.0", notes)
+        for other in ("v0.5.0", "v0.6.1"):
+            self.assertNotIn("New in v0.6.0", self.render_introduction(other))
+
     def test_release_links_use_the_approved_commit(self):
         workflow = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
         self.assertIn('source="https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA"', workflow)
@@ -191,7 +202,14 @@ class Docs(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("bash"), "Bash required to render the release introduction")
     def test_release_introduction(self):
+        release = self.render_introduction("v0.6.0")
+        for expected in ("save-the-recovery-tool", "`stacksmith update`", "before-upgrading",
+                         "try-one-cli-candidate", "Ordinary updates skip prereleases"):
+            self.assertIn(expected, release)
+        self.assertNotIn("New in v0.5.0", release)
+        self.assertNotIn("try-one-cli-candidate", self.render_introduction("v0.6.1"))
         current = self.render_introduction("v0.5.0")
+        self.assertNotIn("try-one-cli-candidate", current)
         for expected in ("New in v0.5.0", "temporary Cosign", "Upgrading from v0.3.0",
                          "full plan ID", "save-the-recovery-tool", "Scripts", "guided-server-setup",
                          "`stacksmith setup`", "`stacksmith status`", "`stacksmith resume`", "`--verbose`",
