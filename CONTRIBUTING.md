@@ -47,7 +47,11 @@ Expect `dev` for a local build. Use `./stacksmith` or `.\stacksmith.exe` in plac
 
 Start with an ordinary account, a reviewed checkout and a dedicated branch. Use [CI's toolchain](.github/workflows/ci.yml) for reproducibility and the [workstation build](#build-and-test) for your OS. Avoid installing a development build over a signed executable.
 
-Use the [vision](VISION.md) and [shared vocabulary](UBIQUITOUS_LANGUAGE.md) when changing a task. Check that `stacksmith` shows the version and help and exits without starting an inspection. Check `--verbose` and plain output at 20, 44 and 80 columns. The [artwork](assets/brand/README.md) ships with Core and [brand.go](brand.go) fits the dark lockup to Portainer's 155 × 55 space. Leave the surrounding space to Portainer. If the artwork changes, check the visible path bounds against the display SVG’s viewBox. Check the logos in light and dark themes. Keep the [install command](README.md#install-the-cli) stable across releases. Review [launcher trust and verifier changes](docs/releasing.md#maintain-the-verifier-pins) separately.
+Use the [vision](VISION.md) and [shared vocabulary](UBIQUITOUS_LANGUAGE.md) when changing a task. Check that `stacksmith` shows the version and help and exits without starting an inspection. Check `--verbose` and plain output at 20, 44 and 80 columns.
+
+For [artwork](assets/brand/README.md) changes, check [the Portainer SVG](brand.go) in light and dark themes. Check the visible path bounds against the sidebar viewBox at 155 × 55. Portainer supplies the surrounding space. At 240 pixels wide, sign-in keeps the original dark tile. Recheck both sizes if Portainer changes its layout.
+
+Keep the [install command](README.md#install-the-cli) stable across releases. Review [launcher trust and verifier changes](docs/releasing.md#maintain-the-verifier-pins) separately.
 
 For a small help change, edit [the command topics](cmd/stacksmith/help.go), add a transcript expectation and run the focused CLI tests. Inspect the result with `./stacksmith inspect --help`. No Docker, SSH or credentials are needed.
 
