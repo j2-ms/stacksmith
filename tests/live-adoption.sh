@@ -166,6 +166,10 @@ if ss maintenance install --plan >/dev/null 2>&1; then
   echo "Unexpected second maintenance installation permitted" >&2
   exit 1
 fi
+if ss maintenance disable --plan >/dev/null 2>&1; then
+  echo "Timer with a local override was accepted for changes" >&2
+  exit 1
+fi
 evidence >"$tmp/after"
 diff "$tmp/before" "$tmp/after"
 sudo test ! -e "$journal"

@@ -27,13 +27,33 @@ func example(t *testing.T, role string, installed bool) (discovery.Snapshot, []b
 		s.Containers = append(s.Containers, discovery.Container{Kind: "agent", Name: "portainer_agent", Image: "portainer/agent:2.99.1", State: "running", Ports: []discovery.Port{{HostIP: "127.0.0.1", HostPort: 9001, ContainerPort: 9001, Protocol: "tcp"}}})
 	}
 	if installed {
-		s.Maintenance = discovery.Maintenance{Installed: true, ConfigKnown: true, StatusURL: status, TimerKnown: true, ScriptSHA256: sum(script(role != "server", "", ""))}
+		s.Maintenance = discovery.Maintenance{
+			Installed: true, ConfigKnown: true, StatusURL: status, ScriptSHA256: sum(script(role != "server", "", "")),
+			TimerKnown: true, TimerState: "inactive", TimerFileState: "disabled", NextRunKnown: true, ServiceState: "inactive",
+		}
 	}
 	cfg, err := newConfig(s, []byte(status+"\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	return s, cfg
+}
+
+func TestWaitForIdleUpdaterBeforeResume(t *testing.T) {
+	for _, target := range []string{"enable", "agent-v2.99.2"} {
+		for _, change := range []func(*discovery.Maintenance){
+			func(m *discovery.Maintenance) { m.ServiceState = "activating" },
+			func(m *discovery.Maintenance) { m.TimerState = "failed" },
+			func(m *discovery.Maintenance) { m.NextRunKnown = false },
+			func(m *discovery.Maintenance) { m.NextRun = "2026-12-30T04:00:00Z" },
+		} {
+			s, cfg := example(t, "agent", true)
+			change(&s.Maintenance)
+			if _, err := prepare(s, target, cfg, nil); err == nil {
+				t.Fatalf("accepted %s for %+v", target, s.Maintenance)
+			}
+		}
+	}
 }
 
 func TestTargets(t *testing.T) {

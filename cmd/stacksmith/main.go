@@ -17,6 +17,7 @@ import (
 
 	"github.com/j2-ms/stacksmith"
 	"github.com/j2-ms/stacksmith/internal/adopt"
+	"github.com/j2-ms/stacksmith/internal/base"
 	"github.com/j2-ms/stacksmith/internal/catalog"
 	"github.com/j2-ms/stacksmith/internal/cliupdate"
 	"github.com/j2-ms/stacksmith/internal/control"
@@ -39,6 +40,7 @@ func isChange(s string) bool {
 type options struct {
 	args, remote, roots, reconciled      []string
 	asJSON, all, preview, verbose, ascii bool
+	check, setup                         bool
 	id, config, inventory, host          string
 	tag, commit                          string
 }
@@ -59,6 +61,10 @@ func parse(args []string) (options, error) {
 			// Recognized even after an early --help, --version or parse error.
 		case "--verbose":
 			o.verbose = true
+		case "--check":
+			o.check = true
+		case "--setup":
+			o.setup = true
 		case "--fleet":
 			o.all = true
 		case "--inventory", "--host", "--config", "--catalog", "--component", "--tag", "--commit", "--reconciled":
@@ -128,6 +134,14 @@ func parse(args []string) (options, error) {
 		}
 	}
 	command := o.args
+	if o.setup && (!slices.Equal(command, []string{"init", "server"}) || o.preview || o.check || o.asJSON ||
+		o.host != "" || o.all || o.config != "" || len(o.roots) != 0) {
+		return o, errors.New("use init server --setup by itself in a local terminal. For automation supply private inputs and use --plan")
+	}
+	if o.check && (!slices.Equal(command, []string{"init", "server"}) || o.preview || o.host != "" ||
+		o.all || o.config != "" || len(o.roots) != 0) {
+		return o, errors.New("use init server --check locally without a plan or bootstrap settings")
+	}
 	if len(command) > 0 && command[0] == "plan" {
 		command = command[1:]
 	}
@@ -147,8 +161,10 @@ func parse(args []string) (options, error) {
 		if len(command) != 2 || o.host != "" || o.all || o.config != "" || len(o.roots) != 0 {
 			return o, errors.New("update cli accepts only local release options")
 		}
-		if err := cliupdate.Validate(o.tag, o.commit); err != nil {
-			return o, err
+		if o.tag != "" || o.commit != "" {
+			if err := cliupdate.Validate(o.tag, o.commit); err != nil {
+				return o, err
+			}
 		}
 	} else if o.tag != "" || o.commit != "" {
 		return o, errors.New("--tag and --commit require update cli")
@@ -207,6 +223,19 @@ func execute(ctx context.Context, args []string, out, errOut io.Writer) int {
 		o.args = []string{"status"}
 		o.remote = []string{"status"}
 	}
+	if err == nil && o.setup && o.args[0] == "init" {
+		if !interactive {
+			err = errors.New("guided setup needs a local terminal with private input and output. Use protected files and --plan for automation")
+		} else {
+			g := newGuide(ctx, os.Stdin, p, diag, o)
+			err = g.serverSetup()
+			if errors.Is(err, quit) || errors.Is(err, back) {
+				diag.text("Setup cancelled. No files saved.")
+				return 1
+			}
+			o.setup = false
+		}
+	}
 	if err == nil {
 		if o.args[0] == "help" && !o.asJSON {
 			err = p.help(o.args[1:])
@@ -259,6 +288,19 @@ func dispatch(ctx context.Context, o options) (any, int, error) {
 	}
 	if o.args[0] == "work" {
 		return work(ctx, o)
+	}
+	if o.setup {
+		return nil, 1, errors.New("guided setup requires a local terminal")
+	}
+	if o.check {
+		r, err := base.CheckServer(ctx)
+		if err != nil {
+			return nil, 1, err
+		}
+		if r.Err() != nil {
+			return r, 2, nil
+		}
+		return r, 0, nil
 	}
 	if o.args[0] == "rollout" {
 		if o.preview || o.host != "" || o.all || len(o.args) != 2 || o.config != "" || len(o.roots) != 0 {
@@ -373,7 +415,7 @@ func dispatch(ctx context.Context, o options) (any, int, error) {
 		p, e := catalog.Describe(o.roots, args[2], control.ServiceBase)
 		return p, 0, e
 	case "apply":
-		r, e := control.Apply(ctx, o.id)
+		r, e := control.Apply(ctx, o.id, version)
 		if _, attempted := errors.AsType[*control.ApplyError](e); e != nil && !attempted {
 			return nil, 1, fmt.Errorf("Apply stopped before dispatch. %w", e)
 		}
@@ -436,7 +478,7 @@ func dispatch(ctx context.Context, o options) (any, int, error) {
 			}
 			r.Catalogs = o.roots
 		}
-		p, e := control.Stage(ctx, r)
+		p, e := control.Stage(ctx, r, version)
 		return p, 0, e
 	}
 	return nil, 1, errors.New("unknown command")

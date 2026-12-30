@@ -1,6 +1,6 @@
 // Package maintenance integrates with the original host-local updater. Existing
-// jobs are observed in place. Installation, timer enablement, routine updates
-// and migration-sensitive Portainer replacement are four independent actions.
+// jobs are observed in place. Timer changes and workload updates require
+// independent approvals.
 package maintenance
 
 import (
@@ -101,6 +101,14 @@ func newConfig(s discovery.Snapshot, urlData []byte) ([]byte, error) {
 	return json.MarshalIndent(cfg, "", "  ")
 }
 
+func parseConfig(data []byte) (config, bool) {
+	var cfg config
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	valid := json.Valid(data) && decoder.Decode(&cfg) == nil && cfg.StatusURL != ""
+	return cfg, valid
+}
+
 func prepare(s discovery.Snapshot, target string, cfgBytes []byte, verify func(string) (string, error)) (Change, error) {
 	fail := func(message string) (Change, error) { return Change{}, errors.New(message) }
 	if s.OS != "linux" || !s.Docker || s.Role == "unknown" || s.Role == "" {
@@ -109,6 +117,9 @@ func prepare(s discovery.Snapshot, target string, cfgBytes []byte, verify func(s
 	m := s.Maintenance
 	if len(m.Pending) > 0 {
 		return fail("pending maintenance journal requires original recovery procedure")
+	}
+	if m.ServiceRunning() {
+		return fail("maintenance service running. Let it finish and review the outcome before continuing")
 	}
 	for _, issue := range s.Issues {
 		if strings.HasPrefix(issue, "maintenance.") {
@@ -121,10 +132,8 @@ func prepare(s discovery.Snapshot, target string, cfgBytes []byte, verify func(s
 	if target != "install" && (!m.Installed || !m.ConfigKnown) {
 		return fail("existing maintenance configuration is required")
 	}
-	var cfg config
-	decoder := json.NewDecoder(bytes.NewReader(cfgBytes))
-	decoder.DisallowUnknownFields()
-	if !json.Valid(cfgBytes) || decoder.Decode(&cfg) != nil || cfg.StatusURL == "" {
+	cfg, valid := parseConfig(cfgBytes)
+	if !valid {
 		return fail("unsupported maintenance configuration")
 	}
 	if target != "install" && cfg.StatusURL != m.StatusURL {
@@ -195,7 +204,7 @@ func prepare(s discovery.Snapshot, target string, cfgBytes []byte, verify func(s
 	}
 	if version, ok := strings.CutPrefix(target, "agent-v"); ok {
 		if !agentVersion.MatchString("portainer/agent:"+version) || cfg.Core != nil || s.Role != "agent" ||
-			!m.TimerKnown || m.Enabled || m.Active || !c.WithAgent {
+			!m.Disabled() || !c.WithAgent {
 			return fail("a rollout requires a numeric target, agent-only configuration and inactive, disabled maintenance timer")
 		}
 		c.Impact.Changes = []string{"Require Portainer Server " + version + " before changing this agent"}
@@ -206,7 +215,7 @@ func prepare(s discovery.Snapshot, target string, cfgBytes []byte, verify func(s
 		c.Impact.Changes = []string{"install root-owned maintenance configuration, compatible updater and disabled systemd units", "run updater preflight without image pulls"}
 		c.Impact.Preserves = append(c.Impact.Preserves, "timer remains disabled", "Portainer Server updates remain manual")
 	case "enable":
-		if isLegacy || m.Enabled || m.Active || cfg.Core != nil && cfg.Core.PortainerAutoUpdate {
+		if isLegacy || !m.Disabled() || cfg.Core != nil && cfg.Core.PortainerAutoUpdate {
 			return fail("enable is limited to the inactive Core timer without server auto-updates")
 		}
 		c.Impact.Changes = []string{"enable persistent daily systemd maintenance at 04:00 UTC plus up to 15 minutes; a missed run may start immediately"}

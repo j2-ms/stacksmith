@@ -52,6 +52,10 @@ func openLock(exclusive bool) (*os.File, error) {
 	if err != nil {
 		return nil, ErrUnsafeLock
 	}
+	if flags&os.O_CREATE != 0 && f.Chmod(0600) != nil {
+		f.Close()
+		return nil, ErrUnsafeLock
+	}
 	if err = syscall.Flock(int(f.Fd()), mode|syscall.LOCK_NB); err != nil || !currentLock(f) {
 		f.Close()
 		if errors.Is(err, syscall.EWOULDBLOCK) {

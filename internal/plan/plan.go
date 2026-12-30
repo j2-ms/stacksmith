@@ -13,17 +13,22 @@ import (
 )
 
 type Request struct {
-	Action     string   `json:"action"`
-	Target     string   `json:"target,omitempty"`
-	Catalogs   []string `json:"catalogs,omitempty"`
-	Config     string   `json:"config,omitempty"`
-	Tag        string   `json:"tag,omitempty"`
-	Commit     string   `json:"commit,omitempty"`
-	Reconciled []string `json:"reconciled,omitempty"`
+	Action          string   `json:"action"`
+	Target          string   `json:"target,omitempty"`
+	Catalogs        []string `json:"catalogs,omitempty"`
+	Config          string   `json:"config,omitempty"`
+	Tag             string   `json:"tag,omitempty"`
+	Commit          string   `json:"commit,omitempty"`
+	PublishedStable bool     `json:"publishedStable,omitempty"`
+	Reconciled      []string `json:"reconciled,omitempty"`
 }
 
 func (r Request) ChangesCLI() bool {
 	return r.Target == "cli" && (r.Action == "update" || r.Action == "uninstall")
+}
+
+func (r Request) PausesMaintenance() bool {
+	return r.Action == "maintenance" && r.Target == "disable"
 }
 
 type Impact struct {
@@ -59,6 +64,11 @@ func Digest(value any) string {
 }
 func New(now time.Time, req Request, s discovery.Snapshot, inputs any, impact Impact) Plan {
 	now = now.UTC()
+	// Bind approval to whether a run is scheduled. Its precise time may
+	// vary with systemd's randomized delay.
+	if s.Maintenance.NextRun != "" {
+		s.Maintenance.NextRun = "scheduled"
+	}
 	p := Plan{SchemaVersion: 1, Request: req, Host: s.Host, Created: now, Expires: now.Add(Lifetime), Fingerprint: Digest([]any{s, inputs}), Impact: impact}
 	p.ID = Digest(p)
 	return p

@@ -98,7 +98,7 @@ func briefCheck(id, status string) bool {
 	case "host.unsupported", "docker.unavailable", "docker.list-incomplete", "docker.inspect-incomplete",
 		"docker.metadata-incomplete", "docker.inventory-changed", "maintenance.config-invalid",
 		"maintenance.config-unreadable", "maintenance.script-unreadable", "maintenance.timer-unknown",
-		"maintenance.service-unknown", "maintenance.journal-unreadable", "maintenance.partial",
+		"maintenance.service-unknown", "maintenance.journal-unreadable", "maintenance.partial", "maintenance.lock-unavailable",
 		"tailscale.status-unknown", "tailscale.address-invalid", "tailscale.serve-unknown",
 		"network.host", "network.agent.forward", "agent.management-connectivity":
 		return status == "unverified"

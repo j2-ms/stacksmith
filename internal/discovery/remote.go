@@ -109,11 +109,7 @@ func decodeObservation(ctx context.Context, data []byte) (Snapshot, error) {
 	if !parseTimer([]byte(v.Timer), m) {
 		s.issue("maintenance.timer-unknown")
 	}
-	unit := properties([]byte(v.Service))
-	if unit["LoadState"] == "loaded" && identifier.MatchString(unit["Result"]) {
-		m.ServiceResult = unit["Result"]
-		m.Installed = true
-	} else if unit["LoadState"] != "not-found" {
+	if !parseService([]byte(v.Service), m) {
 		s.issue("maintenance.service-unknown")
 	}
 	if fullID.MatchString(v.Script) {

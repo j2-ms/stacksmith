@@ -7,13 +7,15 @@
 
 Inspect Linux Docker hosts, spot gaps in their setup and review one change at a time. Stacksmith can prepare a new host or help look after an existing one. **Portainer keeps deploying your applications.**
 
-**First install on Linux AMD64 or ARM64** · An authorized administrator with sudo, Bash, GNU coreutils, system curl, `cmp`, CA certificates and [Cosign](docs/release.md#first-install) can install one executable at `/usr/local/bin/stacksmith`. Have the independently approved release tag and full commit ready.
+**First install on Linux AMD64 or ARM64** · Use a trusted copy of this README and an administrator account with sudo, Bash, GNU coreutils, system curl, `cmp`, CA certificates and Python 3.10+. No Go or system Cosign required. In a terminal, review the version, architecture and commit, then type `install` once to create `/usr/local/bin/stacksmith`. Enter cancels.
 
 ```bash
-sudo /bin/bash -pec 'PATH=/usr/bin:/bin; f=$(mktemp /root/ss.XXXXXXXX); trap "rm -f $f" EXIT; curl -qfsm60 --max-filesize 8192 -o "$f" https://raw.githubusercontent.com/j2-ms/stacksmith/v0.3.0/scripts/start 2>/dev/null || { echo "Check curl and GitHub access" >&2; exit 1; }; echo "9a942973a7721b088e6b3ce55ca009e0dc449bbbefff3d1e0c20789ca2b41dc7  $f" | sha256sum -c --quiet -; /bin/bash -p "$f"'
+sudo /bin/bash -pec 'PATH=/usr/bin:/bin; f=$(mktemp /root/ss.XXXXXXXX); trap "rm -f $f" EXIT; curl -qfsm60 --max-filesize 65536 -o "$f" https://raw.githubusercontent.com/j2-ms/stacksmith/v0.4.0/scripts/start 2>/dev/null || { echo "Check curl and GitHub access" >&2; exit 1; }; echo "af9368030e574a25919c7ddedcd2e3509c6e217add2433da06ef1d632768eed1  $f" | sha256sum -c --quiet -; /bin/bash -p "$f" --start'
 ```
 
-Use the command from a trusted copy of this README. Its SHA-256 pin checks the launcher before it runs. The launcher verifies the signed installer for the release you enter. The installer verifies both binaries and the exact checksum list, refuses an existing path and prints the installed version and first check. [Review the checks and save recovery instructions](docs/release.md#first-install).
+**Published stable** trusts the Stacksmith publisher to choose the latest release. For **[strict selection](docs/release.md#strict-selection)**, add `--strict` after `--start` inside the final quote and enter an independently approved tag and full commit. Both paths check the pinned launcher, verify the installer before execution, then verify both signed binaries and the exact checksum list. A [temporary pinned Cosign](docs/release.md#first-install) is used if needed. No services start.
+
+**Already on v0.3.0?** Its updater still needs [system Cosign](docs/release.md#system-cosign-for-v030). A user Go install or package symlink can fail its checks even when `cosign version` works.
 
 ## First five minutes
 
@@ -33,7 +35,7 @@ Look for the host name and what Stacksmith could read. **Exit 2** means some evi
 sudo /usr/local/bin/stacksmith
 ```
 
-Choose **11** to [update the CLI](docs/release.md#update-the-cli) or **12** to [preview removal](docs/release.md#uninstall-the-cli). Review the target, impact and recovery. Enter defers the change. Only after approval type `apply` followed by a space and the full plan ID. Services, credentials and workloads stay in place. With v0.3.0, **13** shows [saved work and removal blockers](docs/work.md) without creating a plan.
+Choose **11** to [preview an update](docs/release.md#update-the-cli) or **12** to [preview removal](docs/release.md#uninstall-the-cli). On v0.4.0, **11** offers published stable or strict selection. Review the target, impact and recovery. Enter at the decision defers the change. Only after approval type `apply` followed by a space and the full plan ID. Services, credentials and workloads stay in place. On v0.3.0 and newer, **13** shows [saved work and removal blockers](docs/work.md) without creating a plan.
 
 [Find the active copy](docs/release.md#find-the-active-copy) · [Check after a disconnect](docs/release.md#check-the-installed-file) · [Roll back](docs/release.md#interruption-and-rollback) · [Reinstall](docs/release.md#verify-removal-and-reinstall) · [Get help](docs/release.md#troubleshooting)
 
@@ -63,6 +65,13 @@ stacksmith doctor operator@compute
 **Exit 2 means there is more to check.** Remote doctor uses the same limited evidence. Unavailable Docker inventory is different from a confirmed empty list. Check private state on the host. [Inspect a fleet](docs/operators.md#first-look-before-installation) with the same read-only probe or use `--verbose` for detail.
 
 ### On the Linux host
+
+For a new Server, [check reserved names and ports](docs/bootstrap.md#check-server-readiness) before configuring DNS. Once you have the management hostname and a dedicated Cloudflare token, [guided setup](docs/bootstrap.md#guided-server-setup) can save private inputs and prepare a plan. Starting services requires separate approval.
+
+```sh
+sudo /usr/local/bin/stacksmith init server --check
+sudo /usr/local/bin/stacksmith init server --setup
+```
 
 If you have authorized root access and want to [record an existing installation](docs/operators.md#baseline-a-host), inspect first and save a plan.
 

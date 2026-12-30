@@ -84,7 +84,7 @@ func TestReleaseWorkflow(t *testing.T) {
 		t.Run("launcher/"+outcome, func(t *testing.T) {
 			const fixture = `
 curl() {
-  [[ ${!#} == https://raw.githubusercontent.com/j2-ms/stacksmith/v0.3.0/scripts/start ]] || return 1
+  [[ ${!#} == https://raw.githubusercontent.com/j2-ms/stacksmith/v0.4.0/scripts/start ]] || return 1
   case "$OUTCOME" in
     match) cat scripts/start ;;
     changed) echo "different launcher" ;;

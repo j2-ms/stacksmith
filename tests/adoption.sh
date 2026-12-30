@@ -29,6 +29,7 @@ snapshot "$work/after"
 diff <(jq '.containers[]|select(.name=="ss-smoke")|.id' "$work/before") <(jq '.containers[]|select(.name=="ss-smoke")|.id' "$work/after")
 # Validate real templates with CI-only values.
 export PORTAINER_HOSTNAME=admin.test.invalid AGENT_SECRET=ci-synthetic
+export PORTAINER_ADMIN_AUTHORITY=$PORTAINER_HOSTNAME PORTAINER_ADMIN_ENTRYPOINT=websecure-tailscale
 export TRAEFIK_TAILSCALE_IP=100.64.0.1 TRAEFIK_SECONDARY_IP=127.0.0.2
 export PORTAINER_ADMIN_RANGES=100.64.0.10 PORTAINER_STATUS_RANGES=100.64.0.1
 export TRAEFIK_DYNAMIC_CONFIG_DIR=/etc/stacksmith/core/dynamic TRAEFIK_CERTS_DIR=/etc/stacksmith/core/certs

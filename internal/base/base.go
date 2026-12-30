@@ -37,12 +37,13 @@ const core = root + "/core"
 const binary = "/usr/local/bin/stacksmith"
 
 type Config struct {
-	Server   string   `yaml:"server"`
-	AdminIPs []string `yaml:"adminIPs"`
-	AgentIPs []string `yaml:"agentIPs"`
-	Email    string   `yaml:"email"`
-	Forward  bool     `yaml:"forwardAgent"`
-	Routing  bool     `yaml:"routing"`
+	Server      string   `yaml:"server"`
+	Email       string   `yaml:"email,omitempty"`
+	AdminAccess string   `yaml:"adminAccess,omitempty"`
+	AdminIPs    []string `yaml:"adminIPs,omitempty"`
+	AgentIPs    []string `yaml:"agentIPs,omitempty"`
+	Forward     bool     `yaml:"forwardAgent,omitempty"`
+	Routing     bool     `yaml:"routing,omitempty"`
 }
 type Change struct {
 	Impact                                                        plan.Impact
@@ -65,7 +66,7 @@ func parse(b []byte, mode string) (Config, error) {
 		return cfg, errors.New("provide a single valid bootstrap YAML document with the management FQDN")
 	}
 	if mode == "join" {
-		if len(cfg.AdminIPs) != 0 || len(cfg.AgentIPs) != 0 || cfg.Routing != (cfg.Email != "") || cfg.Routing && !validEmail(cfg.Email) {
+		if cfg.AdminAccess != "" || len(cfg.AdminIPs) != 0 || len(cfg.AgentIPs) != 0 || cfg.Routing != (cfg.Email != "") || cfg.Routing && !ValidEmail(cfg.Email) {
 			return cfg, errors.New("agent accepts server, forwardAgent, and an optional routing flag with ACME email only")
 		}
 		return cfg, nil
@@ -73,18 +74,10 @@ func parse(b []byte, mode string) (Config, error) {
 	if mode != "server" && mode != "combined" {
 		return cfg, errors.New("invalid bootstrap role")
 	}
-	if !validEmail(cfg.Email) || len(cfg.AdminIPs) == 0 || cfg.Forward || cfg.Routing {
-		return cfg, errors.New("server needs ACME email and at least one admin IP")
+	if !ValidEmail(cfg.Email) || cfg.Forward || cfg.Routing {
+		return cfg, errors.New("server needs an ACME email and no Agent routing options")
 	}
-	seen := map[string]bool{}
-	for _, ip := range slices.Concat(cfg.AdminIPs, cfg.AgentIPs) {
-		a, e := netip.ParseAddr(ip)
-		if e != nil || seen[ip] || !netip.MustParsePrefix("100.64.0.0/10").Contains(a) {
-			return cfg, errors.New("use distinct Tailscale IPv4 addresses for admins and agents")
-		}
-		seen[ip] = true
-	}
-	return cfg, nil
+	return cfg, cfg.CheckAccess()
 }
 func command(ctx context.Context, exe string, args ...string) *exec.Cmd {
 	c := exec.CommandContext(ctx, "/usr/bin/"+exe, args...)
@@ -101,13 +94,17 @@ func run(ctx context.Context, exe string, args ...string) (string, error) {
 	return strings.TrimSpace(string(data)), nil
 }
 func serverVersion(ctx context.Context, host, endpoint string) (string, error) {
+	// Never probe a public, LAN or loopback endpoint supplied by bootstrap data.
+	ip, e := netip.ParseAddr(endpoint)
+	if e != nil || !tailnet.Contains(ip) {
+		return "", errors.New("expected exactly one Tailscale IPv4 endpoint")
+	}
+	return versionAt(ctx, host, net.JoinHostPort(endpoint, "443"))
+}
+
+func versionAt(ctx context.Context, host, listener string) (string, error) {
 	client := http.Client{Timeout: 8 * time.Second, Transport: &http.Transport{DisableKeepAlives: true, MaxResponseHeaderBytes: 64 << 10, DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
-		// Never probe a public, LAN or loopback endpoint supplied by bootstrap data.
-		ip, e := netip.ParseAddr(endpoint)
-		if e != nil || !tailnet.Contains(ip) {
-			return nil, errors.New("expected exactly one Tailscale IPv4 endpoint")
-		}
-		return (&net.Dialer{Timeout: 4 * time.Second}).DialContext(ctx, "tcp4", net.JoinHostPort(endpoint, "443"))
+		return (&net.Dialer{Timeout: 4 * time.Second}).DialContext(ctx, "tcp4", listener)
 	}}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	req, err := http.NewRequestWithContext(ctx, "GET", "https://"+host+"/api/status", nil)
 	if err != nil {
@@ -155,7 +152,7 @@ func placeholder(host string) bool {
 	}
 	return false
 }
-func validEmail(value string) bool {
+func ValidEmail(value string) bool {
 	_, domain, _ := strings.Cut(value, "@")
 	return len(value) <= 254 && email.MatchString(value) && hostname.MatchString(strings.ToLower(domain)) && !placeholder(strings.ToLower(domain))
 }
@@ -176,15 +173,7 @@ func vacant(path string) bool {
 	_, e := os.Lstat(path)
 	return errors.Is(e, os.ErrNotExist)
 }
-func collision(s discovery.Snapshot, routing bool) bool {
-	if s.Maintenance.Installed {
-		return true
-	}
-	for _, id := range s.Issues {
-		if strings.HasPrefix(id, "maintenance.") {
-			return true
-		}
-	}
+func containerCollision(s discovery.Snapshot, routing bool) bool {
 	for _, v := range s.Containers {
 		if v.Kind == "portainer" || v.Kind == "agent" || v.Project == "stacksmith" || v.Name == "stacksmith_portainer" || v.Name == "portainer_agent" || routing && (v.Kind == "traefik" || v.Name == "stacksmith_traefik") {
 			return true
@@ -195,6 +184,21 @@ func collision(s discovery.Snapshot, routing bool) bool {
 func (c Change) routing() bool { return c.Target != "join" || c.ServerConfig.Routing }
 func (c Change) agent() bool   { return c.Target == "join" || c.Target == "combined" }
 
+const bootstrapPath = root + "/bootstrap.yml"
+
+func (c *Change) loadBootstrap(path string) error {
+	b, err := state.Read(path)
+	if err != nil {
+		if c.Target == "server" && path == bootstrapPath && errors.Is(err, os.ErrNotExist) {
+			return ErrServerInputs
+		}
+		return err
+	}
+	c.ServerConfig, err = parse(b, c.Target)
+	c.Settings = plan.Digest(b)
+	return err
+}
+
 func Plan(ctx context.Context, s discovery.Snapshot, target, path string) (Change, error) {
 	c := Change{Target: target, Impact: plan.Impact{Changes: []string{}, Preserves: []string{"Existing applications, volumes and timers"}, Restarts: []string{}, Downtime: "None expected for new resources", Recovery: "No automatic teardown. Inspect partial resources before retrying.", Verification: []string{}}}
 	if ctx.Err() != nil {
@@ -203,12 +207,12 @@ func Plan(ctx context.Context, s discovery.Snapshot, target, path string) (Chang
 	if s.OS != "linux" || !s.Docker {
 		return c, errors.New("complete Linux Docker inventory required")
 	}
-	if !vacant(root + "/docker") {
-		return c, errors.New("reserved Docker configuration path already present; preserve it for review")
-	}
 	if target == "filter" {
 		if path != "" {
 			return c, errors.New("init filter does not accept a bootstrap configuration")
+		}
+		if !vacant(root + "/docker") {
+			return c, errors.New("reserved Docker configuration path already present; preserve it for review")
 		}
 		err := planFilter(ctx, &c)
 		return c, err
@@ -217,58 +221,49 @@ func Plan(ctx context.Context, s discovery.Snapshot, target, path string) (Chang
 		return c, errors.New("choose server, combined or filter")
 	}
 	if path == "" {
-		path = root + "/bootstrap.yml"
+		path = bootstrapPath
 	}
-	b, e := state.Read(path)
-	if e != nil {
-		return c, e
-	}
-	cfg, e := parse(b, target)
-	if e != nil {
-		return c, e
-	}
-	c.ServerConfig = cfg
-	c.Settings = plan.Digest(b)
-	if collision(s, c.routing()) || !vacant(root+"/status-url") || !vacant(core) {
-		return c, errors.New("existing infrastructure detected; use adopt")
-	}
-	if !s.Tailscale.Connected || !s.Tailscale.ServeKnown {
-		return c, errors.New("confirm Tailscale connection and Serve status first")
-	}
-	for _, ip := range s.Tailscale.IPs {
-		a, e := netip.ParseAddr(ip)
-		if e == nil && tailnet.Contains(a) {
-			c.Address = ip
-			break
+	// Only join needs the configuration to decide whether to check routing.
+	if target == "join" {
+		if err := c.loadBootstrap(path); err != nil {
+			return c, err
 		}
 	}
-	if c.Address == "" {
-		return c, errors.New("no Tailscale IPv4 address detected")
+	local := checkHost(ctx, s, c)
+	if ctx.Err() != nil {
+		return c, ctx.Err()
 	}
-	addrs, err := net.DefaultResolver.LookupNetIP(ctx, "ip4", cfg.Server)
-	if err != nil || len(addrs) != 1 || !tailnet.Contains(addrs[0].Unmap()) {
-		return c, errors.New("management DNS must resolve only to one Tailscale IPv4 address")
+	if err := local.Err(); err != nil {
+		return c, err
 	}
-	c.ServerAddress = addrs[0].Unmap().String()
-	if (c.ServerAddress == c.Address) != (target != "join") {
-		return c, errors.New("management DNS must identify this machine for init or a different host for join")
+	c.Address = local.Address
+	if target != "join" {
+		if err := c.loadBootstrap(path); err != nil {
+			return c, err
+		}
 	}
-	if err = checkBindings(s, c); err != nil {
+	cfg := c.ServerConfig
+	if cfg.AdminAccess == Loopback {
+		local.loopback(&s)
+		if err := local.Err(); err != nil {
+			return c, err
+		}
+	}
+	var err error
+	c.ServerAddress, err = resolveServer(ctx, cfg.Server, c.Address, target == "join")
+	if err != nil {
 		return c, err
 	}
 	secret, e := credential(target)
 	if e != nil {
+		if target == "server" && path == bootstrapPath && errors.Is(e, os.ErrNotExist) {
+			return c, ErrServerInputs
+		}
 		return c, e
 	}
 	c.Credential = plan.Digest(secret)
 	if c.routing() {
-		if slices.Contains(s.Tailscale.ServeTCP, 80) || slices.Contains(s.Tailscale.ServeTCP, 443) {
-			return c, errors.New("preserve existing Tailscale Serve listener on port 80 or 443")
-		}
 		if e = planFilter(ctx, &c); e != nil {
-			return c, e
-		}
-		if e = checkRouting(ctx, target != "join"); e != nil {
 			return c, e
 		}
 		if target == "join" {
@@ -300,13 +295,18 @@ func Plan(ctx context.Context, s discovery.Snapshot, target, path string) (Chang
 			c.Impact.Changes = append(c.Impact.Changes, "Forward Tailscale TCP 9001. Confirm tailnet policy restricts this to the management host before approval.")
 		}
 	} else {
-		c.Impact.Changes = append(c.Impact.Changes, "Create private management bridge, deploy Portainer Server with a locally served Stacksmith logo and generate initial credentials", "Allow administration only from "+strings.Join(cfg.AdminIPs, ", "))
+		c.Impact.Changes = append(c.Impact.Changes, "Create private management bridge, deploy Portainer Server with a locally served Stacksmith logo and generate initial credentials")
+		c.Impact.Changes = append(c.Impact.Changes, cfg.AccessSummary(c.Address)...)
+		c.Impact.Preserves = append(c.Impact.Preserves, "Operator-managed access policy and forwarding")
 		if target == "combined" {
 			c.Impact.Changes = append(c.Impact.Changes, "Grant local Docker administration to the version-matched standalone Agent via stacksmith_management and loopback only. Register portainer_agent:9001 in Portainer.")
 		} else {
 			c.Impact.Changes = append(c.Impact.Changes, "Grant local Docker administration directly to Portainer Server")
 		}
-		c.Impact.Verification = append(c.Impact.Verification, "Verify Portainer via trusted HTTPS on "+cfg.Server)
+		c.Impact.Verification = append(c.Impact.Verification, "Verify Portainer status via trusted HTTPS on "+cfg.Server)
+		if cfg.AdminAccess == Loopback {
+			c.Impact.Verification = append(c.Impact.Verification, "Check the same version via the loopback TLS listener. Test permitted, denied and revoked clients independently.")
+		}
 	}
 	return c, nil
 }
@@ -334,7 +334,7 @@ func serverCompose(combined bool) ([]byte, error) {
 
 func provision(ctx context.Context, c Change, token, agent string) error {
 	server := c.Target != "join"
-	if e := checkRouting(ctx, server); e != nil {
+	if e := checkRouting(ctx, c); e != nil {
 		return e
 	}
 	if e := state.CheckPath(root, false); e != nil {
@@ -366,9 +366,10 @@ func provision(ctx context.Context, c Change, token, agent string) error {
 		if e = state.WriteNew(core+"/admin-password", []byte(fresh())); e != nil {
 			return e
 		}
-		env = append(env, "PORTAINER_HOSTNAME="+cfg.Server, "PORTAINER_ADMIN_RANGES="+strings.Join(cfg.AdminIPs, ","), "PORTAINER_STATUS_RANGES="+strings.Join(append([]string{c.Address}, cfg.AgentIPs...), ","), "AGENT_SECRET="+agent)
+		env = append(env, cfg.managementEnv(c.Address)...)
+		env = append(env, "AGENT_SECRET="+agent)
 	}
-	tf, e := asset("traefik.yml")
+	tf, e := cfg.traefikCompose()
 	if e != nil {
 		return e
 	}
@@ -381,6 +382,9 @@ func provision(ctx context.Context, c Change, token, agent string) error {
 	}
 	for _, args := range [][]string{{"config", "--quiet"}, {"up", "-d", "--no-recreate", "--wait", "--wait-timeout", "90"}} {
 		if _, e := run(ctx, "docker", append(pre, args...)...); e != nil {
+			if args[0] == "up" {
+				return progress.Failure("Compose startup unconfirmed. Preserve partial resources and inspect host port conflicts and Docker state")
+			}
 			return e
 		}
 	}
@@ -426,6 +430,9 @@ func Apply(ctx context.Context, c Change) error {
 		agent = fresh()
 	}
 	if c.routing() {
+		if err = checkRouting(ctx, c); err != nil {
+			return err
+		}
 		if err = installFilter(ctx, c); err != nil {
 			return err
 		}
@@ -437,8 +444,12 @@ func Apply(ctx context.Context, c Change) error {
 		err = waitFor(ctx, 30, func() bool {
 			var e error
 			v, e = serverVersion(ctx, cfg.Server, c.ServerAddress)
+			if e == nil && cfg.AdminAccess == Loopback {
+				local, err := versionAt(ctx, cfg.authority(), adminListener)
+				return err == nil && local == v
+			}
 			return e == nil
-		}, "Core created. HTTPS not verified. Inspect DNS, ACME and maintenance allowlists before adoption")
+		}, "Core created. HTTPS not verified. Inspect DNS, ACME, listeners and status access before adoption")
 		if err != nil {
 			return err
 		}

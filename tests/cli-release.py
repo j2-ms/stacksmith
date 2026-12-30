@@ -19,12 +19,15 @@ fixtures = Path("/fixture")
 releases = Path("/releases")
 live = Path("/usr/local/bin/stacksmith")
 state = Path("/var/lib/stacksmith")
-legacy, previous, candidate = "v0.1.0", "v0.2.0", "v0.3.0"
+legacy, previous, recent, candidate = "v0.1.0", "v0.2.0", "v0.3.0", "v0.4.0"
 # A separate pair built from current source exercises feature and failure cases.
 old, new = "v1.2.3", "v1.2.4"
 commits = {old: "1" * 40, new: "2" * 40}
 names = ["stacksmith-linux-amd64", "stacksmith-linux-arm64"]
 native, other = names if platform.machine() == "x86_64" else names[::-1]
+api = Path("/api")
+cosign = live.with_name("cosign")
+downloads = Path("/cosign-downloads")
 
 
 def digest(path):
@@ -50,7 +53,8 @@ def setUpModule():
             or live.exists() or state.exists() or os.geteuid() != 0):
         raise RuntimeError("requires the empty release-test container")
     Path("/etc/machine-id").write_text("0123456789abcdef" * 2 + "\n")
-    for tag in (legacy, previous, candidate):
+    api.mkdir()
+    for tag in (legacy, previous, recent, candidate):
         commits[tag] = (fixtures / (tag + ".commit")).read_text().strip()
     for tag in commits:
         shutil.copytree(fixtures / tag, releases / tag)
@@ -69,22 +73,67 @@ exec "$@"
         raise RuntimeError("the network-disabled test image must have no curl")
     executable(curl, r"""#!/bin/bash
 set -euo pipefail
-if [[ ${!#} == "https://raw.githubusercontent.com/j2-ms/stacksmith/v0.3.0/scripts/start" ]]; then
-  [[ $# == 6 && "$1 $2 $3 $4" == "-qfsm60 --max-filesize 8192 -o" && $5 == /root/ss.* ]]
+if [[ ${!#} == "https://raw.githubusercontent.com/j2-ms/stacksmith/v0.4.0/scripts/start" ]]; then
+  [[ $# == 6 && "$1 $2 $3 $4" == "-qfsm60 --max-filesize 65536 -o" && $5 == /root/ss.* ]]
   [[ -f /releases/start ]] || { echo 'https://example.invalid/private' >&2; exit 22; }
   cp /releases/start "$5"
   exit
 fi
+if [[ ${!#} == https://api.github.com/repos/j2-ms/stacksmith/* ]]; then
+  [[ "$1 $2 $3" == "-q --proto =https" ]]
+  if [[ -f /hold-api ]]; then
+    touch /downloading
+    while [[ -f /hold-api ]]; do sleep 0.05; done
+    exit 18
+  fi
+  printf '%s\n' "${!#}" >>/api/requests
+  case ${!#} in
+    */releases/latest) cat /api/latest ;;
+    *'/releases?per_page=100&page=1') cat /api/list ;;
+    */git/matching-refs/heads/*) cat /api/heads ;;
+    */git/ref/tags/*) cat /api/ref ;;
+    */git/tags/*) cat /api/annotation ;;
+    *) exit 22 ;;
+  esac
+  printf '\n200'
+  exit
+fi
 [[ "$1 $2 $3 $4 $5" == "-q --proto =https --proto-redir =https" ]]
-[[ "${!#}" == "https://github.com/j2-ms/stacksmith/releases/download/"* ]]
 [[ "${@: -3:1}" == --output ]]
 file=${@: -2:1}
+if [[ ${!#} == https://github.com/sigstore/cosign/releases/download/v3.1.7/cosign-linux-* ]]; then
+  arch=amd64
+  if [[ $(uname -m) == aarch64 ]]; then arch=arm64; fi
+  [[ "${!#}" == "https://github.com/sigstore/cosign/releases/download/v3.1.7/cosign-linux-$arch" ]]
+  [[ $file == /root/.stacksmith-cosign.*/cosign || $file == /var/lib/stacksmith/.release-*/.stacksmith-cosign.*/cosign ]]
+  [[ $(stat -c %a "${file%/*}") == 700 && ! -e $file ]]
+  printf '%s\n' "$file" >>/cosign-downloads
+  if [[ -f /corrupt ]]; then
+    printf '#!/bin/sh\ntouch /executed\nexit 1\n' > "$file"
+  elif [[ -f /interrupt ]]; then
+    printf 'partial' > "$file"
+    exit 18
+  elif [[ -f /hold ]]; then
+    touch /downloading
+    while [[ -f /hold ]]; do sleep 0.05; done
+    exit 18
+  else
+    cat /releases/cosign > "$file"
+  fi
+  exit
+fi
+[[ "${!#}" == "https://github.com/j2-ms/stacksmith/releases/download/"* ]]
 part=${!#}
 [[ "$part" == */"$file" && "$file" != */* ]]
 cp -- "/releases/${part#*/releases/download/}" "$file"
 """)
-    executable(live.with_name("cosign"), r"""#!/bin/bash
+    executable(cosign, r"""#!/bin/bash
 set -euo pipefail
+if [[ $0 == */.stacksmith-cosign.*/cosign && ! -f $0.checked ]]; then touch /executed; exit 1; fi
+if [[ "$*" == 'verify-blob --help' ]]; then
+  echo '--bundle FILE --rekor-threshold int --certificate-identity NAME --certificate-oidc-issuer NAME --certificate-github-workflow-sha SHA --certificate-github-workflow-trigger EVENT'
+  exit
+fi
 printf 'untrusted tool output\033[31m https://example.invalid/private\n' >&2
 [[ $# == 12 && $1 == verify-blob && $2 == --bundle && $3 == "${12}.sigstore.json" ]]
 read -r tag commit checksum file < <(cat "$3"; echo)
@@ -94,12 +143,48 @@ read -r tag commit checksum file < <(cat "$3"; echo)
 [[ ${10} == --certificate-github-workflow-trigger && ${11} == workflow_dispatch ]]
 [[ "${12}" == "$file" && $(sha256sum "$file") == "$checksum  $file" ]]
 """)
+    shutil.copyfile(cosign, releases / "cosign")
+    # Model the official digest only for the exact sentinel, before chmod.
+    # A corrupted download and all other files use real coreutils hashes.
+    executable(live.with_name("sha256sum"), r"""#!/bin/bash
+set -euo pipefail
+if [[ $# == 3 && $1 == -b && $2 == -- && $3 == */.stacksmith-cosign.*/cosign &&
+      ! -x $3 && ! -L $3 ]] && cmp -s "$3" /releases/cosign; then
+  case $(uname -m) in
+    x86_64) pin=51c91de4d1a42872db0067b48518175e8cb08f6c1d53c21bdc8cb1c552f53afe ;;
+    aarch64) pin=c84ae4e7cf6e53144927a255cc74f160d737d916332d2e78eec681ec33b90977 ;;
+    *) exit 1 ;;
+  esac
+  touch "$3.checked"
+  printf '%s *%s\n' "$pin" "$3"
+  exit
+fi
+exec /usr/bin/sha256sum "$@"
+""")
     for tool in ("docker", "systemctl", "tailscale", "ssh"):
         executable(live.with_name(tool), "#!/bin/sh\ntouch /service-access\nexit 1\n")
 
 
 class Release(unittest.TestCase):
+    def publish(self, tag, *, ref_sha=None, release_id=42):
+        def save(name, value):
+            (api / name).write_text(json.dumps(value))
+
+        record = dict(tag_name=tag, id=release_id, target_commitish="main",
+                      draft=False, prerelease=False, published_at="2026-12-30T00:00:00Z")
+        save("latest", record)
+        save("list", [record, dict(record, tag_name="v2.0.0-rc.1", id=99, prerelease=True)])
+        save("heads", [{"ref": "refs/heads/" + tag + "0"}])
+        obj = dict(type="commit", sha=commits[tag])
+        if ref_sha:
+            save("annotation", dict(tag=tag, sha=ref_sha, verification={"verified": True}, object=obj))
+            obj = dict(type="tag", sha=ref_sha)
+        save("ref", dict(ref="refs/tags/" + tag, object=obj))
+
     def setUp(self):
+        downloads.unlink(missing_ok=True)
+        (api / "requests").unlink(missing_ok=True)
+        self.publish(new)
         # Exercise the actual operator instructions including installer verification.
         readme = (fixtures / "README.md").read_text()
         self.bootstrap = readme.split("```bash\n", 1)[1].split("```", 1)[0]
@@ -107,13 +192,15 @@ class Release(unittest.TestCase):
         guide = (fixtures / "release.md").read_text().split("## First install\n", 1)[1]
         self.assertEqual(self.bootstrap, guide.split("```bash\n", 1)[1].split("```", 1)[0])
         self.save = guide.split("## Save the recovery tool\n")[1].split("```bash\n")[1].split("```")[0]
+        self.strict = guide.split("## Strict selection\n")[1].split("```bash\n")[1].split("```")[0]
+        self.strict_save = self.save.rstrip()[:-1] + " --strict'"
         checks = guide.split("## Check the installed file\n")[1].split("## Interruption and rollback\n")[0]
         self.online, self.offline = (part.split("```", 1)[0] for part in checks.split("```bash\n")[1:])
         recovery = guide.split("## Interruption and rollback\n", 1)[1]
         self.rollback = recovery.split("```bash\n", 1)[1].split("```", 1)[0]
         update = guide.split("## Update the CLI\n", 1)[1].split("## Check the installed file\n", 1)[0]
         self.upgrade, self.approve = (part.split("```", 1)[0] for part in update.split("```bash\n")[1:])
-        self.after_upgrade = update.split("```sh\n", 1)[1].split("```", 1)[0]
+        self.after_upgrade = update.rsplit("```sh\n", 1)[1].split("```", 1)[0]
         self.preview = guide.split("## Uninstall the CLI\n", 1)[1].split("```sh\n", 1)[1].split("```", 1)[0]
         self.reconcile = guide.split("## Reconcile interrupted work before removal\n", 1)[1].split("```bash\n", 1)[1].split("```", 1)[0]
         self.verify_removed = guide.split("## Verify removal and reinstall\n", 1)[1].split("```bash\n", 1)[1].split("```", 1)[0]
@@ -124,7 +211,9 @@ class Release(unittest.TestCase):
 
     def tearDown(self):
         self.assertFalse(Path("/service-access").exists())
+        self.assertFalse(Path("/executed").exists())
         self.assertFalse(list(Path("/root").glob("ss.*")))
+        self.assertFalse(list(Path("/root").glob(".stacksmith-cosign.*")))
         self.assertFalse(list(state.glob(".release-*")))
         self.assertFalse(list(live.parent.glob(".stacksmith-install.*")))
         self.assertFalse(list(live.parent.glob(".stacksmith-update-*")))
@@ -135,8 +224,8 @@ class Release(unittest.TestCase):
             state.rename(Path("/root") / self._testMethodName)
 
     def run_installer(self, tag, sha):
-        return subprocess.run(["/bin/bash", "-p", "-c", self.bootstrap], text=True,
-                              input=f"{tag}\n{sha}\n", capture_output=True, timeout=30)
+        return subprocess.run(["/bin/bash", "-p", "-c", self.strict], text=True,
+                              input=f"{tag}\n{sha}\ninstall\n", capture_output=True, timeout=30)
 
     def install(self, ok=True, sha=commits[old]):
         proc = self.run_installer(old, sha)
@@ -230,15 +319,18 @@ class Release(unittest.TestCase):
             self.assertFalse(live.exists() or Path("/executed").exists())
         finally:
             launch.write_bytes(original)
-        for answers in ("", old + "\n", old + "\n" + commits[old], "latest\n" + commits[old] + "\n"):
-            result = subprocess.run(["/bin/bash", "-p", "-c", self.bootstrap], text=True,
+        for answers in ("", old + "\n", old + "\n" + commits[old], "latest\n" + commits[old] + "\ninstall\n",
+                        f"{old}\n{commits[old]}\ninstall", f"{old}\n{commits[old]}\n\n"):
+            result = subprocess.run(["/bin/bash", "-p", "-c", self.strict], text=True,
                                     input=answers, capture_output=True, timeout=10)
             self.assertNotEqual(result.returncode, 0)
             self.assertFalse(live.exists() or state.exists())
+        self.assertFalse((api / "requests").exists())
+        self.assertIn("interactive terminal", self.guide_step(self.bootstrap, "install\n", ok=False).stderr)
 
     def test_save_refuses_legacy_installers_without_recovery_checks(self):
         for tag in (legacy, previous):
-            result = self.guide_step(self.save, f"{tag}\n{commits[tag]}\n", ok=False)
+            result = self.guide_step(self.strict_save, f"{tag}\n{commits[tag]}\nsave\n", ok=False)
             self.assertIn("v0.3.0 or newer", result.stderr)
             self.assertFalse(live.exists() or state.exists())
 
@@ -251,9 +343,9 @@ class Release(unittest.TestCase):
         try:
             binary.write_text("#!/bin/sh\necho https://example.invalid/private >&2\nexit 1\n")
             sign_fixture(old)
-            proc = subprocess.run(["/bin/bash", "-p", "-c", self.bootstrap], text=True,
+            proc = subprocess.run(["/bin/bash", "-p", "-c", self.strict], text=True,
                                   env=dict(os.environ, PATH=f"{directory}:{os.environ['PATH']}"),
-                                  input=f"{old}\n{commits[old]}\n", capture_output=True, timeout=30)
+                                  input=f"{old}\n{commits[old]}\ninstall\n", capture_output=True, timeout=30)
             self.assertEqual(proc.returncode, 1, proc)
             self.assertIn("release binary did not start", proc.stderr)
             self.assertIn("mount permissions", proc.stderr)
@@ -265,7 +357,8 @@ class Release(unittest.TestCase):
 
     def test_first_install_verifies_before_execution_and_never_overwrites(self):
         failed = self.install(ok=False, sha=commits[new])
-        self.assertIn("Installer verification failed", failed.stderr)
+        self.assertIn("cannot confirm signature for install.sh", failed.stderr)
+        self.assertFalse(downloads.exists() or (api / "requests").exists())
         for item in ("install.sh", native, other, "SHA256SUMS"):
             path = releases / old / item
             path.write_text("#!/bin/sh\ntouch /executed\n")
@@ -283,26 +376,218 @@ class Release(unittest.TestCase):
         self.assertIn("installation already exists", existing.stderr)
         self.check_live(old)
 
-    def test_first_install_missing_tool_permissions_and_download(self):
-        cosign = live.with_name("cosign")
-        saved = cosign.with_suffix(".saved")
-        cosign.rename(saved)
-        try:
-            self.assertIn("Provision trusted cosign first", self.install(ok=False).stderr)
-        finally:
-            saved.rename(cosign)
-        cosign.chmod(0o775)
-        try:
-            self.assertIn("Check Cosign permissions", self.install(ok=False).stderr)
-        finally:
-            cosign.chmod(0o755)
+    def test_first_install_missing_signature_bundle(self):
         bundle = releases / old / "install.sh.sigstore.json"
         bundle.unlink()
         try:
-            self.assertIn("Cannot download install.sh.sigstore.json", self.install(ok=False).stderr)
+            self.assertIn("cannot download install.sh.sigstore.json", self.install(ok=False).stderr)
         finally:
             sign_fixture(old)
         self.assertFalse(live.exists())
+
+    def without_system_cosign(self):
+        saved = cosign.with_suffix(".saved")
+        cosign.rename(saved)
+        self.addCleanup(saved.replace, cosign)
+        self.assertFalse(Path("/usr/bin/cosign").exists())
+
+    def launcher(self, *, save=False):
+        terminal = runpy.run_path(str(fixtures / "terminal.py"))["Terminal"]
+        env = {"TERM": "dumb", "PATH": "/usr/local/bin:/usr/bin:/bin"}
+        return terminal(["/bin/bash", "-p", "-c", self.save if save else self.bootstrap], env, 44)
+
+    def test_readme_install_update_and_offline_recovery_without_system_cosign(self):
+        self.without_system_cosign()
+        self.publish(old)
+        with self.launcher() as term:
+            review = term.expect("Type install to continue. Enter cancels.")
+            self.assertIn(f"Stacksmith {old} for Linux {native.split('-')[-1]}", review)
+            self.assertIn(commits[old], review)
+            self.assertIn("trust the Stacksmith publisher", review)
+            self.assertIn(str(live), review)
+            self.assertFalse(live.exists() or downloads.exists())
+            term.send("install\n")
+            term.expect("Installed " + old)
+            term.expect(str(live) + " status")
+            term.finish()
+        self.check_live(old)
+        self.assertEqual(len(downloads.read_text().splitlines()), 1)
+        self.publish(new, ref_sha="c" * 40)
+        with self.launcher(save=True) as term:
+            self.assertIn(new, term.expect("Type save to continue. Enter cancels."))
+            term.send("save\n")
+            term.expect("saved under")
+            directory = Path(term.expect("No installation requested.").strip())
+            term.finish()
+        self.assertEqual(directory.parent, Path("/root"))
+        self.assertEqual({p.name for p in directory.iterdir()}, {"install.sh", "install.sh.sigstore.json"})
+        self.assertEqual(digest(directory / "install.sh"), digest(fixtures / new / "install.sh"))
+        preview = self.cli("update", "cli", "--plan")
+        self.assertEqual(preview["request"], {"action": "update", "target": "cli", "publishedStable": True,
+                                               "tag": new, "commit": commits[new]})
+        self.assertIn("publisher", " ".join(preview["impact"]["changes"]))
+        self.check_live(old)
+        result = self.cli("apply", "--plan", preview["id"])
+        self.assertEqual((result["tag"], result["commit"]), (new, commits[new]))
+        self.check_live(new)
+        self.assertFalse(cosign.exists() or cosign.is_symlink())
+        self.assertEqual(len(downloads.read_text().splitlines()), 4)
+        # Fail every new verifier download. Saved evidence must still work.
+        Path("/interrupt").touch()
+        self.addCleanup(Path("/interrupt").unlink)
+        self.check_evidence(directory, preview["id"], digest(self.prev), digest(live))
+        self.assertEqual(len(downloads.read_text().splitlines()), 4)
+        self.assertFalse(Path("/usr/bin/cosign").exists())
+
+    def test_published_stable_requires_confirmation_and_rechecks_before_installer_execution(self):
+        for decline in ("\n", "\x04"):
+            with self.launcher() as term:
+                term.expect("Type install to continue")
+                term.send(decline)
+                term.expect("cancelled before installation", error=True)
+                term.finish(1)
+        self.assertFalse(live.exists() or downloads.exists())
+        with self.launcher() as term:
+            term.expect("Type install to continue")
+            self.publish(old)
+            term.send("install\n")
+            term.expect("published stable release changed", error=True)
+            term.finish(1)
+        self.assertFalse(live.exists() or state.exists() or downloads.exists())
+
+    def test_published_selection_refuses_incomplete_ambiguous_or_stale_metadata(self):
+        self.install()
+        current = json.loads((api / "latest").read_text())
+        obj = dict(type="commit", sha=commits[new])
+        for name, invalid in (
+            ("latest", "private-data\x1b[31m"),
+            ("latest", json.dumps(current)[:-1] + ',"id":42}'),
+            ("latest", dict(current, draft=True)), ("latest", dict(current, prerelease=True)),
+            ("latest", dict(current, tag_name="v1.02.4")), ("latest", dict(current, tag_name="../wrong")),
+            ("latest", dict(current, tag_name="v1.2.4-rc.1")), ("latest", dict(current, id=True)),
+            ("latest", dict(current, published_at=None)), ("list", []), ("list", [current, current]),
+            ("list", [current, dict(current, id=43, tag_name="v1.10.0")]),
+            ("list", [dict(current, target_commitish="other")]),
+            ("heads", [{"ref": "refs/heads/" + new}]), ("heads", {"ref": "unexpected"}),
+            ("ref", dict(ref="refs/tags/" + old, object=obj)),
+            ("ref", dict(ref="refs/tags/" + new, object=dict(type="tree", sha=commits[new]))),
+            ("annotation", dict(tag=new, sha="c" * 40, verification={"verified": False}, object=obj)),
+            ("annotation", dict(tag=old, sha="c" * 40, verification={"verified": True}, object=obj)),
+        ):
+            with self.subTest(endpoint=name, malformed=invalid):
+                self.publish(new, ref_sha="c" * 40)
+                (api / name).write_text(invalid if isinstance(invalid, str) else json.dumps(invalid))
+                error = self.cli("update", "cli", ok=False)["error"]["message"]
+                self.assertIn("cannot verify the stable release", error)
+                self.assertNotIn("private-data", error)
+        self.publish(candidate)
+        self.assertIn("Refusing a downgrade", self.cli("update", "cli", ok=False)["error"]["message"])
+        self.publish(old)
+        self.assertIn("No newer version", self.cli("update", "cli", ok=False)["error"]["message"])
+        self.assertFalse(list(state.glob("plans/*.json")))
+        self.check_live(old)
+        self.assertFalse(downloads.exists())
+
+    def test_apply_rejects_changed_release_object_commit_or_target(self):
+        self.install()
+        plan = self.cli("update", "cli")["id"]
+        for target in ({"tag": old}, {"tag": new, "release_id": 43}, {"tag": new, "ref_sha": "a" * 40},
+                       {"tag": new, "changed_commit": True}):
+            changed_commit = target.pop("changed_commit", False)
+            self.publish(**target)
+            if changed_commit:
+                (api / "ref").write_text(json.dumps(dict(ref="refs/tags/" + new,
+                                                          object=dict(type="commit", sha="9" * 40))))
+            self.cli("apply", "--plan", plan, ok=False)
+            self.assertFalse((state / "plans" / (plan + ".used")).exists())
+            self.assertFalse(self.prev.exists())
+            self.check_live(old)
+
+    def test_untrusted_system_tools_remain_untouched(self):
+        self.without_system_cosign()
+        target = Path("/package-owned")
+        executable(target, "#!/bin/sh\ntouch /executed\nexit 1\n")
+        self.addCleanup(target.unlink)
+        original = digest(target)
+        cosign.symlink_to(target)
+        self.install()
+        self.assertEqual((cosign.readlink(), digest(target)), (target, original))
+        live.unlink()
+        cosign.unlink()
+        shutil.copyfile(target, cosign)
+        cosign.chmod(0o775)
+        self.install()
+        self.assertEqual((digest(cosign), cosign.stat().st_mode & 0o777), (original, 0o775))
+        self.assertEqual(len(downloads.read_text().splitlines()), 2)
+
+    def test_legacy_bundle_support_does_not_select_an_incompatible_verifier(self):
+        self.without_system_cosign()
+        executable(cosign, """#!/bin/bash
+if [[ "$*" == 'verify-blob --help' ]]; then
+  echo '--bundle FILE --certificate-identity NAME --certificate-oidc-issuer NAME --certificate-github-workflow-sha SHA --certificate-github-workflow-trigger EVENT'
+  exit
+fi
+touch /executed
+exit 1
+""")
+        original = digest(cosign)
+        self.install()
+        self.assertEqual(digest(cosign), original)
+        self.assertEqual(len(downloads.read_text().splitlines()), 1)
+
+    def test_corrupt_interrupted_and_failed_verification_leave_no_temporary_copy(self):
+        self.without_system_cosign()
+        for marker, message in (("/corrupt", "temporary Cosign checksum mismatch"),
+                                ("/interrupt", "cannot download temporary Cosign")):
+            Path(marker).touch()
+            try:
+                self.assertIn(message, self.install(ok=False).stderr)
+                self.assertFalse(live.exists() or Path("/executed").exists())
+                self.assertFalse(list(Path("/root").glob(".stacksmith-cosign.*")))
+            finally:
+                Path(marker).unlink()
+        self.install()
+        plan = self.plan()
+        for marker in ("/corrupt", "/interrupt"):
+            Path(marker).touch()
+            try:
+                self.assertIn("Cosign", self.cli("apply", "--plan", plan, ok=False)["error"]["message"])
+                self.assertFalse(list(state.glob(".release-*")))
+                self.check_live(old)
+            finally:
+                Path(marker).unlink()
+        self.bundle.write_text("bad signature")
+        try:
+            count = len(downloads.read_text().splitlines())
+            failed = self.cli("apply", "--plan", plan, ok=False)["error"]["message"]
+            self.assertIn("cannot confirm signature", failed)
+            self.assertEqual(len(downloads.read_text().splitlines()), count + 1)
+        finally:
+            sign_fixture(new)
+        self.assertFalse((state / "plans" / (plan + ".used")).exists())
+        self.check_live(old)
+        self.assertFalse(cosign.exists())
+
+    def test_interrupt_during_resolver_or_private_cosign_download(self):
+        self.install()
+        self.without_system_cosign()
+        for marker in (Path("/hold-api"), Path("/hold")):
+            marker.touch()
+            with subprocess.Popen([live, "update", "cli"], stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
+                try:
+                    for _ in range(200):
+                        if Path("/downloading").exists() or process.poll() is not None:
+                            break
+                        time.sleep(0.05)
+                    self.assertTrue(Path("/downloading").exists())
+                    process.send_signal(signal.SIGINT)
+                    process.communicate(timeout=5)
+                    self.assertEqual(process.returncode, 1)
+                finally:
+                    marker.unlink(missing_ok=True)
+                    Path("/downloading").unlink(missing_ok=True)
+        self.assertFalse(cosign.exists() or self.prev.exists() or list(state.glob("plans/*.json")))
+        self.check_live(old)
 
     def test_first_install_reports_linked_binary_when_directory_sync_fails(self):
         sync = live.with_name("sync")
@@ -437,7 +722,7 @@ exec /usr/bin/sync "$@"
         self.assertFalse(self.prev.exists())
         self.check_live(previous)
 
-    def test_upgrade_from_published_v010_to_v030_and_rollback(self):
+    def test_upgrade_from_published_v010_to_v040_and_rollback(self):
         self.install_previous(legacy)
         before, after = (digest(fixtures / tag / native) for tag in (legacy, candidate))
         review = self.guide_step(self.upgrade, f"{candidate}\n{commits[candidate]}\n").stdout
@@ -486,7 +771,7 @@ exec /usr/bin/sync "$@"
         self.check_live(legacy)
 
     def save_tool(self):
-        saved = self.guide_step(self.save, f"{candidate}\n{commits[candidate]}\n")
+        saved = self.guide_step(self.strict_save, f"{candidate}\n{commits[candidate]}\nsave\n")
         directory = Path(saved.stdout.split("saved under\n")[1].splitlines()[0])
         self.assertEqual(directory.parent, Path("/root"))
         self.assertEqual(directory.stat().st_mode & 0o777, 0o700)
@@ -546,6 +831,30 @@ exec /usr/bin/sync "$@"
         self.check_live(previous)
         self.cli("apply", "--plan", plan, ok=False)
         self.check_live(previous)
+
+    def test_upgrade_from_published_v030_still_needs_its_system_verifier(self):
+        self.install_previous(recent)
+        before, after = (digest(fixtures / t / native) for t in (recent, candidate))
+        self.without_system_cosign()
+        answers = f"{candidate}\n{commits[candidate]}\n"
+        failed = self.guide_step(self.upgrade, answers, ok=False)
+        self.assertIn("Cosign", failed.stderr)
+        self.assertFalse(downloads.exists())
+        self.check_live(recent)
+        # Model the trusted regular executable from the compatibility guide.
+        shutil.copyfile(releases / "cosign", cosign)
+        cosign.chmod(0o755)
+        review = self.guide_step(self.upgrade, answers).stdout
+        plan = review.split("Single-use plan ID\n")[1].splitlines()[0]
+        for value in (before, after, commits[candidate], str(self.prev)):
+            self.assertIn("\n" + value + "\n", review)
+        self.guide_step(self.approve, plan + "\n")
+        self.check_live(candidate)
+        self.check_evidence(self.save_tool(), plan, before, after)
+        self.guide_step(self.rollback, f"{before}\n{after}\n{plan}\n")
+        self.check_live(recent)
+        self.cli("apply", "--plan", plan, ok=False)
+        self.check_live(recent)
 
     def test_online_check_compares_bytes_and_never_runs_an_installed_or_downloaded_file(self):
         directory = self.save_tool()
@@ -772,6 +1081,8 @@ exec /usr/bin/sync "$@"
             term.expect("> ")
             term.send("11\n")
             term.expect("> ")
+            term.send("strict\n")
+            term.expect("> ")
             term.send("latest\n")
             term.expect("Try again", error=True)
             term.expect("> ")
@@ -826,9 +1137,7 @@ exec /usr/bin/sync "$@"
                 term.send(choice + "\n")
                 if choice == "11":
                     term.expect("> ")
-                    term.send(new + "\n")
-                    term.expect("> ")
-                    term.send(commits[new] + "\n")
+                    term.send("\n")
                 review = term.expect("Decision")
                 plan = review.split("Single-use plan ID\n")[1].splitlines()[0]
                 term.send("apply " + plan + "\n")

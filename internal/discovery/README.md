@@ -24,10 +24,13 @@ or cancelled context is an error.
   commands, labels, paths, health logs, Tailscale users, peers and journal
   contents are never included. The summary still contains private metadata
   such as hostnames, IPs, image references and volume names. Keep it private.
-- `maintenance` records the canonical Stacksmith files, native timer and unit,
-  script checksum, parsed calendar and pending transaction markers. No
-  invocation of the updater occurs, even in check mode. Alternate timers, cron
-  jobs, third-party automation and their intent require operator review.
+- `maintenance` separates boot enablement, timer state, the actual UTC next
+  run, calendar, service state and last result. [Read the status fields](../../docs/operators.md#will-maintenance-run-again).
+  Local discovery distinguishes retained component history from a live
+  installation, pending work and unreadable or interrupted journals. When
+  only private state remains, it probes any existing updater lock without
+  creating one. Neither discovery nor a timer pause runs the updater.
+  Alternate timers, cron jobs and third-party automation require operator review.
 - Tailscale reporting covers the default node's [Serve status](https://tailscale.com/docs/reference/tailscale-cli/serve).
   Other service identities and external access policies require separate
   verification. A loopback result describes published bindings only.

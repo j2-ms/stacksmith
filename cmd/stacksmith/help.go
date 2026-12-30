@@ -16,7 +16,7 @@ var topics = map[string]topic{
 		"stacksmith inspect operator@compute"},
 	"status": {
 		"status [--fleet | --host NAME]",
-		"Read Docker inventory, maintenance and Tailscale on a Linux host. For installed hosts use SSH with --inventory FILE. Missing evidence exits 2.",
+		"Read Docker, Tailscale and maintenance on Linux. Check the timer at boot, its next run and the separate service result. To pause scheduling, see maintenance disable --help. For installed hosts use SSH with --inventory FILE. Missing evidence exits 2.",
 		"stacksmith status --fleet --inventory fleet.local.yml"},
 	"discover": {
 		"discover [--fleet | --host NAME]",
@@ -24,7 +24,7 @@ var topics = map[string]topic{
 		"stacksmith discover --verbose"},
 	"doctor": {
 		"doctor [user@host]",
-		"Read health and access findings. A destination uses Tailscale SSH and Python with the same limits as inspect. Use --fleet or --host NAME with --inventory FILE for installed CLIs over SSH. A local Linux check can also read private baselines when authorized. Exit 2 means failed or incomplete checks.",
+		"Read health and access findings. A destination uses Tailscale SSH and Python with the same limits as inspect. Use --fleet or --host NAME with --inventory FILE for installed CLIs over SSH. A local Linux check can also read private baselines when authorized. Exit 2 means failed or incomplete checks. For a fresh Server, use init server --check on that Linux host.",
 		"stacksmith doctor operator@compute"},
 	"brief": {
 		"brief [--fleet | --host NAME]",
@@ -60,11 +60,11 @@ var topics = map[string]topic{
 		sudoCLI + "adopt --component maintenance --plan"},
 	"init": {
 		"init server | combined | filter",
-		"Apply creates new infrastructure or only the socket filter. Use private bootstrap settings with --config PATH for server or combined. Inspect existing hosts before setup.",
+		"Apply creates new infrastructure or only the socket filter. For guided Server settings use init server --setup. Use --config PATH for private server or combined settings. Inspect existing hosts before setup.",
 		sudoCLI + "init combined --plan"},
 	"init server": {
-		"init server [--config PATH]",
-		"Use private bootstrap settings on a new host. Apply starts Traefik and Portainer Server with Docker socket access. Check DNS and backups first.",
+		"init server [--check | --setup | --config PATH]",
+		"Use --check locally before DNS or credentials to check reserved Docker names and Traefik ports. This saves no plan. Exit 2 means blocked or unchecked resources. In a terminal, --setup reviews and saves only missing private inputs before planning. Planning repeats the checks. Apply starts Traefik and Portainer Server with Docker socket access.",
 		sudoCLI + "init server --plan"},
 	"init combined": {
 		"init combined [--config PATH]",
@@ -83,9 +83,13 @@ var topics = map[string]topic{
 		"For a new deployment, select a reviewed absolute catalogue path. Apply creates only declared directories and a private handoff when needed. Portainer deploys the app. For migration, preserve existing credentials and volumes. Adoption records a baseline only.",
 		sudoCLI + "prepare paperless --catalog /srv/catalogue --plan"},
 	"maintenance": {
-		"maintenance install | enable",
-		"Install plans an updater and disabled timer. Enable separately to start scheduling. A missed run may start immediately. Check existing jobs first.",
+		"maintenance install | enable | disable",
+		"Install plans an updater and disabled timer. Enable separately to start scheduling. Disable pauses a recognized Core or legacy timer. Review status and any recovery first.",
 		sudoCLI + "maintenance install --plan"},
+	"maintenance disable": {
+		"maintenance disable",
+		"Apply stops and disables only the verified Core or legacy stacksmith-maintenance.timer. A running service continues. Workloads, recovery journals and failure evidence stay in place. Review status before resuming. A missed run may start immediately.",
+		sudoCLI + "maintenance disable --plan"},
 	"maintenance enable": {
 		"maintenance enable",
 		"Apply enables the installed Core timer. A missed run can start service maintenance immediately. Confirm there is no competing scheduler.",
@@ -99,9 +103,9 @@ var topics = map[string]topic{
 		"Apply can replace Portainer Server and migrate its database. First verify a matching backup and rehearse recovery. This leaves the CLI alone.",
 		sudoCLI + "update server --plan"},
 	"update cli": {
-		"update cli --tag TAG --commit SHA",
-		"On the installed Linux host, supply a separately approved stable tag and full 40-character commit. Plan and apply download and verify both signed builds. Apply replaces only the CLI and retains a recovery copy. Finish pending work first.",
-		sudoCLI + "update cli --tag \"$tag\" --commit \"$commit\""},
+		"update cli [--tag TAG --commit SHA]",
+		"On the installed Linux host, preview the publisher's latest stable build. For strict selection, supply both the independently approved tag and full 40-character commit. Plan and apply verify both signed builds. Apply replaces only the CLI and retains a recovery copy. Finish pending work first.",
+		sudoCLI + "update cli --plan"},
 	"uninstall": {
 		"uninstall cli [--reconciled ID ...]",
 		"On the installed Linux host, preview removal of only /usr/local/bin/stacksmith. Use work removal to check blockers without saving a plan. Hand off filter, observer, fleet and job dependencies first. Apply stops no services and preserves data, backups and journals. For interrupted work, check the host, saved plan and journal first. Only after independent reconciliation, repeat --reconciled once per unresolved full plan ID. This records your review for this removal only.",
@@ -231,7 +235,11 @@ func (p printer) help(args []string) error {
 	}
 	p.raw("")
 	p.text(t.effect)
-	if isChange(args[0]) {
+	if name == "init server" {
+		p.shell(sudoCLI + "init server --check")
+		p.shell(sudoCLI + "init server --setup")
+		p.text("Allow individual admin devices or isolate login on loopback behind your own access controls. Use private files and --plan for scripts. Review the private 15-minute plan and apply separately as an authorized Linux root operator.")
+	} else if isChange(args[0]) {
 		p.text("Authorized Linux root only. Saves a private 15-minute plan. Apply separately after review.")
 	}
 	p.raw("")

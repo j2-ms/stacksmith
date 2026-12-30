@@ -119,7 +119,7 @@ func TestPortainerUsesLocalLogo(t *testing.T) {
 			t.Fatal(err)
 		}
 		server := spec.Services["portainer"]
-		if !strings.HasSuffix(server.Command, "--logo https://${PORTAINER_HOSTNAME:?Set a private management hostname}/stacksmith.svg") {
+		if !strings.HasSuffix(server.Command, "--logo https://${PORTAINER_ADMIN_AUTHORITY:?Set management host and optional port}/stacksmith.svg") {
 			t.Fatal("expected the management origin for Portainer's logo")
 		}
 		count := 0
@@ -145,12 +145,18 @@ func TestRefuseTakeover(t *testing.T) {
 	for _, s := range []discovery.Snapshot{
 		{Maintenance: discovery.Maintenance{Installed: true}},
 		{Issues: []string{"maintenance.timer-unknown"}},
+	} {
+		if s.MaintenanceBlocker() == nil {
+			t.Fatal("unverified maintenance permitted")
+		}
+	}
+	for _, s := range []discovery.Snapshot{
 		{Containers: []discovery.Container{{Project: "stacksmith"}}},
 		{Containers: []discovery.Container{{Kind: "portainer"}}},
 		{Containers: []discovery.Container{{Name: "portainer_agent"}}},
 		{Containers: []discovery.Container{{Kind: "traefik"}}},
 	} {
-		if !collision(s, true) {
+		if !containerCollision(s, true) {
 			t.Fatal("existing deployment not detected")
 		}
 	}
@@ -163,7 +169,7 @@ func TestRefuseTakeover(t *testing.T) {
 		t.Fatal("unsafe Tailscale exposure")
 	}
 	s := discovery.Snapshot{Containers: []discovery.Container{{Ports: []discovery.Port{{HostIP: "::", HostPort: 443, Protocol: "tcp"}}}}}
-	if checkBindings(s, Change{Target: "combined"}) == nil || checkBindings(s, Change{Target: "join"}) != nil {
+	if !dockerBinding(s.Containers, "127.0.0.2", 443) || dockerBinding(s.Containers, "127.0.0.1", 9001) {
 		t.Fatal("conflicting binding decision")
 	}
 }

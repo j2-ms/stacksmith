@@ -10,7 +10,7 @@ import posixpath
 import stat
 import subprocess
 
-ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C", "SYSTEMD_COLORS": "0",
+ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C", "TZ": "UTC", "SYSTEMD_COLORS": "0",
        "DOCKER_HOST": "unix:///var/run/docker.sock", "DOCKER_CONFIG": "/nonexistent"}
 
 
@@ -82,10 +82,12 @@ try:
 except (ValueError, OSError, subprocess.SubprocessError, KeyError):
     pass
 
-for unit, fields in [("timer", "LoadState,UnitFileState,ActiveState,TimersCalendar,RandomizedDelayUSec"),
-                     ("service", "LoadState,Result")]:
+for unit, fields in [("timer", "LoadState,UnitFileState,ActiveState,TimersCalendar,RandomizedDelayUSec,"
+                               "NextElapseUSecRealtime,NextElapseUSecMonotonic"),
+                     ("service", "LoadState,ActiveState,Result,ExecMainExitTimestampMonotonic")]:
     try:
-        out[unit] = run("systemctl", "show", "--no-pager", "--property=" + fields, "stacksmith-maintenance." + unit)
+        out[unit] = run("systemctl", "show", "--no-pager", "--all", "--property=" + fields,
+                        "stacksmith-maintenance." + unit)
     except (ValueError, OSError, subprocess.SubprocessError):
         pass
 try:

@@ -63,12 +63,7 @@ func (p printer) snapshot(s discovery.Snapshot, o options, code int) {
 		return
 	}
 	m := s.Maintenance
-	if len(m.Pending) > 0 {
-		p.warn("Pending maintenance on " + strings.Join(m.Pending, ", ") + ". Check recovery before any change.")
-	}
-	if m.ServiceResult != "" && m.ServiceResult != "success" {
-		p.warn("Maintenance reported " + m.ServiceResult)
-	}
+	p.maintenance(s, o)
 	for _, c := range s.Containers {
 		if c.Health == "unhealthy" || c.State == "dead" || c.State == "restarting" {
 			p.warn("Check " + c.Name + p.sep() + c.State + " " + c.Health)
@@ -106,9 +101,6 @@ func (p printer) snapshot(s discovery.Snapshot, o options, code int) {
 	if s.Role != "" && s.Role != "unknown" {
 		p.text("Observed role" + p.sep() + s.Role)
 	}
-	if m.Installed && m.TimerKnown && m.Schedule != "" {
-		p.text("Maintenance schedule" + p.sep() + m.Schedule)
-	}
 	if o.verbose {
 		p.raw("")
 		p.title("Inventory details")
@@ -127,6 +119,80 @@ func (p printer) snapshot(s discovery.Snapshot, o options, code int) {
 			p.text("Owner" + p.sep() + c.Owner)
 			p.text("Image" + p.sep() + c.Image)
 		}
+	}
+}
+
+func (p printer) maintenance(s discovery.Snapshot, o options) {
+	m := s.Maintenance
+	if len(m.Pending) > 0 {
+		p.warn("Pending maintenance on " + strings.Join(m.Pending, ", ") + ". Resolve recovery before updates or setup.")
+	}
+	if slices.Contains(s.Issues, "maintenance.journal-unreadable") {
+		p.warn("Maintenance journal unreadable. Recovery status unknown. Preserve any interrupted writes.")
+	}
+	if slices.Contains(s.Issues, "maintenance.lock-unavailable") {
+		p.warn("Maintenance lock busy or unavailable. Check for a running updater.")
+	}
+	if m.ServiceResult != "" && m.ServiceResult != "success" {
+		p.warn("Last maintenance service result" + p.sep() + m.ServiceResult)
+	}
+	if !m.Installed && len(m.History) > 0 && s.MaintenanceBlocker() == nil {
+		p.text("Maintenance history only" + p.sep() + strings.Join(m.History, ", "))
+		p.text("No updater found. Retain the records for recovery.")
+		return
+	}
+	if !m.Installed && !slices.Contains(s.Issues, "maintenance.timer-unknown") && !slices.Contains(s.Issues, "maintenance.service-unknown") {
+		return
+	}
+	if slices.Contains(s.Issues, "maintenance.partial") {
+		p.warn("Incomplete maintenance installation. Review remaining units, script and configuration with their owner.")
+	}
+	value := func(state string) string {
+		if state == "" {
+			return "unknown"
+		}
+		return state
+	}
+	boot := value(m.TimerFileState)
+	if boot == "enabled-runtime" {
+		boot = "disabled (runtime only)"
+	}
+	p.text("Maintenance timer at boot" + p.sep() + boot)
+	p.text("Timer now" + p.sep() + value(m.TimerState))
+	switch {
+	case !m.NextRunKnown:
+		p.warn("Next run" + p.sep() + "unknown")
+	case m.NextRun == "":
+		p.text("No next run scheduled")
+		if m.Active {
+			p.text("The active timer may schedule another run after the service finishes.")
+		}
+	default:
+		if t, err := time.Parse(time.RFC3339, m.NextRun); err == nil {
+			p.text("Next run" + p.sep() + t.UTC().Format("2006-01-02 15:04:05 UTC"))
+		} else {
+			p.warn("Next run" + p.sep() + "unknown")
+		}
+	}
+	if m.Schedule != "" {
+		p.text("Configured schedule" + p.sep() + m.Schedule)
+		if m.RandomDelay != "" && m.RandomDelay != "0" {
+			p.text("Random delay up to " + m.RandomDelay)
+		}
+	}
+	p.text("Maintenance service now" + p.sep() + value(m.ServiceState))
+	if m.ServiceRunning() {
+		p.warn("The service can continue even if scheduling is disabled.")
+	}
+	if m.ServiceResult == "" || m.ServiceResult == "success" {
+		p.text("Last maintenance service result" + p.sep() + value(m.ServiceResult))
+	}
+	if m.Disabled() && !slices.Contains(s.Issues, "maintenance.partial") {
+		p.text("The updater stays installed. Retire it separately before a fresh bootstrap.")
+	}
+	if (m.Enabled || m.Active) && o.args[0] != "inspect" && o.host == "" && !o.all {
+		p.next("Preview pausing the timer only", "sudo", installedCLI, "maintenance", "disable", "--plan")
+		p.raw("")
 	}
 }
 
@@ -292,7 +358,7 @@ func (o options) remotePlan(r fleet.Result) (plan.Plan, bool) {
 	req := x.Request
 	if !isChange(req.Action) || req.Action == "plan" || req.Action != o.args[1] ||
 		req.Target != target || req.Config != o.config || req.ChangesCLI() ||
-		req.Tag != "" || req.Commit != "" || len(req.Reconciled) != 0 {
+		req.Tag != "" || req.Commit != "" || req.PublishedStable || len(req.Reconciled) != 0 {
 		return plan.Plan{}, false
 	}
 	// With no explicit catalogue the remote Linux CLI selects its own cwd.

@@ -101,7 +101,7 @@ jobs:
           # Core CI checked both guides' SHA-256 pins against this file.
           # Compare the public bytes without executing the download.
           url=$(grep -Eo 'https://raw\.githubusercontent\.com/j2-ms/stacksmith/v[0-9]+\.[0-9]+\.[0-9]+/scripts/start' README.md)
-          curl -qfsS --max-time 60 --max-filesize 8192 "$url" | cmp - scripts/start || {
+          curl -qfsS --max-time 60 --max-filesize 65536 "$url" | cmp - scripts/start || {
             echo "::error::Cannot verify the README launcher against the approved scripts/start"
             exit 1
           }
@@ -137,7 +137,7 @@ jobs:
           { cat LICENSE; echo; cat NOTICE; } > "$RUNNER_TEMP/licenses"
           dist/stacksmith-linux-amd64 licenses | cmp - "$RUNNER_TEMP/licenses"
           cp LICENSE NOTICE dist/
-          cp scripts/verify-release.sh dist/install.sh
+          cp scripts/start dist/install.sh
           cd dist
           sha256sum stacksmith-linux-amd64 stacksmith-linux-arm64 > SHA256SUMS
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -225,14 +225,16 @@ jobs:
           sha256sum stacksmith-linux-amd64 stacksmith-linux-arm64 | cmp - SHA256SUMS
           source="https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA"
           guide="$source/docs/release.md"
-          if [[ "$GITHUB_REF_NAME" == v0.3.0 ]]; then
-            highlights="**New in v0.3.0** — [Install on Linux]($source/README.md#stacksmith-core) in one command. The launcher is pinned by SHA-256 and verifies the installer before execution. [Save the recovery tool]($guide#save-the-recovery-tool) to identify the installed bytes even when the CLI will not start.
+          if [[ "$GITHUB_REF_NAME" == v0.4.0 ]]; then
+            highlights="**New in v0.4.0** — [Install on Linux]($source/README.md#stacksmith-core) with one command and one confirmation. The pinned launcher shows the publisher's stable version, architecture and commit. It can verify a temporary Cosign before use. Choose [strict mode]($guide#strict-selection) when your own approval specifies a tag and full commit.
 
-          **Upgrading from v0.2.0** — Run \`sudo /usr/local/bin/stacksmith\` and choose 11 to preview the signed update. Review the host and both hashes. Enter defers. After approval type \`apply\` and the full reviewed ID. Option 12 previews CLI removal. On v0.3.0 use \`sudo /usr/local/bin/stacksmith work\` to [recover a deferred plan or check removal blockers]($source/docs/work.md).
+          **Upgrading from v0.3.0** — The installed verifier still requires a compatible system Cosign and an independently approved tag and commit. [Save offline recovery]($guide#save-the-recovery-tool), [check pending work]($source/docs/work.md) and follow the [upgrade steps]($guide#update-the-cli). Review the host and both hashes before approving the full plan ID.
 
-          **Operator changes** — Review findings for the same SSH destination in the menu. Application checks distinguish declared settings from verified files. Rollout status checks the selected scope and expiry before suggesting approval. New Portainer setups serve the Stacksmith logo locally.
+          **New Servers** — [Check reserved names and ports]($source/docs/bootstrap.md#check-server-readiness) before setting up DNS. [Guided setup]($source/docs/bootstrap.md#guided-server-setup) saves missing private inputs after review. A separate apply starts services. Keep individual admin addresses or [isolate management on loopback]($source/docs/bootstrap.md#separate-management-access) behind your own restricted TCP forward. Existing routes stay in place.
 
-          **Scripts** — Incompatible \`brief\` and app \`verify\` responses now fail their fleet row and exit 1, even alongside partial hosts. A partial fleet without failures exits 2. Review the [v1 contract]($source/docs/operators.md#agent-contract) for new evidence fields and [report problems safely]($guide#report-a-problem)."
+          **Maintenance** — Check scheduling separately from the last service result. Preview \`sudo /usr/local/bin/stacksmith maintenance disable --plan\` to pause a recognized timer. [Retirement]($source/internal/maintenance/README.md#retire-a-legacy-updater) is separate. Keep completed history and resolve pending recovery before rebuilding.
+
+          **Scripts** — \`init server --check\` exits 2 for blocked or unchecked resources. Guided input requires a terminal. File-based plans and explicit release pins remain supported. Review the [v1 contract]($source/docs/operators.md#agent-contract) and [report problems safely]($guide#report-a-problem)."
           else
             highlights="Run \`stacksmith\` in a terminal for guided choices or \`stacksmith inspect --help\` for one task. On an installed Linux host you can preview a signed CLI update or check what would block removal."
           fi
@@ -249,7 +251,7 @@ jobs:
 
           [First install]($guide#first-install) · [First check]($guide#first-check) · [Workstation builds]($source/CONTRIBUTING.md#build-and-test) · [Upgrade]($guide#update-the-cli) · [Check the installed file]($guide#check-the-installed-file) · [Rollback]($guide#interruption-and-rollback) · [Uninstall and reinstall]($guide#uninstall-the-cli) · [Get help]($guide#troubleshooting) · [Contribute]($source/CONTRIBUTING.md)
 
-          Reviewed commit $GITHUB_SHA. Confirm the tag and full commit independently. Verify install.sh before execution.
+          Reviewed commit $GITHUB_SHA. For strict selection, confirm the tag and full commit independently. Verify install.sh before execution.
           EOF
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
             --title "Stacksmith Core $GITHUB_REF_NAME" \

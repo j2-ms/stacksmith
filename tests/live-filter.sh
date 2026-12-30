@@ -59,7 +59,8 @@ sudo systemctl start stacksmith-filter.socket
 filtered() {
   sudo curl -q --noproxy '*' --max-time 8 -sS --unix-socket "$socket" "$@"
 }
-filtered -f http://localhost/_ping | grep -qx OK
+ping=$(filtered -f http://localhost/_ping)
+[[ $ping == OK ]]
 api=$(docker version --format '{{.Server.APIVersion}}')
 base="http://localhost/v$api"
 echo "Checking read-only filter boundaries"
@@ -114,3 +115,9 @@ expect_route bravo 200
 docker stop -t 5 "$backend_b" >/dev/null
 expect_route bravo 404
 expect_route alpha 200
+
+echo "Checking login, status-only access and revocation with real Portainer"
+docker rm -fv "$proxy" >/dev/null
+proxy=
+docker pull portainer/portainer-ce:latest
+STACKSMITH_ACCESS_NETWORK="$network" go test -count=1 -timeout 3m -v -run '^TestManagementRoutes$' ./internal/base

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -27,6 +28,24 @@ func checkedFile(path string) error {
 		return errors.New("expected a root-owned file without group or world write permissions")
 	}
 	return nil
+}
+
+// The original installation uses mode 0644 for its nonsecret configuration
+// and units. Accept protected regular files, never links or writable inputs.
+func readProtected(path string, limit int64) ([]byte, error) {
+	if err := checkedFile(path); err != nil {
+		return nil, err
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil || int64(len(b)) > limit {
+		return nil, errors.New("maintenance file unavailable or too large")
+	}
+	return b, nil
 }
 
 func composeTrust(cfg []byte) error {
@@ -73,46 +92,15 @@ func units() map[string][]byte {
 	return map[string][]byte{"service": svc, "timer": lf(timer)}
 }
 
-func verifyUnits(ctx context.Context, install bool) error {
-	for suffix, body := range units() {
-		path := unitPath + suffix
-		if install {
-			if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
-				return errors.New("maintenance unit already exists")
-			}
-		} else {
-			b, err := state.Read(path)
-			if err != nil || !bytes.Equal(body, b) {
-				return errors.New("maintenance unit does not match the Core installation")
-			}
-		}
-		name := filepath.Base(path)
-		out, err := command(ctx, nil, "systemctl", "show", "--no-pager", "--property=FragmentPath,DropInPaths,LoadState,NeedDaemonReload", name)
-		if err != nil {
-			return err
-		}
-		if install {
-			if !strings.Contains(out, "LoadState=not-found") {
-				return errors.New("existing systemd maintenance unit detected")
-			}
-		} else if !strings.Contains(out, "LoadState=loaded") || !strings.Contains(out, "FragmentPath="+path) || !strings.Contains(out, "NeedDaemonReload=no") {
-			return errors.New("systemd is not using the expected maintenance units")
-		}
-		for _, line := range strings.Split(out, "\n") {
-			if strings.HasPrefix(line, "DropInPaths=") && line != "DropInPaths=" {
-				return errors.New("preserve existing maintenance unit overrides")
-			}
-		}
-	}
-	return nil
-}
-
 func Plan(ctx context.Context, s discovery.Snapshot, target string) (Change, error) {
 	if err := ctx.Err(); err != nil {
 		return Change{}, err
 	}
 	if s.OS != "linux" || os.Geteuid() != 0 {
 		return Change{}, errors.New("maintenance planning requires root on the target Linux host")
+	}
+	if target == "disable" {
+		return planDisable(ctx, s)
 	}
 	if _, err := command(ctx, nil, "python3", "-I", "-B", "-c", "import sys; sys.exit(sys.version_info < (3, 10))"); err != nil {
 		return Change{}, errors.New("maintenance needs /usr/bin/python3 version 3.10 or newer")
@@ -124,7 +112,7 @@ func Plan(ctx context.Context, s discovery.Snapshot, target string) (Change, err
 				return Change{}, errors.New("existing maintenance files or journal detected; preserve the installation")
 			}
 		}
-		if err := verifyUnits(ctx, true); err != nil {
+		if err := verifyUnits(ctx, absent, nil); err != nil {
 			return Change{}, err
 		}
 		data, err := state.Read(statusPath)
@@ -140,7 +128,7 @@ func Plan(ctx context.Context, s discovery.Snapshot, target string) (Change, err
 			return Change{}, errors.New("expected a protected legacy or Core installation")
 		}
 		if target == "enable" {
-			if err := verifyUnits(ctx, false); err != nil {
+			if err := verifyUnits(ctx, coreJob, nil); err != nil {
 				return Change{}, err
 			}
 		}
@@ -153,8 +141,8 @@ func Plan(ctx context.Context, s discovery.Snapshot, target string) (Change, err
 			}
 		}
 		var err error
-		cfg, err = os.ReadFile(configPath)
-		if err != nil || len(cfg) > 65536 {
+		cfg, err = readProtected(configPath, 65536)
+		if err != nil {
 			return Change{}, errors.New("maintenance configuration is unavailable")
 		}
 	}
@@ -196,11 +184,15 @@ func install(ctx context.Context, c Change) error {
 	if _, err := command(ctx, nil, "systemctl", "daemon-reload"); err != nil {
 		return err
 	}
-	return verifyUnits(ctx, false)
+	return verifyUnits(ctx, coreJob, nil)
 }
 
 func Apply(ctx context.Context, c Change) error {
-	s, err := discovery.Collect(ctx)
+	collect := discovery.Collect
+	if c.Target == "disable" {
+		collect = discovery.CollectMaintenance
+	}
+	s, err := collect(ctx)
 	if err != nil {
 		return err
 	}
@@ -210,6 +202,9 @@ func Apply(ctx context.Context, c Change) error {
 	}
 	if plan.Digest(current) != plan.Digest(c) {
 		return errors.New("maintenance inputs changed; create a new plan")
+	}
+	if c.Target == "disable" {
+		return disableTimer(ctx, current, s.Maintenance)
 	}
 	if c.Target == "install" {
 		if err := install(ctx, current); err != nil {
@@ -226,7 +221,7 @@ func Apply(ctx context.Context, c Change) error {
 		return err
 	}
 	if c.Target == "enable" {
-		if err := verifyUnits(ctx, false); err != nil {
+		if err := verifyUnits(ctx, coreJob, nil); err != nil {
 			return err
 		}
 		if _, err := command(ctx, nil, "systemctl", "enable", "--now", "stacksmith-maintenance.timer"); err != nil {

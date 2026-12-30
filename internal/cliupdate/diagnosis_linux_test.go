@@ -13,6 +13,8 @@ func TestVerifierDiagnostics(t *testing.T) {
 		{"cannot confirm signature for stacksmith-linux-arm64", "Stop and check approval"},
 		{"signature check timed out for SHA256SUMS", "Sigstore access"},
 		{"unexpected file list or checksum mismatch", "report the discrepancy privately"},
+		{"cannot download temporary Cosign", "Check HTTPS access"},
+		{"temporary Cosign checksum mismatch", "report the discrepancy privately"},
 		{"cannot download private-data", "trusted Bash"},
 		{"cannot download stacksmith-linux-amd64\nprivate-data", "trusted Bash"},
 	} {

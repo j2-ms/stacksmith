@@ -9,38 +9,47 @@
 | Retire or return | [Uninstall the CLI](#uninstall-the-cli) · [Interrupted work](#reconcile-interrupted-work-before-removal) · [Verify removal and reinstall](#verify-removal-and-reinstall) |
 | Review assets or ask for help | [Operator verification](#operator-verification) · [Troubleshooting](#troubleshooting) · [Report a problem](#report-a-problem) |
 
-Use the instructions linked from the [release page](https://github.com/j2-ms/stacksmith/releases) for your version. Keep this guide and the approval record somewhere available **without the installed CLI**. Release notes and a tag lookup alone cannot authorize a download.
+Use the instructions linked from the [release page](https://github.com/j2-ms/stacksmith/releases) for your version. Keep this guide and your review record somewhere available **without the installed CLI**.
 
 ## First install
 
-On the **Linux machine that will run the CLI**, use an authorized administrator account. Installation adds one root-owned executable, `/usr/local/bin/stacksmith` (0755). It starts no services and leaves Docker, workloads, timers, credentials and configuration alone. The installer refuses any existing path, including a broken symlink. For an existing installation, [check which copy runs](#find-the-active-copy) before considering an update.
+On the **Linux machine that will run the CLI**, use an authorized administrator account with sudo. Installation adds one root-owned executable, `/usr/local/bin/stacksmith` (0755). It starts no services and leaves Docker, workloads, timers, credentials and configuration alone. An existing path, even a broken symlink, blocks installation. [Check which copy runs](#find-the-active-copy) before considering an update.
 
-Obtain the stable tag (`vX.Y.Z`) and full lowercase 40-character **commit SHA** from an independent approval record. A lightweight Git tag carries no signature. The installer and updater check Sigstore signatures against the approved tag, commit and release workflow. Never take the approval from the downloaded files, release notes, a moving branch or a tag lookup alone.
+Have trusted Bash, GNU coreutils, `cmp`, `/usr/bin/curl`, CA certificates and Python 3.10+ on Linux x86_64 or aarch64. Use protected system paths and a local filesystem with free space, hard links and directory sync. Allow HTTPS to GitHub's public API, raw files, release assets and Sigstore trust metadata. The installer needs no login, Git, Go, checkout or system-wide Cosign. For the older updater see [system Cosign for v0.3.0](#system-cosign-for-v030).
 
-On Linux x86_64 or aarch64, provision trusted Bash, GNU coreutils, `cmp`, system curl (`/usr/bin/curl`), CA certificates and [Cosign](https://docs.sigstore.dev/cosign/system_config/installation/) (tested with v3.1.7). Keep the tools root-owned under protected system paths, with Cosign a regular executable in `/usr/local/bin` or `/usr/bin`. Allow HTTPS access to GitHub release assets and Sigstore trust metadata. No GitHub login, Git, Go or source checkout is needed.
-
-Use a local filesystem with free space, hard links and directory sync. Confirm the command and launcher digest against a trusted copy of these instructions. With sudo and a protected `/root`, run the [README command](../README.md#stacksmith-core).
+From a trusted copy of these instructions, run this [README command](../README.md#stacksmith-core) in a terminal.
 
 ```bash
-sudo /bin/bash -pec 'PATH=/usr/bin:/bin; f=$(mktemp /root/ss.XXXXXXXX); trap "rm -f $f" EXIT; curl -qfsm60 --max-filesize 8192 -o "$f" https://raw.githubusercontent.com/j2-ms/stacksmith/v0.3.0/scripts/start 2>/dev/null || { echo "Check curl and GitHub access" >&2; exit 1; }; echo "9a942973a7721b088e6b3ce55ca009e0dc449bbbefff3d1e0c20789ca2b41dc7  $f" | sha256sum -c --quiet -; /bin/bash -p "$f"'
+sudo /bin/bash -pec 'PATH=/usr/bin:/bin; f=$(mktemp /root/ss.XXXXXXXX); trap "rm -f $f" EXIT; curl -qfsm60 --max-filesize 65536 -o "$f" https://raw.githubusercontent.com/j2-ms/stacksmith/v0.4.0/scripts/start 2>/dev/null || { echo "Check curl and GitHub access" >&2; exit 1; }; echo "af9368030e574a25919c7ddedcd2e3509c6e217add2433da06ef1d632768eed1  $f" | sha256sum -c --quiet -; /bin/bash -p "$f" --start'
 ```
 
-The first download is the small [v0.3.0 launcher](../scripts/start). Bash stops on a download error or if GNU `sha256sum` finds a single different byte. Only a matching file runs, from a private temporary path. The pin comes from the trusted instructions. An attacker able to replace both the command and the pin could replace the launcher. Never copy a command from an untrusted page.
+**Published stable** trusts the Stacksmith publisher to select the release. The launcher cross-checks GitHub's latest full release against the published list and resolves its exact tag to a full commit. It rejects ambiguous refs, conflicting records and a selection below v0.4.0. It cannot detect a consistent replay of all public history above that floor. The workflow signature identifies a build. It cannot tell you who authorized publication. Use [strict selection](#strict-selection) if your organization approves each revision independently.
 
-1. Enter the approved tag and commit at the prompts. The launcher version identifies the helper only. No release is selected for you.
-2. The launcher downloads `install.sh` and its bundle. Cosign checks GitHub's OIDC issuer, Stacksmith's release workflow, the approved tag and revision, and the manual workflow trigger **before the installer runs**.
-3. The signed installer checks both binaries and `SHA256SUMS` against the same policy. It recomputes both digests and compares the entire list before running the native version probe.
-4. Expect the approved version, installed path and a [first check](#first-check). If directory sync fails after installation, the path may already exist. [Compare it without running it](#check-the-installed-file) before continuing. Avoid repeating the installer.
+1. The command checks the [v0.4.0 launcher](../scripts/start) against a SHA-256 pin **before it runs**. An attacker able to replace both the command and the pin could replace the launcher. Its version identifies the helper, which can select a newer release.
+2. Check the version, Linux architecture, commit and destination. Type `install` once to continue. Enter or EOF cancels. A change to the stable selection at recheck stops this run.
+3. The launcher checks for a suitable, protected system [Cosign](https://docs.sigstore.dev/cosign/system_config/installation/). Otherwise it downloads the official Linux binary for this architecture (about 150 MB) into a private temporary directory under `/root`. It checks a SHA-256 pin from the launcher before making the file executable. No system tool or package changes. The temporary binary is removed on completion, a handled interruption or failure.
+4. Cosign verifies `install.sh` and its bundle against GitHub's OIDC issuer, Stacksmith's release workflow, the manual trigger, selected tag and exact commit **before the installer executes**. The signed installer verifies both Linux binaries and `SHA256SUMS` against that revision. It recomputes and compares the entire list before the launcher runs the native version probe. Failed verification stops the installation.
+5. Expect the selected version, installed path and a [first check](#first-check). If directory sync fails after installation, the path may already exist. [Compare it without running it](#check-the-installed-file) before continuing.
 
 ## Save the recovery tool
 
-Before upgrading or removing the CLI, save this guide privately off-host. With independently approved values for **v0.3.0 or newer**, use this variation of the first command on the target. It verifies the installer and saves it with its bundle under a new private directory in `/root`. It leaves the installed path alone.
+Before upgrading or removing the CLI, save this guide privately off-host. Run the following on the target. Review the selected stable installer and type `save`. This verifies and saves only `install.sh` and its bundle under a new private directory in `/root`. It leaves the installed CLI alone.
 
 ```bash
-sudo /bin/bash -pec 'PATH=/usr/bin:/bin; f=$(mktemp /root/ss.XXXXXXXX); trap "rm -f $f" EXIT; curl -qfsm60 --max-filesize 8192 -o "$f" https://raw.githubusercontent.com/j2-ms/stacksmith/v0.3.0/scripts/start 2>/dev/null || { echo "Check curl and GitHub access" >&2; exit 1; }; echo "9a942973a7721b088e6b3ce55ca009e0dc449bbbefff3d1e0c20789ca2b41dc7  $f" | sha256sum -c --quiet -; /bin/bash -p "$f" --save'
+sudo /bin/bash -pec 'PATH=/usr/bin:/bin; f=$(mktemp /root/ss.XXXXXXXX); trap "rm -f $f" EXIT; curl -qfsm60 --max-filesize 65536 -o "$f" https://raw.githubusercontent.com/j2-ms/stacksmith/v0.4.0/scripts/start 2>/dev/null || { echo "Check curl and GitHub access" >&2; exit 1; }; echo "af9368030e574a25919c7ddedcd2e3509c6e217add2433da06ef1d632768eed1  $f" | sha256sum -c --quiet -; /bin/bash -p "$f" --start --save'
 ```
 
-Keep the printed directory and a protected copy of its contents. Save the host, tag, commit, full plan ID, original SHA-256, proposed SHA-256 for updates and recovery path independently at review. A v0.3.0 verifier can check earlier releases and plans. Keep using the same trusted verifier if the CLI stops working.
+For an independently approved release add `--strict` after `--save` inside the final quote. Recovery requires a v0.3.0 or newer installer. A v0.4.0 verifier can check earlier releases and plans. Keep the printed directory and a protected copy of its contents. At review, save the host, tag, commit, full plan ID, original SHA-256, proposed SHA-256 for updates and recovery path independently. The [offline check](#check-the-installed-file) needs neither network access, Cosign nor a working CLI.
+
+## Strict selection
+
+Use an **independently approved** `vX.Y.Z` tag and full lowercase 40-character commit SHA. Copying both from the same release page provides no independent approval. Obtain the pair from your organization's trusted review record, separately from the download. Strict selection skips automatic discovery and binds every signature check to exactly those values. A missing input or mismatch stops the operation.
+
+```bash
+sudo /bin/bash -pec 'PATH=/usr/bin:/bin; f=$(mktemp /root/ss.XXXXXXXX); trap "rm -f $f" EXIT; curl -qfsm60 --max-filesize 65536 -o "$f" https://raw.githubusercontent.com/j2-ms/stacksmith/v0.4.0/scripts/start 2>/dev/null || { echo "Check curl and GitHub access" >&2; exit 1; }; echo "af9368030e574a25919c7ddedcd2e3509c6e217add2433da06ef1d632768eed1  $f" | sha256sum -c --quiet -; /bin/bash -p "$f" --start --strict'
+```
+
+Enter the tag and commit, review the exact target and type `install`. This path supports earlier releases as well. A signature from a different commit never counts as a match.
 
 ## Find the active copy
 
@@ -72,18 +81,83 @@ stacksmith doctor operator@compute
 
 Both commands use the target's existing Python 3, install nothing there and leave credentials and journals unchecked. A useful result still exits 2. [Interpret the evidence](operators.md#first-look-before-installation) before choosing any changes.
 
+## System Cosign for v0.3.0
+
+The [v0.3.0 launcher](https://github.com/j2-ms/stacksmith/blob/v0.3.0/scripts/start) and **installed v0.3.0 updater** still require a system copy. The older updater cannot use a pin shipped inside a proposed update. Keep its trusted copy for both plan and apply. After upgrading to v0.4.0, you can leave it in place.
+
+A successful `cosign version` in your ordinary shell can be misleading. A Go install usually puts a user-owned executable under `~/go/bin`. The v3.1.7 ARM64 Debian package can put a symlink at `/usr/bin/cosign`. The v0.3.0 launcher resets PATH and requires a protected, root-owned **regular executable**. Changing your personal PATH cannot fix either case. Check the actual path and permissions before acting.
+
+```bash
+type -a cosign
+sudo /bin/bash -pc '
+  PATH=/usr/local/bin:/usr/bin:/bin
+  tool=$(type -P cosign) || { echo "No system Cosign found"; exit 1; }
+  stat -c "%n %F uid=%u mode=%a" "$tool"
+  mode=$(stat -c %a "$tool") || exit 1
+  [[ -x $tool && -f $tool && ! -L $tool && $(stat -c %u "$tool") == 0 ]] &&
+    (( (8#$mode & 06022) == 0 )) || { echo "Unsuitable system executable"; exit 1; }
+'
+```
+
+If a suitable tool is absent, ask the authorized system administrator to review the following standalone example for [Cosign v3.1.7](https://github.com/sigstore/cosign/releases/tag/v3.1.7). Use the pins from this trusted guide. The example checks the architecture and digest before creating a new root-owned executable under `/usr/local/bin`. It leaves package files under `/usr/bin` alone. A local executable there can take precedence over a packaged one. Check for other callers before proceeding. If the local name is taken, stop and consult its owner.
+
+```bash
+sudo /bin/bash -p <<'BASH'
+set -euo pipefail
+export PATH=/usr/bin:/bin
+umask 077
+for parent in / /usr /usr/local /usr/local/bin; do
+  [[ -d $parent && ! -L $parent && $(stat -c %u "$parent") == 0 ]]
+  mode=$(stat -c %a "$parent")
+  (( (8#$mode & 0022) == 0 ))
+done
+destination=/usr/local/bin/cosign
+[[ ! -e $destination && ! -L $destination ]] || { echo "Local name already in use"; exit 1; }
+case $(uname -sm) in
+  'Linux x86_64')
+    arch=amd64
+    pin=51c91de4d1a42872db0067b48518175e8cb08f6c1d53c21bdc8cb1c552f53afe ;;
+  'Linux aarch64'|'Linux arm64')
+    arch=arm64
+    pin=c84ae4e7cf6e53144927a255cc74f160d737d916332d2e78eec681ec33b90977 ;;
+  *) echo "Unsupported platform"; exit 1 ;;
+esac
+stage=$(mktemp -d /usr/local/bin/.cosign.XXXXXXXX)
+trap 'rm -rf -- "$stage"' EXIT
+curl -q --proto '=https' --proto-redir '=https' --fail --silent --location \
+  --connect-timeout 15 --max-time 180 --max-filesize 201326592 \
+  --output "$stage/cosign" "https://github.com/sigstore/cosign/releases/download/v3.1.7/cosign-linux-$arch"
+printf '%s  %s\n' "$pin" "$stage/cosign" | sha256sum -c -
+chown 0:0 "$stage/cosign"
+chmod 0755 "$stage/cosign"
+sync "$stage/cosign"
+ln -T -- "$stage/cosign" "$destination"
+sync /usr/local/bin
+BASH
+```
+
+Repeat the path check. Expect `/usr/local/bin/cosign`, a regular file owned by UID 0 with mode 755. Confirm the version with `/usr/local/bin/cosign version`. If the link or sync fails, check the destination before acting again. Do not overwrite an existing path or a package-managed tool.
+
 ## Before upgrading
 
-Read the proposed version's compatibility notes. [Save the recovery tool](#save-the-recovery-tool). On v0.3.0, `sudo /usr/local/bin/stacksmith work` shows [recent and unfinished work](work.md). Finish approved work, check outstanding plans, the private operation journal, maintenance transactions and any [rollout](../internal/rollout/README.md#recovery). Pause competing operators and reconcile missing receipts first. Keep an independent record of the **host**, active version, approved release, full plan ID, both hashes and recovery path. Confirm space and hard-link support on the installation filesystem. Keep the last known-good executable through your rollback window and until the replacement has passed a meaningful check.
+Read the proposed version's compatibility notes. [Save the recovery tool](#save-the-recovery-tool). On v0.3.0 and newer, `sudo /usr/local/bin/stacksmith work` shows [recent and unfinished work](work.md). Finish approved work, check outstanding plans, the private operation journal, maintenance transactions and any [rollout](../internal/rollout/README.md#recovery). Pause competing operators and reconcile missing receipts first. Keep an independent record of the **host**, active version, approved release, full plan ID, both hashes and recovery path. Confirm space and hard-link support on the installation filesystem. Keep the last known-good executable through your rollback window and until the replacement has passed a meaningful check.
 
 - `update` plans routine Traefik or Agent maintenance. `update server` plans a separately backed-up Portainer upgrade. See [service maintenance](../internal/maintenance/README.md#actions).
-- `update cli` changes only the installed CLI. Services keep running, including processes already using the old executable. Future invocations use the new copy. No automatic version selection or background update occurs.
+- `update cli` changes only the installed CLI. Services keep running, including processes already using the old executable. Future invocations use the new copy. Updates require an approved plan. No background update runs.
 
 ## Update the CLI
 
-On v0.2.0 and newer, run `sudo /usr/local/bin/stacksmith` in a terminal and choose **11**. Enter the new independently approved tag and commit. Compare the review below. After approval type `apply`, a space and the full plan ID at the decision prompt. Enter defers. The menu exits after replacing its own executable.
+**From v0.4.0 or newer**, run `sudo /usr/local/bin/stacksmith` and choose **11**. Enter selects published stable. For an independently approved tag and revision choose `strict`. At the decision prompt Enter defers. Only after approval type `apply`, a space and the full plan ID. The menu exits after replacing its own executable.
 
-For a separate preview or v0.1.0, use the following instead. The first command checks the current copy. The last writes a private plan and leaves the live executable in place.
+For the same published stable preview directly, run
+
+```sh
+sudo /usr/local/bin/stacksmith update cli --plan
+```
+
+Stable selection trusts the publisher. It refuses an older or identical version. The private plan records `publishedStable: true`, the exact tag and commit. Apply rechecks the public release, Git object, revision, bytes, host and installed executable. A changed selection requires a new review. If GitHub's public API is unavailable or rate limited, stop and check connectivity or wait for the limit to reset.
+
+**From v0.3.0 and earlier**, use the [system Cosign check](#system-cosign-for-v030) first. These versions require the separately approved tag and full commit for an upgrade to v0.4.0. On v0.2.0 and v0.3.0 you can use menu **11** with those values. For a separate **strict preview** on any version use the following. Both arguments are required together. The first command checks the current copy. The last writes a private plan and leaves the live executable in place.
 
 ```bash
 (
@@ -95,7 +169,7 @@ For a separate preview or v0.1.0, use the following instead. The first command c
 )
 ```
 
-Compare host, current and proposed versions, architecture, approved commit, hashes and recovery path. Both planning and apply use the **installed** verifier to fetch and verify the signed binaries and complete checksum list. Identical bytes are refused. An older release requires its own approval and compatibility check.
+Compare host, current and proposed versions, architecture, source commit, hashes and recovery path. Both planning and apply use the **installed** verifier to fetch and verify the signed binaries and complete checksum list. An installed v0.4.0 verifier uses the same Cosign policy as the launcher. A temporary verifier runs inside the private staging directory under `/var/lib/stacksmith`. Identical bytes are refused. Strict selection can target an older release only with its own approval and compatibility check.
 
 **Upgrading from v0.1.0?** The version check prints JSON. The plan ends with `stacksmith apply --plan <id>`. Copy just the **full 64-character ID** from that line. If v0.1.0 reports `apply requires a plan ID`, check for missing characters or extra text against the approved plan. Newer versions also show the ID under `Single-use plan ID`.
 
@@ -120,7 +194,7 @@ Plans bind the executable. Discard outstanding approvals made with another binar
 
 ## Check the installed file
 
-Stop competing work. Use the [saved, verified installer](#save-the-recovery-tool) from its protected directory in a trusted root Bash session. Neither check starts the installed file or a downloaded binary. These checks grant no approval.
+Stop competing work. Use the [saved, verified installer](#save-the-recovery-tool) from its protected directory in a trusted root Bash session. Neither check starts the installed or downloaded Stacksmith binaries. The online check can download and run pinned Cosign. These checks grant no approval.
 
 **Online** · Enter the independently approved tag and commit for the version you believe is live.
 
@@ -246,7 +320,7 @@ Expect the old version. Back as your ordinary user, repeat [the read-only check]
 
 ## Uninstall the CLI
 
-First [save the recovery tool](#save-the-recovery-tool). On v0.3.0, `sudo /usr/local/bin/stacksmith work removal` lists [blockers and unknowns](work.md) without staging a plan. Hand off external callers separately.
+First [save the recovery tool](#save-the-recovery-tool). On v0.3.0 and newer, `sudo /usr/local/bin/stacksmith work removal` lists [blockers and unknowns](work.md) without staging a plan. Hand off external callers separately.
 
 On v0.2.0 and newer, run `sudo /usr/local/bin/stacksmith` in a terminal and choose **12**. After review and approval, type `apply` followed by a space and the full plan ID. Enter saves the preview for later.
 
@@ -319,8 +393,10 @@ To return, check compatibility with retained `/etc/stacksmith`, `/var/lib/stacks
 | Missing command or unsupported platform | Have an administrator provision the trusted prerequisites, or use a [workstation build](../CONTRIBUTING.md#build-and-test). |
 | Permission denied or unsafe directory | Check the authorized account, owner, parent directories, mount options and space. Keep protections in place. |
 | Installed but directory sync unconfirmed | Check disk health and the installed digest against the verified build. Recheck the path after a restart before acting. |
-| Download failed | Check the exact approved tag, HTTPS and CA trust. Use a fresh private directory. |
-| Signature check inconclusive | Stop. Confirm the independent record, trusted verifier and Sigstore connectivity. A failed check alone cannot identify the cause. |
+| Stable selection unavailable | Check the public GitHub API, rate limit and Python 3. Conflicting or stale metadata requires checking the publication before continuing. |
+| Download failed | Check the selected tag, HTTPS, CA trust and available space. Use a fresh private directory. |
+| Temporary Cosign fails to start | Check executable mount permissions under `/root` and the CLI's private staging directory. A trusted system copy can be used on hosts with no-exec storage. |
+| Signature check inconclusive | Stop. Confirm the selected revision, trusted verifier and Sigstore connectivity. A failed check alone cannot identify the cause. |
 | Signature discrepancy or checksum mismatch | Keep the current copy and [report privately](../SECURITY.md). |
 | Already installed or old command found | [Identify the copy](#find-the-active-copy) and use a reviewed update for trusted installations. |
 | Apply failed or disconnected | [Check the live evidence](#interruption-and-rollback) before acting. A missing receipt never authorizes a retry. |
@@ -339,7 +415,7 @@ The [repository](https://github.com/j2-ms/stacksmith) and published release asse
 
 The signed `LICENSE` and `NOTICE` files let you review the Apache-2.0 license and third-party notices before installation. Both files are also embedded in each CLI. Run `stacksmith licenses` offline without root access to read them. With `--json`, the `license` and `notice` fields contain the full texts.
 
-With a verified v0.3.0 or newer `install.sh` or the equivalent [verifier](../scripts/verify-release.sh) from an approved checkout, use an ordinary account and a private directory. Enter the tag and commit from the independent record.
+With a verified v0.3.0 or newer `install.sh` or the equivalent [verifier](../scripts/start) from an approved checkout, use an ordinary account with trusted tools on PATH and a private directory. Enter the tag and commit from the independent record.
 
 ```bash
 (
@@ -354,7 +430,7 @@ With a verified v0.3.0 or newer `install.sh` or the equivalent [verifier](../scr
 )
 ```
 
-`--download-all` verifies all six files with their own [Cosign bundles](https://docs.sigstore.dev/cosign/verifying/verify/). `--verify-all` rechecks those downloads. Both compare the exact signed binary checksum list. Neither executes downloaded code. For just the binaries, checksum list and those three bundles, use `--download` or omit the mode to verify existing files. Cosign can still need access to trust metadata.
+`--download-all` verifies all six files with their own [Cosign bundles](https://docs.sigstore.dev/cosign/verifying/verify/). `--verify-all` rechecks those downloads. Both compare the exact signed binary checksum list without executing any of the six files. For just the binaries, checksum list and those three bundles, use `--download` or omit the mode to verify existing files. These checks can download and run pinned Cosign, which can need access to trust metadata.
 
 <a id="maintainer-procedure"></a>
 <a id="reproduction-and-tests"></a>

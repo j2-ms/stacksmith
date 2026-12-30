@@ -60,7 +60,10 @@ class Docs(unittest.TestCase):
         self.assertEqual(len(command.splitlines()), 1)
         self.assertEqual(BLOCK.findall(guide)[0][1], command)
         self.assertEqual(BLOCK.findall(guide)[1][1], command[:-1] + " --save'")
-        self.assertIn(" https://raw.githubusercontent.com/j2-ms/stacksmith/v0.3.0/scripts/start ", command)
+        self.assertEqual(BLOCK.findall(guide)[2][1], command[:-1] + " --strict'")
+        self.assertIn(" https://raw.githubusercontent.com/j2-ms/stacksmith/v0.4.0/scripts/start ", command)
+        self.assertTrue(command.endswith(" --start'"))
+        self.assertLessEqual((ROOT / "scripts/start").stat().st_size, 65536)
         self.assertNotIn("/latest", command)
         pin = hashlib.sha256((ROOT / "scripts/start").read_bytes()).hexdigest()
         self.assertIn(pin, command)
@@ -69,6 +72,18 @@ class Docs(unittest.TestCase):
             path = f"assets/brand/logo/{name}.svg"
             self.assertIn(path, readme)
             self.assertTrue((ROOT / path).is_file())
+
+    def test_cosign_pins_match_the_legacy_instructions_and_signing_job(self):
+        launcher = (ROOT / "scripts/start").read_text(encoding="utf-8")
+        guide = (ROOT / "docs/release.md").read_text(encoding="utf-8")
+        workflow = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        pins = dict(re.findall(r"(amd64|arm64)\) pin=([a-f0-9]{64}) ;;", launcher))
+        self.assertEqual(set(pins), {"amd64", "arm64"})
+        self.assertNotEqual(pins["amd64"], pins["arm64"])
+        for arch, digest in pins.items():
+            self.assertIn(f"arch={arch}\n    pin={digest} ;;", guide)
+        self.assertIn(pins["amd64"] + "  cosign", workflow)
+        self.assertIn("cp scripts/start dist/install.sh", workflow)
 
     def test_reporting_links(self):
         guide = (ROOT / "docs/release.md").read_text(encoding="utf-8")
@@ -122,18 +137,20 @@ class Docs(unittest.TestCase):
             self.assertIn(example, notes)
         for link in LINK.findall(notes):
             self.assertTrue(link.startswith(f"https://github.com/j2-ms/stacksmith/blob/{commit}/"), link)
+            self.check_link(ROOT / "README.md", link.split(f"/blob/{commit}/", 1)[1])
         return notes
 
     @unittest.skipUnless(shutil.which("bash"), "Bash required to render the release introduction")
     def test_release_introduction(self):
-        current = self.render_introduction("v0.3.0")
-        for expected in ("New in v0.3.0", "`sudo /usr/local/bin/stacksmith work`", "Upgrading from v0.2.0",
-                         "full reviewed ID", "save-the-recovery-tool", "Scripts",
+        current = self.render_introduction("v0.4.0")
+        for expected in ("New in v0.4.0", "temporary Cosign", "Upgrading from v0.3.0",
+                         "full plan ID", "save-the-recovery-tool", "Scripts", "guided-server-setup",
+                         "maintenance disable --plan", "separate-management-access", "init server --check",
                          "check-the-installed-file", "docs/work.md", "CONTRIBUTING.md#build-and-test"):
             self.assertIn(expected, current)
-        later = self.render_introduction("v0.3.1")
-        self.assertNotIn("New in v0.3.0", later)
-        self.assertNotIn("Upgrading from v0.2.0", later)
+        later = self.render_introduction("v0.4.1")
+        self.assertNotIn("New in v0.4.0", later)
+        self.assertNotIn("Upgrading from v0.3.0", later)
 
     @unittest.skipUnless(shutil.which("bash"), "Bash required for syntax checks")
     def test_shell_examples_parse(self):
