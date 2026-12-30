@@ -104,7 +104,8 @@ class Setup(ServerFixture):
             self.prompt(term, "Certificate contact email", "ops@mydomain.test")
             self.prompt(term, "Browser devices", "100.64.0.2")
             self.prompt(term, "local processes", "")
-            token = self.prompt(term, ASK_TOKEN, SECRET)
+            # Preserve the existing token and file-path paste behavior.
+            token = self.prompt(term, ASK_TOKEN, " " + SECRET + " ")
             self.assertNotIn("Status-only peers", token)
             self.prompt(term, SAVE, "y")
             self.expect_plan(term)
@@ -122,7 +123,7 @@ class Setup(ServerFixture):
             agent_start = len(term.transcript[term.stdout])
             term.send("2\n")
             self.prompt(term, "Portainer hostname", "remote.mydomain.test")
-            self.prompt(term, "Shared Agent secret", SECRET)
+            self.prompt(term, "Shared Agent secret", " " + SECRET + " ")
             self.assertFalse(ROOT.exists() or STATE.exists())
             self.prompt(term, SAVE, "y")
             self.prompt(term, "Check remote.mydomain.test? [y/N]", "")
@@ -139,7 +140,7 @@ class Setup(ServerFixture):
         original = CONFIG.stat().st_ino
         AGENT_SECRET.unlink()
         with self.terminal(command=("setup",)) as term:
-            self.prompt(term, "Shared Agent secret", "b")
+            self.prompt(term, "Shared Agent secret", " b ")
             term.expect("Kept the saved settings.")
             term.finish()
             self.assertNotIn(b"Choose 1 or 2", term.transcript[term.stdout])
@@ -541,7 +542,7 @@ class Setup(ServerFixture):
             self.assertNotIn("Portainer hostname", text)
             term.expect("Try again", error=True)
             source.chmod(0o600)
-            self.prompt(term, ASK_TOKEN, str(source))
+            self.prompt(term, ASK_TOKEN, " " + str(source) + " ")
             self.prompt(term, SAVE, "details")
             self.prompt(term, "Keep (root, 0600)", "y")
             self.expect_plan(term)

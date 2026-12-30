@@ -178,7 +178,7 @@ func (g *guide) resumeManagement(host, role, server, login string, reconnect fun
 			g.p.text("Use your account on an allowed device.")
 		}
 		g.p.raw(login)
-		g.p.text("For first sign-in only, use admin and your temporary password. Change it under My account. Keep the private file mounted for restarts.")
+		g.p.text("For first sign-in, use admin and the temporary password you set or the one Stacksmith generated. Change it under My account. Keep the file mounted.")
 		g.p.raw(bootstrapGuide + "complete-sign-in")
 		if role == "server" {
 			g.p.text("If the wizard opens, wait for Docker and choose Get Started.")

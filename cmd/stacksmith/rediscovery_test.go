@@ -50,6 +50,7 @@ func TestReinstallNeedsFreshPermissionToContactTheExistingServer(t *testing.T) {
 					strings.Contains(text, "No Server contacted") == tc.check ||
 					strings.Contains(text, "https://"+name) != (tc.check && role != "agent") ||
 					strings.Contains(text, bootstrapGuide+"complete-sign-in") != (tc.check && role != "agent") ||
+					strings.Contains(text, "the temporary password you set or the one Stacksmith generated") != (tc.check && role != "agent") ||
 					strings.Contains(text, "local Docker environment") != (tc.check && role == "server") ||
 					strings.Contains(text, bootstrapGuide+"register-the-agent") != (tc.check && role != "server") ||
 					strings.Contains(text, "Never add it twice.") != (tc.check && role != "server") ||

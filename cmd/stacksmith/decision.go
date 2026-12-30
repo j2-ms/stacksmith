@@ -229,7 +229,9 @@ func (g *guide) applyReviewed(x plan.Plan) error {
 	g.p.text("Portainer reads it from a private file at startup. Change it after signing in.")
 	g.p.text("Enter cancels installation and keeps the settings.")
 	for {
-		value, err := g.hiddenInput("Temporary password for admin")
+		// Never normalize the password. A pasted space must be rejected
+		// here rather than silently changing what the operator will type.
+		value, err := navigation(g.hiddenInput("Temporary password for admin"))
 		if err != nil || value == "" {
 			g.p.text("Installation has not started. Settings saved.")
 			g.continueLater(x.Request)

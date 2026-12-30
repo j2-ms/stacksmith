@@ -18,7 +18,8 @@ type firstPassword struct {
 
 var ErrFirstPassword = errors.New("Generate a unique password with 20 to 64 printable ASCII characters, at least eight distinct. Leave out spaces.")
 
-// WithFirstPassword borrows the buffer until apply returns. The caller clears it.
+// WithFirstPassword borrows this byte slice until apply returns. The caller
+// clears that slice. Other copies, including the input string, may remain in memory.
 // Leave room within Portainer's password hashing limit and avoid ambiguous
 // whitespace, line endings or text encodings in the mounted file.
 func WithFirstPassword(ctx context.Context, id string, value []byte) (context.Context, error) {

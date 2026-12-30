@@ -268,6 +268,7 @@ func (g *guide) setupField(s *base.Setup, field string) error {
 		}
 		for {
 			value, err := g.hiddenInput(label + " or protected file path")
+			value, err = navigation(strings.TrimSpace(value), err)
 			if err != nil {
 				return err
 			}
