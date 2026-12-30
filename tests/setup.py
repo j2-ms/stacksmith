@@ -62,7 +62,7 @@ class Setup(ServerFixture):
         # The first view keeps the decision and effect together. Ask for
         # the audit trail without losing the plan, then defer that exact ID.
         review = self.prompt(term, "Enter keeps the settings for later.", "details")
-        self.assertIn("Review setup for Portainer Server", review)
+        self.assertIn("Review installation", review)
         self.assertIn("Install Portainer", review)
         self.assertIn("now? [y/N]", review)
         self.assertNotIn("Single-use plan ID", review)
@@ -246,7 +246,12 @@ class Setup(ServerFixture):
             with self.subTest(width=width), self.terminal(width=width) as term:
                 if not CONFIG.exists():
                     devices = ",".join(f"workstation-{n:02d}" for n in range(25))
-                    self.config(term, devices)
+                    self.prompt(term, "Portainer hostname", HOST)
+                    self.prompt(term, "Certificate contact email", "ops@mydomain.test")
+                    self.prompt(term, "Browser devices", devices.replace("workstation-24", "out-of-range"))
+                    term.expect("Choice 25 of 25.", error=True)
+                    self.prompt(term, "Replacement device", "workstation-24")
+                    self.prompt(term, "local processes", "")
                     self.prompt(term, ASK_TOKEN, SECRET)
                     before = term.expect("> ")
                     self.assertLess(before.index("workstation-00"), before.index("workstation-24"))

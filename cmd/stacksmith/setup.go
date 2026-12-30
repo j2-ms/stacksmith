@@ -39,9 +39,7 @@ func (g *guide) collectInputs(s *base.Setup, agent bool) error {
 		if previous != "" && previous != s.Address {
 			g.p.text("Server address changed from " + previous + " to " + s.Address + ".")
 		}
-		for _, line := range s.Config.AccessSummary(previous) {
-			g.p.text(line)
-		}
+		g.p.setupLines(s.Config.AccessSummary(previous))
 		fields = append(fields, "access")
 	} else if s.HasConfig() {
 		g.p.text("Keeping the saved settings for " + s.Config.Server + ".")
@@ -301,9 +299,7 @@ func (p printer) reviewServer(s *base.Setup) {
 	p.raw("")
 	p.title(s.Host + p.sep() + "Server settings")
 	p.text("Certificate contact " + s.Config.Email)
-	for _, line := range s.Config.AccessSummary(s.Address) {
-		p.text(line)
-	}
+	p.setupLines(s.Config.AccessSummary(s.Address))
 	p.text("Cloudflare token hidden. Scope unchecked.")
 	if !s.HasConfig() {
 		p.text("Type peers to grant Agents status access.")

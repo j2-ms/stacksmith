@@ -131,6 +131,57 @@ func TestChangedServerAddressCannotTransferLocalAccess(t *testing.T) {
 	}
 }
 
+func TestCorrectOnlyOneDeviceAtATime(t *testing.T) {
+	peers := []discovery.Device{
+		{Name: "fern", ID: "private-fern", Address: "100.64.0.21"},
+		{Name: "kite", ID: "private-kite", Address: "100.64.0.22"},
+	}
+	for _, tc := range []struct{ answer, want string }{
+		{"1,3\n2\n", "fern, kite"}, {"1,fern,2\n-\n", "fern, kite"},
+		{"1,,2\n-\n", "fern, kite"}, {"1,wrong\nb\n2\n", "kite"},
+		{"1,100.64.0.1\n2\n", "fern, kite"}, {"1,192.0.2.1\n2\n", "fern, kite"},
+		{"1,wrong\n1,2\n2\n", "fern, kite"},
+	} {
+		var out bytes.Buffer
+		p := printer{out: &out, width: 44}
+		g := newGuide(t.Context(), strings.NewReader(tc.answer), p, p, options{})
+		s := &base.Setup{Address: "100.64.0.1"}
+		if err := g.browserAccess(s, peers); err != nil || deviceAnswer(s, peers) != tc.want ||
+			!strings.Contains(out.String(), "Choice 2 of ") || !strings.Contains(out.String(), "Replacement device") ||
+			strings.Contains(out.String(), "private-") {
+			t.Fatalf("unexpected correction: %v %s", err, out.String())
+		}
+	}
+	var out bytes.Buffer
+	p := printer{out: &out, width: 44}
+	g := newGuide(t.Context(), strings.NewReader("1,wrong\nq\n"), p, p, options{})
+	s := &base.Setup{Address: "100.64.0.1"}
+	if err := g.browserAccess(s, peers); !errors.Is(err, quit) || len(s.Config.AdminIPs) != 0 {
+		t.Fatal("cancel saved a partial selection")
+	}
+}
+
+func TestLongDeviceListsPreservePairingAndReadingOrder(t *testing.T) {
+	choices := []string{"fern  100.64.0.1", "kite  100.64.0.2", "lake  100.64.0.3", "moss  100.64.0.4", "wave  100.64.0.5"}
+	for _, width := range []int{20, 44, 80} {
+		var out bytes.Buffer
+		p := printer{out: &out, width: width}
+		lines := append(append([]string{"Sign-in and API access by IP"}, choices...), "Status only")
+		p.setupLines(lines)
+		if strings.Join(strings.Fields(out.String()), " ") != strings.Join(strings.Fields(strings.Join(lines, " ")), " ") {
+			t.Fatal("unexpected order or missing names", out.String())
+		}
+		for _, row := range strings.Split(out.String(), "\n") {
+			if len(row) > width {
+				t.Fatalf("line too wide at %d: %q", width, row)
+			}
+		}
+		if width >= 44 && strings.Count(out.String(), "\n") >= len(lines) {
+			t.Fatal("short names should share a row", out.String())
+		}
+	}
+}
+
 func TestBrowserAccessWithoutAnInventory(t *testing.T) {
 	s := &base.Setup{Address: "100.64.0.1"}
 	var out bytes.Buffer
