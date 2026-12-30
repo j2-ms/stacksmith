@@ -12,6 +12,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/j2-ms/stacksmith/internal/discovery"
 )
 
 // The test driver cannot reliably check privileged ports on a shared runner.
@@ -81,6 +83,55 @@ func routeTestArgs(t *testing.T, command []string, mode string) ([]string, []rou
 	return args, listeners
 }
 
+type routeService struct {
+	Image      string
+	Command    []string
+	Labels     map[string]string
+	User       string
+	Privileged bool
+	CapAdd     []string `json:"cap_add"`
+	CapDrop    []string `json:"cap_drop"`
+}
+
+func renderRouteServices(t *testing.T, dir string, cfg Config, peers []discovery.Device) map[string]routeService {
+	t.Helper()
+	if err := cfg.CheckAccess(); err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.matchDevices(peers); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(t.Context(), "docker", "compose", "-p", "access-test", "-f", "docker-compose.yml",
+		"-f", "traefik.yml", "config", "--format", "json")
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "AGENT_SECRET=test-only", "ACME_EMAIL=ops@mydomain.test",
+		"CLOUDFLARE_DNS_API_TOKEN=test-only", "TRAEFIK_TAILSCALE_IP=127.0.0.5", "TRAEFIK_SECONDARY_IP=127.0.0.2",
+		"TRAEFIK_DYNAMIC_CONFIG_DIR="+dir, "TRAEFIK_CERTS_DIR="+dir)
+	for _, v := range cfg.managementEnv("100.64.0.5") {
+		cmd.Env = append(cmd.Env, strings.ReplaceAll(v, "100.64.0.", "127.0.0."))
+	}
+	var spec struct{ Services map[string]routeService }
+	data, err := cmd.Output()
+	if err != nil || json.Unmarshal(data, &spec) != nil {
+		t.Fatal("could not render access fixture", err)
+	}
+	return spec.Services
+}
+
+func (service routeService) labels(network string) []string {
+	var args []string
+	for key, value := range service.Labels {
+		switch {
+		case key == "traefik.docker.network":
+			value = network
+		case strings.HasSuffix(key, ".tls.certresolver"):
+			key, value = strings.TrimSuffix(key, ".certresolver"), "true"
+		}
+		args = append(args, "--label", key+"="+value)
+	}
+	return args
+}
+
 // Run only inside tests/live-filter.sh. Use actual Compose expansion, the
 // filtered Docker provider and Portainer without any Docker access. Replace
 // tailnet addresses with loopback aliases and ACME with a disposable CA.
@@ -118,6 +169,11 @@ func TestManagementRoutes(t *testing.T) {
 	startContainer(t, "--network", network, "--label", "traefik.enable=true",
 		"--label", "traefik.http.routers.app.rule=Host(`app.mydomain.test`)",
 		"--label", "traefik.http.routers.app.tls=true", "--label", "traefik.http.services.app.loadbalancer.server.port=80", "nginx:alpine")
+	peers := []discovery.Device{
+		{Name: "desk", ID: "test-desk", Address: "100.64.0.2"},
+		{Name: "tablet", ID: "test-tablet", Address: "100.64.0.6"},
+		{Name: "kiosk", ID: "test-kiosk", Address: "100.64.0.4"},
+	}
 	for _, mode := range []string{"devices", Loopback} {
 		t.Run(mode, func(t *testing.T) {
 			// Use a separate password per Server. Only Portainer gets the file,
@@ -131,38 +187,18 @@ func TestManagementRoutes(t *testing.T) {
 			if mode == Loopback {
 				cfg.AdminAccess = Loopback
 			} else {
-				cfg.AdminIPs = []string{"100.64.0.2"}
+				cfg.Devices = peers[:2]
+				for _, d := range cfg.Devices {
+					cfg.AdminIPs = append(cfg.AdminIPs, d.Address)
+				}
 			}
 			router, err := cfg.traefikCompose()
 			if err != nil {
 				t.Fatal(err)
 			}
 			write("traefik.yml", string(router))
-			cmd := exec.CommandContext(t.Context(), "docker", "compose", "-p", "access-test", "-f", "docker-compose.yml",
-				"-f", "traefik.yml", "config", "--format", "json")
-			cmd.Dir = dir
-			cmd.Env = append(os.Environ(), "AGENT_SECRET=test-only", "ACME_EMAIL=ops@mydomain.test",
-				"CLOUDFLARE_DNS_API_TOKEN=test-only", "TRAEFIK_TAILSCALE_IP=127.0.0.5", "TRAEFIK_SECONDARY_IP=127.0.0.2",
-				"TRAEFIK_DYNAMIC_CONFIG_DIR="+dir, "TRAEFIK_CERTS_DIR="+dir)
-			for _, v := range cfg.managementEnv("100.64.0.5") {
-				cmd.Env = append(cmd.Env, strings.ReplaceAll(v, "100.64.0.", "127.0.0."))
-			}
-			var spec struct {
-				Services map[string]struct {
-					Image      string
-					Command    []string
-					Labels     map[string]string
-					User       string
-					Privileged bool
-					CapAdd     []string `json:"cap_add"`
-					CapDrop    []string `json:"cap_drop"`
-				}
-			}
-			data, err := cmd.Output()
-			if err != nil || json.Unmarshal(data, &spec) != nil {
-				t.Fatal("could not render access fixture", err)
-			}
-			service := spec.Services["traefik"]
+			services := renderRouteServices(t, dir, cfg, peers)
+			service := services["traefik"]
 			if service.Image == "" || service.Privileged || service.User != "" || len(service.CapAdd)+len(service.CapDrop) > 0 {
 				t.Fatal("recheck the access fixture against the Traefik image, user and capabilities")
 			}
@@ -183,21 +219,13 @@ func TestManagementRoutes(t *testing.T) {
 					t.Fatalf("%s: port check failed: %s: %v (before startup)", mode, forward, err)
 				}
 			}
-			var routerID string
+			var routerID, serverID string
 			for _, name := range []string{"portainer", "traefik"} {
-				service := spec.Services[name]
-				var args []string
-				for key, value := range service.Labels {
-					switch {
-					case key == "traefik.docker.network":
-						value = network
-					case strings.HasSuffix(key, ".tls.certresolver"):
-						key, value = strings.TrimSuffix(key, ".certresolver"), "true"
-					}
-					args = append(args, "--label", key+"="+value)
-				}
+				service := services[name]
+				args := service.labels(network)
 				if name == "portainer" {
-					args = append(args, "--network", network, "--mount", "type=bind,src="+passwordFile+",dst=/run/secrets/bootstrap,readonly", service.Image)
+					args = append(args, "--network", network, "--mount", "type=volume,dst=/data",
+						"--mount", "type=bind,src="+passwordFile+",dst=/run/secrets/bootstrap,readonly", service.Image)
 					args = append(args, service.Command...)
 				} else {
 					args = append(args, "--network", "host", "--mount", "type=bind,src="+dir+",dst=/tls,readonly",
@@ -208,6 +236,8 @@ func TestManagementRoutes(t *testing.T) {
 				id := startContainer(t, args...)
 				if name == "traefik" {
 					routerID = id
+				} else {
+					serverID = id
 				}
 			}
 			probe := func(client, name, port, method, path string) (string, error) {
@@ -283,6 +313,57 @@ func TestManagementRoutes(t *testing.T) {
 				check(denied, client, "admin", "443", "POST", "/api/status")
 				check(denied, client, "admin", "443", "GET", "/api/system/status")
 				check(denied, client, "admin", "443", "POST", "/api/backup")
+			}
+			if mode == Loopback {
+				return
+			}
+			check("200", "6", "admin", "443", "GET", "/")
+			check("401", "6", "admin", "443", "GET", "/api/users")
+			check("200", "6", "admin", "443", "GET", "/api/status")
+
+			// Traefik enforces the IP snapshot on the installed Docker labels.
+			// Keep the tablet visible. Recreate only the disposable Server with
+			// new labels and its original data and read-only bootstrap mount.
+			statusPeer := testRoute{cfg.Server, "127.0.0.3", routeTestEndpoint("127.0.0.5:443"), roots}
+			var before, after struct{ InstanceID string }
+			statusPeer.readJSON(t, "/api/status", nil, &before)
+			cfg.Devices, cfg.AdminIPs = cfg.Devices[:1], cfg.AdminIPs[:1]
+			replacement := renderRouteServices(t, dir, cfg, peers)["portainer"]
+			if err := exec.CommandContext(t.Context(), "docker", "stop", "--timeout", "10", serverID).Run(); err != nil {
+				t.Fatal("could not stop the disposable Server before replacing its labels")
+			}
+			args := append(replacement.labels(network), "--network", network, "--volumes-from", serverID, replacement.Image)
+			replacementID := startContainer(t, append(args, replacement.Command...)...)
+
+			// Each probe starts a new curl process. Wait for the Docker provider
+			// to observe both the removal and the new backend before asserting.
+			deadline = time.Now().Add(30 * time.Second)
+			for {
+				tablet, err := probe("6", "admin", "443", "GET", "/")
+				status, statusErr := probe("3", "admin", "443", "GET", "/api/status")
+				if tablet == "403" && err == nil && status == "200" && statusErr == nil {
+					break
+				}
+				requireRouter(t, routerID, mode, listeners)
+				if !containerState(t, replacementID).Running {
+					t.Fatal("the disposable Server stopped after replacing its access labels")
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("after revocation, tablet got %s and status peer got %s", tablet, status)
+				}
+				time.Sleep(time.Second)
+			}
+			for _, path := range []string{"/", "/api/users", "/api/status", "/api/system/status"} {
+				check("403", "6", "admin", "443", "GET", path)
+			}
+			check("200", "6", "app", "443", "GET", "/")
+			check("403", "4", "admin", "443", "GET", "/")
+			check("403", "3", "admin", "443", "GET", "/")
+			check("200", "2", "admin", "443", "GET", "/")
+			checkFirstLogin(t, cfg, roots, password)
+			statusPeer.readJSON(t, "/api/status", nil, &after)
+			if before.InstanceID == "" || before != after {
+				t.Fatal("device revocation changed the Portainer identity")
 			}
 		})
 	}

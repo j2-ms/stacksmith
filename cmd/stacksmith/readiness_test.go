@@ -115,18 +115,7 @@ func TestBlockedSetupWithoutAnyRoleStopsBeforePrompt(t *testing.T) {
 	}
 }
 
-func TestFirstHostReadinessShowsUncheckedResourcesAndVerboseEvidence(t *testing.T) {
-	r := base.Readiness{Checks: []base.ReadinessCheck{
-		{ID: "docker.inventory", Status: "unchecked", Resource: "Docker inventory"},
-		{ID: "docker.volume.data", Status: "unchecked", Resource: "volume data"},
-		{ID: "host.secondary.80", Status: "unchecked", Resource: "TCP 80"},
-		{ID: "host.secondary.443", Status: "unchecked", Resource: "TCP 443"},
-		{ID: "tailscale", Status: "clear", Resource: "Tailscale"},
-		{ID: "core", Status: "unchecked", Resource: "/etc/stacksmith/core"},
-	}}
-	if got := uncheckedResources(r); got != "Docker resources, host ports, reserved paths" {
-		t.Fatal(got)
-	}
+func TestFirstHostReadinessOnlyShowsActionableOrVerboseEvidence(t *testing.T) {
 	for _, verbose := range []bool{false, true} {
 		for _, unchecked := range []bool{false, true} {
 			var out bytes.Buffer
@@ -149,9 +138,9 @@ func TestFirstHostReadinessShowsUncheckedResourcesAndVerboseEvidence(t *testing.
 			stop := unchecked && os.Geteuid() == 0
 			if stop && !errors.Is(err, applyFailed) || !stop && err != nil ||
 				strings.Contains(text, "Clear - Management network") != verbose ||
-				strings.Contains(text, "Docker inventory") != unchecked || strings.Contains(text, "Tailscale Serve") != unchecked ||
+				strings.Contains(text, "Docker inventory") != (unchecked && (verbose || stop)) || strings.Contains(text, "Tailscale Serve") != (unchecked && (verbose || stop)) ||
 				strings.Contains(text, "Check local access") != (unchecked && (verbose || stop)) ||
-				strings.Contains(text, "recheck with administrator access") != (unchecked && !stop) ||
+				strings.Contains(text, "100.64.0.1") ||
 				strings.Contains(text, "stacksmith init") || strings.Contains(text, "> ") {
 				t.Fatal(verbose, unchecked, err, out.String())
 			}

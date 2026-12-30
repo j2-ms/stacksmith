@@ -10,8 +10,9 @@ import (
 	"github.com/j2-ms/stacksmith/internal/discovery"
 )
 
-// A bare interactive join selects a trusted local file, never a destination
-// typed into a prompt. Named commands go through the same check in control.
+// A bare interactive join may save missing defaults. Only the reviewed
+// protected file can supply a destination. Named commands use the same
+// check in control and never collect missing inputs.
 func (g *guide) confirmJoin(o *options) error {
 	if o.config != "" && !safeAbsolutePath(o.config) {
 		return errors.New("Choose a clean absolute path to the private settings file.")
@@ -19,6 +20,17 @@ func (g *guide) confirmJoin(o *options) error {
 	host, err := discovery.LocalHostname()
 	if err != nil {
 		return err
+	}
+	if o.config == "" && base.AgentInputsMissing() {
+		g.p.text("Checking this host for the Agent. No Server contact yet.")
+		s, err := g.setupInputs("join")
+		if err != nil {
+			if errors.Is(err, back) || errors.Is(err, quit) {
+				g.p.text("No settings saved. No Server contacted.")
+			}
+			return err
+		}
+		return g.reviewJoin(o, s.Host, s.JoinSettings())
 	}
 	settings, err := base.ReadJoin(g.ctx, o.config)
 	if err != nil {
@@ -47,13 +59,16 @@ func (g *guide) reviewJoin(o *options, host string, settings base.JoinSettings) 
 		p := g.p
 		p.out = &review
 		p.title(host + p.sep() + "Connect to Portainer")
-		p.text("Selected Agent settings")
-		p.raw(path)
+		if o.config != "" || o.verbose {
+			p.text("Selected Agent settings")
+			p.raw(path)
+		}
 		p.text("An installed Agent would let this Server administer Docker on " + host + ".")
 		if settings.Routing {
 			p.text("The installation also includes Traefik for local apps.")
 		}
-		p.text("Check the Server name and HTTPS status without credentials. You decide separately whether to install. No forwarding will be enabled.")
+		p.text("This checks HTTPS without credentials. You decide separately whether to install. No forwarding will be enabled.")
+		p.raw("")
 		p.title("Check " + settings.Server + "? [y/N]")
 		s, err := g.readDecision(&review)
 		if err != nil {

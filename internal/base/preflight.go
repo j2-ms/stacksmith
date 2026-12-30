@@ -94,9 +94,9 @@ func planFilter(ctx context.Context, c *Change) error {
 		if _, err = run(ctx, "systemctl", "is-active", "--quiet", "stacksmith-filter.socket"); err != nil {
 			return errors.New("The existing filter socket is inactive. Check its installation before continuing.")
 		}
-		c.Impact.Preserves = append(c.Impact.Preserves, "Existing Stacksmith filter units")
+		c.Impact.Preserves = append(c.Impact.Preserves, "existing filter units")
 	} else {
-		c.Impact.Changes = append(c.Impact.Changes, "Install systemd socket and Docker discovery filter")
+		c.Impact.Changes = append(c.Impact.Changes, "Install the systemd Docker socket filter.")
 	}
 	c.Impact.Verification = append(c.Impact.Verification, "Confirm Docker negotiation through the filtered Unix socket")
 	return nil

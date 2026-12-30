@@ -9,12 +9,15 @@ projects by hand.
 ## My first host
 
 I install the CLI with one command that stays the same across releases.
-I run `stacksmith setup` from my usual login. Stacksmith checks the host before
-asking me for credentials. If something is missing, it tells me what I
-need, how to check it and where to pick up again.
+I run `stacksmith setup` from my usual login. I choose whether to run
+Portainer here or connect this Docker host to a Server I already use.
+Stacksmith checks what my choice needs before asking for credentials.
+If something is missing, it tells me what I need, how to check it and
+where to pick up again.
 
-I choose the name I’ll open in my browser, which devices can sign in and
-how Traefik gets its certificate. Stacksmith handles the wiring between
+I choose the Portainer hostname, which devices can reach sign-in and
+how Traefik gets its certificate. I can pick devices by name and check
+what access each will have. Stacksmith handles the wiring between
 Docker, Traefik and Portainer. It shows me which private settings it will
 save and asks separately before starting services. I can correct one answer
 without starting over.

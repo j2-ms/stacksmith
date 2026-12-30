@@ -12,9 +12,11 @@ import (
 	"strings"
 
 	"github.com/j2-ms/stacksmith/internal/adopt"
+	"github.com/j2-ms/stacksmith/internal/base"
 	"github.com/j2-ms/stacksmith/internal/catalog"
 	"github.com/j2-ms/stacksmith/internal/control"
 	"github.com/j2-ms/stacksmith/internal/plan"
+	"github.com/j2-ms/stacksmith/internal/progress"
 	"github.com/j2-ms/stacksmith/internal/recovery"
 )
 
@@ -108,6 +110,9 @@ func (g *guide) ask(q question) (string, error) {
 		if s == "" {
 			s = q.initial
 		}
+		if q.validate == nil {
+			return s, nil
+		}
 		if err = q.validate(s); err != nil {
 			g.diag.warn("Try again" + g.p.sep() + err.Error())
 			continue
@@ -157,7 +162,7 @@ func (g *guide) chooseBaseline() ([]string, error) {
 }
 
 func (g *guide) taskError(o options, cause error) error {
-	if errors.Is(cause, applyFailed) || errors.Is(cause, quit) || errors.Is(cause, back) || errors.Is(cause, io.EOF) {
+	if errors.Is(cause, applyFailed) || errors.Is(cause, quit) || errors.Is(cause, back) || errors.Is(cause, changeGoal) || errors.Is(cause, io.EOF) {
 		return cause
 	}
 	g.diag.failure(o, cause)
@@ -189,18 +194,19 @@ func (g *guide) perform(o options) error {
 	if g.ctx.Err() != nil {
 		return g.ctx.Err()
 	}
+	if !o.verbose && (o.setup || slices.Equal(o.args, []string{"join"})) {
+		g.ctx = progress.StepsOnly(g.ctx)
+	}
 	if o.firstHost {
 		if handled, err := g.rediscover(o); handled {
 			return err
 		}
 		o.firstHost = false
-		if err := g.firstHostCheck(); err != nil {
-			return g.taskError(o, err)
-		}
+		return g.firstUse(o)
 	}
 	if g.local {
 		if handled, err := g.access(o); handled {
-			if err != nil && !errors.Is(err, quit) && !errors.Is(err, applyFailed) {
+			if err != nil && !errors.Is(err, quit) && !errors.Is(err, applyFailed) && !errors.Is(err, changeGoal) {
 				g.diag.failure(o, err)
 				return applyFailed
 			}
@@ -212,8 +218,12 @@ func (g *guide) perform(o options) error {
 			return g.taskError(o, err)
 		}
 	}
+	guidedSetup := o.setup
 	if o.setup {
-		if err := g.serverSetup(o.args[1]); err != nil {
+		if _, err := g.setupInputs(o.args[1]); err != nil {
+			if errors.Is(err, changeGoal) {
+				return err
+			}
 			if errors.Is(err, quit) || errors.Is(err, back) {
 				g.p.text("Setup cancelled. No files saved.")
 				if g.direct {
@@ -230,9 +240,23 @@ func (g *guide) perform(o options) error {
 	}
 	result, code, err := g.run(g.ctx, o)
 	if err != nil {
+		if guidedSetup && errors.Is(err, base.ErrDevicesChanged) {
+			// Recheck the saved identities. A device that came back
+			// unchanged can keep its place in the list.
+			yes, askErr := g.confirmReturn([]string{err.Error()}, "Check the saved devices again?")
+			if askErr != nil || !yes {
+				return askErr
+			}
+			return g.task([]string{"init", o.args[1], "--setup"})
+		}
 		// A failed sync or audit may follow a successful commit. Stop here,
 		// including when the old executable may already have been replaced.
 		if o.id != "" {
+			if errors.Is(err, base.ErrDevicesChanged) {
+				// A guided decision can offer a correction before dispatch.
+				// Explicit apply goes through dispatch and failure directly.
+				return err
+			}
 			if r, ok := result.(control.Receipt); ok {
 				g.diag.componentResults(r.Components)
 			}
