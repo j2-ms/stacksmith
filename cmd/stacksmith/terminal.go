@@ -15,9 +15,9 @@ import (
 	"unicode/utf8"
 )
 
-// Privileged Linux examples always use the installed CLI. Only ordinary
-// workstation follow-ups may inherit the executable that started the menu.
-const installedCLI = "/usr/local/bin/stacksmith"
+// Display names only. SSH, services and changes to the installed file use
+// their own absolute paths. Never substitute a workstation build after sudo.
+const installedCLI = "stacksmith"
 const sudoCLI = "sudo " + installedCLI + " "
 
 // Human output has a single trust boundary. Never let a remote message
@@ -35,6 +35,7 @@ type printer struct {
 	out          io.Writer
 	width        int
 	color, ascii bool
+	guided       bool
 	executable   func() string
 }
 
@@ -128,12 +129,19 @@ func quoteArg(arg string, windows bool) string {
 	return "'" + arg + "'"
 }
 
-// Prefer the operator's spelling when it identifies the running executable.
-// argv[0] alone need not name that file. If PATH disagrees, use the full path.
+// Use the short command even after an absolute launch when it still selects
+// the same file. A local build must not point the user to a different copy.
 func selectedExecutable() string {
 	path, err := os.Executable()
 	if err != nil || !filepath.IsAbs(path) {
 		return ""
+	}
+	if found, err := exec.LookPath(installedCLI); err == nil {
+		current, err1 := os.Stat(path)
+		selected, err2 := os.Stat(found)
+		if err1 == nil && err2 == nil && os.SameFile(current, selected) {
+			return installedCLI
+		}
 	}
 	// PowerShell expands .\stacksmith.exe before starting the process.
 	// Keep a build in the current directory easy to run without a PATH entry.
@@ -143,12 +151,7 @@ func selectedExecutable() string {
 		}
 	}
 	name := os.Args[0]
-	switch {
-	case name == "stacksmith" || (runtime.GOOS == "windows" && strings.EqualFold(name, "stacksmith.exe")):
-		if found, err := exec.LookPath(name); err == nil && found == path {
-			return name
-		}
-	case strings.HasPrefix(name, "./") || strings.HasPrefix(name, "."+string(filepath.Separator)):
+	if strings.HasPrefix(name, "./") || strings.HasPrefix(name, "."+string(filepath.Separator)) {
 		if abs, err := filepath.Abs(name); err == nil && abs == path && filepath.Clean(name) == name[2:] {
 			return name
 		}
@@ -200,6 +203,9 @@ func (p printer) command(args ...string) {
 }
 
 func (p printer) next(label string, args ...string) {
+	if p.guided {
+		return
+	}
 	p.raw("")
 	p.title(label)
 	p.command(args...)

@@ -52,7 +52,7 @@ var topics = map[string]topic{
 		"stacksmith secrets list paperless --catalog /srv/catalogue"},
 	"plan": {
 		"plan CHANGE [--host NAME]",
-		"Review one action on Linux. Planning writes private metadata. Use --inventory FILE for an installed SSH host. Review preserved resources, recovery and expiry before separate approval.",
+		"Save a change for review on Linux. Use --inventory FILE for an installed SSH host. Check the host, effects, recovery and expiry. Running the apply command starts the change without another prompt.",
 		sudoCLI + "plan adopt --component maintenance"},
 	"adopt": {
 		"adopt [--component NAME]",
@@ -96,7 +96,7 @@ var topics = map[string]topic{
 		sudoCLI + "maintenance enable --plan"},
 	"update": {
 		"update [server | cli]",
-		"Plain update plans routine Traefik or Agent maintenance. Use update server for a backed-up Portainer upgrade. Use update cli --help for the signed executable.",
+		"To update Stacksmith itself, use update cli. Plain update is for routine Traefik or Agent maintenance. Use update server to upgrade Portainer Server after a verified backup.",
 		sudoCLI + "update --plan"},
 	"update server": {
 		"update server",
@@ -104,8 +104,8 @@ var topics = map[string]topic{
 		sudoCLI + "update server --plan"},
 	"update cli": {
 		"update cli [--tag TAG --commit SHA]",
-		"On the installed Linux host, preview the publisher's latest stable build. For strict selection, supply both the independently approved tag and full 40-character commit. Plan and apply verify both signed builds. Apply replaces only the CLI and retains a recovery copy. Finish pending work first.",
-		sudoCLI + "update cli --plan"},
+		"Update Stacksmith to the latest signed stable release. This keeps a recovery copy and leaves services running. Finish pending work first. To choose a specific release, supply both the approved tag and the full 40-character commit.",
+		sudoCLI + "update cli"},
 	"uninstall": {
 		"uninstall cli [--reconciled ID ...]",
 		"On the installed Linux host, preview removal of only /usr/local/bin/stacksmith. Use work removal to check blockers without saving a plan. Hand off filter, observer, fleet and job dependencies first. Apply stops no services and preserves data, backups and journals. For interrupted work, check the host, saved plan and journal first. Only after independent reconciliation, repeat --reconciled once per unresolved full plan ID. This records your review for this removal only.",
@@ -132,7 +132,7 @@ var topics = map[string]topic{
 		sudoCLI + "egress verify --plan"},
 	"apply": {
 		"apply --plan ID [--host NAME]",
-		"On the approved Linux host, apply one reviewed change using its full ID within 15 minutes. A lost receipt leaves the outcome uncertain. Check the host and operation journal before acting. Never retry automatically.",
+		"This command starts the reviewed change without another prompt. Use its full ID on the selected Linux host within 15 minutes. If the result is missing, check the host and operation journal. Never retry automatically.",
 		sudoCLI + "apply --plan \"$id\""},
 	"rollout": {
 		"rollout ACTION --inventory FILE",
@@ -197,9 +197,11 @@ func (p printer) help(args []string) error {
 	name := helpTopic(args)
 	if name == "" || name == "help" {
 		p.title("Stacksmith" + p.sep() + "Portainer host toolkit")
-		p.text("Read a host without installing there")
-		p.shell("stacksmith inspect operator@compute")
-		p.raw("")
+		if !p.guided {
+			p.text("Read a host without installing there")
+			p.shell("stacksmith inspect operator@compute")
+			p.raw("")
+		}
 		p.title("Workstation")
 		p.text("inspect, doctor, catalog, secrets list")
 		p.title("Linux host")
@@ -210,6 +212,10 @@ func (p printer) help(args []string) error {
 		p.title("CLI")
 		p.text("update cli, uninstall cli, licenses, --version")
 		p.raw("")
+		if p.guided {
+			p.text("For example, type update cli. Reading help runs no commands.")
+			return nil
+		}
 		p.text("Use --help after a command for details.")
 		p.shell("stacksmith update cli --help")
 		p.text("--host NAME or --fleet with --inventory FILE (default fleet.yml)")
@@ -238,15 +244,18 @@ func (p printer) help(args []string) error {
 	if name == "init server" {
 		p.shell(sudoCLI + "init server --check")
 		p.shell(sudoCLI + "init server --setup")
-		p.text("Allow individual admin devices or isolate login on loopback behind your own access controls. Use private files and --plan for scripts. Review the private 15-minute plan and apply separately as an authorized Linux root operator.")
-	} else if isChange(args[0]) {
-		p.text("Authorized Linux root only. Saves a private 15-minute plan. Apply separately after review.")
+		p.text("Allow individual admin devices or restrict login to this host. Saving private settings does not start services. Review the installation before deciding whether to start them. For scripts, use private files and --plan.")
+	} else if isChange(args[0]) && args[0] != "plan" {
+		p.text("You need administrator access on the Linux host. In a terminal, review the change and decide whether to start it. Press Enter to decide later. The plan expires after 15 minutes.")
+		p.text("Use --plan to save a preview and stop.")
 	}
 	p.raw("")
 	p.title("Example")
 	p.shell(t.example)
 	p.raw("")
-	if name != "socket-filter" {
+	if name == "init server" {
+		p.text("Use --json with --check or --plan. Interactive setup requires a terminal.")
+	} else if name != "socket-filter" {
 		p.text("Use --json for scripts. Use --verbose for detail.")
 	}
 	return nil

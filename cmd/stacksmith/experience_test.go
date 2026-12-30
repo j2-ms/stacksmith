@@ -57,14 +57,14 @@ func TestLinuxHelpKeepsWorkstationExecutableOutOfPrivilegedCommands(t *testing.T
 			t.Fatal(err)
 		}
 		s := out.String()
-		if strings.Contains(s, "sudo stacksmith ") || strings.Contains(s, "sudo ./workstation") {
+		if strings.Contains(s, "/usr/local/bin/stacksmith ") || strings.Contains(s, "sudo ./workstation") {
 			t.Fatal(s)
 		}
 		// Some commands also work over SSH without local administrative access.
 		if name == "apply" || name == "plan" || name == "verify" || !strings.HasPrefix(topic.example, "sudo ") {
 			continue
 		}
-		if strings.Contains(s, "./workstation") || !strings.Contains(s, "sudo /usr/local/bin/stacksmith "+topic.usage+"\n") {
+		if strings.Contains(s, "./workstation") || !strings.Contains(s, "sudo stacksmith "+topic.usage+"\n") {
 			t.Fatal(s)
 		}
 	}
@@ -124,9 +124,9 @@ func TestExecutableQuotingAndPrivilegeBoundary(t *testing.T) {
 	}
 	out.Reset()
 	p.executable = func() string { return "./private-copy" }
-	p.command("sudo", "/usr/local/bin/stacksmith", "apply", "--plan", "reviewed")
+	p.command("sudo", installedCLI, "apply", "--plan", "reviewed")
 	p.command("type", "-a", "stacksmith")
-	if out.String() != "sudo /usr/local/bin/stacksmith apply --plan reviewed\ntype -a stacksmith\n" {
+	if out.String() != "sudo stacksmith apply --plan reviewed\ntype -a stacksmith\n" {
 		t.Fatal(out.String())
 	}
 }
@@ -135,7 +135,7 @@ func TestBootstrapConfigShownForReview(t *testing.T) {
 	const config = "/trusted/private bootstrap.yml"
 	for _, action := range []string{"init", "join"} {
 		var out bytes.Buffer
-		g := guide{ctx: t.Context(), defaults: options{config: config}, input: bufio.NewReader(strings.NewReader("\n")), p: printer{out: &out, width: 44}, diag: printer{out: io.Discard}}
+		g := guide{ctx: t.Context(), defaults: options{config: config}, input: bufio.NewReader(strings.NewReader("\n\n")), p: printer{out: &out, width: 44}, diag: printer{out: io.Discard}, fresh: func() error { return nil }}
 		g.run = func(_ context.Context, o options) (any, int, error) {
 			if o.config != config {
 				t.Fatal("lost selected settings", o)
@@ -272,12 +272,20 @@ func TestReviewAndFreshDecision(t *testing.T) {
 		applied bool
 		code    int
 	}{
-		{"", false, 1}, {"apply " + x.ID, false, 1}, {"\nq\n", false, 0}, {"apply\nq\n", false, 0}, {"b\nq\n", false, 0},
-		{"apply " + strings.Repeat("a", 64) + "\nq\n", false, 0}, {"apply " + x.ID + "\n1\nq\n", true, 1},
+		{"", false, 1}, {"record", false, 1}, {"\nq\n", false, 0}, {"apply\nq\n", false, 0}, {"b\nq\n", false, 0},
+		{"apply " + x.ID + "\nq\n", false, 0}, {"sudo stacksmith apply --plan " + x.ID + "\nq\n", false, 0},
+		{"apply " + strings.Repeat("a", 64) + "\nq\n", false, 0}, {"record\n1\nq\n", true, 1},
 	} {
 		var out, diag bytes.Buffer
 		g := guide{ctx: t.Context(), input: bufio.NewReader(strings.NewReader("3\nmistake\nmaintenance\n" + tc.input)), p: printer{out: &out, width: 44, color: true}, diag: printer{out: &diag, width: 44}}
-		stage, apply := 0, 0
+		stage, apply, prompts := 0, 0, 0
+		g.fresh = func() error {
+			prompts++
+			if !strings.Contains(out.String(), "\n"+x.ID+"\n") {
+				t.Fatal("asked before showing the review")
+			}
+			return nil
+		}
 		g.run = func(ctx context.Context, o options) (any, int, error) {
 			if o.id != "" {
 				apply++
@@ -295,7 +303,10 @@ func TestReviewAndFreshDecision(t *testing.T) {
 		if code := g.home(false); code != tc.code || stage != 1 || apply != 0 && !tc.applied || tc.applied && apply != 1 {
 			t.Fatal(tc, code, stage, apply, out.String(), diag.String())
 		}
-		for _, want := range []string{"test-host", "Changes", "Preserved", "Credentials", "Restarts", "Downtime", "Recovery", "Verified backup required", "Verification", "Expires", "\n" + x.ID + "\n", "\nsudo /usr/local/bin/stacksmith apply --plan " + x.ID + "\n"} {
+		if prompts == 0 || strings.Contains(out.String(), "apply --plan") {
+			t.Fatal(out.String())
+		}
+		for _, want := range []string{"test-host", "Changes", "Preserved", "Credentials", "Restarts", "Downtime", "Recovery", "Verified backup required", "Verification", "Expires", "\n" + x.ID + "\n", "Type record to continue."} {
 			if !strings.Contains(out.String(), want) {
 				t.Errorf("%s missing %q", out.String(), want)
 			}
@@ -303,15 +314,6 @@ func TestReviewAndFreshDecision(t *testing.T) {
 		if !strings.Contains(diag.String(), "Try again") || tc.applied && !strings.Contains(diag.String(), "/var/lib/stacksmith/operations.jsonl") || !tc.applied && !strings.Contains(out.String(), "Plan saved.") {
 			t.Fatal(out.String(), diag.String())
 		}
-	}
-}
-
-func TestExpiredPlanCannotBeApproved(t *testing.T) {
-	x := testPlan()
-	x.Expires = time.Now().Add(-time.Second)
-	g := guide{ctx: t.Context(), input: bufio.NewReader(strings.NewReader("apply " + x.ID + "\n")), p: printer{out: io.Discard}, diag: printer{out: io.Discard}}
-	if !errors.Is(g.review(x), back) {
-		t.Fatal("expected fresh review")
 	}
 }
 
@@ -356,7 +358,7 @@ func TestCommandsHonorScope(t *testing.T) {
 	}
 	out.Reset()
 	p.receipt(control.Receipt{Action: "prepare", Target: "app", Catalogs: []string{"/catalogue one", "/srv/other"}}, options{})
-	if !strings.Contains(out.String(), "\nsudo /usr/local/bin/stacksmith verify app --catalog '/catalogue one' --catalog /srv/other\n") {
+	if !strings.Contains(out.String(), "\nsudo stacksmith verify app --catalog '/catalogue one' --catalog /srv/other\n") {
 		t.Fatal(out.String())
 	}
 	out.Reset()

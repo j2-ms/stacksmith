@@ -8,10 +8,12 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/j2-ms/stacksmith/internal/catalog"
 	"github.com/j2-ms/stacksmith/internal/cliupdate"
 	"github.com/j2-ms/stacksmith/internal/discovery"
 	"github.com/j2-ms/stacksmith/internal/fleet"
@@ -152,45 +154,98 @@ func TestInspectionMenuKeepsOnlyTheSelectedDestination(t *testing.T) {
 		}
 		for _, width := range []int{44, 80} {
 			for _, tc := range []struct {
-				input       string
-				calls, exit int
+				input  string
+				review bool
+				exit   int
 			}{
-				{"r\nq\n", 2, 0}, {"oops\nr\nq\n", 2, 0}, {"b\nq\n", 1, 0},
-				{"\nq\n", 1, 0}, {"q\n", 1, 0}, {"", 1, 1}, {"r", 1, 1},
+				{"r\nq\n", true, 0}, {"oops\nr\nq\n", true, 0}, {"d\nr\nd\n\nq\n", true, 0},
+				{"b\nq\n", false, 0}, {"\nq\n", false, 0}, {"q\n", false, 0},
+				{"", false, 1}, {"r", false, 1}, {"r\n", true, 1},
 			} {
 				var out, diag bytes.Buffer
 				g := guide{
 					ctx: t.Context(), input: bufio.NewReader(strings.NewReader(choice + "\n" + destination + "\n" + tc.input)),
-					p:    printer{out: &out, width: width, executable: func() string { return "./stacksmith" }},
+					p:    printer{out: &out, width: width, guided: true},
 					diag: printer{out: &diag, width: width},
 				}
 				calls := 0
 				g.run = func(_ context.Context, o options) (any, int, error) {
 					calls++
-					switch {
-					case calls == 1 && slices.Equal(o.args, []string{"inspect", destination}):
-						return discovery.Snapshot{Host: "reported", OS: "linux"}, 2, nil
-					case calls == 2 && slices.Equal(o.args, []string{"doctor", destination}):
-						return report{Host: "reported"}, 2, nil
-					default:
+					if calls != 1 || !slices.Equal(o.args, []string{"inspect", destination}) {
 						t.Fatalf("unexpected call %d: %v", calls, o.args)
-						return nil, 1, nil
 					}
+					return discovery.Snapshot{Host: "reported", OS: "linux", Arch: "amd64",
+						Docker: true, Issues: []string{"remote.journals-unverified"}}, 2, nil
 				}
 				exit := g.home(workstation)
-				if calls != tc.calls || exit != tc.exit {
+				if calls != 1 || exit != tc.exit {
 					t.Fatal(tc, calls, exit, out.String(), diag.String())
 				}
 				for _, want := range []string{"Reported hostname reported", "Check journals directly on " + destination,
-					"Review remote findings (shell command)", "\n./stacksmith doctor " + destination + "\n", "Menu\nr Review findings for " + destination} {
+					"r Review findings for " + destination, "d Show inventory details"} {
 					if !strings.Contains(out.String(), want) {
 						t.Fatalf("missing %q in %q", want, out.String())
 					}
 				}
-				if strings.Contains(out.String(), "doctor reported") || (!workstation && !strings.Contains(out.String(), "Check local health and access")) {
+				if strings.Contains(out.String(), destination+" · Health and access") != tc.review ||
+					strings.Contains(out.String(), "stacksmith doctor") || strings.Contains(out.String(), "doctor reported") ||
+					(!workstation && !strings.Contains(out.String(), "Check local health and access")) {
+					t.Fatal(out.String())
+				}
+				if strings.HasPrefix(tc.input, "d") && (!strings.Contains(out.String(), "linux/amd64") ||
+					!strings.Contains(out.String(), "inventory.docker") || !strings.Contains(out.String(), "d Show all checks")) {
 					t.Fatal(out.String())
 				}
 			}
 		}
+	}
+}
+
+func TestMenuDetailsOnlyWhenMoreEvidenceIsAvailable(t *testing.T) {
+	check := discovery.Finding{Status: "failed", ID: "container.health", Resource: "web"}
+	for _, tc := range []struct {
+		result                   any
+		task, input, want, avoid string
+	}{
+		{discovery.Snapshot{Host: "local", Docker: true}, "status", "r\nd\n\n", "inventory.docker", "stacksmith doctor"},
+		{report{Host: "local", Findings: []discovery.Finding{check}}, "doctor", "\n", "container.health", "d Show all checks"},
+		{brief{Checks: map[string]map[string]int{"failed": {"container.health": 3}}}, "brief", "d\n\n", "failed 3 container.health", "--verbose"},
+		{brief{}, "brief", "\n", "Health summary", "d Show counts"},
+		{[]catalog.Entry{}, "catalog", "\n", "0 apps", "app number"},
+	} {
+		var out bytes.Buffer
+		g := guide{ctx: t.Context(), input: bufio.NewReader(strings.NewReader(tc.input)),
+			p: printer{out: &out, width: 44, guided: true}, diag: printer{out: &out, width: 44}}
+		if err := g.browse(tc.result, options{args: []string{tc.task}}, 0); err != nil ||
+			!strings.Contains(out.String(), tc.want) || strings.Contains(out.String(), tc.avoid) {
+			t.Fatal(tc, err, out.String())
+		}
+	}
+}
+
+func TestMenuCatalogueUsesTheListedSource(t *testing.T) {
+	dir := t.TempDir()
+	first, second := filepath.Join(dir, "first"), filepath.Join(dir, "O'Neil & Co")
+	entries := []catalog.Entry{
+		{ID: "demo", Root: first}, {ID: "demo", Root: second},
+		{ID: "--help", Root: second}, {ID: "app\nname", Root: first},
+		{ID: "demo", Root: dir}, {ID: "demo", Root: first + "\n"},
+	}
+	var out, diag bytes.Buffer
+	g := guide{ctx: t.Context(), input: bufio.NewReader(strings.NewReader("0\n7\nno\n3\n4\n5\n6\n2\n\n")),
+		p: printer{out: &out, width: 44, guided: true}, diag: printer{out: &diag, width: 44}}
+	calls := 0
+	g.run = func(_ context.Context, o options) (any, int, error) {
+		calls++
+		if !slices.Equal(o.args, []string{"secrets", "list", "demo"}) || !slices.Equal(o.roots, []string{second}) {
+			t.Fatalf("unexpected follow-up: %+v", o)
+		}
+		return catalog.Preparation{Entry: entries[1], Inputs: []string{"DEMO_USER"}}, 0, nil
+	}
+	o := options{args: []string{"catalog", "list"}, roots: []string{first, second, first + "\n"}}
+	if err := g.browse(entries, o, 0); err != nil || calls != 1 || !strings.Contains(out.String(), "2 demo") ||
+		!strings.Contains(out.String(), "DEMO_USER") || strings.Contains(out.String(), "stacksmith secrets") ||
+		strings.Count(diag.String(), "Choose a listed") != 3 || strings.Count(diag.String(), "Check the selected") != 4 {
+		t.Fatal(err, calls, out.String(), diag.String())
 	}
 }

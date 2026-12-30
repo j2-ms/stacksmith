@@ -10,7 +10,7 @@ import (
 
 func (g *guide) serverSetup() error {
 	g.p.title("Set up a new Server")
-	g.p.text("Check this host, review missing inputs and save a plan. No services will start. b goes back. q quits.")
+	g.p.text("Check this host and review the settings. Saving them does not start services. b goes back. q quits.")
 	s, err := base.ReadServerSetup(g.ctx)
 	if err != nil {
 		return err
@@ -49,11 +49,11 @@ func (g *guide) serverSetup() error {
 			}
 			continue
 		}
+		g.reviewServer(s)
+		g.p.text("To edit one answer, type " + strings.Join(fields, ", ") + ".")
 		if err := g.freshDecision(); err != nil {
 			return err
 		}
-		g.reviewServer(s)
-		g.p.text("To edit one answer, type " + strings.Join(fields, ", ") + ".")
 		choice, err := g.ask(question{"Type save to write inputs and plan [Enter cancels]", "", func(v string) error {
 			if v == "" || v == "save" || slices.Contains(fields, v) {
 				return nil
@@ -191,5 +191,5 @@ func (g *guide) reviewServer(s *base.ServerSetup) {
 		g.p.text(action + " (root, " + file.mode + ")")
 		g.p.raw(file.path)
 	}
-	g.p.text("Then save a private plan under /var/lib/stacksmith. Starting services requires separate approval.")
+	g.p.text("After you save these files, you can review the installation and decide whether to start services.")
 }

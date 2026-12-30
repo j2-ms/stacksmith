@@ -203,7 +203,8 @@ func (p printer) counts(counts map[string]int) {
 	p.text(fmt.Sprintf("%d recommendations, %d passed", counts["recommendation"], counts["passed"]))
 }
 
-func (p printer) findings(r report, o options) {
+// Return whether the summary omitted checks that can be shown on request.
+func (p printer) findings(r report, o options) bool {
 	host := p.observationHeading(o, r.Host, "Health and access")
 	counts := make(map[string]int)
 	for _, f := range r.Findings {
@@ -234,6 +235,7 @@ func (p printer) findings(r report, o options) {
 	if slices.ContainsFunc(r.Findings, func(f discovery.Finding) bool { return f.ID == "remote.journals-unverified" }) {
 		p.warn("Credentials and journals unchecked. Check directly on " + host + ".")
 	}
+	return shown < len(r.Findings)
 }
 
 func (p printer) brief(b brief, verbose bool) {

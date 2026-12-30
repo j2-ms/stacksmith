@@ -208,24 +208,42 @@ sys.exit(2)
                         self.assertIn("Partial inspection (exit 2)", result)
                         self.assertIn("0 containers seen", result)
                         self.assertIn("Tailscale status unknown", result)
-                        self.assertIn("Review remote findings (shell command)", result)
-                        self.assertIn(f"\n{argv[0]} doctor operator@alias\n", result)
                         self.assertIn("Review findings for operator@alias", result)
-                        self.assertNotIn("doctor compute", result)
+                        self.assertIn("d Show inventory details", result)
+                        self.assertNotIn("shell command", result)
+                        self.assertNotIn(" doctor ", result)
                         self.assertNotIn("Working", result)
                         self.assertEqual(len(self.log.read_text().splitlines()), 1)
+                        term.send("d\n")
+                        inventory = term.expect("> ")
+                        self.assertIn("Inventory details", inventory)
+                        self.assertIn("linux/amd64", inventory)
+                        self.assertNotIn("d Show inventory details", inventory)
+                        self.assertIn("Review findings for operator@alias", inventory)
                         term.send("r\n")
-                        findings = term.expect("Choose [1]")
-                        self.assertIn("Health and access", findings)
-                        self.assertNotIn("Stacksmith dev", findings)
-                        self.assertIn(f"\n{argv[0]} doctor operator@alias --verbose\n", findings)
+                        findings = term.expect("> ")
+                        self.assertIn(f"operator@alias{separator}Health and access", findings)
+                        self.assertIn("Reported hostname compute", findings)
+                        self.assertIn("d Show all checks", findings)
+                        self.assertNotIn("inventory.docker", findings)
+                        term.send("d\n")
+                        checks = term.expect("> ")
+                        self.assertIn("inventory.docker", checks)
+                        self.assertIn("remote.journals-unverified", checks)
+                        self.assertNotIn("d Show all checks", checks)
+                        for view in (inventory, findings, checks):
+                            self.assertNotIn("Choose [1]", view)
+                            self.assertNotIn(" doctor ", view)
+                        term.send("\n")
+                        menu = term.expect("Choose [1]")
+                        self.assertNotIn("Stacksmith dev", menu)
                         if not workstation:
-                            self.assertIn("Check local health and access", findings)
+                            self.assertIn("Check local health and access", menu)
                         term.send("q\n")
                         term.finish()
                     calls = self.log.read_text().splitlines()
-                    self.assertEqual(len(calls), 2)
-                    self.assertTrue(all("operator@alias" in call for call in calls))
+                    self.assertEqual(len(calls), 1)
+                    self.assertIn("operator@alias", calls[0])
 
     def test_narrow_first_menu(self):
         for argv, location in (([self.cli], "Linux host"),
@@ -253,6 +271,59 @@ sys.exit(2)
                     term.send("q\n")
                 term.finish(1 if answer == "\x04" else 0)
             self.assertEqual(len(self.log.read_text().splitlines()), 1)
+
+    def test_direct_inspection_finishes_without_a_menu(self):
+        with tempfile.TemporaryDirectory() as tools:
+            (Path(tools) / "stacksmith").symlink_to(self.cli)
+            linked = {**self.env, "PATH": f"{tools}:{self.env['PATH']}"}
+            for command, env, followup in (("inspect", self.env, "doctor operator@alias"),
+                                           ("doctor", linked, "doctor operator@alias --verbose")):
+                with Terminal([self.cli, command, "operator@alias"], env, 44) as term:
+                    term.finish(2)
+                    result = term.transcript[term.stdout].decode().replace("\r", "")
+                    self.assertIn(f"\nstacksmith {followup}\n", result)
+                    self.assertIn("Reported hostname compute", result)
+                    self.assertNotIn(str(self.cli), result)
+                    self.assertNotIn("Choose [1]", result)
+                    self.assertNotIn("> ", result)
+        self.assertEqual(len(self.log.read_text().splitlines()), 2)
+
+    def test_menu_uses_the_selected_catalogue_without_preparing_files(self):
+        with tempfile.TemporaryDirectory() as work:
+            first, second = Path(work) / "A", Path(work) / "O'Neil & Co"
+            for root, name in ((first, "FIRST_USER"), (second, "SECOND_USER")):
+                app = root / "demo"
+                app.mkdir(parents=True)
+                (app / "stacksmith.yml").write_text(
+                    "schemaVersion: 1\nname: Demo\naccess: private\nbackup: demo\n"
+                    f"inputs: [{name}]\n")
+                (app / ".env.example").write_text(f"{name}=PRIVATE_VALUE\n")
+                (app / "docker-compose.yml").write_text(
+                    'services:\n  demo:\n    environment: ["${' + name + '}"]\n')
+            # Reverse the arguments so the selection must use the displayed rows.
+            argv = [self.cli, "--catalog", second, "--catalog", first]
+            with Terminal(argv, self.env, 44) as term:
+                term.expect("> ")
+                term.send("4\n")
+                apps = term.expect("> ")
+                self.assertIn("1 demo", apps)
+                self.assertIn("2 demo", apps)
+                self.assertLess(apps.index(str(first)), apps.index(str(second)))
+                self.assertNotIn("stacksmith secrets", apps)
+                term.send("9\n")
+                term.expect("Choose a listed app", error=True)
+                term.expect("> ")
+                term.send("2\n")
+                detail = term.expect("> ")
+                self.assertIn(f"\n{second}\ndemo/docker-compose.yml\n", detail)
+                self.assertIn("SECOND_USER", detail)
+                for unexpected in ("FIRST_USER", "PRIVATE_VALUE", "Choose [1]", "Single-use plan ID"):
+                    self.assertNotIn(unexpected, detail)
+                term.send("b\n")
+                term.expect("Choose [1]")
+                term.send("q\n")
+                term.finish()
+        self.assertEqual(self.log.read_text(), "")
 
     def test_selected_executable_with_missing_or_conflicting_path(self):
         # Exercise a bare local build and paths containing shell punctuation.
@@ -393,7 +464,7 @@ sys.exit(2)
         env = {**self.env, "SAVED_PLAN": json.dumps(saved)}
         request = [self.cli, "adopt", "--component", "maintenance", "--plan"]
         args = [*request, "--host", "compute", "--inventory", self.inv]
-        command = f"{self.cli} apply --plan {saved['id']} --host compute --inventory '{self.inv}'"
+        command = f"stacksmith apply --plan {saved['id']} --host compute --inventory '{self.inv}'"
         with Terminal(args, env, 44) as term:
             term.expect("Running plan", error=True)
             review = term.expect(command)
@@ -465,7 +536,7 @@ sys.exit(2)
         self.assertEqual(result.stderr, "")
         self.assertNotIn("\033", result.stdout)
         self.assertNotIn("Working", result.stdout)
-        self.assertIn(f"\n{self.cli} doctor operator@compute\n", result.stdout)
+        self.assertIn("\nstacksmith doctor operator@compute\n", result.stdout)
 
 
 if __name__ == "__main__":

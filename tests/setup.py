@@ -19,7 +19,6 @@ TOKEN = ROOT / "cloudflare-token"
 SECRET = "SyntheticSetupCredential_NeverPrint_123456"
 SETUP = ("init", "server", "--setup")
 ASK_TOKEN = "protected file path (hidden)"
-APPLY = "sudo /usr/local/bin/stacksmith apply --plan "
 
 
 class Setup(ServerFixture):
@@ -31,6 +30,7 @@ class Setup(ServerFixture):
             yield term
             for channel in term.transcript.values():
                 self.assertNotIn(SECRET.encode(), channel)
+                self.assertNotIn(b"apply --plan", channel)
         for path in (STATE / "plans").glob("*"):
             self.assertNotIn(SECRET.encode(), path.read_bytes())
 
@@ -47,13 +47,27 @@ class Setup(ServerFixture):
         self.prompt(term, "Admin device addresses", devices)
         self.prompt(term, "Status-only peers", peers)
 
-    def expect_plan(self, term):
-        output = " ".join(term.expect(APPLY).split())
+    def menu_setup(self, term):
+        self.prompt(term, "Choose [1]", "6")
+        self.prompt(term, "guided Server settings", "setup")
+
+    def expect_plan(self, term, *, defer=True):
+        review, label, decision = term.expect("> ").partition("Single-use plan ID\n")
+        output = " ".join(review.split())
         self.assertIn("Review init server", output)
-        self.assertIn("No change applied", output)
-        plan_id = term.expect("\n")
+        self.assertIn("Services have not started.", output)
+        self.assertNotIn("No change applied", output)
+        self.assertTrue(label, "missing plan ID")
+        plan_id = decision.partition("\n")[0]
         self.assertRegex(plan_id, r"^[0-9a-f]{64}$")
-        return json.loads((STATE / "plans" / f"{plan_id}.json").read_text())
+        prompt = " ".join(decision.split())
+        self.assertIn("Type install to continue.", prompt)
+        self.assertIn("Press Enter to decide later.", prompt)
+        plan = json.loads((STATE / "plans" / f"{plan_id}.json").read_text())
+        self.assertEqual(plan["id"], plan_id)
+        if defer:
+            term.send("\n")
+        return plan
 
     def test_first_plan_corrections_and_hidden_entry(self):
         with self.terminal() as term:
@@ -110,8 +124,7 @@ class Setup(ServerFixture):
 
     def test_menu_offers_setup_and_defers_separate_apply(self):
         with self.terminal(menu=True, width=80) as term:
-            self.prompt(term, "Choose [1]", "6")
-            self.prompt(term, "guided Server settings", "setup")
+            self.menu_setup(term)
             self.config(term, "loopback", "100.64.0.3")
             self.prompt(term, ASK_TOKEN, SECRET)
             review = self.prompt(term, "127.0.0.1:9443", "save")
@@ -120,8 +133,9 @@ class Setup(ServerFixture):
             changes = " ".join(plan["impact"]["changes"])
             for item in ("127.0.0.1:9443", HOST + ":9443", "GET /api/status", "100.64.0.3"):
                 self.assertIn(item, changes)
-            self.prompt(term, "Enter to defer", "")
-            self.prompt(term, "No apply requested", "q")
+            deferred = self.prompt(term, "Plan saved.", "")
+            self.assertNotIn("Choose [1]", deferred)
+            self.prompt(term, "Choose [1]", "q")
             term.finish()
         self.assertIn("adminAccess: loopback", CONFIG.read_text())
         self.assertNotIn("adminIPs", CONFIG.read_text())
@@ -184,6 +198,49 @@ class Setup(ServerFixture):
             term.send("\n")
             term.finish(1)
             self.assertFalse(ROOT.exists() or STATE.exists())
+
+    def test_pasted_install_cannot_approve_service_start(self):
+        with self.terminal() as term:
+            self.config(term)
+            self.prompt(term, ASK_TOKEN, SECRET)
+            self.prompt(term, "Type save")
+            term.send("save\ninstall\n")
+            try:
+                self.expect_plan(term)
+            except AssertionError:
+                # A terminal unable to discard queued input must fail closed.
+                # Never accept a timeout or a malformed confirmation prompt.
+                if term.stdout in term.open_fds:
+                    raise
+                term.finish(1)
+                error = " ".join(term.transcript[term.stderr].decode().split())
+                self.assertRegex(error, r"fresh (?:terminal )?(?:decision|input|confirmation)")
+            else:
+                term.finish()
+        self.assertIn(HOST, CONFIG.read_text())
+        self.assertEqual(TOKEN.read_text(), SECRET + "\n")
+
+    def test_interrupted_install_decision_keeps_saved_inputs_and_plan(self):
+        for menu in (False, True):
+            for answer in ("eof", signal.SIGINT):
+                with self.subTest(menu=menu, answer=answer), self.terminal(menu=menu) as term:
+                    if menu:
+                        self.menu_setup(term)
+                    if CONFIG.exists():
+                        term.expect("Both private inputs")
+                    else:
+                        self.config(term)
+                        self.prompt(term, ASK_TOKEN, SECRET)
+                        self.prompt(term, "Type save", "save")
+                    plan = self.expect_plan(term, defer=False)
+                    if answer == "eof":
+                        term.send("\x04")
+                    else:
+                        term.process.send_signal(answer)
+                    term.finish(1)
+                    self.assertIn(HOST, CONFIG.read_text())
+                    self.assertEqual(TOKEN.read_text(), SECRET + "\n")
+                    self.assertTrue((STATE / "plans" / (plan["id"] + ".json")).is_file())
 
     def test_reuse_interrupted_inputs_and_import_protected_token(self):
         self.write_inputs()
@@ -256,7 +313,7 @@ class Setup(ServerFixture):
 
     def test_automation_and_missing_inputs(self):
         result = self.run_cli("init", "server", "--plan", code=1)
-        self.assertIn("sudo /usr/local/bin/stacksmith init server --setup\n", result.stderr)
+        self.assertIn("sudo stacksmith init server --setup\n", result.stderr)
         self.assertEqual(result.stdout, "")
         for flags in ([], ["--json"], ["--check"], ["--plan"], ["--host", "other"], ["--config", "/tmp/file"]):
             result = self.run_cli(*SETUP, *flags, code=1)
@@ -264,11 +321,33 @@ class Setup(ServerFixture):
         self.assertFalse(ROOT.exists())
         self.assertFalse(any((STATE / "plans").glob("*.json")))
 
+    def test_plain_plan_keeps_the_separate_shell_command(self):
+        self.write_inputs()
+        args = ("init", "server", "--plan")
+        redirected = self.run_cli(*args).stdout
+        with Terminal([CLI, *args], {"PATH": "/usr/bin:/bin", "TERM": "dumb"}, 44) as term:
+            term.finish()
+            interactive = term.transcript[term.stdout].decode().replace("\r", "")
+        for output in (redirected, interactive):
+            self.assertIn("Single-use plan ID\n", output)
+            plan_id = output.split("Single-use plan ID\n")[1].splitlines()[0]
+            self.assertRegex(plan_id, r"^[0-9a-f]{64}$")
+            self.assertIn(f"\nsudo stacksmith apply --plan {plan_id}\n", output)
+            self.assertNotIn("Type install", output)
+            self.assertNotIn("> ", output)
+
     def test_local_blockers_precede_token(self):
         (MOCK / "volumes").write_text("stacksmith_portainer-data")
         with self.terminal() as term:
             term.expect("stacksmith_portainer-data", error=True)
             term.finish(1)
+            self.assertNotIn(b"(hidden)", term.transcript[term.stdout])
+        with self.terminal(menu=True) as term:
+            self.menu_setup(term)
+            term.expect("stacksmith_portainer-data", error=True)
+            pending = self.prompt(term, "Enter", "q")
+            self.assertNotIn("Choose [1]", pending)
+            term.finish()
             self.assertNotIn(b"(hidden)", term.transcript[term.stdout])
         self.assertFalse(ROOT.exists() or STATE.exists())
 

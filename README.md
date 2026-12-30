@@ -19,10 +19,12 @@ sudo /bin/bash -pec 'PATH=/usr/bin:/bin; f=$(mktemp /root/ss.XXXXXXXX); trap "rm
 
 ## First five minutes
 
-As your usual user, try a read-only check on the Linux host.
+On Linux, make sure your shell finds the verified installation. Before using `sudo stacksmith`, [check that sudo finds the same copy](docs/release.md#find-the-active-copy).
+
+As your usual user, try a read-only check.
 
 ```sh
-/usr/local/bin/stacksmith status
+stacksmith status
 ```
 
 Look for the host name and what Stacksmith could read. **Exit 2** means some evidence is missing. You can start here without adopting anything. Run `stacksmith` in a terminal for the menu, `stacksmith inspect --help` for one task or use [`--json` for scripts](docs/operators.md#agent-contract).
@@ -32,10 +34,12 @@ Look for the host name and what Stacksmith could read. **Exit 2** means some evi
 [Save the recovery tool](docs/release.md#save-the-recovery-tool) before changing the installation. On an installed Linux host, open the trusted copy in a terminal.
 
 ```sh
-sudo /usr/local/bin/stacksmith
+sudo stacksmith
 ```
 
-Choose **11** to [preview an update](docs/release.md#update-the-cli) or **12** to [preview removal](docs/release.md#uninstall-the-cli). On v0.4.0, **11** offers published stable or strict selection. Review the target, impact and recovery. Enter at the decision defers the change. Only after approval type `apply` followed by a space and the full plan ID. Services, credentials and workloads stay in place. On v0.3.0 and newer, **13** shows [saved work and removal blockers](docs/work.md) without creating a plan.
+Choose **11** to [update Stacksmith](docs/release.md#update-the-cli) or **12** to [remove it](docs/release.md#uninstall-the-cli). Check the host, what will change and how to recover. **Enter** at the decision saves the plan for later. **13** shows [saved work and removal blockers](docs/work.md) on v0.3.0 and newer.
+
+When you are ready and authorized, type the word the menu asks for. In the new menu, **update** installs the reviewed version and **remove** deletes the CLI. Services, credentials and workloads stay in place. Older menus through v0.4.0 ask for `apply` and the full plan ID. In either case, confirming starts the change immediately.
 
 [Find the active copy](docs/release.md#find-the-active-copy) · [Check after a disconnect](docs/release.md#check-the-installed-file) · [Roll back](docs/release.md#interruption-and-rollback) · [Reinstall](docs/release.md#verify-removal-and-reinstall) · [Get help](docs/release.md#troubleshooting)
 
@@ -66,21 +70,21 @@ stacksmith doctor operator@compute
 
 ### On the Linux host
 
-For a new Server, [check reserved names and ports](docs/bootstrap.md#check-server-readiness) before configuring DNS. Once you have the management hostname and a dedicated Cloudflare token, [guided setup](docs/bootstrap.md#guided-server-setup) can save private inputs and prepare a plan. Starting services requires separate approval.
+For a new Server, [check reserved names and ports](docs/bootstrap.md#check-server-readiness) before configuring DNS. Once you have the management hostname and a dedicated Cloudflare token, [guided setup](docs/bootstrap.md#guided-server-setup) can save private settings. You decide whether to start services after reviewing the installation.
 
 ```sh
-sudo /usr/local/bin/stacksmith init server --check
-sudo /usr/local/bin/stacksmith init server --setup
+sudo stacksmith init server --check
+sudo stacksmith init server --setup
 ```
 
 If you have authorized root access and want to [record an existing installation](docs/operators.md#baseline-a-host), inspect first and save a plan.
 
 ```sh
-sudo /usr/local/bin/stacksmith discover
-sudo /usr/local/bin/stacksmith plan adopt --component maintenance
+sudo stacksmith discover
+sudo stacksmith plan adopt --component maintenance
 ```
 
-Review the host, impact, recovery and expiry. Enter in the menu defers the plan. Only after approval use the displayed apply command with its full ID on that host within 15 minutes. Check `sudo /usr/local/bin/stacksmith doctor` afterward. A lost receipt calls for a host and journal check before any further action. For a new deployment, follow [bootstrap](docs/bootstrap.md).
+Review the host, impact, recovery and expiry. If authorized, run the displayed apply command within 15 minutes. It starts the change without another prompt. Check `sudo stacksmith doctor` afterward. If you lose the result, check the host and journal before doing anything else. For a new deployment, follow [bootstrap](docs/bootstrap.md).
 
 ## Where things live
 
@@ -98,10 +102,10 @@ Use a reviewed checkout of the catalogue at a revision with [service descriptors
 ```sh
 stacksmith catalog search paper --catalog /srv/catalogue
 stacksmith secrets list paperless --catalog /srv/catalogue
-sudo /usr/local/bin/stacksmith prepare paperless --catalog /srv/catalogue --plan
+sudo stacksmith prepare paperless --catalog /srv/catalogue --plan
 ```
 
-For an existing project, [record a baseline](docs/operators.md#baseline-a-host) and preserve credentials and volumes during migration. For a fresh application, review and apply the plan, then run `sudo /usr/local/bin/stacksmith verify paperless --catalog /srv/catalogue`. Pass the private handoff and remaining settings to Portainer securely. Stacksmith leaves application deployment to Portainer.
+For an existing project, [record a baseline](docs/operators.md#baseline-a-host) and preserve credentials and volumes during migration. For a fresh application, review and apply the plan, then run `sudo stacksmith verify paperless --catalog /srv/catalogue`. Pass the private handoff and remaining settings to Portainer securely. Stacksmith leaves application deployment to Portainer.
 
 ### Operator guide
 
