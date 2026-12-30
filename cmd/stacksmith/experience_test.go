@@ -25,6 +25,36 @@ import (
 	"github.com/j2-ms/stacksmith/internal/rollout"
 )
 
+func TestHelpAndVersionShortFlags(t *testing.T) {
+	run := func(command string) string {
+		t.Helper()
+		var out, diag bytes.Buffer
+		if code := execute(t.Context(), strings.Fields(command), &out, &diag); code != 0 || diag.Len() != 0 || out.Len() == 0 {
+			t.Fatalf("%q: exit %d, stdout %q, stderr %q", command, code, out.String(), diag.String())
+		}
+		return out.String()
+	}
+	for _, tc := range []struct{ short, long string }{
+		{"-h", "--help"},
+		{"update cli -h", "update cli --help"},
+		{"-v", "--version"},
+		{"-v -h", "--version --help"},
+		{"status --host probe --inventory missing.yml -v", "--version"},
+	} {
+		for _, suffix := range []string{"", " --json"} {
+			if got, want := run(tc.short+suffix), run(tc.long+suffix); got != want {
+				t.Errorf("%q and %q differ: %q vs %q", tc.short+suffix, tc.long+suffix, got, want)
+			}
+		}
+	}
+	help := run("-h")
+	for _, flags := range []string{"-v or --version", "-h or --help", "--verbose"} {
+		if !strings.Contains(help, flags) {
+			t.Errorf("missing %q in help", flags)
+		}
+	}
+}
+
 func TestFocusedHelp(t *testing.T) {
 	for name, topic := range topics {
 		args := append(strings.Fields(name), "--help")

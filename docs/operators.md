@@ -6,6 +6,8 @@ Start on one host. Keep Portainer in charge of its Git stacks and keep its exist
 
 Use a trusted operator workstation. Tailscale SSH must already work, and the remote Linux host needs Python 3 and the Docker CLI for a container inventory.
 
+Check your version with `stacksmith -v` or `stacksmith --version`. On v0.4.0 and earlier, use `--version`. For help, use `stacksmith -h` or `stacksmith --help`. Add `-h` to one command, such as `stacksmith inspect -h`, to see its options. Use `--verbose` for more detail.
+
 Run `stacksmith` in a terminal for the menu. The first heading shows the build version and whether you are on a Linux host or an operator workstation. Use `stacksmith --ascii` for plain labels or set `NO_COLOR` to turn off color. Choose **Inspect a host over Tailscale** and enter your destination. On Linux, **Check local health and access** stays on your current machine.
 
 In the menu, press **r** to review findings from the inspection on screen. This uses the same observation, even if the host reports a different name. To get fresh data, inspect again. On v0.4.0, **r** makes a second connection. For a local check, Stacksmith also compares saved adoption records when available.

@@ -5,6 +5,10 @@
 
 # Stacksmith Core
 
+> [!WARNING]
+> Stacksmith Core is in v0. Expect breaking changes until v1.
+> [Check what to do before upgrading](docs/release.md#before-upgrading).
+
 Inspect Linux Docker hosts, spot gaps in their setup and review one change at a time. Stacksmith can prepare a new host or help look after an existing one. **Portainer keeps deploying your applications.**
 
 **First install on Linux AMD64 or ARM64** · Use a trusted copy of this README and an administrator account with sudo, Bash, GNU coreutils, system curl, `cmp`, CA certificates and Python 3.10+. No Go or system Cosign required. In a terminal, review the version, architecture and commit, then type `install` once to create `/usr/local/bin/stacksmith`. Enter cancels.
