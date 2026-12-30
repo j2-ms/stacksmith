@@ -20,7 +20,7 @@ func (g *guide) browseApps(entries []catalog.Entry, o options) error {
 	for {
 		filtered := catalog.Filter(entries, query)
 		if showList {
-			g.p.appChoices(filtered, query, o)
+			g.p.catalogue(filtered, o, query)
 		} else {
 			g.p.text("Same list. Type * for all apps.")
 		}
@@ -67,26 +67,6 @@ func (g *guide) browseApps(entries []catalog.Entry, o options) error {
 		default:
 			return err
 		}
-	}
-}
-
-func (p printer) appChoices(filtered []catalog.Entry, query string, o options) {
-	label := fmt.Sprintf("%d apps", len(filtered))
-	if query != "" {
-		label += p.sep() + query
-	}
-	p.title(label)
-	for i, e := range filtered {
-		p.text(fmt.Sprintf("%d  %s", i+1, e.ID) + p.sep() + e.Name + p.sep() + e.Access)
-		if len(o.roots) > 1 || o.verbose {
-			p.raw(e.Root)
-		}
-	}
-	if len(filtered) == 0 {
-		p.text("No matching apps. Check the source or search again.")
-	}
-	if query != "" {
-		p.text("Type * for all apps.")
 	}
 }
 

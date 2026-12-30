@@ -81,7 +81,7 @@ In a Linux terminal, `stacksmith adopt` shows detected components and gaps. Revi
 
 Adoption saves a write-once reference under `/var/lib/stacksmith/baseline`. The current owner keeps control. Run `sudo stacksmith doctor` to compare the host against available baselines. Container and image IDs can differ after an update. Investigate drift before changing anything. Preserve project names, credentials and volume identities. Never run a fresh bootstrap over an existing deployment.
 
-In **Browse applications**, select the app and source to inspect inputs. Reading inputs creates no files. For new deployments only, review file preparation separately. Portainer deploys the application.
+Run `stacksmith catalog` and select the app and source to inspect inputs. Reading inputs creates no files. For new deployments only, review file preparation separately. Portainer deploys the application.
 
 ## Will maintenance run again?
 

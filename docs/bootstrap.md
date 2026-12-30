@@ -1,6 +1,6 @@
 # Bring up a new host
 
-For a new Server, [check the host](#check-server-readiness), [set up DNS](#management-dns-and-credentials) and [walk through setup](#guided-server-setup). You can review an installation without writing YAML or starting services. To connect a host to an existing Server, [join an Agent](#join-an-agent).
+For a new Server, [run `stacksmith setup`](#guided-server-setup) on the Linux host. It checks the host and shows the address to use for [DNS](#management-dns-and-credentials). You can review the installation without writing YAML or starting services. To check the host separately, use the [readiness check](#check-server-readiness). To connect a host to an existing Server, [join an Agent](#join-an-agent).
 
 [Confirm that sudo selects the verified CLI](release.md#find-the-active-copy). Inspect existing installations with `sudo stacksmith status` and `sudo stacksmith doctor`. To keep managing one, [review adoption](operators.md#baseline-a-host). To repurpose a former Agent, [retire its legacy updater](../internal/maintenance/README.md#retire-a-legacy-updater) separately. Pausing or adopting it leaves the installation in place. Bootstrap never replaces it.
 

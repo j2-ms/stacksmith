@@ -55,6 +55,22 @@ class Docs(unittest.TestCase):
         self.assertIn(("sh", "stacksmith status"), examples)
         self.assertIn(("sh", "sudo stacksmith"), examples)
 
+    def test_first_session_goes_from_installer_to_portainer(self):
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        intro = readme.split("## Install the CLI", 1)[0]
+        for word in ("Portainer", "Traefik", "Docker", "HTTPS"):
+            self.assertIn(word, intro)
+        # Keep publishing, build instructions and legacy menus off the path
+        # between the installer and the first sign-in.
+        first = readme.split("## Already running containers?", 1)[0]
+        self.assertEqual([lang for lang, _ in BLOCK.findall(first)], ["bash", "sh"])
+        self.assertEqual(BLOCK.findall(first)[1][1], "stacksmith setup")
+        self.assertNotRegex(first, r"v\d+\.\d+\.\d+|(?i:menu|until publication)")
+        for word in ("Cloudflare", "Tailscale", "systemd", "hidden prompt", "Sign in as `admin`", "Change the password"):
+            self.assertIn(word, first)
+        for document in ("VISION.md", "UBIQUITOUS_LANGUAGE.md"):
+            self.assertIn(document, readme)
+
     def test_sudo_lookup_in_release_guide(self):
         guide = (ROOT / "docs/release.md").read_text(encoding="utf-8")
         active = guide.split("## Find the active copy\n", 1)[1].split("\n## ", 1)[0]

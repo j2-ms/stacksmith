@@ -826,7 +826,7 @@ func (p printer) remoteResult(r fleet.Result, o options) bool {
 			return false
 		}
 		p.title(r.Name)
-		p.catalogue(x, o)
+		p.catalogue(x, o, "")
 	case "secrets":
 		var x catalog.Preparation
 		if json.Unmarshal(r.Output, &x) != nil {

@@ -52,7 +52,7 @@ func (p printer) render(result any, o options, code int) {
 		p.brief(x, o.verbose)
 		p.followUp(o)
 	case []catalog.Entry:
-		p.catalogue(x, o)
+		p.catalogue(x, o, "")
 	case catalog.Preparation:
 		p.preparation(x)
 	case plan.Plan:
@@ -184,8 +184,15 @@ func (p printer) failure(o options, err error) {
 	}
 }
 
-func (p printer) catalogue(entries []catalog.Entry, o options) {
-	p.title(fmt.Sprintf("%d apps", len(entries)))
+func (p printer) catalogue(entries []catalog.Entry, o options, query string) {
+	title := fmt.Sprintf("%d apps", len(entries))
+	if len(entries) == 1 {
+		title = "1 app"
+	}
+	if query != "" {
+		title += p.sep() + query
+	}
+	p.title(title)
 	counts := map[string]int{}
 	for _, e := range entries {
 		counts[e.ID]++
@@ -203,10 +210,17 @@ func (p printer) catalogue(entries []catalog.Entry, o options) {
 			p.command("stacksmith", "secrets", "list", e.ID, "--catalog", e.Root)
 		}
 	}
+	if p.guided {
+		if len(entries) == 0 {
+			p.text("No matching apps. Check the source or search again.")
+		}
+		if query != "" {
+			p.text("Type * for all apps.")
+		}
+		return
+	}
 	if len(entries) == 0 {
 		p.text("Check the catalogue directory and search term.")
-	} else if p.guided {
-		return
 	} else if slices.ContainsFunc(entries, func(e catalog.Entry) bool { return counts[e.ID] > 1 }) {
 		p.text("Duplicate app IDs. Select one reviewed source with --catalog.")
 	} else if o.host == "" {
@@ -401,6 +415,9 @@ func (p printer) review(x plan.Plan, o options) {
 		return
 	}
 	if plan.ValidID.MatchString(x.ID) && remaining > 0 {
+		if o.host == "" && !(x.Request.Action == "maintenance" && strings.HasPrefix(x.Request.Target, "agent-v")) {
+			p.next("To recheck this plan and decide later on this host", installedCLI, "resume")
+		}
 		p.next("Review the changes above. If you are authorized and ready, run this command to start the change on "+x.Host+". Stacksmith will not ask again.", o.command("apply", "--plan", x.ID)...)
 	} else {
 		p.warn("Plan invalid or expired. Review a fresh plan.")

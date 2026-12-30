@@ -112,11 +112,17 @@ func (p printer) workReport(x control.WorkReport, detail, verbose bool) {
 		p.raw("/var/lib/stacksmith/operations.jsonl")
 	}
 	if x.Omitted > 0 {
-		command := "work"
-		if p.guided {
-			command = "resume"
+		if x.Omitted == 1 {
+			p.text("1 older record omitted.")
+		} else {
+			p.text(fmt.Sprintf("%d older records omitted.", x.Omitted))
 		}
-		p.text(fmt.Sprintf("%d older records omitted. Use stacksmith %s --verbose to include them.", x.Omitted, command))
+		p.text("Show all records")
+		if p.guided {
+			p.shell("stacksmith resume --verbose")
+		} else {
+			p.raw(sudoCLI + "work --verbose")
+		}
 	}
 	if !detail && len(x.Items) > 0 {
 		if !p.guided {

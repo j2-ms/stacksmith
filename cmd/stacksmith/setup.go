@@ -112,7 +112,7 @@ func (g *guide) serverField(s *base.ServerSetup, field string) error {
 	cfg := &s.Config
 	switch field {
 	case "name":
-		g.p.text("Enter the name you want to open in your browser, such as admin.example.net. Point it to " + s.Address + " in DNS.")
+		g.p.text("Enter the name you want to open in your browser, such as admin.example.net. Use a DNS-only A record pointing to " + s.Address + ".")
 		name, err := g.ask(question{"Management hostname", cfg.Server, func(v string) error { return s.CheckName(g.ctx, v) }})
 		if err == nil {
 			cfg.Server = name

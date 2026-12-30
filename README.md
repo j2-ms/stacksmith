@@ -19,14 +19,17 @@ On the Linux host, use your usual login with sudo. You’ll need AMD64 or
 ARM64, Bash, curl, Python 3.10+ and [standard system tools](docs/release.md#first-install).
 Already have Stacksmith? [Check before updating](#update-or-remove-the-cli).
 
+Use the same command for every stable release. It checks the launcher,
+shows the version and asks before installing the CLI. No services start.
+
 ```bash
 sudo /bin/bash -pec 'PATH=/usr/bin:/bin; f=$(mktemp /root/ss.XXXXXXXX); trap "rm -f $f" EXIT; curl -qfsm60 --max-filesize 65536 -o "$f" https://raw.githubusercontent.com/j2-ms/stacksmith/main/scripts/start 2>/dev/null || { echo "Check curl and GitHub access" >&2; exit 1; }; echo "3dbcf68579315df79baeb2c27624ccb001beaf41be4edef37e82ec1a02eed68e  $f" | sha256sum -c --quiet -; /bin/bash -p "$f" --start'
 ```
 
-Review the stable release and type `install`. Enter cancels.
-The [installer verifies the release](docs/release.md#first-install) and adds
-only the CLI. Check that [your shell finds](docs/release.md#find-the-active-copy)
-`/usr/local/bin/stacksmith` first.
+Review the [signed release](docs/release.md#first-install) and type
+`install`. Enter cancels. Follow the installer’s instructions to
+[check which copy runs](docs/release.md#find-the-active-copy).
+If the installer doesn’t suggest `setup`, see [earlier versions](docs/bootstrap.md#earlier-versions).
 
 ## Sign in to Portainer
 
@@ -38,9 +41,10 @@ uses [a hostname and a Cloudflare DNS token](docs/bootstrap.md#management-dns-an
 stacksmith setup
 ```
 
-1. Check the host and the Tailscale address Stacksmith finds. Point your
-   hostname there. Enter the name, certificate contact and devices you trust.
-   Give the token only at the hidden prompt.
+1. Create a DNS-only A record for your hostname using the Tailscale
+   address Stacksmith shows. Enter the hostname, certificate contact email
+   and the Tailscale address of your browser device. Give the token only
+   at the hidden prompt.
 2. Review the private settings and type `save`. Review the services and
    type `install` when you want them to start.
 3. Open the HTTPS address Stacksmith prints. Sign in as `admin` using the
@@ -48,7 +52,6 @@ stacksmith setup
    Portainer shows your Docker host.
 
 [Walk through setup](docs/bootstrap.md#guided-server-setup) ·
-[Use an older CLI](docs/bootstrap.md#earlier-versions) ·
 [Connect to an existing Portainer](docs/bootstrap.md#join-an-agent)
 
 ## Already running containers?

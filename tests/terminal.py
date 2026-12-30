@@ -557,7 +557,8 @@ hosts:
                     argv = [self.cli, "catalog", *args, "--catalog", root]
                     with Terminal(argv, self.env, 44) as term:
                         plain = self.one_shot(term)
-                        self.assertIn(f"{len(ids)} apps", plain)
+                        self.assertIn("1 app" if len(ids) == 1 else f"{len(ids)} apps", plain)
+                        self.assertNotIn("1 apps", plain)
                         for app in ("alpha", "notes"):
                             self.assertEqual(app in plain, app in ids)
                         self.assertNotIn("Review file preparation", plain)
@@ -935,6 +936,7 @@ hosts:
             term.expect("Running plan", error=True)
             review = term.expect(command)
             self.assertIn("Review maintenance baseline", " ".join(review.split()))
+            self.assertNotIn("stacksmith resume", review)
             self.assertIn(f"\n{saved['id']}\n", review)
             term.finish()
         plain = subprocess.run(args, env=env, text=True, capture_output=True, check=True, timeout=15)

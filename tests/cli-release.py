@@ -1218,6 +1218,7 @@ exec /usr/bin/sync "$@"
                 review = term.transcript[term.stdout].decode().replace("\r", "")
                 plan = review.split("Single-use plan ID\n")[1].splitlines()[0]
                 self.assertRegex(plan, r"^[0-9a-f]{64}$")
+                self.assertIn("\nstacksmith resume\n", review)
                 self.assertIn(f"\nsudo stacksmith apply --plan {plan}\n", review)
                 self.assertNotIn("[y/N]", review)
                 self.assertNotIn("> ", review)

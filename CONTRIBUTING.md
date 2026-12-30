@@ -86,6 +86,28 @@ Use a **disposable Linux runner** for [Core CI](.github/workflows/ci.yml). Never
 - Fresh containers on each architecture download and verify signed v0.3.0 and v0.4.0 in strict mode, compare installed bytes with the recorded digests and check temporary Cosign cleanup. Each needs public HTTPS access to GitHub and Sigstore and the distribution's curl package. It has no credentials, writable host paths or Docker socket.
 - For changes to the operator path, check the [terminal walkthrough](tests/terminal.py) and [documentation tests](tests/docs.py). Feedback from operators and contributors after release informs subsequent versions. Public signing, real DNS, tailnet access, authenticated Portainer rollout and recovery cutover remain separate operator decisions.
 
+## Try it with a new operator
+
+Give someone unfamiliar with Stacksmith a disposable host and the README.
+Use a separate test environment with no production data, accounts or
+access. Let them work from their usual terminal. Give them one goal at a
+time without naming a command.
+
+| Goal for the participant | What to watch for |
+| --- | --- |
+| Sign in to Portainer on this host over HTTPS. | Can they distinguish installing the CLI, saving settings and starting services? Can they find the sign-in address and identify the right Docker host? |
+| Keep a record of what’s running without changing who manages it. | Can they see which components were detected and correct a choice? |
+| Find out which services would restart. Leave them running. | Can they stop after review and confirm the schedule stayed in place? |
+| Update only the tool. Pause at the decision and return later. | Can they find the original plan, tell whether it is still usable and verify the active version? |
+
+Start each goal from a known state. Supply test-only DNS, credentials
+and devices for the sign-in exercise. Stop at any missing prerequisite
+or uncertain result. Pause observation during private input. Keep only
+the goal, first wrong turn, and whether the person finished, stopped
+safely or needed help. Exclude names, commands containing private data,
+IDs and recordings. Fix the first confusing step and repeat with someone
+new. Keep these observations separate from automated test results.
+
 ## Submit a pull request
 
 Read the [engineering principles](https://github.com/j2-ms/handbook/blob/main/PRINCIPLES.md) and [CLI guidance](https://github.com/j2-ms/handbook/blob/main/experiences/cli.md). Keep human and automated paths on the same checks. Include a regression test for changed behavior, expected stdout, stderr and exit codes. Explain the operator impact, recovery after interruption, checks you ran and what remains unverified. Link the issue and request independent review. Address findings and request another review after changes.

@@ -79,7 +79,7 @@ class Setup(ServerFixture):
             first = self.prompt(term, "Management hostname", HOST)
             self.assertIn("Set up Portainer with HTTPS", first)
             self.assertIn("Server readiness", first)
-            self.assertIn(IP, first)
+            self.assertIn("DNS-only A record pointing to " + IP, first)
             self.assertNotIn("Combined", first)
             self.prompt(term, "ACME contact email", "ops@mydomain.test")
             self.prompt(term, "Admin device addresses", "100.64.0.2")
