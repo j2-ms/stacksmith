@@ -232,7 +232,9 @@ func TestUpgradeScriptAcceptsTheReviewedConfiguration(t *testing.T) {
 	}
 	u.Config, _ = parseConfig(data)
 	if err = u.review(t.Context(), s, fixtureRegistry(t, u, false), func(context.Context, discovery.Snapshot, recovery.Server, string) (recovery.VerifiedBackup, error) {
-		return proofFixture(), nil
+		proof := proofFixture()
+		proof.Expires = time.Unix(4_000_000_000, 123_456_789)
+		return proof, nil
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -257,7 +259,7 @@ def inspect_settings(spec, step, root):
     assert list(policy.services) == spec["Downloads"] == ["portainer", "agent", "traefik"]
     assert policy.services["agent"]["Target"] == policy.services["portainer"]["Target"] == "2.99.2"
     assert policy.services["portainer"]["Proposed"]["Manifest"].startswith("sha256:")
-    assert spec["Backup"]["Listener"] == "127.0.0.1:9443" and spec["Expires"] > 0
+    assert spec["Backup"]["Listener"] == "127.0.0.1:9443" and spec["ExpiresNS"] == 4_000_000_000_123_456_789
     print("verified")
 inspect_settings(json.loads(`)
 	cmd := exec.CommandContext(t.Context(), "python3", "-I", "-B", "-")
@@ -354,18 +356,23 @@ func TestReviewStopsBeforeAnyMutationWhenBackupUnavailable(t *testing.T) {
 func TestUpgradeChecksEveryOutcomeAndStopsLaterSteps(t *testing.T) {
 	tests := []struct {
 		fault string
+		calls int
 		want  string
 	}{
-		{"", "changed,changed,changed"},
-		{"expired", "skipped,skipped,skipped"},
-		{"interrupted", "unconfirmed,skipped,skipped"},
-		{"wrong image", "unconfirmed,skipped,skipped"},
-		{"wrong Server", "unconfirmed,skipped,skipped"},
-		{"wrong version", "unconfirmed,skipped,skipped"},
-		{"other target changed", "unconfirmed,skipped,skipped"},
-		{"Agent restored", "changed,restored,skipped"},
-		{"router failed", "changed,changed,unconfirmed"},
-		{"cancel after Server", "changed,skipped,skipped"},
+		{"", 3, "changed,changed,changed"},
+		{"expired", 0, "skipped,skipped,skipped"},
+		{"expired during Server checks", 1, "skipped,skipped,skipped"},
+		{"expired with changed Server", 1, "unconfirmed,skipped,skipped"},
+		{"expired with failed inspection", 1, "unconfirmed,skipped,skipped"},
+		{"interrupted", 1, "unconfirmed,skipped,skipped"},
+		{"wrong image", 1, "unconfirmed,skipped,skipped"},
+		{"wrong Server", 1, "unconfirmed,skipped,skipped"},
+		{"wrong version", 1, "unconfirmed,skipped,skipped"},
+		{"other target changed", 1, "unconfirmed,skipped,skipped"},
+		{"Agent restored", 2, "changed,restored,skipped"},
+		{"Agent reports expiry", 2, "changed,unconfirmed,skipped"},
+		{"router failed", 3, "changed,changed,unconfirmed"},
+		{"cancel after Server", 1, "changed,skipped,skipped"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.fault, func(t *testing.T) {
@@ -402,6 +409,12 @@ func TestUpgradeChecksEveryOutcomeAndStopsLaterSteps(t *testing.T) {
 				case "portainer":
 					after.Server.Version = c.Target
 					switch tc.fault {
+					case "expired during Server checks":
+						return "backup-expired", before, nil
+					case "expired with changed Server":
+						return "backup-expired", after, nil
+					case "expired with failed inspection":
+						return "backup-expired", before, stopped
 					case "interrupted":
 						return "", Upgrade{}, context.Canceled
 					case "wrong image":
@@ -416,6 +429,9 @@ func TestUpgradeChecksEveryOutcomeAndStopsLaterSteps(t *testing.T) {
 						cancel()
 					}
 				case "agent":
+					if tc.fault == "Agent reports expiry" {
+						return "backup-expired", before, nil
+					}
 					if tc.fault == "Agent restored" {
 						return "restored", before, nil
 					}
@@ -432,7 +448,11 @@ func TestUpgradeChecksEveryOutcomeAndStopsLaterSteps(t *testing.T) {
 			for _, result := range results {
 				got = append(got, result.Status)
 			}
-			if strings.Join(got, ",") != tc.want || (tc.fault == "") != (err == nil) || calls != 3-strings.Count(tc.want, "skipped") || !ValidResults(results) {
+			expired := tc.fault == "expired" || tc.fault == "expired during Server checks"
+			if expired != errors.Is(err, expiredBackup) {
+				t.Fatalf("wrong backup result: %v", err)
+			}
+			if strings.Join(got, ",") != tc.want || (tc.fault == "") != (err == nil) || calls != tc.calls || !ValidResults(results) {
 				t.Fatalf("got %v, calls %d, error %v", results, calls, err)
 			}
 		})

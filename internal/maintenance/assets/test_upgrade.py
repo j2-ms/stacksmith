@@ -21,6 +21,7 @@ SECRET = "synthetic-private-value"
 SERVER = "admin.mydomain.test"
 STATUS = "https://" + SERVER + "/api/status"
 OLD, NEW = "2.45.2", "2.45.3"
+DEADLINE = 4_000_000_000_123_456_789
 
 
 def bind(source, dest, writable=False):
@@ -56,6 +57,7 @@ class LocalUpgradeTests(unittest.TestCase):
         self.root = Path(temp.name)
         self.addCleanup(patch.stopall)
         patch.object(p.time, "sleep").start()
+        self.clock = patch.object(p.time, "time_ns", return_value=DEADLINE - 1).start()
         patch.object(p, "command", side_effect=self.command).start()
         patch.object(p.Updater, "compose", side_effect=self.compose).start()
         self.docker = Docker()
@@ -140,7 +142,7 @@ class LocalUpgradeTests(unittest.TestCase):
             "RouterAddress": ("100.64.0.8" if role == "agent" else "100.64.0.9") if routing else "",
             "Backup": {"Digest": "proof" if role != "agent" else "",
                        "Listener": "127.0.0.1:9443" if loopback else "100.64.0.9:443"},
-            "Expires": 2**40, "SecretDigest": hashlib.sha256(SECRET.encode()).hexdigest(),
+            "ExpiresNS": DEADLINE, "SecretDigest": hashlib.sha256(SECRET.encode()).hexdigest(),
         }
 
     def invoke(self, step):
@@ -353,9 +355,68 @@ class LocalUpgradeTests(unittest.TestCase):
         self.spec["Backup"]["Digest"] = ""
         self.assertEqual(self.invoke("portainer"), "unconfirmed")
         self.spec["Backup"]["Digest"] = "proof"
-        self.spec["Expires"] = 0
-        self.assertEqual(self.invoke("portainer"), "unconfirmed")
+        self.clock.return_value = DEADLINE
+        self.assertEqual(self.invoke("portainer"), "backup-expired")
         self.assertFalse(any(e[0] in ("up", "tag") for e in self.events))
+        self.assertFalse(list(self.root.iterdir()))
+
+    def test_backup_expires_during_server_checks_before_pending_save(self):
+        self.setup_role("combined")
+        probe = self.probe
+
+        def expire_after_tag(*args):
+            probe(*args)
+            if any(e[0] == "tag" for e in self.events):
+                self.clock.return_value = DEADLINE
+
+        self.probe = expire_after_tag
+        with patch.object(p.Updater, "save", autospec=True) as save:
+            self.assertEqual(self.invoke("portainer"), "backup-expired")
+            save.assert_not_called()
+        self.assertNotIn(("up", "portainer"), self.events)
+        self.assertEqual(self.invoke("check"), "ready")
+
+    def test_expiry_after_pending_save_restores_only_our_unstarted_record(self):
+        self.setup_role("server")
+        path = self.root / "portainer.json"
+        history = {"previous_image": "sha256:" + "a" * 64, "retired_images": ["sha256:" + "b" * 64]}
+        save = p.Updater.save
+
+        def expire_after_save(updater, component, state):
+            save(updater, component, state)
+            if "pending" in state:
+                self.clock.return_value = DEADLINE
+                if changed:
+                    path.with_suffix(changed).write_text('{"pending":{"phase":"other"}}')
+
+        for prior, changed in ((None, ""), (history, ""), (history, ".json"), (history, ".new")):
+            with self.subTest(prior=prior, changed=changed):
+                self.clock.return_value = DEADLINE - 1
+                if prior:
+                    path.write_text(json.dumps(prior))
+                with patch.object(p.Updater, "save", expire_after_save):
+                    outcome = self.invoke("portainer")
+                self.assertNotIn(("up", "portainer"), self.events)
+                if changed:
+                    self.assertEqual(outcome, "unconfirmed")
+                    self.assertIn("pending", json.loads(path.read_text()))
+                    self.assertEqual(json.loads(path.with_suffix(changed).read_text()), {"pending": {"phase": "other"}})
+                    self.assertEqual(self.invoke("check"), "blocked")
+                else:
+                    self.assertEqual(outcome, "backup-expired")
+                    self.assertEqual(json.loads(path.read_text()) if path.exists() else None, prior)
+                    self.assertEqual(self.invoke("check"), "ready")
+
+    def expire_during_compose(self, container):
+        self.clock.return_value = DEADLINE
+
+    def test_expiry_during_replacement_still_records_success(self):
+        self.setup_role("combined")
+        self.docker.damage = self.expire_during_compose
+        self.assertEqual(self.invoke("portainer"), "changed")
+        record = json.loads((self.root / "portainer.json").read_text())
+        self.assertNotIn("pending", record)
+        self.assertEqual(record["previous_image"], self.rows["portainer"]["ImageID"])
 
     def test_retagged_candidate_never_runs(self):
         self.setup_role("combined")
@@ -367,6 +428,7 @@ class LocalUpgradeTests(unittest.TestCase):
     def test_interrupted_server_preserves_evidence_without_automatic_database_downgrade(self):
         self.setup_role("combined")
         self.fault = "interrupted"
+        self.docker.damage = self.expire_during_compose
         self.assertEqual(self.invoke("portainer"), "unconfirmed")
         self.assertEqual(self.invoke("agent"), "blocked")
         self.assertEqual(self.events.count(("up", "portainer")), 1)

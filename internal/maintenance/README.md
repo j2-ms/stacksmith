@@ -53,6 +53,12 @@ After approval it holds the host and updater locks, downloads images by
 digest and rechecks the review and backup before restarting any service.
 It updates the corresponding local tags and keeps older images for recovery.
 
+If the backup expires during the final checks, Stacksmith stops before
+replacing the Server. Once it confirms the services are unchanged, it
+reports them as **skipped**. Downloaded images and local tags may remain.
+[Review a new backup](../recovery/README.md#operation-and-verification)
+and start a fresh upgrade review. The previous plan is consumed.
+
 After any failure, check [saved work](../../docs/work.md) and `status`.
 **Current** and **changed** identify verified services. **Restored** means
 the original Agent or router image passed recovery checks. Verify any

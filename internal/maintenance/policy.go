@@ -22,11 +22,16 @@ func (u Upgrade) upgradeScript(step string) ([]byte, error) {
 			downloads = append(downloads, c.Name)
 		}
 	}
+	// Match Go's exact cutoff even when the last probes cross a second.
+	var expiresNS int64
+	if !u.Backup.Expires.IsZero() {
+		expiresNS = u.Backup.Expires.UnixNano()
+	}
 	settings, err := json.Marshal(struct {
 		Upgrade
-		Expires   int64
+		ExpiresNS int64
 		Downloads []string
-	}{u, u.Backup.Expires.Unix(), downloads})
+	}{u, expiresNS, downloads})
 	if err != nil {
 		return nil, err
 	}

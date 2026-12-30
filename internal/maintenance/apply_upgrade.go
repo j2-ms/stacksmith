@@ -16,6 +16,7 @@ import (
 )
 
 const stopped = progress.Failure("A service, image, setting or backup could not be confirmed. Check status and the maintenance records before making a new plan")
+const expiredBackup = progress.Failure("The Portainer backup expired before replacement. No services were replaced. Downloaded images and local tags may remain. Review a new backup, then a new upgrade plan")
 
 func (c upgradeService) pinned() string {
 	repository, _, _ := strings.Cut(c.Reference, ":")
@@ -213,7 +214,7 @@ func (u Upgrade) run(ctx context.Context, results []Result, change func(Upgrade,
 			continue
 		}
 		if c.Name == "portainer" && (u.Backup.Digest == "" || !time.Now().Before(u.Backup.Expires)) {
-			return progress.Failure("The Portainer backup expired before replacement. Check the receipt and plan a new upgrade")
+			return expiredBackup
 		}
 		progress.Report(ctx, "Replacing and checking "+c.label()+" on "+u.Host)
 		// Recheck each completed service by its verified running identity,
@@ -223,6 +224,11 @@ func (u Upgrade) run(ctx context.Context, results []Result, change func(Upgrade,
 		active.Services = slices.Clone(u.Services)
 		copy(active.Services[:i], before.Services[:i])
 		outcome, after, err := change(active, c.Name)
+		// The helper can stop during its final probes or journal write.
+		// Keep the step skipped only after independently confirming the host.
+		if err == nil && c.Name == "portainer" && outcome == "backup-expired" && plan.Digest(after) == plan.Digest(before) {
+			return expiredBackup
+		}
 		if err != nil || !verified(before, after, i, c, outcome) {
 			results[i].Status = "unconfirmed"
 			return progress.Failure("Could not confirm " + c.label() + ". Later steps stopped. Preserve the maintenance journal, images and backups. Never downgrade a migrated Portainer database")

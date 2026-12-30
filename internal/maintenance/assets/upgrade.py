@@ -8,6 +8,10 @@ def log(message):
     pass
 
 
+class BackupExpired(BaseException):
+    """Bypass core_update's catch-all migration failure handler before Compose starts."""
+
+
 class PinnedDocker(Docker):
     """The parent has already downloaded every reviewed image by digest."""
 
@@ -27,6 +31,7 @@ class LocalUpgrade(Updater):
         self.services = {s["Name"]: s for s in spec["Services"]}
         self.step = ""
         self.replacing = self.rollback = False
+        self.server_pending = None
 
     def probe(self, ip, port, path, expected):
         # Pin the approved address without changing the TLS name or Host.
@@ -96,14 +101,48 @@ class LocalUpgrade(Updater):
             time.sleep(1)
         return False
 
+    def require_backup(self):
+        if not self.spec["Backup"]["Digest"]:
+            raise Error("Missing backup")
+        if time.time_ns() >= self.spec["ExpiresNS"]:
+            raise BackupExpired
+
+    def save(self, component, state):
+        if component == "portainer" and not self.replacing and self.server_pending is None and "pending" in state:
+            # The ownership and HTTPS probes can outlast the backup.
+            self.require_backup()
+            self.server_pending = copy.deepcopy(state)
+        super().save(component, state)
+
+    def cancel_server_start(self):
+        # The deadline can also pass during fsync or the final tag check.
+        # Under the updater lock, undo only our own unstarted record.
+        if self.server_pending is None:
+            return True
+        state = self.state("portainer")
+        if state != self.server_pending or (self.root / "portainer.new").exists():
+            return False
+        del state["pending"]
+        if state:
+            super().save("portainer", state)
+        else:
+            # An empty Portainer journal is not valid recovery history.
+            (self.root / "portainer.json").unlink()
+            fd = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+        return True
+
     def compose(self, *args):
         if args[0] == "pull":
             self.check_tag()
             return
         if args[0] == "up":
             self.check_tag()
-            if self.step == "portainer" and time.time() >= self.spec["Expires"]:
-                raise Error("Backup expired")
+            if self.step == "portainer":
+                self.require_backup()
             args = ("up", "--no-build", *args[1:])
             self.replacing = True
         return super().compose(*args)
@@ -256,9 +295,8 @@ class LocalUpgrade(Updater):
     def replace(self, row):
         if self.step == "agent" and self.server_version() != row["Target"]:
             raise Error("The Server is not at the reviewed Agent version")
-        if self.step == "portainer" and (not self.spec["Backup"]["Digest"]
-                                         or time.time() >= self.spec["Expires"]):
-            raise Error("Missing or expired backup")
+        if self.step == "portainer":
+            self.require_backup()
         target, pinned, actual = self.local_image(row)
         self.docker.ref, self.docker.expected = target, actual
         # Preserve Compose's managed tag and service hash. Only the reviewed
@@ -295,6 +333,10 @@ class LocalUpgrade(Updater):
                 if checked["Name"] == step:
                     break
             self.replace(row)
+        except BackupExpired:
+            if step == "portainer" and not self.replacing and self.cancel_server_start():
+                return "backup-expired"
+            return "unconfirmed"
         except Exception:
             if self.rollback and "pending" not in self.state(step):
                 # The original updater raises even after a verified rollback.
