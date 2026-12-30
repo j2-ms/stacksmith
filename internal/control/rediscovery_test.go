@@ -34,6 +34,7 @@ func TestReadSetupMatchesFilesToSetupHistory(t *testing.T) {
 		{"project without receipt", project, []WorkItem{job}, "", ErrSetupHistory},
 		{"URL and unused plan", status, []WorkItem{combined("unused")}, "", ErrSetupHistory},
 		{"URL and expired plan", status, []WorkItem{combined("expired")}, "", ErrSetupHistory},
+		{"only URL left after install", status, []WorkItem{combined("applied")}, "", ErrSetupHistory},
 		{"receipt without project", server, []WorkItem{combined("applied")}, "", ErrSetupHistory},
 		{"settings only", server, nil, "server", nil},
 		{"preserve combined choice", server, []WorkItem{combined("expired")}, "combined", nil},

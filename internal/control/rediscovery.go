@@ -99,7 +99,7 @@ func readSetup(ctx context.Context, work WorkReport, saved func() (base.SetupFil
 	if files.StatusOnly && !x.hasSetupRecord {
 		return x, ErrStatusOnly
 	}
-	if (files.Project || files.StatusOnly) != (applied.ID != "") {
+	if files.StatusOnly || files.Project != (applied.ID != "") {
 		return x, fmt.Errorf("Setup files and receipts disagree. %w", ErrSetupHistory)
 	}
 	if applied.ID == "" {
