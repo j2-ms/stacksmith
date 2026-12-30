@@ -6,26 +6,47 @@ import (
 	"testing"
 )
 
-func TestPortainerLogoKeepsOnlyTheOriginalArtwork(t *testing.T) {
-	var wrapper struct {
-		ViewBox string `xml:"viewBox,attr"`
-		Style   string `xml:"style"`
-		Group   struct {
-			Transform string `xml:"transform,attr"`
-			Art       []byte `xml:",innerxml"`
-		} `xml:"g"`
+func TestPortainerLogoFramesOneCopyOfTheOriginalArtwork(t *testing.T) {
+	type view struct {
+		ID     string `xml:"id,attr"`
+		Bounds string `xml:"viewBox,attr"`
+		Use    struct {
+			Href string `xml:"href,attr"`
+			X    string `xml:"x,attr"`
+			Y    string `xml:"y,attr"`
+		} `xml:"use"`
+		Tile []struct {
+			Fill string `xml:"fill,attr"`
+		} `xml:"rect"`
 		Extra []struct{ XMLName xml.Name } `xml:",any"`
 	}
-	if err := xml.Unmarshal(PortainerLogo(), &wrapper); err != nil {
+	var logo struct {
+		Defs struct {
+			ID     string `xml:"id,attr"`
+			Source []byte `xml:",innerxml"`
+		} `xml:"defs>g"`
+		Style   string                       `xml:"style"`
+		Bounds  string                       `xml:"viewBox,attr"`
+		Sidebar view                         `xml:"svg"`
+		Login   view                         `xml:"g"`
+		Extra   []struct{ XMLName xml.Name } `xml:",any"`
+	}
+	if err := xml.Unmarshal(PortainerLogo(), &logo); err != nil {
 		t.Fatal(err)
 	}
-	// The 341 × 121 canvas scales uniformly to 155 × 55. Center the
-	// 310.7 × 64 source with clear space and no background or frame.
-	if wrapper.ViewBox != "0 0 341 121" || wrapper.Group.Transform != "translate(15 28)" ||
-		len(wrapper.Extra) != 0 || !bytes.Equal(wrapper.Group.Art, []byte(lockup)) {
-		t.Fatal("expected the unmodified transparent lockup on a proportional canvas")
+	if logo.Defs.ID != "art" || !bytes.Equal(logo.Defs.Source, []byte(lockup)) ||
+		len(logo.Extra) != 0 || logo.Style == "" {
+		t.Fatal("expected two views of the unmodified source")
 	}
-	if wrapper.Style == "" {
-		t.Fatal("the pale sidebar artwork needs contrast on light sign-in pages")
+	side, login := logo.Sidebar, logo.Login
+	if side.ID != "sidebar" || side.Bounds != "5 13 299.63 38" ||
+		side.Use.Href != "#art" || side.Use.X != "" || side.Use.Y != "" ||
+		len(side.Tile) != 0 || len(side.Extra) != 0 {
+		t.Fatal("the sidebar needs the exact unpadded path bounds on a transparent surface")
+	}
+	if login.ID != "signin" || logo.Bounds != "0 0 341 121" ||
+		login.Use.Href != "#art" || login.Use.X != "15" || login.Use.Y != "28" ||
+		len(login.Tile) != 1 || login.Tile[0].Fill != "#16191F" || len(login.Extra) != 0 {
+		t.Fatal("sign-in needs the original dark tile in both themes")
 	}
 }
