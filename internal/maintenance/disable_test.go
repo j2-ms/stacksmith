@@ -16,24 +16,59 @@ func TestRecognizeTimerInstallation(t *testing.T) {
 		s, data := example(t, role, true)
 		m := s.Maintenance
 		m.Core = role != "agent"
-		if timerOwner(m, data) != coreJob {
+		core := script(role != "server", "", "")
+		if timerOwner(m, data, core) != coreJob {
 			t.Fatalf("unrecognized Core %s", role)
 		}
 		modified := bytes.Replace(data, []byte("false"), []byte("true"), 1)
-		if m.Core && timerOwner(m, modified) != absent {
+		if m.Core && timerOwner(m, modified, core) != absent {
 			t.Fatal("modified Core configuration treated as an original")
 		}
+		if timerOwner(m, data, lf(legacy)) != absent {
+			t.Fatal("implementation changed after discovery")
+		}
 		m.ScriptSHA256 = sum(lf(legacy))
-		if timerOwner(m, modified) != legacyJob {
+		if timerOwner(m, modified, lf(legacy)) != legacyJob {
 			t.Fatalf("unrecognized legacy %s", role)
 		}
 		unknown := bytes.Replace(data, []byte("{"), []byte(`{"other":true,`), 1)
-		if timerOwner(m, unknown) != absent || timerOwner(m, []byte("{}")) != absent {
+		if timerOwner(m, unknown, lf(legacy)) != absent || timerOwner(m, []byte("{}"), lf(legacy)) != absent {
 			t.Fatal("unrecognized installation accepted")
 		}
-		m.ScriptSHA256 = sum(append(slices.Clone(lf(legacy)), '\n'))
-		if timerOwner(m, data) != absent {
+		edited := append(slices.Clone(lf(legacy)), '\n')
+		if timerOwner(m, data, edited) != absent {
+			t.Fatal("script edit after discovery accepted")
+		}
+		m.ScriptSHA256 = sum(edited)
+		if timerOwner(m, data, edited) != absent {
 			t.Fatal("modified script accepted")
+		}
+	}
+}
+
+func TestLegacyConfigRequiresExactKeys(t *testing.T) {
+	const cfg = `{"status_url":"https://host/api/status","core":{"project":"app","directory":"/srv/app","files":["/srv/app/compose.yml"]}}`
+	if _, valid := parseConfig([]byte(cfg)); !valid {
+		t.Fatal("legacy configuration with optional policy omitted refused")
+	}
+	for _, change := range []struct{ from, to string }{
+		{"status_url", "STATUS_URL"},
+		{`"core"`, `"Core"`},
+		{`"project"`, `"PROJECT"`},
+		{`"files"`, `"files":[],"files"`},
+		{`"core"`, `"status_url":"https://host/api/status","core"`},
+		{`"core"`, `"unknown":true,"core"`},
+		{`"project"`, `"portainer_without_backup":null,"project"`},
+		{`"project"`, `"portainer_without_backup":false,"portainer_without_backup":true,"project"`},
+		{`"core":`, `"core":null,"core":`},
+	} {
+		if _, valid := parseConfig([]byte(strings.Replace(cfg, change.from, change.to, 1))); valid {
+			t.Fatalf("accepted %q", change.to)
+		}
+	}
+	for _, value := range []string{"null", "{}", `{"project":"app"}`} {
+		if _, valid := parseConfig([]byte(`{"status_url":"https://host/api/status","core":` + value + "}")); valid {
+			t.Fatalf("accepted incomplete core %q", value)
 		}
 	}
 }

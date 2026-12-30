@@ -3,7 +3,6 @@ package maintenance
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"os"
@@ -49,9 +48,9 @@ func readProtected(path string, limit int64) ([]byte, error) {
 }
 
 func composeTrust(cfg []byte) error {
-	var parsed config
-	if err := json.Unmarshal(cfg, &parsed); err != nil {
-		return err
+	parsed, valid := parseConfig(cfg)
+	if !valid {
+		return errors.New("unsupported maintenance configuration")
 	}
 	if c := parsed.Core; c != nil {
 		if state.CheckPath(c.Directory, false) != nil || len(c.Files) == 0 {

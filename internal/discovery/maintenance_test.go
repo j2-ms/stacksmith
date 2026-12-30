@@ -31,6 +31,7 @@ func TestObservedScheduleIsNotANextRun(t *testing.T) {
 		{"waiting", at, at, true, true, "2026-12-30T04:07:36Z"},
 		{"service in progress", at, "", true, true, ""},
 		{"missing", "NextElapseUSecRealtime=" + at + "\n", "", false, false, ""},
+		{"inactive with next run", "ActiveState=active", "ActiveState=inactive", false, false, ""},
 		{"monotonic only", "infinity", "11min", false, false, ""},
 		{"unknown timezone", "07:36 UTC", "07:36", false, false, ""},
 		{"untrusted", at, "PRIVATE", false, false, ""},
@@ -48,7 +49,10 @@ func TestObservedScheduleIsNotANextRun(t *testing.T) {
 			}
 		})
 	}
-	for _, row := range []string{"LoadState=not-found", noUnit + "\nUnitFileState=enabled", "LoadState=not-found\nActiveState=active"} {
+	for _, row := range []string{
+		"LoadState=not-found", noUnit + "\nUnitFileState=enabled", "LoadState=not-found\nActiveState=active",
+		noUnit + "\nNextElapseUSecRealtime=" + at, noUnit + "\nNextElapseUSecMonotonic=5min", noUnit + "\nTimersCalendar=daily",
+	} {
 		if parseTimer([]byte(row), new(Maintenance)) {
 			t.Fatalf("incomplete absence accepted: %q", row)
 		}
@@ -110,6 +114,7 @@ func TestMaintenanceBootstrapStates(t *testing.T) {
 		{"unreadable configuration", map[string]string{configPath: "denied"}, noUnit, noUnit, false, "incomplete", true},
 		{"missing unit evidence", nil, noUnit, "LoadState=not-found", false, "incomplete", true},
 		{"stale timer", nil, "LoadState=not-found\nActiveState=active", noUnit, false, "incomplete", true},
+		{"retired but scheduled", nil, noUnit + "\nNextElapseUSecRealtime=Wed 2026-12-30 04:07:36 UTC", noUnit, false, "incomplete", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := observedMaintenance(t, tc.files, tc.timer, tc.unit)

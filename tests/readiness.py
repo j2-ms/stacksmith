@@ -32,7 +32,7 @@ NETWORK = "stacksmith_management"
 class Inventory(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/version":
-            data = {"ApiVersion": "1.44"}
+            data = {} if (MOCK / "inventory-unavailable").exists() else {"ApiVersion": "1.44"}
         elif self.path == "/v1.44/containers/json?all=1":
             data = []
         else:
@@ -94,7 +94,7 @@ esac
         MOCK.mkdir()
         self.addCleanup(self.clean_fixture)
         (MOCK / "status").write_text(json.dumps({"BackendState": "Running", "TailscaleIPs": [IP]}))
-        (MOCK / "serve").write_text("{}")
+        (MOCK / "serve").write_text("{}\n")
         (MOCK / "labels").touch()
         (MOCK / "volumes").touch()
         (MOCK / "networks").write_text("bridge\nnone\nhost\n")
@@ -217,11 +217,28 @@ class Readiness(ServerFixture):
             self.assertEqual(checks["host.secondary.443"], "blocked")
 
     def test_serve_and_provider_labels(self):
+        (MOCK / "serve").write_text("null\n")
+        self.assertEqual(self.check(2)["tailscale.serve"], "unchecked")
         (MOCK / "serve").write_text('{"TCP":{"80":{},"443":{}}}')
         (MOCK / "labels").write_text(PRIVATE)
         checks = self.check(2)
         for key in ("serve.tailscale.80", "serve.tailscale.443", "docker.labels"):
             self.assertEqual(checks[key], "blocked")
+
+    def test_incomplete_inventory_preserves_all_server_findings(self):
+        self.write_inputs()
+        (MOCK / "inventory-unavailable").touch()
+        with listening("127.0.0.2", 8082):
+            checks = self.check(2)
+            self.assertEqual(checks["docker.inventory"], "unchecked")
+            self.assertEqual(checks["host.health.8082"], "blocked")
+            refusal = self.run_cli("init", "server", "--plan", "--json", code=1)
+            self.assertIn("Docker containers and published ports unchecked", refusal.stdout)
+            self.assertIn("127.0.0.2:8082 blocked", refusal.stdout)
+        # Missing evidence alone still prevents saving a plan with valid inputs.
+        refusal = self.run_cli("init", "server", "--plan", "--json", code=1)
+        self.assertIn("Docker containers and published ports unchecked", refusal.stdout)
+        self.assertFalse(any((STATE / "plans").glob("*.json")))
 
     def test_apply_rechecks_before_dispatch(self):
         self.write_inputs()

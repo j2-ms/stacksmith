@@ -16,15 +16,16 @@ import (
 // A rebuild can leave no running containers. Recognize the installed code
 // and its units directly, without inferring ownership from the current role
 // or running any part of the updater (even its preflight can create files).
-func timerOwner(m discovery.Maintenance, data []byte) installation {
+func timerOwner(m discovery.Maintenance, data, implementation []byte) installation {
 	cfg, valid := parseConfig(data)
-	if !valid || !m.ConfigKnown || cfg.StatusURL != m.StatusURL || (cfg.Core != nil) != m.Core {
+	if !valid || !m.ConfigKnown || cfg.StatusURL != m.StatusURL || (cfg.Core != nil) != m.Core ||
+		sum(implementation) != m.ScriptSHA256 {
 		return absent
 	}
-	if m.ScriptSHA256 == sum(lf(legacy)) {
+	if bytes.Equal(implementation, lf(legacy)) {
 		return legacyJob
 	}
-	if m.ScriptSHA256 != sum(script(true, "", "")) && (cfg.Core == nil || m.ScriptSHA256 != sum(script(false, "", ""))) {
+	if !bytes.Equal(implementation, script(true, "", "")) && (cfg.Core == nil || !bytes.Equal(implementation, script(false, "", ""))) {
 		return absent
 	}
 	role := "agent"
@@ -53,9 +54,10 @@ func planDisable(ctx context.Context, s discovery.Snapshot) (Change, error) {
 			return Change{}, errors.New("incomplete maintenance identity. Review status and preserve the installation")
 		}
 	}
-	data, err := readProtected(configPath, 65536)
-	owner := timerOwner(m, data)
-	if err != nil || owner == absent || checkedFile(scriptPath) != nil ||
+	data, configErr := readProtected(configPath, 65536)
+	implementation, scriptErr := readProtected(scriptPath, discovery.MaxProbeBytes)
+	owner := timerOwner(m, data, implementation)
+	if configErr != nil || scriptErr != nil || owner == absent ||
 		owner == coreJob && (state.CheckPath(configPath, true) != nil || state.CheckPath(scriptPath, true) != nil) {
 		return Change{}, errors.New("unrecognized or modified maintenance installation. Check the protected configuration and script with their owner")
 	}

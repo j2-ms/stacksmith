@@ -102,9 +102,11 @@ Bootstrap never removes an updater or resumes an old transaction.
    `/var/lib/stacksmith-maintenance`, previous images, backups, volumes and
    the service journal. Never remove a record to make setup pass.
 3. Obtain **separate retirement approval** for this host and these four
-   files. Pause other operators and schedulers. Confirm the original
-   root-only lock is a regular file and recheck status. If anything
-   changed, stop and review again.
+   files. Pause other operators and schedulers. Recheck status. The
+   original updater creates a root-owned lock with mode 0600 on its
+   first invocation after configuration checks. A job that never reached
+   that step may have no lock. If it is missing, unsafe or anything
+   changed, stop and review with the owner. Never create a substitute.
 
 During the approved window, move just the two units, updater and configuration
 to a new root-private archive. Record its path privately. The nonblocking
@@ -113,6 +115,7 @@ lock protects against an updater still running by hand.
 ```sh
 lock=/var/lib/stacksmith-maintenance/lock
 sudo test -f "$lock" && sudo test ! -L "$lock" &&
+  [ "$(sudo stat -c '%u:%a' "$lock")" = "0:600" ] &&
   archive=$(sudo mktemp -d /var/lib/stacksmith/retired-maintenance.XXXXXXXX) &&
   printf 'Retirement archive %s\n' "$archive" &&
   sudo flock -n "$lock" /usr/bin/mv -n -- \

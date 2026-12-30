@@ -204,7 +204,8 @@ func Plan(ctx context.Context, s discovery.Snapshot, target, path string) (Chang
 	if ctx.Err() != nil {
 		return c, ctx.Err()
 	}
-	if s.OS != "linux" || !s.Docker {
+	// For Server, checkHost includes missing Docker evidence in its report.
+	if s.OS != "linux" || !s.Docker && target != "server" {
 		return c, errors.New("complete Linux Docker inventory required")
 	}
 	if target == "filter" {

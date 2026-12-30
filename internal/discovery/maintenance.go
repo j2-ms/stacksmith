@@ -169,7 +169,8 @@ func parseTimer(data []byte, m *Maintenance) bool {
 	props := properties(data)
 	switch props["LoadState"] {
 	case "not-found":
-		if props["ActiveState"] != "inactive" || props["UnitFileState"] != "" {
+		if props["ActiveState"] != "inactive" || props["UnitFileState"] != "" || props["TimersCalendar"] != "" ||
+			props["NextElapseUSecRealtime"] != "" || !slices.Contains([]string{"", "0", "infinity"}, props["NextElapseUSecMonotonic"]) {
 			return false
 		}
 		m.TimerKnown = true
@@ -190,6 +191,11 @@ func parseTimer(data []byte, m *Maintenance) bool {
 	m.Enabled = strings.HasPrefix(m.TimerFileState, "enabled")
 	m.Active = m.TimerState == "active"
 	m.NextRun, m.NextRunKnown = nextRun(props)
+	if !m.Active && m.NextRun != "" {
+		// A stopped timer cannot have a waiting job. Do not certify
+		// either a next run or a safe shutdown from conflicting evidence.
+		m.NextRun, m.NextRunKnown = "", false
+	}
 	var schedules []string
 	for _, line := range strings.Split(string(data), "\n") {
 		if !strings.HasPrefix(line, "TimersCalendar=") {

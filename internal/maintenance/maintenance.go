@@ -103,10 +103,43 @@ func newConfig(s discovery.Snapshot, urlData []byte) ([]byte, error) {
 
 func parseConfig(data []byte) (config, bool) {
 	var cfg config
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.DisallowUnknownFields()
-	valid := json.Valid(data) && decoder.Decode(&cfg) == nil && cfg.StatusURL != ""
-	return cfg, valid
+	var core json.RawMessage
+	if !json.Valid(data) || !configFields(data, map[string]any{
+		"status_url": &cfg.StatusURL, "core": &core,
+	}) || cfg.StatusURL == "" {
+		return config{}, false
+	}
+	if core != nil {
+		c := &coreConfig{}
+		if !configFields(core, map[string]any{
+			"directory": &c.Directory, "project": &c.Project, "files": &c.Files,
+			"portainer_without_backup": &c.PortainerAutoUpdate,
+		}) || c.Directory == "" || c.Project == "" || len(c.Files) == 0 {
+			return config{}, false
+		}
+		cfg.Core = c
+	}
+	return cfg, true
+}
+
+// The Python updater checks exact key names. Decoding straight into a Go
+// struct would silently accept case variants, duplicates and null values.
+func configFields(data []byte, fields map[string]any) bool {
+	d := json.NewDecoder(bytes.NewReader(data))
+	if start, err := d.Token(); err != nil || start != json.Delim('{') {
+		return false
+	}
+	for d.More() {
+		key, _ := d.Token()
+		name, ok := key.(string)
+		var value json.RawMessage
+		if !ok || fields[name] == nil || d.Decode(&value) != nil || bytes.Equal(value, []byte("null")) ||
+			json.Unmarshal(value, fields[name]) != nil {
+			return false
+		}
+		delete(fields, name)
+	}
+	return true
 }
 
 func prepare(s discovery.Snapshot, target string, cfgBytes []byte, verify func(string) (string, error)) (Change, error) {

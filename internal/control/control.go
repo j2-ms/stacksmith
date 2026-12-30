@@ -38,7 +38,10 @@ type operation struct {
 }
 
 func prepare(ctx context.Context, s discovery.Snapshot, r plan.Request) (operation, error) {
-	if s.OS != "linux" || !s.Docker && !r.PausesMaintenance() {
+	// Server readiness reports incomplete inventory alongside any known
+	// conflicts and refuses planning before reading bootstrap credentials.
+	server := r.Action == "init" && r.Target == "server"
+	if s.OS != "linux" || !s.Docker && !server && !r.PausesMaintenance() {
 		return operation{}, errors.New("complete local Linux Docker inventory required")
 	}
 	// Restore and recover only stage private archives for isolated verification.

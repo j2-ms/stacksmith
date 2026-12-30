@@ -22,6 +22,10 @@ done
 ! docker inspect --type container portainer_agent >/dev/null 2>&1 || exit 1
 tmp=$(mktemp -d)
 archive=
+release_reader() {
+  # The real updater fails closed on a pending Portainer transaction.
+  printf '{"pending":{"marker":"blocked-read"}}' | sudo timeout 5 tee "$journal/portainer.json" >/dev/null
+}
 cleanup() {
   local rc=$?
   set +e
@@ -29,15 +33,16 @@ cleanup() {
     systemctl show -p ActiveState -p UnitFileState -p LoadState -p NeedDaemonReload "$timer" "$service" >&2
   fi
   sudo systemctl disable --now "$timer" >/dev/null 2>&1
+  if sudo test -p "$journal/portainer.json"; then release_reader; fi
   sudo rm -f "$config" "$script" "$unit/$timer" "$unit/$service" "$stamp" \
-    "$journal"/{lock,agent.json,agent.new}
+    "$journal"/{lock,agent.json,agent.new,portainer.json}
   sudo rmdir "$journal"
   if [[ -n $archive ]]; then
     sudo rm -f "$archive"/{stacksmith-maintenance.json,stacksmith-maintenance.py} "$archive/$timer" "$archive/$service"
     sudo rmdir "$archive"
   fi
   sudo systemctl daemon-reload
-  rm -f "$tmp"/{config,plan,status,refusal,before,after,core.py,core.service}
+  rm -f "$tmp"/{config,plan,status,refusal,before,after,core.py,core.service,record}
   rmdir "$tmp"
   exit "$rc"
 }
@@ -90,7 +95,8 @@ sudo install -m 0644 "$tmp/config" "$config"
 sudo install -m 0644 "$assets/$timer" "$assets/$service" "$unit/"
 sudo install -d -m 0700 "$journal"
 sudo install -m 0600 /dev/null "$journal/lock"
-printf '{"previous_image":"sha256:%064x","retired_images":[]}' 1 | sudo install -m 0600 /dev/stdin "$journal/agent.json"
+printf '{"previous_image":"sha256:%064x","retired_images":[]}' 1 >"$tmp/record"
+sudo install -m 0600 "$tmp/record" "$journal/agent.json"
 sudo systemctl daemon-reload
 # Holding the updater's real flock forces an exit before it reaches Docker.
 if sudo flock -n "$journal/lock" systemctl start "$service" 2>/dev/null; then exit 1; fi
@@ -124,6 +130,7 @@ diff "$tmp/before" "$tmp/after"
 jq -e '.maintenance.serviceResult=="exit-code"' "$tmp/status" >/dev/null
 
 echo "Checking separately approved legacy retirement and retaining recovery history"
+[[ $(sudo stat -c '%u:%a' "$journal/lock") == 0:600 ]]
 archive=$(sudo mktemp -d /var/lib/stacksmith/retired-maintenance.XXXXXXXX)
 sudo flock -n "$journal/lock" /usr/bin/mv -n -- "$unit/$timer" "$unit/$service" "$script" "$config" "$archive/"
 sudo systemctl daemon-reload
@@ -163,7 +170,8 @@ sudo systemctl enable "$timer"
 preview Core
 approve
 sudo systemctl start "$timer"
-printf '{"pending":{"marker":"private-fixture"}}' | sudo install -m 0600 /dev/stdin "$journal/agent.json"
+printf '{"pending":{"marker":"private-fixture"}}' >"$tmp/record"
+sudo install -m 0600 "$tmp/record" "$journal/agent.json"
 evidence >"$tmp/before"
 preview Core
 jq -e '.impact.preserves | any(contains("Pending recovery"))' "$tmp/plan" >/dev/null
@@ -172,3 +180,32 @@ jq -e '.maintenance.pending == ["agent"]' "$tmp/status" >/dev/null
 ! grep -q private-fixture "$tmp/plan" "$tmp/status" || exit 1
 evidence >"$tmp/after"
 diff "$tmp/before" "$tmp/after"
+
+echo "Pausing while the service is running and the recovery record cannot be read"
+# Hold the unmodified service at its first recovery read, before Docker access.
+# Discovery must reject the FIFO without opening it. Only the fixture releases
+# the service, after checking the exact same process survived the timer pause.
+sudo mkfifo -m 0600 "$journal/portainer.json"
+sudo systemctl enable --now "$timer"
+sudo systemctl start --no-block "$service"
+for _ in {1..100}; do
+  if ! sudo flock -n "$journal/lock" true; then break; fi
+  sleep 0.1
+done
+pid=$(systemctl show -p MainPID --value "$service")
+[[ $pid -gt 0 ]]
+preview Core
+jq -e '(.impact.preserves | any(contains("in-flight"))) and
+  (.impact.preserves | any(contains("unreadable")))' "$tmp/plan" >/dev/null
+approve
+[[ $(systemctl show -p MainPID --value "$service") == "$pid" ]]
+jq -e '.maintenance.serviceState=="activating" and
+  (.issues | index("maintenance.journal-unreadable") != null)' "$tmp/status" >/dev/null
+release_reader
+for _ in {1..100}; do
+  if systemctl is-failed --quiet "$service"; then break; fi
+  sleep 0.1
+done
+systemctl is-failed --quiet "$service"
+sudo rm "$journal/portainer.json"
+paused
