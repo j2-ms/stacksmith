@@ -142,7 +142,13 @@ func (o options) operatorArgs(guided bool) ([]string, error) {
 		}
 		args = append(args, "--reconciled", id)
 	}
-	if o.setup {
+	if o.firstHost {
+		if !o.setup || !slices.Equal(args, []string{"init", "server"}) || o.preview {
+			return nil, invalid
+		}
+		// A retained installation is checked before choosing any new role.
+		args = []string{"setup"}
+	} else if o.setup {
 		args = append(args, "--setup")
 	}
 	if o.preview {
@@ -313,8 +319,11 @@ func (g *guide) requestAccess(o options) error {
 	p.title("Administrator access on " + host)
 	p.text("Stacksmith needs administrator access to " + reason + ".")
 	p.text("sudo may ask for your password. Signing in does not approve a change.")
-	if _, err := notice.WriteTo(g.p.out); err != nil {
-		return err
+	// Rediscovery already explained the read-only check before asking.
+	if !o.firstHost {
+		if _, err := notice.WriteTo(g.p.out); err != nil {
+			return err
+		}
 	}
 	if g.fresh == nil || g.fresh() != nil || g.ctx.Err() != nil {
 		return errors.New("The terminal is no longer available. The task did not start.")

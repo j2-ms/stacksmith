@@ -96,7 +96,7 @@ func TestPortainerUsesLocalLogo(t *testing.T) {
 		XMLName xml.Name `xml:"svg"`
 		Width   int      `xml:"width,attr"`
 		Height  int      `xml:"height,attr"`
-		Title   string   `xml:"g>svg>title"`
+		Title   string   `xml:"defs>g>svg>title"`
 	}
 	if err := xml.Unmarshal(stacksmith.PortainerLogo(), &logo); err != nil || logo.Width != 155 ||
 		logo.Height != 55 || logo.Title != "Stacksmith" {

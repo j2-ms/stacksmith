@@ -140,6 +140,7 @@ func (p printer) missingState() {
 
 func (p printer) removal(x control.RemovalReport) {
 	p.title(x.Host + p.sep() + "CLI removal checks")
+	p.text("Removal stops calls to this CLI. Services keep running. Settings, credentials, volumes and journals stay here.")
 	p.text("Read only. No plan saved.")
 	if x.State == "absent" {
 		p.missingState()
@@ -165,6 +166,10 @@ func (p printer) removal(x control.RemovalReport) {
 		for _, reason := range section.items {
 			p.detail(explanation(reason))
 		}
+	}
+	if !x.LocalChecksPassed || !x.Clear() {
+		p.text("Keep the CLI installed. After resolving these findings, check again")
+		p.raw(sudoCLI + "work removal")
 	}
 }
 
@@ -237,6 +242,8 @@ func (g *guide) offerRecheck(view *bytes.Buffer, item control.WorkItem) error {
 	switch {
 	case item.Action == "update" && item.Target == "cli":
 		p.text("Stacksmith will check the release and signatures on GitHub.")
+	case item.Action == "join":
+		p.text("Stacksmith will check " + item.Target + " over HTTPS without credentials.")
 	case item.Action == "uninstall":
 		p.text("Stacksmith will check local dependencies and saved work again.")
 	default:
@@ -259,25 +266,43 @@ func (g *guide) offerRecheck(view *bytes.Buffer, item control.WorkItem) error {
 		}
 		g.diag.warn("Answer y for yes or n for no. Enter means no.")
 	}
+	return g.recheckPlan(item)
+}
+
+func (g *guide) recheckPlan(item control.WorkItem) error {
 	if g.recheck == nil {
 		return errors.New("Cannot recheck the saved plan here.")
 	}
 	if now := time.Now(); now.Before(item.Created) || !now.Before(item.Expires) {
 		g.diag.warn("This plan is outside its approval window. Review a new plan.")
-		return applyFailed
+		return g.recheckProblem(item)
 	}
 	x, err := g.recheck(g.ctx, item.ID, version)
 	if err != nil {
 		g.diag.warn("Cannot resume this plan. No change started.")
 		g.diag.detail(err.Error())
-		return applyFailed
+		return g.recheckProblem(item)
 	}
 	if !x.Matches(item.ID) || x.Host != item.Host || x.Request.Action != item.Action || x.Request.Target != item.Target {
 		g.diag.warn("The selected plan no longer matches. Check the host and saved work.")
-		return applyFailed
+		return g.recheckProblem(item)
 	}
-	g.p.text("The host, executable and inputs still match the saved plan. They will be checked again before starting.")
+	if item.Action == "init" && (item.Target == "server" || item.Target == "combined") {
+		g.p.text("Settings saved. Installation hasn't started.")
+	} else {
+		g.p.text("The host, executable and inputs still match the saved plan. They will be checked again before starting.")
+	}
 	return g.review(x)
+}
+
+func (g *guide) recheckProblem(item control.WorkItem) error {
+	if item.Action == "join" || item.Action == "init" && (item.Target == "server" || item.Target == "combined") {
+		g.diag.text("Keep the settings. Check the saved work before trying again.")
+		g.diag.raw(sudoCLI + "work")
+		g.diag.text("Once an unused plan expires, review a new one with")
+		g.diag.shell("stacksmith setup")
+	}
+	return applyFailed
 }
 
 // Only an interactive uninstall can offer to stage removal. The read-only

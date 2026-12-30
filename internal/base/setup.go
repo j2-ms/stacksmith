@@ -39,6 +39,57 @@ func (s *ServerSetup) HasConfig() bool    { return s.saved.config != "" }
 func (s *ServerSetup) HasToken() bool     { return s.saved.token != "" }
 func (s *ServerSetup) HasDirectory() bool { return s.saved.directory }
 
+// SetupFiles describes local hints only. The selected task still validates
+// the settings, credentials and host before using them.
+type SetupFiles struct {
+	Role                            string
+	Project, StatusOnly, SecretOnly bool
+}
+
+func SavedSetup() (SetupFiles, error) {
+	if err := state.CheckPath(root, false); errors.Is(err, os.ErrNotExist) {
+		return SetupFiles{}, nil
+	} else if err != nil {
+		return SetupFiles{}, errors.New("Cannot check /etc/stacksmith. Preserve the directory and check its owner and permissions.")
+	}
+	return savedSetup(vacant, state.Read)
+}
+
+func savedSetup(absent func(string) bool, read func(string) ([]byte, error)) (SetupFiles, error) {
+	const secret = root + "/agent-secret"
+	// Maintenance can use a status URL without owning an installation.
+	// Never infer a login destination from leftover bootstrap settings.
+	if !absent(core) {
+		return SetupFiles{Project: true}, nil
+	}
+	if !absent(root + "/status-url") {
+		if absent(SetupFile) && absent(secret) && absent(TokenFile) {
+			return SetupFiles{StatusOnly: true}, nil
+		}
+		return SetupFiles{Project: true}, nil
+	}
+	data, err := read(SetupFile)
+	if errors.Is(err, os.ErrNotExist) {
+		switch {
+		case !absent(secret):
+			return SetupFiles{Role: "agent", SecretOnly: true}, nil
+		case !absent(TokenFile):
+			return SetupFiles{Role: "server"}, nil
+		default:
+			return SetupFiles{}, nil
+		}
+	}
+	if err == nil {
+		if _, err = parse(data, "server"); err == nil {
+			return SetupFiles{Role: "server"}, nil
+		}
+		if _, err = parse(data, "join"); err == nil {
+			return SetupFiles{Role: "agent"}, nil
+		}
+	}
+	return SetupFiles{}, errors.New("Cannot reuse the protected bootstrap settings. Preserve /etc/stacksmith/bootstrap.yml and check its format, owner and permissions.")
+}
+
 // Guided setup has fixed destinations. Existing inputs must meet the same
 // exact mode contract as the files we create. Never repair or replace them.
 func setupFile(path string) (string, error) {

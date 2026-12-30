@@ -214,6 +214,9 @@ func (c *Change) loadBootstrap(path string) error {
 	}
 	b, err := state.Read(path)
 	if err != nil {
+		if c.Target == "join" && path == bootstrapPath && errors.Is(err, os.ErrNotExist) {
+			return errors.New("Missing /etc/stacksmith/bootstrap.yml. Set server to the Portainer hostname in this root-owned file with mode 0600.")
+		}
 		if (c.Target == "server" || c.Target == "combined") && path == bootstrapPath && errors.Is(err, os.ErrNotExist) {
 			return ErrServerInputs
 		}

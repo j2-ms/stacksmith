@@ -190,6 +190,10 @@ func (g *guide) perform(o options) error {
 		return g.ctx.Err()
 	}
 	if o.firstHost {
+		if handled, err := g.rediscover(o); handled {
+			return err
+		}
+		o.firstHost = false
 		if err := g.firstHostCheck(); err != nil {
 			return g.taskError(o, err)
 		}
