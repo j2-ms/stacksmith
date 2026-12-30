@@ -1,13 +1,18 @@
 package base
 
 import (
+	"bytes"
+	"context"
+	"crypto/tls"
 	"encoding/json"
 	"io"
 	"net"
+	"net/http"
 	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -179,8 +184,12 @@ func TestManagementRoutes(t *testing.T) {
 			// Use a separate password per Server. Only Portainer gets the file,
 			// and the password never enters Docker arguments or the environment.
 			password := fresh()
+			ctx, err := WithFirstPassword(t.Context(), strings.Repeat("a", 64), []byte(password))
+			if err != nil {
+				t.Fatal("could not select the disposable first password")
+			}
 			passwordFile := filepath.Join(t.TempDir(), "admin-password")
-			if os.WriteFile(passwordFile, []byte(password), 0600) != nil {
+			if os.WriteFile(passwordFile, bootstrapPassword(ctx), 0600) != nil {
 				t.Fatal("could not prepare the disposable Portainer password file")
 			}
 			cfg := Config{Server: "admin.mydomain.test", AgentIPs: []string{"100.64.0.3"}}
@@ -288,8 +297,8 @@ func TestManagementRoutes(t *testing.T) {
 				revoked = controlledForward(t, mode)
 				check("200", "2", "admin", management, "GET", "/")
 			}
-			checkFirstLogin(t, cfg, roots, password)
 			if revoked != nil {
+				checkFirstLogin(t, cfg, roots, password)
 				check("000", "4", "admin", management, "GET", "/")
 				check("000", "4", "admin", management, "GET", "/api/users")
 				check("000", "3", "admin", management, "GET", "/api/system/status")
@@ -321,8 +330,12 @@ func TestManagementRoutes(t *testing.T) {
 			check("401", "6", "admin", "443", "GET", "/api/users")
 			check("200", "6", "admin", "443", "GET", "/api/status")
 
+			desk := testRoute{cfg.authority(), "127.0.0.2", routeTestEndpoint("127.0.0.5:443"), roots}
+			verifyPassword := rotateDisposablePassword(t, desk, password)
+			verifyPassword()
+
 			// Traefik enforces the IP snapshot on the installed Docker labels.
-			// Keep the tablet visible. Recreate only the disposable Server with
+			// Revoke the tablet and keep the desk. Recreate only the disposable Server with
 			// new labels and its original data and read-only bootstrap mount.
 			statusPeer := testRoute{cfg.Server, "127.0.0.3", routeTestEndpoint("127.0.0.5:443"), roots}
 			var before, after struct{ InstanceID string }
@@ -360,12 +373,95 @@ func TestManagementRoutes(t *testing.T) {
 			check("403", "4", "admin", "443", "GET", "/")
 			check("403", "3", "admin", "443", "GET", "/")
 			check("200", "2", "admin", "443", "GET", "/")
-			checkFirstLogin(t, cfg, roots, password)
+			verifyPassword()
 			statusPeer.readJSON(t, "/api/status", nil, &after)
 			if before.InstanceID == "" || before != after {
 				t.Fatal("device revocation changed the Portainer identity")
 			}
 		})
+	}
+}
+
+// Use the authenticated Portainer account API only on the disposable desk
+// route. Leave the bootstrap file untouched. Check both logins on fresh
+// connections, first now and then after recreating the Server on the same data.
+func rotateDisposablePassword(t *testing.T, desk testRoute, bootstrap string) func() {
+	t.Helper()
+	origin := desk.browserOrigin()
+	if origin != "https://admin.mydomain.test" {
+		t.Fatal("refusing a password change outside the disposable desk route")
+	}
+	login := func(password string) string {
+		t.Helper()
+		var session struct{ JWT string }
+		desk.readJSON(t, "/api/auth", disposableLogin(t, password), &session)
+		if session.JWT == "" {
+			t.Fatal("the disposable login did not return a session")
+		}
+		return session.JWT
+	}
+
+	// Keep the session and both passwords out of subprocesses and diagnostics.
+	// No proxy, redirects, saved cookies or connection reuse.
+	dialer := net.Dialer{LocalAddr: &net.TCPAddr{IP: net.ParseIP(desk.source)}, Timeout: 3 * time.Second}
+	client := http.Client{
+		Timeout: 10 * time.Second, CheckRedirect: noRedirect,
+		Transport: &http.Transport{
+			DisableCompression: true, DisableKeepAlives: true, MaxResponseHeaderBytes: 64 << 10,
+			TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: desk.roots},
+			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				return dialer.DialContext(ctx, "tcp4", desk.target.String())
+			},
+		},
+	}
+	request := func(method, path, token string, body []byte, want int, result any) {
+		t.Helper()
+		req, err := http.NewRequestWithContext(t.Context(), method, origin+path, bytes.NewReader(body))
+		if err != nil {
+			t.Fatal("could not prepare the disposable account request")
+		}
+		req.Header.Set("Origin", origin)
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal("disposable account HTTPS request failed")
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != want || resp.TLS == nil || resp.TLS.ServerName != desk.authority || len(resp.TLS.VerifiedChains) == 0 {
+			t.Fatalf("expected verified HTTPS %s %s to return %d, got %d", method, path, want, resp.StatusCode)
+		}
+		if result != nil {
+			data, err := io.ReadAll(io.LimitReader(resp.Body, 65537))
+			if err != nil || len(data) > 65536 || json.Unmarshal(data, result) != nil {
+				t.Fatal("invalid disposable account response")
+			}
+		}
+	}
+
+	token := login(bootstrap)
+	var me struct {
+		ID       int
+		Username string
+	}
+	request(http.MethodGet, "/api/users/me", token, nil, http.StatusOK, &me)
+	if me.ID <= 0 || me.Username != "admin" {
+		t.Fatal("unexpected disposable Portainer account")
+	}
+	chosen := fresh()
+	change, err := json.Marshal(struct{ Password, NewPassword string }{bootstrap, chosen})
+	if err != nil {
+		t.Fatal("could not prepare the disposable password change")
+	}
+	request(http.MethodPut, "/api/users/"+strconv.Itoa(me.ID)+"/passwd", token, change, http.StatusNoContent, nil)
+	return func() {
+		t.Helper()
+		request(http.MethodPost, "/api/auth", "", disposableLogin(t, bootstrap), http.StatusUnprocessableEntity, nil)
+		login(chosen)
 	}
 }
 

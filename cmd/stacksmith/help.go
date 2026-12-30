@@ -74,7 +74,7 @@ var topics = map[string]topic{
 		"stacksmith init combined --plan"},
 	"init server": {
 		"init server [--check | --setup | --config PATH]",
-		"Use --check locally before DNS or credentials to check reserved Docker names and Traefik ports. This saves no plan. Exit 2 means blocked or unchecked resources. In a terminal, --setup reviews and saves only missing private inputs before planning. Planning repeats the checks. Apply starts Traefik and Portainer Server with Docker socket access.",
+		"Use --check locally before DNS or credentials to check reserved Docker names and Traefik ports. This saves no plan. Exit 2 means blocked or unchecked resources. In a terminal, --setup asks before saving missing inputs or replacing a stale device list. Planning repeats the checks. Apply starts Traefik and Portainer Server with Docker socket access.",
 		sudoCLI + "init server --plan"},
 	"init combined": {
 		"init combined [--setup | --config PATH]",
@@ -467,18 +467,23 @@ func (p printer) help(args []string, verbose bool) error {
 		p.raw(sudoCLI + "work --json")
 	} else if name == "setup" {
 		if verbose {
-			p.title("Before you start")
+			p.title("Run Portainer here")
 			p.text("The Portainer hostname must resolve to the Tailscale IPv4 shown by setup. Use an A record or a CNAME. Set the Cloudflare proxy status to DNS only. Have a certificate contact email ready.")
 			p.text("Restrict the Cloudflare token to your zone with Zone / Zone / Read and Zone / DNS / Edit. Enter it only at the hidden prompt.")
 			p.text("For device access, revocation and browser checks")
-			p.raw("https://github.com/j2-ms/stacksmith/blob/main/docs/bootstrap.md#check-access-from-another-device")
+			p.raw(accessGuide)
 			p.text("To check the host before entering any settings")
 			p.shell("stacksmith init server --check --verbose")
 			p.raw("")
-			p.title("First sign-in")
-			p.text("Open the HTTPS address printed after installation on an allowed device. Sign in as admin. Read the initial password privately on the Server from")
+			p.title("First Server sign-in")
+			p.text("Set a temporary password at the hidden prompt. Sign in as admin from an allowed device at the printed HTTPS address.")
+			p.text("Change the password under My account. Sign in again and open local on Home. Compare Host > Details > Hostname with this Docker host.")
+			p.text("For an automated installation, the initial password is in the private file on the Server. Portainer still reads this mount at startup. After rotation it contains the old password.")
 			p.raw("/etc/stacksmith/core/admin-password")
-			p.text("Change the password and check that Portainer shows the right Docker host.")
+			p.raw("")
+			p.title("Connect this host to an existing Server")
+			p.text("Use the Portainer hostname and the Server's AGENT_SECRET. Enter the secret only at the hidden prompt. Check the destination before allowing contact. Install only the Agent here, then restrict the private connection and register it once.")
+			p.raw(bootstrapGuide + "join-an-agent")
 			p.raw("")
 		} else {
 			p.text("For DNS, token permissions and first sign-in")

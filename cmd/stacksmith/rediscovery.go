@@ -100,7 +100,9 @@ func (g *guide) returnContext() context.Context {
 }
 
 func (g *guide) returnProblem(err error) error {
-	g.diag.warn(explanation(err.Error()))
+	// Joined errors separate their messages with a newline. Keep a word
+	// boundary when the terminal strips control characters.
+	g.diag.warn(explanation(strings.ReplaceAll(err.Error(), "\n", " ")))
 	g.diag.text("Keep the current services and settings in place.")
 	switch {
 	case errors.Is(err, control.ErrStatusOnly):
@@ -180,12 +182,26 @@ func (g *guide) resumeManagement(host, role, server, login string, reconnect fun
 		if strings.HasSuffix(login, ":9443") {
 			g.p.text("For remote sign-in, verify your restricted forward to 127.0.0.1:9443 first.")
 		} else {
-			g.p.text("Use your existing account on an allowed device.")
+			g.p.text("Use your account on an allowed device.")
 		}
 		g.p.raw(login)
+		g.p.text("For first sign-in, use admin and the temporary password you set or the one Stacksmith generated. Change it under My account. Keep the file mounted.")
+		g.p.raw(bootstrapGuide + "complete-sign-in")
+		if role == "server" {
+			g.p.text("If the wizard opens, wait for Docker and choose Get Started.")
+		}
 	}
-	g.p.text("In Portainer, open the existing environment and check the containers on " + host + ".")
-	g.p.text("Sign-in and access from other devices still need checking.")
+	g.p.raw("")
+	if role == "server" {
+		g.p.text("On Home, open the local Docker environment.")
+	} else {
+		g.p.text("Check Home for the existing environment first. Never add it twice.")
+		g.p.text("If registration never started, check the private connection and register the running Agent.")
+		g.p.raw(bootstrapGuide + "register-the-agent")
+	}
+	g.p.verifyDockerHost(host)
+	g.p.raw("")
+	g.p.text("Check sign-in from another device.")
 	g.p.text("To check local health")
 	g.p.raw(sudoCLI + "doctor")
 	return nil

@@ -60,11 +60,59 @@ func TestReinstallNeedsFreshPermissionToContactTheExistingServer(t *testing.T) {
 					!strings.Contains(text, "Resume managing it here? [y/N]") || strings.Contains(text, "apply --plan") ||
 					strings.Contains(text, "answered over HTTPS") != tc.check ||
 					strings.Contains(text, "No Server contacted") == tc.check ||
-					strings.Contains(text, "https://") != (tc.check && role != "agent") ||
+					strings.Contains(text, "https://"+name) != (tc.check && role != "agent") ||
+					strings.Contains(text, bootstrapGuide+"complete-sign-in") != (tc.check && role != "agent") ||
+					strings.Contains(text, "the temporary password you set or the one Stacksmith generated") != (tc.check && role != "agent") ||
+					strings.Contains(text, "local Docker environment") != (tc.check && role == "server") ||
+					strings.Contains(text, bootstrapGuide+"register-the-agent") != (tc.check && role != "server") ||
+					strings.Contains(text, "Never add it twice.") != (tc.check && role != "server") ||
+					strings.Contains(text, "Hostname must match cedar.") != tc.check ||
 					tc.check && login != "" && !strings.Contains(out.String(), "\n"+login+"\n") {
 					t.Fatal(role, width, tc, err, out.String())
 				}
+				if tc.check && role != "combined" && width >= 44 {
+					_, result, ok := strings.Cut(out.String(), "cedar - Portainer")
+					if !ok {
+						t.Fatal("missing result", out.String())
+					}
+					checkReceiptRows(t, "cedar - Portainer"+result, width)
+				}
 			}
+		}
+	}
+}
+
+func TestReturnSeparatesJoinedFindings(t *testing.T) {
+	var out bytes.Buffer
+	p := printer{out: &out, width: 44, ascii: true}
+	g := guide{p: p, diag: p}
+	err := g.returnProblem(errors.Join(errors.New("Settings disagree."), control.ErrSetupHistory))
+	if !errors.Is(err, applyFailed) || !strings.Contains(strings.Join(strings.Fields(out.String()), " "), "Settings disagree. Cannot confirm earlier work.") ||
+		!strings.Contains(out.String(), "sudo stacksmith work") {
+		t.Fatal(err, out.String())
+	}
+}
+
+func TestDeferralUsesTheShortestApplicableReturn(t *testing.T) {
+	for _, tc := range []struct {
+		request plan.Request
+		local   bool
+		want    string
+	}{
+		{plan.Request{Action: "init", Target: "server"}, true, "setup"},
+		{plan.Request{Action: "init", Target: "combined"}, true, "setup"},
+		{plan.Request{Action: "join", Target: "hub.orchard.test"}, true, "setup"},
+		{plan.Request{Action: "init", Target: "server", Config: "/private/setup.yml"}, true, "resume"},
+		{plan.Request{Action: "join", Target: "hub.orchard.test", Config: "/private/setup.yml"}, true, "resume"},
+		{plan.Request{Action: "init", Target: "filter"}, true, "resume"},
+		{plan.Request{Action: "update", Target: "cli"}, true, "resume"},
+		{plan.Request{Action: "init", Target: "server"}, false, "resume"},
+	} {
+		var out bytes.Buffer
+		g := guide{local: tc.local, p: printer{out: &out, width: 44, ascii: true}}
+		g.continueLater(tc.request)
+		if !strings.HasSuffix(out.String(), "\nstacksmith "+tc.want+"\n") {
+			t.Fatal(tc, out.String())
 		}
 	}
 }

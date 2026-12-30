@@ -155,6 +155,9 @@ func (g *guide) review(x plan.Plan) error {
 	for {
 		p.raw("")
 		if install {
+			if x.Request.Action == "init" && g.local {
+				p.text("After yes, set a temporary admin password.")
+			}
 			p.text("Type details for the full plan.")
 			p.text("Enter keeps the settings for later.")
 		} else {
@@ -176,8 +179,7 @@ func (g *guide) review(x plan.Plan) error {
 			g.p.text("Plan saved. The change has not started.")
 			g.p.text(x.Host + g.p.sep() + taskName(x.Request.Action, x.Request.Target))
 			g.p.expiry(x.Expires)
-			g.p.text("To review this plan later on the same host")
-			g.p.shell("stacksmith resume")
+			g.continueLater(x.Request)
 			if err == nil || errors.Is(err, back) {
 				return nil
 			}
@@ -197,7 +199,7 @@ func (g *guide) review(x plan.Plan) error {
 		}
 		// The answer never supplies the target or ID. Apply reloads and
 		// revalidates this exact plan under the host lock before dispatch.
-		err = g.task([]string{"apply", "--plan", x.ID})
+		err = g.applyReviewed(x)
 		if errors.Is(err, base.ErrDevicesChanged) {
 			if canReselect(x.Request) {
 				return g.task([]string{"init", x.Request.Target, "--setup"})
@@ -206,6 +208,51 @@ func (g *guide) review(x plan.Plan) error {
 			return applyFailed
 		}
 		return err
+	}
+}
+
+func (g *guide) continueLater(r plan.Request) {
+	if g.local && (canReselect(r) || r.Action == "join" && r.Config == "") {
+		g.p.text("To continue setup on this host")
+		g.p.shell("stacksmith setup")
+		return
+	}
+	g.p.text("To review this plan later on the same host")
+	g.p.shell("stacksmith resume")
+}
+
+func (g *guide) applyReviewed(x plan.Plan) error {
+	args := []string{"apply", "--plan", x.ID}
+	if !g.local || x.Request.Action != "init" || x.Request.Target != "server" && x.Request.Target != "combined" {
+		return g.task(args)
+	}
+	g.p.raw("")
+	g.p.title("First sign-in as admin")
+	g.p.text("Generate a temporary password in your password manager. Use 20 to 64 printable ASCII characters without spaces.")
+	g.p.text("Portainer reads it from a private file at startup. Change it after signing in.")
+	g.p.text("Enter cancels installation and keeps the settings.")
+	for {
+		// Never normalize the password. A pasted space must be rejected
+		// here rather than silently changing what the operator will type.
+		value, err := navigation(g.hiddenInput("Temporary password for admin"))
+		if err != nil || value == "" {
+			g.p.text("Installation has not started. Settings saved.")
+			g.continueLater(x.Request)
+			return err
+		}
+		password := []byte(value)
+		ctx, err := base.WithFirstPassword(g.ctx, x.ID, password)
+		if err != nil {
+			clear(password)
+			g.diag.warn(err.Error())
+			continue
+		}
+		defer clear(password)
+		// Do not carry a private answer into a correction, a later review
+		// or another action in a longer session.
+		selected := *g
+		selected.ctx = ctx
+		return selected.task(args)
 	}
 }
 
@@ -243,7 +290,12 @@ func (g *guide) afterChange(x control.Receipt, o options) error {
 	p.out = &buf
 	// Each receipt includes the follow-up command before returning to the shell.
 	p.guided = false
-	p.receipt(x, o)
+	if x.Status == "applied" && !o.verbose && (x.Action == "join" ||
+		x.Action == "init" && (x.Target == "server" || x.Target == "combined")) {
+		p.bootstrapReceipt(x, o)
+	} else {
+		p.receipt(x, o)
+	}
 	if _, err := buf.WriteTo(g.p.out); err != nil {
 		g.diag.warn("Could not display the result. Check the host and operation journal. Do not repeat the change.")
 		return applyFailed

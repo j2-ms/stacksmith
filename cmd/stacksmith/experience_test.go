@@ -483,7 +483,8 @@ func TestFirstSignInHelpExplainsDnsAccessAndScriptAlternatives(t *testing.T) {
 			}
 			continue
 		}
-		for _, part := range []string{"Portainer hostname", "A record or a CNAME", "DNS only", "Zone / DNS / Edit", "hidden prompt", "stacksmith init server --check --verbose", "Sign in as admin", "/etc/stacksmith/core/admin-password", "Change the password"} {
+		for _, part := range []string{"Run Portainer here", "Portainer hostname", "A record or a CNAME", "DNS only", "Zone / DNS / Edit", "hidden prompt", "stacksmith init server --check --verbose", "Sign in as admin", "/etc/stacksmith/core/admin-password", "Change the password",
+			"Connect this host to an existing Server", "AGENT_SECRET", "register it once", bootstrapGuide + "join-an-agent"} {
 			if !strings.Contains(got, part) {
 				t.Errorf("%s missing %s", flags, part)
 			}

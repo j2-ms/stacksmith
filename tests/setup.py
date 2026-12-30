@@ -21,6 +21,8 @@ SETUP = ("init", "server", "--setup")
 ASK_TOKEN = "Cloudflare token or protected file path (hidden)"
 AGENT_SECRET = ROOT / "agent-secret"
 SAVE = "Save private settings on"
+FIRST_PASSWORD = "Temporary password for admin (hidden)"
+PASSWORD = "Disposable_Test.Value-Only_1234"
 
 
 class Setup(ServerFixture):
@@ -34,9 +36,11 @@ class Setup(ServerFixture):
             yield term
             for channel in term.transcript.values():
                 self.assertNotIn(SECRET.encode(), channel)
+                self.assertNotIn(PASSWORD.encode(), channel)
                 self.assertNotIn(b"apply --plan", channel)
         for path in (STATE / "plans").glob("*"):
             self.assertNotIn(SECRET.encode(), path.read_bytes())
+            self.assertNotIn(PASSWORD.encode(), path.read_bytes())
 
     def prompt(self, term, expected, answer=None):
         text = " ".join(term.expect("> ").split())
@@ -100,12 +104,13 @@ class Setup(ServerFixture):
             self.prompt(term, "Certificate contact email", "ops@mydomain.test")
             self.prompt(term, "Browser devices", "100.64.0.2")
             self.prompt(term, "local processes", "")
-            token = self.prompt(term, ASK_TOKEN, SECRET)
+            # Preserve the existing token and file-path paste behavior.
+            token = self.prompt(term, ASK_TOKEN, " " + SECRET + " ")
             self.assertNotIn("Status-only peers", token)
             self.prompt(term, SAVE, "y")
             self.expect_plan(term)
             term.finish()
-            self.assertIn(b"stacksmith resume", term.transcript[term.stdout])
+            self.assertIn(b"stacksmith setup", term.transcript[term.stdout])
             self.assertNotIn(b"Checking reserved", term.transcript[term.stderr])
         self.assertEqual(TOKEN.read_text(), SECRET + "\n")
         self.assertIn(HOST, CONFIG.read_text())
@@ -118,7 +123,7 @@ class Setup(ServerFixture):
             agent_start = len(term.transcript[term.stdout])
             term.send("2\n")
             self.prompt(term, "Portainer hostname", "remote.mydomain.test")
-            self.prompt(term, "Shared Agent secret", SECRET)
+            self.prompt(term, "Shared Agent secret", " " + SECRET + " ")
             self.assertFalse(ROOT.exists() or STATE.exists())
             self.prompt(term, SAVE, "y")
             self.prompt(term, "Check remote.mydomain.test? [y/N]", "")
@@ -135,7 +140,7 @@ class Setup(ServerFixture):
         original = CONFIG.stat().st_ino
         AGENT_SECRET.unlink()
         with self.terminal(command=("setup",)) as term:
-            self.prompt(term, "Shared Agent secret", "b")
+            self.prompt(term, "Shared Agent secret", " b ")
             term.expect("Kept the saved settings.")
             term.finish()
             self.assertNotIn(b"Choose 1 or 2", term.transcript[term.stdout])
@@ -270,6 +275,7 @@ class Setup(ServerFixture):
             declined = self.prompt(term, "Replace the saved device list", "")
             self.assertIn("kite 100.64.0.30", declined)
             term.finish(1)
+            self.assertIn("No files changed.", " ".join(term.transcript[term.stdout].decode().split()))
         self.assertEqual(CONFIG.read_bytes(), original)
         with self.terminal(command=("setup",)) as term:
             self.prompt(term, "Browser devices", "fern,kite")
@@ -415,7 +421,7 @@ class Setup(ServerFixture):
             for item in ("127.0.0.1:9443", HOST + ":9443", "GET /api/status", "100.64.0.3"):
                 self.assertIn(item, changes)
             term.expect("Plan saved.")
-            term.expect("stacksmith resume")
+            term.expect("stacksmith setup")
             term.finish()
         self.assertIn("adminAccess: loopback", CONFIG.read_text())
         self.assertNotIn("adminIPs", CONFIG.read_text())
@@ -528,6 +534,66 @@ class Setup(ServerFixture):
                     self.assertEqual(TOKEN.read_text(), SECRET + "\n")
                     self.assertTrue((STATE / "plans" / (plan["id"] + ".json")).is_file())
 
+    def test_first_password_is_private_and_cancellable_before_consuming_a_plan(self):
+        with self.terminal(command=("setup",)) as term:
+            self.prompt(term, "Choose 1 or 2", "1")
+            self.config(term)
+            self.prompt(term, ASK_TOKEN, SECRET)
+            self.prompt(term, SAVE, "y")
+            original = self.expect_plan(term)
+            term.finish()
+            self.assertNotIn(FIRST_PASSWORD.encode(), term.transcript[term.stdout])
+        settings = CONFIG.read_bytes(), TOKEN.read_bytes()
+        for answer in ("", "q", "eof", signal.SIGINT, "same", "changed"):
+            with self.subTest(answer=answer), self.terminal(command=("setup",)) as term:
+                plan = self.expect_plan(term, defer=False)
+                self.assertEqual(plan["id"], original["id"])
+                term.send("y\n")
+                self.prompt(term, FIRST_PASSWORD)
+                self.assertFalse(termios.tcgetattr(term.stdout)[3] & termios.ECHO)
+                term.send(" " + PASSWORD + "\n")
+                term.expect("unique password", error=True)
+                self.prompt(term, FIRST_PASSWORD)
+                self.assertFalse(termios.tcgetattr(term.stdout)[3] & termios.ECHO)
+                code = 1
+                if answer == "eof":
+                    term.send("\x04")
+                elif answer == signal.SIGINT:
+                    term.process.send_signal(answer)
+                elif answer == "same":
+                    term.send(SECRET + "\n")
+                    term.expect("separate temporary", error=True)
+                elif answer == "changed":
+                    # Use a real occupied port in this offline fixture. Even
+                    # after y, another check under the lock must precede use.
+                    with listening("127.0.0.2", 8082):
+                        term.send(PASSWORD + "\n")
+                        term.finish(1)
+                    code = None
+                else:
+                    term.send(answer + "\n")
+                    code = 0
+                if code is not None:
+                    term.finish(code)
+                self.assertTrue(termios.tcgetattr(term.stdout)[3] & termios.ECHO)
+                self.assertFalse((ROOT / "core").exists() or any((STATE / "plans").glob("*.used")))
+                self.assertEqual((CONFIG.read_bytes(), TOKEN.read_bytes()), settings)
+                self.assertNotIn(PASSWORD.encode(), self.run_cli("work", "--json").stdout.encode())
+
+    def test_decline_completing_existing_settings_keeps_the_saved_file(self):
+        self.write_inputs()
+        TOKEN.unlink()
+        original = CONFIG.read_bytes(), CONFIG.stat().st_ino
+        with self.terminal(command=("setup",)) as term:
+            self.prompt(term, ASK_TOKEN, SECRET)
+            self.prompt(term, SAVE, "n")
+            term.finish()
+            text = " ".join(term.transcript[term.stdout].decode().split())
+            self.assertIn("Setup cancelled. No files changed.", text)
+        self.assertEqual(original, (CONFIG.read_bytes(), CONFIG.stat().st_ino))
+        self.assertFalse(TOKEN.exists() or (ROOT / "core").exists())
+        self.assertFalse(list((STATE / "plans").glob("*.json")))
+
     def test_reuse_interrupted_inputs_and_import_protected_token(self):
         self.write_inputs()
         TOKEN.unlink()
@@ -544,7 +610,7 @@ class Setup(ServerFixture):
             self.assertNotIn("Portainer hostname", text)
             term.expect("Try again", error=True)
             source.chmod(0o600)
-            self.prompt(term, ASK_TOKEN, str(source))
+            self.prompt(term, ASK_TOKEN, " " + str(source) + " ")
             self.prompt(term, SAVE, "details")
             self.prompt(term, "Keep (root, 0600)", "y")
             self.expect_plan(term)

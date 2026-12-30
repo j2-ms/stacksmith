@@ -134,6 +134,8 @@ func (c *Change) checkServer(ctx context.Context, host, requested string, lookup
 type FollowUp struct {
 	LoginURL, AgentAddress string
 	Loopback, Forwarded    bool
+	PasswordEntered        bool
+	Browsers               []string
 }
 
 func (c Change) FollowUp() FollowUp {
@@ -142,6 +144,9 @@ func (c Change) FollowUp() FollowUp {
 	case "server", "combined":
 		next.LoginURL = "https://" + c.ServerConfig.authority()
 		next.Loopback = c.ServerConfig.AdminAccess == Loopback
+		for _, d := range c.ServerConfig.Devices {
+			next.Browsers = append(next.Browsers, d.Name)
+		}
 		if c.Target == "combined" {
 			next.AgentAddress = "portainer_agent:9001"
 		}

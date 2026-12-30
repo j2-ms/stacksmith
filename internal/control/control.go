@@ -493,8 +493,13 @@ func Apply(ctx context.Context, id, version string) (Receipt, error) {
 		return rec, errors.New("This plan has expired. Review a new plan before continuing.")
 	}
 	rec = Receipt{SchemaVersion: 1, ID: id, Action: p.Request.Action, Target: p.Request.Target, Host: p.Host, Status: "started", Time: approvedAt, Catalogs: p.Request.Catalogs}
+	entered, bindingErr := base.FirstPasswordFor(ctx, p)
+	if bindingErr != nil {
+		return Receipt{}, bindingErr
+	}
 	if c, ok := op.inputs.(base.Change); ok {
 		rec.Bootstrap = c.FollowUp()
+		rec.Bootstrap.PasswordEntered = entered
 	}
 	if c, ok := op.inputs.(cliupdate.Change); ok {
 		rec.Tag, rec.Commit, rec.Previous = c.Tag, c.Commit, c.Previous()

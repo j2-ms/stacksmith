@@ -304,6 +304,9 @@ func Plan(ctx context.Context, s discovery.Snapshot, target, path, requested str
 		}
 		return c, e
 	}
+	if err := checkSeparatePassword(ctx, secret); err != nil {
+		return c, err
+	}
 	c.Credential = plan.Digest(secret)
 	if c.routing() {
 		if e = planFilter(ctx, &c); e != nil {
@@ -408,7 +411,7 @@ func provision(ctx context.Context, c Change, token, agent string) error {
 			return e
 		}
 		pre = append(pre, "-f", core+"/docker-compose.yml")
-		if e = writeNew(ctx, core+"/admin-password", []byte(fresh())); e != nil {
+		if e = writeNew(ctx, core+"/admin-password", bootstrapPassword(ctx)); e != nil {
 			return e
 		}
 		env = append(env, cfg.managementEnv(c.Address)...)

@@ -473,8 +473,11 @@ on the saved records and the state of this host.
   the same installation again, then checks that Server over HTTPS without
   credentials. This decision lasts for the current check. It grants no new
   access, takes no ownership and restarts nothing. Sign in with your
-  existing account. Check the existing Docker environment and workloads
-  before resuming other callers.
+  existing account. If you disconnected before [first sign-in](bootstrap.md#complete-sign-in),
+  finish that step. Check the existing Docker environment and workloads.
+  If you know [Agent registration](bootstrap.md#register-the-agent) never
+  happened, verify the private route and register the running Agent once.
+  If an expected environment is missing, stop and investigate.
 - **Setup in progress.** Keep the protected settings and supply only
   missing inputs. An unused Server plan can take you straight back to
   the installation decision. Check the Server name before allowing an
