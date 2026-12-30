@@ -109,7 +109,7 @@ class Setup(ServerFixture):
             self.prompt(term, SAVE, "y")
             self.expect_plan(term)
             term.finish()
-            self.assertIn(b"stacksmith resume", term.transcript[term.stdout])
+            self.assertIn(b"stacksmith setup", term.transcript[term.stdout])
             self.assertNotIn(b"Checking reserved", term.transcript[term.stderr])
         self.assertEqual(TOKEN.read_text(), SECRET + "\n")
         self.assertIn(HOST, CONFIG.read_text())
@@ -351,7 +351,7 @@ class Setup(ServerFixture):
             for item in ("127.0.0.1:9443", HOST + ":9443", "GET /api/status", "100.64.0.3"):
                 self.assertIn(item, changes)
             term.expect("Plan saved.")
-            term.expect("stacksmith resume")
+            term.expect("stacksmith setup")
             term.finish()
         self.assertIn("adminAccess: loopback", CONFIG.read_text())
         self.assertNotIn("adminIPs", CONFIG.read_text())
@@ -509,6 +509,20 @@ class Setup(ServerFixture):
                 self.assertFalse((ROOT / "core").exists() or any((STATE / "plans").glob("*.used")))
                 self.assertEqual((CONFIG.read_bytes(), TOKEN.read_bytes()), settings)
                 self.assertNotIn(PASSWORD.encode(), self.run_cli("work", "--json").stdout.encode())
+
+    def test_decline_completing_existing_settings_keeps_the_saved_file(self):
+        self.write_inputs()
+        TOKEN.unlink()
+        original = CONFIG.read_bytes(), CONFIG.stat().st_ino
+        with self.terminal(command=("setup",)) as term:
+            self.prompt(term, ASK_TOKEN, SECRET)
+            self.prompt(term, SAVE, "n")
+            term.finish()
+            text = " ".join(term.transcript[term.stdout].decode().split())
+            self.assertIn("Setup cancelled. No files changed.", text)
+        self.assertEqual(original, (CONFIG.read_bytes(), CONFIG.stat().st_ino))
+        self.assertFalse(TOKEN.exists() or (ROOT / "core").exists())
+        self.assertFalse(list((STATE / "plans").glob("*.json")))
 
     def test_reuse_interrupted_inputs_and_import_protected_token(self):
         self.write_inputs()

@@ -176,8 +176,7 @@ func (g *guide) review(x plan.Plan) error {
 			g.p.text("Plan saved. The change has not started.")
 			g.p.text(x.Host + g.p.sep() + taskName(x.Request.Action, x.Request.Target))
 			g.p.expiry(x.Expires)
-			g.p.text("To review this plan later on the same host")
-			g.p.shell("stacksmith resume")
+			g.continueLater(x.Request)
 			if err == nil || errors.Is(err, back) {
 				return nil
 			}
@@ -209,6 +208,16 @@ func (g *guide) review(x plan.Plan) error {
 	}
 }
 
+func (g *guide) continueLater(r plan.Request) {
+	if g.local && (canReselect(r) || r.Action == "join" && r.Config == "") {
+		g.p.text("To continue setup on this host")
+		g.p.shell("stacksmith setup")
+		return
+	}
+	g.p.text("To review this plan later on the same host")
+	g.p.shell("stacksmith resume")
+}
+
 func (g *guide) applyReviewed(x plan.Plan) error {
 	args := []string{"apply", "--plan", x.ID}
 	if !g.local || x.Request.Action != "init" || x.Request.Target != "server" && x.Request.Target != "combined" {
@@ -223,7 +232,7 @@ func (g *guide) applyReviewed(x plan.Plan) error {
 		value, err := g.hiddenInput("Temporary password for admin")
 		if err != nil || value == "" {
 			g.p.text("Installation has not started. Settings saved.")
-			g.p.shell("stacksmith setup")
+			g.continueLater(x.Request)
 			return err
 		}
 		password := []byte(value)

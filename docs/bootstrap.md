@@ -72,11 +72,11 @@ Setup can ask for sudo to finish checking the host. Signing in with sudo never a
 2. Choose browser devices by Tailscale name or number, separated by commas. For example, enter `fern,kite`. For a device missing from the list, independently verify and enter its individual Tailscale IPv4. A manual IP has no identity check. If you operate a restricted forward, read [separate management access](#separate-management-access) before entering `loopback`.
 3. Decide separately whether processes on this Server can reach sign-in and the API for [backups and Server upgrades](../internal/recovery/README.md#operation-and-verification). Enter keeps access limited to status. Portainer requires authentication for administration.
 4. Wait for **(hidden)**. Enter a [Cloudflare token](#management-dns-and-credentials) or the absolute path of a protected root-owned file containing it. Existing valid inputs at the default paths are reused.
-5. Review the access list and certificate contact. Type a listed field to correct one answer or `peers` to grant joining Agents status access only. At either review, `details` shows the files or the full plan in place. At the first review, **y** saves private settings. Enter cancels. If all settings are present and current, setup skips this decision.
+5. Review the access list and certificate contact. Type a listed field to correct one answer. When creating new settings, type `peers` to grant joining Agents status access only. At either review, `details` shows the files or the full plan in place. At the first review, **y** saves private settings. Enter cancels. If all settings are present and current, setup skips this decision.
 6. Check the installation and access list. **y** approves installation. Enter keeps the plan for later.
 7. Generate a unique temporary password in your password manager. Use 20 to 64 printable ASCII characters without spaces, with at least eight different characters. Wait for **Temporary password for admin (hidden)**. Submitting it starts the final checks and installation. Enter with no password cancels before the plan is consumed.
 
-After a pause, run `stacksmith setup` on the same host. Setup rechecks the latest plan for the same role and default settings. If it no longer matches, review a new plan. To see all saved plans, run `stacksmith resume`. If installation succeeded before you disconnected, [complete sign-in](#complete-sign-in) with the password you saved.
+After a pause, run `stacksmith setup` on the same host. Setup rechecks the latest plan for the same role and default settings. If it no longer matches, review a new plan. To choose a saved plan, run `stacksmith resume`. Add `--verbose` for older records. If installation succeeded before you disconnected, [complete sign-in](#complete-sign-in) with the password you saved.
 
 **How device names work.** Setup asks the local Tailscale client for online peers. It requires one unambiguous name, stable device identity and Tailscale IPv4 per selection. No extra Tailscale credentials are required. It saves the selected devices in `browserDevices` and the Server address in `accessHost`. It rechecks both before installation. A stale choice requires a fresh review. Existing `adminIPs` lists remain valid. After installation, Traefik allows the **saved IPs**. Names, tags and device replacements do not update this list. [Revoke access before replacing a device](#change-or-revoke-device-access).
 
@@ -90,7 +90,9 @@ Run `stacksmith init` for a host check and a choice of roles. **Server** is the 
 
 ### Earlier versions
 
-On v0.5.0, `setup` is Server-only. It expects IPs, then the words `save` and `install` at separate reviews. Use `stacksmith join` for an existing Server. If `stacksmith setup` is missing, check `stacksmith --version`. On v0.4.0, [check sudo’s search path](release.md#find-the-active-copy) and run `sudo stacksmith init server --setup`. That version stops after saving the plan. Review it and use the printed command to start the installation. For other versions, follow the guide linked from the [installed release](https://github.com/j2-ms/stacksmith/releases).
+On v0.5.0, `setup` is Server-only. It expects IPs, then the words `save` and `install` at separate reviews. It generates the initial password. [Read it privately and complete sign-in](#complete-sign-in). Use `stacksmith join` for an existing Server.
+
+If `stacksmith setup` is missing, check `stacksmith --version`. On v0.4.0, [check sudo’s search path](release.md#find-the-active-copy) and run `sudo stacksmith init server --setup`. That version stops after saving the plan. Review it and use the printed command to start the installation. For other versions, follow the guide linked from the [installed release](https://github.com/j2-ms/stacksmith/releases).
 
 ## Server or combined
 
@@ -186,7 +188,7 @@ New Server and combined installations display the [Stacksmith logo](../assets/br
 
 **Why keep the file?** Portainer reads [the bootstrap mount](https://docs.portainer.io/advanced/cli) on each start. Stacksmith creates `/etc/stacksmith/core/admin-password` privately before starting Portainer. Keep that file in place with mode 0600. Rotation changes the account in Portainer's data volume. The file now contains the old password. A restart with the same data leaves the changed password intact. Never put the permanent password in the file or delete the data volume to start over.
 
-With explicit `apply --plan` or automation, Stacksmith generates the initial password. If needed before rotation, read the file through an approved private administrator session with recording disabled. Never copy it into a command, report or shared terminal. After rotation, use the existing account. An interrupted installation with an uncertain outcome needs [inspection](#filter-only-and-partial-failures) first.
+With explicit `apply --plan`, automation or v0.5.0, Stacksmith generates the initial password. If needed before rotation, read the file through an approved private administrator session with recording disabled. Never copy it into a command, report or shared terminal. After rotation, use the existing account. An interrupted installation with an uncertain outcome needs [inspection](#filter-only-and-partial-failures) first.
 
 Protect the generated `core/.env` and backups as credentials. Transfer just the `AGENT_SECRET` value to each approved Agent through a secret manager. Docker administrators can inspect container environment variables. Require MFA through your identity provider.
 
@@ -206,7 +208,7 @@ In `/etc/stacksmith/bootstrap.yml`, only `server` is required. Use a lowercase, 
 server: admin.example.net
 ```
 
-Run the following in a private terminal on the host you want to connect.
+If you prepared those files yourself, run the following in a private terminal on the host you want to connect. Guided setup goes directly to the review below.
 
 ```sh
 stacksmith join
@@ -230,6 +232,8 @@ sudo stacksmith join admin.example.net --plan
 Review the proposed access and any forwarding. When authorized and ready, use the printed apply command. It starts the installation immediately. The Agent image matches the Server version reported over trusted HTTPS. A credential-free loopback probe checks the Agent's self-signed HTTPS endpoint for its version. It cannot authenticate the peer. Finish registration and the independent access checks above.
 
 ### Register the Agent
+
+If you disconnected, first check the existing environments on the reviewed Server. Open the matching entry if present. If an expected environment is missing or ambiguous, stop and investigate. Continue only if you know this Agent was never registered. Leave the running Agent in place.
 
 **Remote Server only.** The Agent accepts local connections on `127.0.0.1:9001`. If you use [Tailscale Serve](https://tailscale.com/docs/reference/tailscale-cli/serve), first confirm with the tailnet administrator that only the approved Server can reach this host on TCP 9001. Check for conflicting Serve or Funnel rules. Without that restriction, leave forwarding off.
 

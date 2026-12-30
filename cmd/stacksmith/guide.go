@@ -29,6 +29,7 @@ type guide struct {
 	fresh                     func() error
 	direct                    bool
 	local, child, workstation bool
+	returning                 bool
 	binding                   string
 	recheck                   func(context.Context, string, string) (plan.Plan, error)
 	backup                    *backupStep
@@ -230,8 +231,10 @@ func (g *guide) perform(o options) error {
 				return err
 			}
 			if errors.Is(err, quit) || errors.Is(err, back) {
-				g.p.text("Setup cancelled. No files saved.")
-				if g.direct {
+				g.p.text("Setup cancelled. No files changed.")
+				// Declining to finish existing work is a normal exit.
+				// Keep the direct init --setup cancellation status.
+				if g.direct && !g.returning {
 					return applyFailed
 				}
 				return err

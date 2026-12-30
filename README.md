@@ -29,7 +29,8 @@ sudo /bin/bash -pec 'PATH=/usr/bin:/bin; f=$(mktemp /root/ss.XXXXXXXX); trap "rm
 Review the [signed release](docs/release.md#first-install) and type
 `install`. Enter cancels. Follow the installer’s instructions to
 [check which copy runs](docs/release.md#find-the-active-copy).
-If the installer doesn’t suggest `setup`, see [earlier versions](docs/bootstrap.md#earlier-versions).
+If `setup` is missing or goes straight to Server setup on a new host,
+see [earlier versions](docs/bootstrap.md#earlier-versions).
 
 ## Sign in to Portainer
 
@@ -47,12 +48,13 @@ Tailscale ready. Connect your browser device to Tailscale too.
    Cloudflare proxying.
 2. Enter the certificate contact email. Choose your devices by name.
    Give the Cloudflare token only at the hidden prompt.
-3. Type **y** to save private settings. Review who gets access.
+3. Review who gets access. Type **y** to save private settings.
    To install, answer **y** and enter a unique temporary password at the
    hidden prompt. Enter without a password keeps the settings for later.
 4. Open the HTTPS address on an allowed device. Sign in as `admin`.
-   Change the password under **My account**. On Home, open **local**
-   and [verify the Docker host](docs/bootstrap.md#complete-sign-in).
+   If the wizard opens, wait for Docker and choose **Get Started**.
+   Change the password under **My account**. Sign in again. On Home,
+   open **local** and [verify the Docker host](docs/bootstrap.md#complete-sign-in).
 
 **Already use Portainer elsewhere?** Choose the second option. Supply the
 existing Server’s hostname and shared Agent secret privately. Check the

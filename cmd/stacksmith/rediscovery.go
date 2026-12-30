@@ -55,6 +55,7 @@ func (g *guide) rediscover(o options) (bool, error) {
 	if err != nil {
 		return true, g.returnProblem(err)
 	}
+	g.returning = x.Role != "" || len(x.Pending) > 0
 	switch {
 	case x.Installed.Target.Host() != "":
 		return true, g.resumeManagement(x.Host, x.Role, x.Installed.Target.Host(), x.Installed.LoginURL, x.Reconnect)
@@ -96,7 +97,9 @@ func (g *guide) returnContext() context.Context {
 }
 
 func (g *guide) returnProblem(err error) error {
-	g.diag.warn(explanation(err.Error()))
+	// Joined errors separate their messages with a newline. Keep a word
+	// boundary when the terminal strips control characters.
+	g.diag.warn(explanation(strings.ReplaceAll(err.Error(), "\n", " ")))
 	g.diag.text("Keep the current services and settings in place.")
 	if errors.Is(err, control.ErrSetupHistory) {
 		g.diag.raw(sudoCLI + "work")
@@ -176,12 +179,20 @@ func (g *guide) resumeManagement(host, role, server, login string, reconnect fun
 			g.p.text("Use your existing account on an allowed device.")
 		}
 		g.p.raw(login)
-		g.p.text("If this is your first sign-in, use admin and the initial password. Change it under My account. Keep the private file mounted for restarts.")
+		g.p.text("For first sign-in only, use admin and your temporary password. Change it under My account. Keep the private file mounted for restarts.")
+		g.p.raw(bootstrapGuide + "complete-sign-in")
 		if role == "server" {
 			g.p.text("If the wizard opens, wait for Docker and choose Get Started.")
 		}
 	}
-	g.p.text("On Home, open the existing environment.")
+	g.p.raw("")
+	if role == "server" {
+		g.p.text("On Home, open the local Docker environment.")
+	} else {
+		g.p.text("Check Home for the existing environment first. Never add it twice.")
+		g.p.text("If registration never started, check the private connection and register the running Agent.")
+		g.p.raw(bootstrapGuide + "register-the-agent")
+	}
 	g.p.verifyDockerHost(host)
 	g.p.raw("")
 	g.p.text("Sign-in and access from other devices still need checking.")

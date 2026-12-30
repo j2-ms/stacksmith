@@ -26,7 +26,7 @@ func (g *guide) confirmJoin(o *options) error {
 		s, err := g.setupInputs("join")
 		if err != nil {
 			if errors.Is(err, back) || errors.Is(err, quit) {
-				g.p.text("No settings saved. No Server contacted.")
+				g.p.text("No settings changed. No Server contacted.")
 			}
 			return err
 		}

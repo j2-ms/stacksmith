@@ -15,9 +15,9 @@ Stacksmith checks what my choice needs before asking for credentials.
 If something is missing, it tells me what I need, how to check it and
 where to pick up again.
 
-I choose the Portainer hostname, which devices can reach sign-in and
-how Traefik gets its certificate. I can pick devices by name and check
-what access each will have. Stacksmith handles the wiring between
+When I run Portainer here, I choose its hostname, which devices can reach
+sign-in and how Traefik gets its certificate. I can pick devices by name
+and check what access each will have. Stacksmith handles the wiring between
 Docker, Traefik and Portainer. It shows me which private settings it will
 save and asks separately before starting services. I can correct one answer
 without starting over.
@@ -26,6 +26,10 @@ I set a temporary password privately and open the address Stacksmith
 gives me. I sign in, change the password and verify the Docker hostname
 and workloads in Portainer. That’s the first useful result. A running
 container alone can’t tell me whether I can sign in from my device.
+
+When I already have a Portainer Server, I decide whether to let it
+control Docker here. I can check the private route, register the Agent
+once and verify this host and its workloads on that Server.
 
 ## Who does what
 
