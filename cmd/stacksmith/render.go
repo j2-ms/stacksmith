@@ -345,6 +345,11 @@ func (p printer) impact(r plan.Request, i plan.Impact) {
 		p.text("No backup required by this plan")
 	}
 	section("Recovery", []string{i.Recovery})
+	if r.Action == "update" && r.Target == "cli" {
+		p.raw("sudo stacksmith-recover")
+		p.text("Save the review privately off this host before approval")
+		p.raw("sudo stacksmith-recover export")
+	}
 	section("Verification", i.Verification)
 }
 

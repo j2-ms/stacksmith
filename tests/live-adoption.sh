@@ -133,20 +133,21 @@ echo "Checking discovery against the local Linux Docker Engine"
 docker version --format 'Engine API {{.Server.APIVersion}}'
 evidence >"$tmp/before"
 
-# Exercise the same offline install/remove/reinstall path while this real
-# Server runs. Only the runner sees Docker and the disposable data volume.
+# Exercise CLI reinstall, update and offline recovery while this Server runs.
+# Only the runner sees Docker and the disposable data volume.
 (
   fixture=$(mktemp -d "$RUNNER_TEMP/retention.XXXXXXXX")
   trap 'rm -rf -- "$fixture"' EXIT
-  tag=v1.2.3
-  mkdir "$fixture/$tag"
-  cp LICENSE NOTICE "$fixture/$tag/"
-  cp scripts/start "$fixture/$tag/install.sh"
   cp README.md docs/release.md scripts/start tests/{cli-release,terminal,rediscovery}.py "$fixture/"
-  for arch in amd64 arm64; do
-    CGO_ENABLED=0 GOARCH="$arch" GOTOOLCHAIN=local GOPROXY=off go build -mod=readonly -trimpath \
-      -buildvcs=false -ldflags "-buildid= -X main.version=$tag" \
-      -o "$fixture/$tag/stacksmith-linux-$arch" ./cmd/stacksmith
+  for tag in v1.2.3 v1.2.4; do
+    mkdir "$fixture/$tag"
+    cp LICENSE NOTICE "$fixture/$tag/"
+    bash scripts/build-installer > "$fixture/$tag/install.sh"
+    for arch in amd64 arm64; do
+      CGO_ENABLED=0 GOARCH="$arch" GOTOOLCHAIN=local GOPROXY=off go build -mod=readonly -trimpath \
+        -buildvcs=false -ldflags "-buildid= -X main.version=$tag" \
+        -o "$fixture/$tag/stacksmith-linux-$arch" ./cmd/stacksmith
+    done
   done
   printf 'disposable application data\n' >"$fixture/sample"
   docker cp "$fixture/sample" "$server:/data/.retention-test"
@@ -157,7 +158,7 @@ evidence >"$tmp/before"
   docker cp "$server:/data/.retention-test" "$fixture/retained"
   cmp -s "$fixture/sample" "$fixture/retained" || { echo "Portainer volume data changed" >&2; exit 1; }
 )
-echo "Portainer kept serving the same instance and retained its data across CLI removal and reinstall"
+echo "Portainer kept serving the same instance and retained its data across CLI reinstall, update and offline recovery"
 
 observe discover "$tmp/inventory"
 sha=$(sha256sum "$assets/maintain.py" | cut -d' ' -f1)

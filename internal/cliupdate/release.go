@@ -121,6 +121,7 @@ type Change struct {
 	PinnedReleaseID         string `json:",omitempty"`
 	Trial                   *Trial `json:",omitempty"`
 	payload                 []byte
+	reviewID                string
 }
 
 // Bind a trial to one installation, even across a byte-identical reinstall.
@@ -173,17 +174,17 @@ func (c Change) Impact() plan.Impact {
 		Preserves:    []string{"All services, containers, configuration, data and timers"},
 		Restarts:     []string{},
 		Downtime:     "None. Running processes keep their original executable.",
-		Recovery:     "Restore the previous executable from " + c.Previous(),
-		Verification: []string{"Re-verify both binaries and the exact signed checksum list", "Confirm " + c.Tag + " at the installed path and review fresh plans for pending work"},
+		Recovery:     "For an offline check run sudo stacksmith-recover. A separate decision can restore " + c.Current + " from " + c.Previous(),
+		Verification: []string{"Re-verify both binaries and the exact signed checksum list", "Check offline recovery and the previous CLI before replacement", "Confirm " + c.Tag + " at the installed path and review fresh plans for pending work"},
 	}
 	if c.Trial != nil {
 		impact.Downtime = "Running processes keep their version. If the candidate cannot start, new CLI calls fail."
-		impact.Recovery = "Keep this plan ID and both CLI hashes privately. If the candidate cannot start, use the offline rollback guide to restore " + c.Current + " from " + c.Previous()
+		impact.Recovery = "Run sudo stacksmith-recover even if the candidate cannot start. A separate offline rollback decision can restore " + c.Current + " from " + c.Previous()
 		impact.Verification = []string{
 			"Verified the signed stable copy and all six candidate files with their bundles.",
 			"Release " + c.ReleaseID + " declares compatibility with " + c.Current + ". The CLI update leaves service data in place.",
 			"Candidate inventory SHA-256", c.Trial.Inventory,
-			"Before approval, save the recovery tool and this guide offline.",
+			"Save an independent review copy privately before approval with sudo stacksmith-recover export.",
 			"https://github.com/j2-ms/stacksmith/blob/" + c.Trial.StableCommit + "/docs/release.md#interruption-and-rollback",
 			"After promotion the installed version stays in place. A newer stable version needs a fresh decision.",
 			"The Docker filter, observer and other jobs use the candidate on their next CLI call. Check those callers again after rollback.",

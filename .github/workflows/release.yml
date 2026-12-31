@@ -210,7 +210,7 @@ jobs:
           { cat LICENSE; echo; cat NOTICE; } > "$RUNNER_TEMP/licenses"
           dist/stacksmith-linux-amd64 licenses | cmp - "$RUNNER_TEMP/licenses"
           cp LICENSE NOTICE dist/
-          cp scripts/start dist/install.sh
+          bash scripts/build-installer > dist/install.sh
           cd dist
           sha256sum stacksmith-linux-amd64 stacksmith-linux-arm64 > SHA256SUMS
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -309,6 +309,10 @@ jobs:
             updating="
 
           **Updating** — [Save the recovery tool]($guide#save-the-recovery-tool) first. On v0.5.0, use \`stacksmith update\` for a stable CLI update. For earlier versions, [check the migration instructions]($guide#before-upgrading). This stable release adds support for a later [one-time CLI trial]($guide#try-one-cli-candidate) on an existing installation. Ordinary updates skip prereleases. No trial or service upgrade starts automatically."
+          elif [[ "$GITHUB_REF_NAME" != v0.5.0 ]]; then
+            updating="
+
+          **Recover after a disconnect** — On v0.5.0 or v0.6.0, [prepare your first update]($guide#prepare-the-first-update) before replacing the CLI. Use \`stacksmith resume\` for that saved plan. For earlier versions, [check the migration instructions]($guide#before-upgrading). New installs include offline recovery. Later \`stacksmith update\` runs prepare it automatically. Services stay up. Save an independent copy of the review privately. If the CLI cannot start, run \`sudo stacksmith-recover\` on the same host for a read-only check. [Restoring the previous CLI]($guide#interruption-and-rollback) requires a separate decision."
           fi
           if [[ "$GITHUB_REF_NAME" == v0.5.0 ]]; then
             highlights="**New in v0.5.0** — Run \`stacksmith\` for the version and common tasks. Use \`stacksmith setup\` to prepare a Linux host for Portainer over HTTPS. Run \`stacksmith update\` to review a signed stable CLI update. For services on that host, use \`stacksmith upgrade\`. A one-time upgrade checks managed images and can offer a separately approved [Portainer backup]($source/internal/recovery/README.md#operation-and-verification) before Server replacement. Applications and schedules stay in place.
@@ -409,7 +413,7 @@ jobs:
             [[ "$TAG_OBJECT" == "$PUBLISHED_TAG" ]]
             diff -qr "$RUNNER_TEMP/signed" "$assets"
           fi
-          cmp "$assets/install.sh" scripts/start
+          bash scripts/build-installer | cmp - "$assets/install.sh"
           cmp "$assets/LICENSE" LICENSE
           cmp "$assets/NOTICE" NOTICE
           bash -p scripts/start --resolve |

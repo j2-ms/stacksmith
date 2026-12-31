@@ -1,0 +1,18 @@
+#!/bin/bash
+# SPDX-License-Identifier: Apache-2.0
+# Build the single signed install.sh. The old launcher is already pinned in
+# operators' instructions. Keep its bytes and all signature policies intact.
+set -euo pipefail
+cd -- "$(dirname -- "$0")"
+awk '
+  $0 == "if [[ $mode == install ]]; then" {
+    if (++hooks != 1) exit 1
+    while ((getline line < "install-recovery.sh") > 0) {
+      if (line == "# EMBED RECOVERY") {
+        while ((getline tool < "recover") > 0) { print tool; size++ }
+      } else print line
+    }
+  }
+  { print }
+  END { if (hooks != 1 || !size) exit 1 }
+' start

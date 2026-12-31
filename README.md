@@ -21,6 +21,8 @@ Already have Stacksmith? [Check before updating](#update-or-remove-the-cli).
 
 Use the same command for every stable release. It checks the launcher,
 shows the version and asks before installing the CLI. No services start.
+Releases with offline recovery also install `stacksmith-recover` so you
+can check an interrupted update even if Stacksmith cannot start.
 
 ```bash
 sudo /bin/bash -pec 'PATH=/usr/bin:/bin; f=$(mktemp /root/ss.XXXXXXXX); trap "rm -f $f" EXIT; curl -qfsm60 --max-filesize 65536 -o "$f" https://raw.githubusercontent.com/j2-ms/stacksmith/main/scripts/start 2>/dev/null || { echo "Check curl and GitHub access" >&2; exit 1; }; echo "3dbcf68579315df79baeb2c27624ccb001beaf41be4edef37e82ec1a02eed68e  $f" | sha256sum -c --quiet -; /bin/bash -p "$f" --start'
@@ -108,8 +110,16 @@ remain unchecked. Docker access determines how much inventory you can see.
 
 ### Update or remove the CLI
 
-Stacksmith is in v0. [Check for breaking changes](docs/release.md#before-upgrading)
-and [save the recovery tool](docs/release.md#save-the-recovery-tool) first.
+**On v0.5.0 or v0.6.0**, [prepare the first update](docs/release.md#prepare-the-first-update)
+before replacing the CLI. Use `stacksmith resume` to review that update.
+The older updater needs this one-time step even if you saved an installer.
+For v0.4.0 or earlier, see the instructions below.
+
+**Later updates** prepare recovery automatically. Stacksmith is in v0.
+[Check for breaking changes](docs/release.md#before-upgrading) and finish
+pending work first. After a disconnect, run **`sudo stacksmith-recover`**
+on the same host. It checks the files and journal offline. Restoring the
+previous CLI is a separate decision.
 
 | Goal | Command or guide |
 | --- | --- |
@@ -118,7 +128,8 @@ and [save the recovery tool](docs/release.md#save-the-recovery-tool) first.
 | Continue a review | [`stacksmith resume`](docs/work.md) |
 | Recover or remove the CLI | [Rollback](docs/release.md#interruption-and-rollback) · [Removal](docs/release.md#uninstall-the-cli) · [Reinstall](docs/release.md#verify-removal-and-reinstall) |
 
-**On v0.4.0 or earlier**, bare `update` meant service maintenance.
+**On v0.4.0 or earlier**, [save the recovery tool](docs/release.md#save-the-recovery-tool)
+and the review details first. Bare `update` meant service maintenance.
 [Migrate existing scripts](docs/release.md#migrate-service-commands-from-v040).
 Check [sudo’s search path](docs/release.md#find-the-active-copy) before
 opening the administrator menu.

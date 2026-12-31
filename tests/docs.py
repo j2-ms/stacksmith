@@ -125,7 +125,30 @@ class Docs(unittest.TestCase):
         for arch, digest in pins.items():
             self.assertIn(f"arch={arch}\n    pin={digest} ;;", guide)
         self.assertIn(pins["amd64"] + "  cosign", workflow)
-        self.assertIn("cp scripts/start dist/install.sh", workflow)
+        self.assertIn("bash scripts/build-installer > dist/install.sh", workflow)
+        self.assertIn('bash scripts/build-installer | cmp - "$assets/install.sh"', workflow)
+
+    def test_recovery_precedes_the_first_update(self):
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        guide = (ROOT / "docs/release.md").read_text(encoding="utf-8")
+        helper = (ROOT / "scripts/recover").read_bytes()
+        self.assertLessEqual(len(helper), 65536)
+        section = guide.split("## Prepare the first update\n")[1].split("\n## ", 1)[0]
+        pin = hashlib.sha256(helper).hexdigest()
+        command = BLOCK.findall(section)[0][1]
+        self.assertIn("https://raw.githubusercontent.com/j2-ms/stacksmith/main/scripts/recover", command)
+        self.assertIn(pin, command)
+        self.assertLess(command.index("sha256sum -c"), command.index('/bin/bash -p "$f" prepare'))
+        for tag in ("v0.5.0", "v0.6.0"):
+            for line in (ROOT / "tests" / (tag + ".sha256")).read_text().splitlines():
+                if "stacksmith-linux-" in line:
+                    self.assertIn(f'"{line.split()[0]}": "{tag}"'.encode(), helper)
+        for doc in (readme, guide):
+            self.assertLess(doc.index("#prepare-the-first-update"), doc.index("`stacksmith update`"))
+            self.assertIn("sudo stacksmith-recover", doc)
+        recovery = guide.split("## Interruption and rollback\n")[1]
+        self.assertEqual(BLOCK.findall(recovery)[:2], [("sh", "sudo stacksmith-recover"),
+                                                       ("sh", "sudo stacksmith-recover restore")])
 
     def test_reporting_links(self):
         guide = (ROOT / "docs/release.md").read_text(encoding="utf-8")
@@ -224,6 +247,10 @@ class Docs(unittest.TestCase):
         candidate = self.render_introduction("v0.7.0", "candidate")
         self.assertTrue(candidate.startswith("**While marked Pre-release**"))
         self.assertIn("one-time trial", candidate)
+        for text in (candidate, self.render_introduction("v0.7.0")):
+            self.assertIn("prepare-the-first-update", text)
+            self.assertIn("sudo stacksmith-recover", text)
+            self.assertIn("stacksmith resume", text)
 
     @unittest.skipUnless(shutil.which("bash"), "Bash required for syntax checks")
     def test_shell_examples_parse(self):
