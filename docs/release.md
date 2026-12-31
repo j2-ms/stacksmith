@@ -57,10 +57,12 @@ Enter the tag and commit, review the exact target and type `install`. This path 
 
 **Start here if the installed CLI is v0.5.0 or v0.6.0.** That version controls replacement. A broken new CLI could never finish preparing recovery. Finish pending work and read the [compatibility notes](#before-upgrading) first. Use the original Linux host and a private terminal. Keep any installer you already saved.
 
-Run this once from a trusted copy of the instructions. The command checks the recovery program against a fixed SHA-256 before it runs. The program checks the installed executable against the published Linux digests. It uses the **installed** updater to check the release, signatures and checksums. It saves the review and tests a protected copy of the previous CLI. It leaves existing backups, services and setup alone.
+Run this once from a trusted copy of the instructions. The command downloads the recovery tool from a fixed commit and checks its SHA-256 before running it. If verification fails, stop and [report the problem privately](../SECURITY.md). Never bypass the check.
+
+The tool checks the installed executable against the published Linux digests. It uses the **installed** updater to check the release, signatures and checksums. It saves the review and tests a protected copy of the previous CLI. Existing backups, services and setup stay in place.
 
 ```bash
-sudo /bin/bash -pec 'PATH=/usr/bin:/bin; f=$(mktemp /root/ss.XXXXXXXX); trap "rm -f $f" EXIT; curl -qfsm60 --max-filesize 65536 -o "$f" https://raw.githubusercontent.com/j2-ms/stacksmith/main/scripts/recover 2>/dev/null || { echo "Check curl and GitHub access" >&2; exit 1; }; echo "4e9b766893f7e73aa8f0e04e9d0124f636c4eb03b85f7fc6015d57971c75a520  $f" | sha256sum -c --quiet -; /bin/bash -p "$f" prepare'
+sudo /bin/bash -pec 'PATH=/usr/bin:/bin; f=$(mktemp /root/ss.XXXXXXXX); trap "rm -f $f" EXIT; curl -qfsm60 --max-filesize 65536 -o "$f" https://raw.githubusercontent.com/j2-ms/stacksmith/08ab1d0d0c6b9709478d680a5a5edbefd9f06b90/scripts/recover 2>/dev/null || { echo "Check curl and GitHub access" >&2; exit 1; }; echo "4e9b766893f7e73aa8f0e04e9d0124f636c4eb03b85f7fc6015d57971c75a520  $f" | sha256sum -c --quiet - || { echo "Could not verify the recovery tool. Stop and report this privately." >&2; exit 1; }; /bin/bash -p "$f" prepare'
 ```
 
 1. Type `prepare` to save recovery and check for an update. Enter cancels. If already current, stop here and use `sudo stacksmith-recover prepare` when a newer version is available. Otherwise wait for **Recovery ready**. A failed preparation leaves the installed CLI in place. Check `sudo stacksmith work` and resolve the cause. An unused review alone does not prove recovery. If you cannot confirm **Recovery ready** for its exact ID, let it expire and prepare again.

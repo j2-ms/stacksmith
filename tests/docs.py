@@ -136,7 +136,7 @@ class Docs(unittest.TestCase):
         section = guide.split("## Prepare the first update\n")[1].split("\n## ", 1)[0]
         pin = hashlib.sha256(helper).hexdigest()
         command = BLOCK.findall(section)[0][1]
-        self.assertIn("https://raw.githubusercontent.com/j2-ms/stacksmith/main/scripts/recover", command)
+        self.assertRegex(command, r' -o "\$f" https://raw\.githubusercontent\.com/j2-ms/stacksmith/[0-9a-f]{40}/scripts/recover ')
         self.assertIn(pin, command)
         self.assertLess(command.index("sha256sum -c"), command.index('/bin/bash -p "$f" prepare'))
         for tag in ("v0.5.0", "v0.6.0"):
