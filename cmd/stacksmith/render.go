@@ -302,7 +302,7 @@ func (p printer) preparation(x catalog.Preparation) {
 func (p printer) detail(s string) {
 	if strings.Contains(s, "\n") {
 		for _, line := range strings.Split(s, "\n") {
-			if line == "sudo stacksmith-recover" {
+			if line == "sudo stacksmith-recover" || line == "sudo stacksmith-recover export" {
 				p.raw(line)
 			} else {
 				p.detail(line)
@@ -366,10 +366,6 @@ func (p printer) impact(r plan.Request, i plan.Impact) {
 		p.text("No backup required by this plan")
 	}
 	section("Recovery", []string{i.Recovery})
-	if r.Action == "update" && r.Target == "cli" && strings.Contains(i.Recovery, "\nsudo stacksmith-recover\n") {
-		p.text("Save the review privately off this host before approval")
-		p.raw("sudo stacksmith-recover export")
-	}
 	section("Verification", i.Verification)
 }
 

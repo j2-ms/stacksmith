@@ -239,11 +239,26 @@ def subsequent(case, old, new, successor):
     case.assertIn(first, run(case), "a new preview must not select a new recovery point")
     case.assertEqual(row["tag"], successor)
     case.assertEqual(row["current"], new)
-    # A host upgraded by an old client may lack the helper entirely.
+    # Losing the helper after review is a different change. Do not silently
+    # add a new executable, or advertise export until the tool exists.
     helper.unlink()
-    receipt = case.cli("apply", "--plan", second)
+    case.cli("apply", "--plan", second, ok=False)
+    case.assertFalse(helper.exists() or (state / "plans" / (second + ".used")).exists())
+    case.check_live(new)
+    with case.terminal([live, "update"], width=80) as term:
+        shown = term.expect("> ")
+        case.assertIn("install the offline recovery tool", " ".join(shown.split()))
+        case.assertNotIn("sudo stacksmith-recover export", shown)
+        case.assertIn(digest(live), shown)
+        replacement = shown.split("Single-use plan ID\n")[1].splitlines()[0]
+        term.send("\n")
+        term.finish()
+    case.assertFalse(helper.exists())
+    receipt = case.cli("apply", "--plan", replacement)
     case.addCleanup(Path(receipt["previous"]).unlink, missing_ok=True)
     case.assertEqual(digest(helper), digest(fixture / "recover"))
+    exported = [json.loads(line) for line in run(case, "export").splitlines()]
+    row, = [entry for entry in exported if entry["id"] == replacement]
     broken_cli(case, row)
     case.assertEqual(first_copy, identity(case.prev))
     case.assertEqual(first_evidence, identity(reviews / (first + ".json")))
@@ -282,6 +297,10 @@ def failures(case, old):
             helper.write_bytes(trusted)
             helper.chmod(0o755)
             (reviews / (key + ".json")).unlink()
+        else:
+            refusal = case.cli("update", "cli", "--plan", ok=False)
+            case.assertIn("offline recovery", refusal["error"]["message"])
+            case.assertFalse(Path("/executed").exists())
         error = case.cli("apply", "--plan", key, ok=False)
         case.assertIn("offline recovery", error["error"]["message"])
         case.assertEqual(before, identity(live))

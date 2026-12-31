@@ -71,6 +71,8 @@ For strict selection append `--tag TAG --commit SHA` after `prepare` inside the 
 
 ## Keep an independent review
 
+If the installed CLI finds no recovery command, the full review explains that approval will install it before replacement. Keep the displayed evidence privately off-host. An unexpected helper or a changed installation stops the update. Verify the installation before starting a new review.
+
 Before approving, save the evidence privately outside this host. In another terminal, `sudo stacksmith-recover export` prints one JSON line per saved update review with the host, versions, source commit, full ID, both SHA-256 values and previous path. Use a trusted private destination. For example, from a workstation with authorized noninteractive sudo on the target, replace the fictional SSH destination.
 
 ```sh

@@ -103,6 +103,20 @@ func TestTrialBindsInstallationAndInventoryAndKeepsOfflineEvidence(t *testing.T)
 	}
 }
 
+func TestNewRecoveryToolRequiresItsOwnEvidence(t *testing.T) {
+	c := Change{Current: "v1.2.3", Tag: "v1.2.4", Before: strings.Repeat("a", 64), After: strings.Repeat("b", 64), ReleaseID: "42"}
+	installed := c.Impact()
+	c.needsRecoveryTool = true
+	missing := c.Impact()
+	if plan.Digest(installed) == plan.Digest(missing) ||
+		!strings.Contains(installed.Recovery, "sudo stacksmith-recover export") ||
+		strings.Contains(missing.Recovery, "sudo stacksmith-recover export") ||
+		!strings.Contains(strings.Join(missing.Changes, " "), binary+"-recover") ||
+		!strings.HasSuffix(missing.Recovery, " "+c.Previous()) {
+		t.Fatal("missing tool must be disclosed without recommending an unavailable export")
+	}
+}
+
 func TestPublishedUpdatesOnlyMoveForward(t *testing.T) {
 	const suffix = " 0123456789012345678901234567890123456789 1 0123456789012345678901234567890123456789\n"
 	for _, tc := range []struct {

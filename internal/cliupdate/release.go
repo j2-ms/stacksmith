@@ -122,6 +122,7 @@ type Change struct {
 	Trial                   *Trial `json:",omitempty"`
 	payload                 []byte
 	reviewID                string
+	needsRecoveryTool       bool
 }
 
 // Bind a trial to one installation, even across a byte-identical reinstall.
@@ -165,6 +166,10 @@ func (c Change) Impact() plan.Impact {
 	} else if ValidateTag(c.Current) == nil && ValidateTag(c.Tag) == nil && compareVersions(c.Tag, c.Current) < 0 {
 		policy = "Strict downgrade. Confirm compatibility and independent approval for this older version."
 	}
+	if c.needsRecoveryTool {
+		// Bind the addition of another executable to this exact review.
+		policy += " Also install the offline recovery tool at " + binary + "-recover."
+	}
 	impact := plan.Impact{
 		Changes: []string{
 			fmt.Sprintf("Replace %s with %s for Linux %s", c.Current, c.Tag, runtime.GOARCH),
@@ -188,6 +193,11 @@ func (c Change) Impact() plan.Impact {
 			"After promotion the installed version stays in place. A newer stable version needs a fresh decision.",
 			"The Docker filter, observer and other jobs use the candidate on their next CLI call. Check those callers again after rollback.",
 		}
+	}
+	if c.needsRecoveryTool {
+		impact.Recovery = "Keep this full review privately off-host. The recovery command becomes available after approval.\n" + impact.Recovery
+	} else {
+		impact.Recovery = "For a private off-host copy before approval\nsudo stacksmith-recover export\n" + impact.Recovery
 	}
 	return impact
 }

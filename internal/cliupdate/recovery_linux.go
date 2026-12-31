@@ -18,12 +18,37 @@ import (
 
 const recoveryTool = binary + "-recover"
 
+// Check the installed helper before suggesting an export and again before
+// every use. An older client may have installed only the CLI.
+func recoveryStatus() (missing bool, err error) {
+	unsafe := errors.New("Cannot confirm offline recovery. Have the administrator check /usr/local/bin/stacksmith-recover before updating.")
+	if state.CheckPath(filepath.Dir(binary), false) != nil {
+		return false, unsafe
+	}
+	fi, err := os.Lstat(recoveryTool)
+	if errors.Is(err, os.ErrNotExist) {
+		return true, nil
+	}
+	if err != nil || !trustedExecutable(fi) || fi.Size() != int64(len(scripts.Recovery)) {
+		return false, unsafe
+	}
+	digest, err := fileDigest(recoveryTool)
+	if err != nil || digest != fmt.Sprintf("%x", sha256.Sum256(scripts.Recovery)) {
+		return false, unsafe
+	}
+	return false, nil
+}
+
 // PrepareRecovery runs after approval and revalidation, under the exclusive
 // host lock. Earlier installations may still lack the standalone tool. Use
 // only this CLI's embedded bytes and refuse to replace an existing file.
 func (c *Change) PrepareRecovery(ctx context.Context, id string) error {
 	progress.Report(ctx, "Preparing offline recovery before replacement")
-	if _, err := os.Lstat(recoveryTool); errors.Is(err, os.ErrNotExist) {
+	missing, err := recoveryStatus()
+	if err != nil || missing != c.needsRecoveryTool {
+		return errors.New("The offline recovery tool changed. Check its installation before reviewing another update.")
+	}
+	if missing {
 		if err := installRecovery(ctx); err != nil {
 			return errors.New("Cannot install offline recovery. Check Python 3.10 and free space in /usr/local/bin. The CLI is unchanged.")
 		}
@@ -53,15 +78,7 @@ func installRecovery(ctx context.Context) error {
 // Prove that the exact standalone copy can read the independent record.
 // Discard its output here. The operator can run it after a disconnect.
 func (c Change) checkRecovery(ctx context.Context, mode string) bool {
-	if !plan.ValidID.MatchString(c.reviewID) || state.CheckPath(filepath.Dir(binary), false) != nil {
-		return false
-	}
-	fi, err := os.Lstat(recoveryTool)
-	if err != nil || !trustedExecutable(fi) || fi.Size() != int64(len(scripts.Recovery)) {
-		return false
-	}
-	digest, err := fileDigest(recoveryTool)
-	if err != nil || digest != fmt.Sprintf("%x", sha256.Sum256(scripts.Recovery)) {
+	if missing, err := recoveryStatus(); err != nil || missing || !plan.ValidID.MatchString(c.reviewID) {
 		return false
 	}
 	check, cancel := context.WithTimeout(ctx, 30*time.Second)
