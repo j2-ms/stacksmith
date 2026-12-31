@@ -18,17 +18,21 @@ and check what happens to an existing installation.
 
 1. Follow the [CLI guidance](https://github.com/j2-ms/handbook/blob/main/experiences/cli.md).
    Sketch the first useful result, one mistake and a return after interruption.
-2. Check [command routing](cmd/stacksmith/main.go), [help](cmd/stacksmith/help.go),
-   [results](cmd/stacksmith/render.go) and [terminal output](cmd/stacksmith/terminal.go). Use the
-   [shared Go components](https://github.com/j2-ms/cli/blob/main/USAGE.md)
-   for human output. [Issue #73](https://github.com/j2-ms/stacksmith/issues/73)
-   tracks adoption. [Pin a reviewed revision](https://github.com/j2-ms/cli/blob/main/USAGE.md#ship-a-reviewed-revision)
-   and commit `go.mod` and `go.sum`. If a reusable component is missing,
-   consider extending [j2-ms/cli](https://github.com/j2-ms/cli) first.
-3. Keep checks, permissions and actions in Stacksmith. Preserve the
-   [automation contract](docs/operators.md#agent-contract). Use the
+2. Check [command routing](cmd/stacksmith/main.go). For routine changes,
+   use Stacksmith's existing [help](cmd/stacksmith/help.go),
+   [result renderer](cmd/stacksmith/render.go) and
+   [terminal helpers](cmd/stacksmith/terminal.go).
+3. Keep checks, permissions and actions in Stacksmith. Use the
    [help and redirection tests](cmd/stacksmith/experience_test.go) to check
-   both the terminal and scripts.
+   the [automation contract](docs/operators.md#agent-contract). With `--json`,
+   expect one JSON value on stdout and empty stderr even on a handled error.
+
+Stacksmith doesn't yet depend on [j2-ms/cli](https://github.com/j2-ms/cli).
+[Issue #73](https://github.com/j2-ms/stacksmith/issues/73) tracks the move
+to the [shared Go components](https://github.com/j2-ms/cli/blob/main/USAGE.md).
+Adding a [reviewed revision](https://github.com/j2-ms/cli/blob/main/USAGE.md#ship-a-reviewed-revision)
+to `go.mod` and updating `go.sum` are part of that migration. In the
+meantime, propose reusable behavior in the shared library.
 
 ## Build and test
 
