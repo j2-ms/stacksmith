@@ -46,7 +46,20 @@ func Merge(expected Inventory, rows []Result) (Inventory, error) {
 			return Inventory{}, err
 		}
 		h.Applications = apps
+		h.partialExport = r.Code == 2
 		result.Hosts[r.Name] = h
 	}
 	return result, nil
+}
+
+// PartialExports names only confirmed entries from the selected inventory.
+func (inv Inventory) PartialExports() []string {
+	var names []string
+	for name, h := range inv.Hosts {
+		if h.partialExport {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	return names
 }

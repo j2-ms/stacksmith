@@ -100,6 +100,35 @@ func TestFleetOutputAgreesWithExit(t *testing.T) {
 	run("brief --host beta", 2, []int{2}, "0 failed, 1 partial, 0 succeeded")
 	run("brief --host gamma", 1, []int{1}, "1 failed, 0 partial, 0 succeeded")
 
+	t.Run("partial exports identify hosts only in human diagnostics", func(t *testing.T) {
+		for name, code := range map[string]string{"alpha": "0", "beta": "2", "gamma": "2"} {
+			// A remote field cannot set the flag on the successful host.
+			row := `{"schemaVersion":1,"hosts":{"NAME":{"role":"agent","address":"NAME","partialExport":true}}}`
+			t.Setenv("STACKSMITH_TEST_ROW_"+name, code+strings.ReplaceAll(row, "NAME", name))
+		}
+		for _, asJSON := range []bool{false, true} {
+			args := []string{"export", "--fleet"}
+			if asJSON {
+				args = append(args, "--json")
+			}
+			var out, diag bytes.Buffer
+			if exit := execute(t.Context(), args, &out, &diag); exit != 2 || !json.Valid(out.Bytes()) ||
+				strings.Contains(out.String(), "partial") || strings.Contains(diag.String(), "alpha") ||
+				(asJSON && diag.Len() != 0) || (!asJSON && !strings.Contains(diag.String(), "Check coverage on beta, gamma")) {
+				t.Fatal(args, exit, out.String(), diag.String())
+			}
+			if err := os.WriteFile("proposal.json", out.Bytes(), 0600); err != nil {
+				t.Fatal(err)
+			}
+			inv, err := fleet.Read("proposal.json")
+			if err != nil || len(inv.Hosts) != 3 || len(inv.PartialExports()) != 0 {
+				t.Fatal(inv, err)
+			}
+		}
+		t.Setenv("STACKSMITH_TEST_ROW_gamma", "1PRIVATE")
+		run("export --fleet", 1, []int{0, 2, 1}, "Export incomplete", "beta - agent", "Partial report.")
+	})
+
 	p, err := catalog.Describe([]string{appCatalogue(t, demoDirectory)}, "demo", "/var/lib/stacksmith/services")
 	if err != nil {
 		t.Fatal(err)

@@ -822,6 +822,9 @@ func (p printer) remoteResult(r fleet.Result, o options) bool {
 			return false
 		}
 		p.title(r.Name + p.sep() + r.Role)
+		if r.Code == 2 {
+			p.warn("Partial report. Check coverage on this host.")
+		}
 		p.text(fmt.Sprintf("%d application projects reported", len(apps)))
 		if o.verbose {
 			for _, app := range apps {

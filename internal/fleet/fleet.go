@@ -27,6 +27,9 @@ type Host struct {
 	Address      string   `json:"address" yaml:"address"`
 	Role         string   `json:"role" yaml:"role"`
 	Applications []string `json:"applications,omitempty" yaml:"applications"`
+	// Local evidence about this export only. Never load it from an
+	// inventory or remote response, or write it into a proposal.
+	partialExport bool
 }
 type Inventory struct {
 	SchemaVersion int             `json:"schemaVersion" yaml:"schemaVersion"`

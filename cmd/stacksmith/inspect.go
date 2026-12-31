@@ -105,7 +105,12 @@ func (p printer) exportAdvice(inv fleet.Inventory, o options, code int) {
 		p.warn("This proposal includes only the selected host. Keep the other entries in your inventory.")
 	}
 	if code == 2 {
-		p.warn("Partial export (exit 2). Keep the existing inventory. Check coverage before using these project names.")
+		p.warn("Partial export (exit 2). Keep the existing inventory.")
+		if names := inv.PartialExports(); len(names) > 0 {
+			p.text("Check coverage on " + strings.Join(names, ", ") + " before using the reported project names.")
+		} else {
+			p.text("Check coverage on this host before using the reported project names.")
+		}
 	}
 	if inv.Validate() != nil {
 		for _, h := range inv.Hosts {
