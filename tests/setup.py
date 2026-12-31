@@ -197,14 +197,55 @@ class Setup(ServerFixture):
         for path in (AGENT_SECRET, TOKEN):
             path.write_text(SECRET + "\n")
             path.chmod(0o600)
-        with self.terminal(command=("setup",)) as term:
+        before = [(p.read_bytes(), p.stat().st_ino) for p in (AGENT_SECRET, TOKEN)]
+        for command in (("setup",), ("join",), SETUP, ("init", "combined", "--setup")):
+            with self.subTest(command=command), self.terminal(command=command) as term:
+                term.finish(1)
+                error = " ".join(term.transcript[term.stderr].decode().split())
+                self.assertIn("Restore the intended settings", error)
+                self.assertIn("local routing", error)
+                self.assertNotIn(b"> ", term.transcript[term.stdout])
+            self.assertFalse(CONFIG.exists() or (MOCK / "inventory-called").exists() or STATE.exists())
+            self.assertEqual([(p.read_bytes(), p.stat().st_ino) for p in (AGENT_SECRET, TOKEN)], before)
+
+    def test_join_rechecks_for_a_routing_token_before_saving(self):
+        ROOT.mkdir(mode=0o700)
+        AGENT_SECRET.write_text(SECRET + "\n")
+        AGENT_SECRET.chmod(0o600)
+        with self.terminal(command=("join",)) as term:
+            self.prompt(term, "Portainer hostname", "remote.mydomain.test")
+            self.prompt(term, SAVE)
+            TOKEN.write_text(SECRET + "\n")
+            TOKEN.chmod(0o600)
+            before = [(p.read_bytes(), p.stat().st_ino) for p in (AGENT_SECRET, TOKEN)]
+            term.send("y\n")
             term.finish(1)
             error = " ".join(term.transcript[term.stderr].decode().split())
             self.assertIn("Restore the intended settings", error)
-            self.assertNotIn(b"> ", term.transcript[term.stdout])
-        self.assertFalse(CONFIG.exists() or (MOCK / "inventory-called").exists())
+            self.assertNotIn(b"Check remote.mydomain.test?", term.transcript[term.stdout])
+        self.assertFalse(CONFIG.exists() or any((STATE / "plans").glob("*.json")))
+        self.assertEqual([(p.read_bytes(), p.stat().st_ino) for p in (AGENT_SECRET, TOKEN)], before)
+
+    def test_restored_agent_settings_decide_routing_with_both_credentials(self):
+        ROOT.mkdir(mode=0o700)
         for path in (AGENT_SECRET, TOKEN):
-            self.assertEqual(path.read_text(), SECRET + "\n")
+            path.write_text(SECRET + "\n")
+            path.chmod(0o600)
+        custom = MOCK / "restored agent.yml"
+        for path in (custom, CONFIG):
+            with self.subTest(path=path):
+                path.write_text("server: remote.mydomain.test\nrouting: true\nemail: ops@mydomain.test\n")
+                path.chmod(0o600)
+                before = [(p.read_bytes(), p.stat().st_ino) for p in (AGENT_SECRET, TOKEN, path)]
+                with self.terminal(command=("join",), config=path if path == custom else None) as term:
+                    review = self.prompt(term, "Check remote.mydomain.test? [y/N]", "")
+                    self.assertIn("includes Traefik for local apps", review)
+                    if path == custom:
+                        self.assertIn(str(custom), review)
+                        self.assertFalse(CONFIG.exists())
+                    term.finish()
+                self.assertFalse((MOCK / "inventory-called").exists() or STATE.exists())
+                self.assertEqual([(p.read_bytes(), p.stat().st_ino) for p in (AGENT_SECRET, TOKEN, path)], before)
 
     def test_token_alone_does_not_imply_a_settings_file(self):
         self.write_inputs()

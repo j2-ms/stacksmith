@@ -117,7 +117,7 @@ func readSetup(ctx context.Context, work WorkReport, saved func() (base.SetupFil
 	}
 	if applied.ID == "" {
 		if files.MixedCredentials && len(x.Pending) == 0 {
-			return x, fmt.Errorf("Found both an Agent secret and a Cloudflare token without %s. Restore the intended settings or review the original --config path before continuing. %w", base.SetupFile, ErrSetupHistory)
+			return x, fmt.Errorf("%w %w", base.ErrMixedCredentials, ErrSetupHistory)
 		}
 		// Both Server roles use the same settings. A disconnect after
 		// saving them can precede the first plan that records the choice.

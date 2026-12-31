@@ -160,10 +160,17 @@ func credential(target string) (string, error) {
 	}
 	t := strings.TrimSpace(string(b))
 	if !validToken(t) {
-		return "", errors.New("Check the " + name + " file privately. Use a dedicated token of 32 to 256 characters.")
+		return "", errors.New("Check the " + name + " file privately. " + tokenGuidance(target))
 	}
 	// Bind the exact file contents. Only trim when passing the value on.
 	return string(b), nil
+}
+
+func tokenGuidance(role string) string {
+	if role == "join" {
+		return "Use the Server's existing AGENT_SECRET. Ask its administrator to confirm the value privately. It must contain 32 to 256 letters, digits, underscores or hyphens."
+	}
+	return "Use a dedicated token of 32 to 256 letters, digits, underscores or hyphens."
 }
 
 var tailnet = netip.MustParsePrefix(discovery.TailnetRange)

@@ -68,3 +68,21 @@ func TestJoinInputCorrectionsKeepCredentialsPrivate(t *testing.T) {
 		t.Fatal("shared credential correction must be private and refer to the existing Server")
 	}
 }
+
+func TestGuidedCredentialsRecheckedBeforeCreatingMissingSettings(t *testing.T) {
+	for _, first := range []string{AgentSecretFile, TokenFile} {
+		paths := []string{first}
+		absent := func(path string) bool { return !slices.Contains(paths, path) }
+		if err := checkGuidedCredentials(absent); err != nil {
+			t.Fatal("a single saved credential must remain usable", err)
+		}
+		paths = []string{AgentSecretFile, TokenFile}
+		if err := checkGuidedCredentials(absent); err != ErrMixedCredentials {
+			t.Fatal("another credential appeared during review", err)
+		}
+		paths = append(paths, SetupFile)
+		if err := checkGuidedCredentials(absent); err != nil {
+			t.Fatal("restoring settings should allow normal validation", err)
+		}
+	}
+}

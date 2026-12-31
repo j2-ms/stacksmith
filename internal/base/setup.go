@@ -15,6 +15,7 @@ import (
 
 var ErrServerInputs = errors.New("Some Server settings are missing. Use guided setup on this host or supply the private bootstrap file and Cloudflare token.")
 var ErrAgentForwarding = errors.New("The selected settings request Tailscale forwarding. No Server contacted. Remove forwardAgent to manage the private connection yourself. To enable forwarding, restrict TCP 9001 to the Server, supply both private files and use the Server hostname with join and --plan.")
+var ErrMixedCredentials = errors.New("Found both an Agent secret and a Cloudflare token without " + SetupFile + ". I can't tell whether the Agent needs local routing. Keep both credentials. Restore the intended settings or review the original --config path before continuing.")
 
 const (
 	SetupDir        = root
@@ -88,19 +89,7 @@ func savedSetup(absent func(string) bool, read func(string) ([]byte, error)) (Se
 	}
 	data, err := read(SetupFile)
 	if errors.Is(err, os.ErrNotExist) {
-		secret, token := !absent(AgentSecretFile), !absent(TokenFile)
-		switch {
-		case secret && token:
-			// A routed Agent also uses a DNS token. Never infer routing
-			// or discard it by creating an Agent-only settings file.
-			return SetupFiles{MixedCredentials: true}, nil
-		case secret:
-			return SetupFiles{Role: "agent", SecretOnly: true}, nil
-		case token:
-			return SetupFiles{Role: "server", SecretOnly: true}, nil
-		default:
-			return SetupFiles{}, nil
-		}
+		return credentialHints(absent), nil
 	}
 	if err == nil {
 		if _, err = parse(data, "server"); err == nil {
@@ -111,6 +100,31 @@ func savedSetup(absent func(string) bool, read func(string) ([]byte, error)) (Se
 		}
 	}
 	return SetupFiles{}, errors.New("Cannot reuse the protected bootstrap settings. Preserve /etc/stacksmith/bootstrap.yml and check its format, owner and permissions.")
+}
+
+// A routed Agent also uses a DNS token. Without the settings file, the
+// credentials alone cannot tell us whether to include local routing.
+func credentialHints(absent func(string) bool) SetupFiles {
+	secret, token := !absent(AgentSecretFile), !absent(TokenFile)
+	switch {
+	case secret && token:
+		return SetupFiles{MixedCredentials: true}
+	case secret:
+		return SetupFiles{Role: "agent", SecretOnly: true}
+	case token:
+		return SetupFiles{Role: "server", SecretOnly: true}
+	default:
+		return SetupFiles{}
+	}
+}
+
+// Direct join and init --setup can skip rediscovery. Only guard creation
+// of missing defaults. A restored file explicitly specifies routing.
+func checkGuidedCredentials(absent func(string) bool) error {
+	if absent(SetupFile) && credentialHints(absent).MixedCredentials {
+		return ErrMixedCredentials
+	}
+	return nil
 }
 
 // Guided setup has fixed destinations. Existing inputs must meet the same
@@ -168,6 +182,10 @@ func ReadSetup(ctx context.Context, role string) (*Setup, error) {
 	}
 	if role != "server" && role != "combined" && role != "join" {
 		return nil, errors.New("Choose Server, Server with a local Agent or a standalone Agent.")
+	}
+	// Save repeats this under the host lock after the operator's review.
+	if err := checkGuidedCredentials(vacant); err != nil {
+		return nil, err
 	}
 	r, err := checkRoleReadiness(ctx, role)
 	if err != nil {
@@ -247,10 +265,7 @@ func (s *Setup) SetToken(answer string) error {
 		answer = strings.TrimSpace(data)
 	}
 	if !validToken(answer) {
-		if s.role == "join" {
-			return errors.New("Use the Server's existing AGENT_SECRET. Ask its administrator to confirm the value privately. It must contain 32 to 256 letters, digits, underscores or hyphens.")
-		}
-		return errors.New("Use a dedicated token of 32 to 256 letters, digits, underscores or hyphens.")
+		return errors.New(tokenGuidance(s.role))
 	}
 	s.token = answer
 	return nil
