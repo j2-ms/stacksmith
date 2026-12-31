@@ -2,9 +2,11 @@
 
 Use the real launcher and CLI. Docker's read-only API, the prior Agent
 installation and tailnet are synthetic. A loopback workload stays up.
-The Linux adoption check also observes a real, independent Portainer.
+The Linux adoption check also observes a real, independent Portainer
+through an update and offline recovery with an unusable CLI.
 """
 
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -47,6 +49,60 @@ def portainer_identity():
     if not all(isinstance(value, str) and value for value in fields):
         raise AssertionError("the isolated Portainer identity is incomplete")
     return fields, hashlib.sha256(get("/stacksmith.svg")).digest()
+
+
+def update_and_recover(case, live, journal, check_retained):
+    # Keep probing the same Server even while the CLI is being replaced.
+    # Only the isolated fixture can enter here. It has no Docker access.
+    require_fixture()
+    old = case.cli("--version")["version"]
+    original = hashlib.sha256(live.read_bytes()).hexdigest()
+    previous = live.with_name("stacksmith.previous-" + original)
+    recover = live.with_name("stacksmith-recover")
+    history = journal.read_bytes()
+    done = threading.Event()
+
+    def observe():
+        while not done.wait(0.25):
+            check_retained()
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        observer = pool.submit(observe)
+        try:
+            review = case.cli("update", "cli", "--plan")
+            case.assertTrue(review["request"]["publishedStable"])
+            case.assertEqual(review["impact"]["restarts"], [])
+            check_retained()
+            applied = case.cli("apply", "--plan", review["id"])
+            case.assertEqual(applied["status"], "applied")
+            case.assertEqual(applied["previous"], str(previous))
+            case.assertEqual(applied["tag"], review["request"]["tag"])
+            case.assertEqual(hashlib.sha256(previous.read_bytes()).hexdigest(), original)
+            case.assertNotEqual(hashlib.sha256(live.read_bytes()).hexdigest(), original)
+            receipts = journal.read_bytes()
+            case.assertTrue(receipts.startswith(history))
+
+            # No calls to the replacement. Diagnose from a new terminal and
+            # require a separate decision before restoring the previous CLI.
+            live.chmod(0o644)
+            case.assertFalse(os.access(live, os.X_OK))
+            with case.terminal([recover], width=80) as term:
+                term.expect("Applied receipt")
+                term.finish()
+            case.assertFalse(os.access(live, os.X_OK), "The read-only check changed the CLI")
+            check_retained()
+            with case.terminal([recover, "restore"], width=80) as term:
+                term.expect("Type restore")
+                term.send("restore\n")
+                term.expect("Restored Stacksmith " + old)
+                term.finish()
+            case.check_live(old)
+            case.assertTrue(journal.read_bytes() == receipts, "Recovery changed the operation journal")
+            case.assertEqual(case.cli("work", review["id"])["items"][0]["status"], "applied")
+            check_retained()
+        finally:
+            done.set()
+        observer.result()
 
 
 def run(case, *, with_portainer=False):
@@ -214,6 +270,13 @@ esac
     check_workload()
     case.assertTrue(journal.read_text().startswith(start + end))
     case.assertEqual(len(list(plans.glob("*.used"))), 2)
+    if with_portainer:
+        def check_retained():
+            check_workload()
+            case.assertTrue(snapshot() == before, "Settings, machine identity or saved Agent work changed")
+
+        update_and_recover(case, live, journal, check_retained)
+
     # Mutate the fixture at the confirmation. The old answer cannot follow it.
     with case.terminal([live, "setup"]) as term:
         case.assertIn(name, term.question())
@@ -260,7 +323,7 @@ esac
 if __name__ == "__main__":
     require_fixture()
     launcher = runpy.run_path("/fixture/cli-release.py")
-    launcher["prepare_releases"]((launcher["old"],))
+    launcher["prepare_releases"]((launcher["old"], launcher["new"]))
 
     class Portainer(launcher["Release"]):
         def test_portainer_through_cli_reinstall(self):

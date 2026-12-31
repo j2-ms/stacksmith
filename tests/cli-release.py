@@ -56,7 +56,7 @@ def setUpModule():
 
 
 def prepare_releases(tags):
-    """The isolated Portainer check only needs one build from this checkout."""
+    """The isolated Portainer check needs two builds from this checkout."""
     if (not Path("/.dockerenv").exists() or Path(__file__) != fixtures / "cli-release.py"
             or live.exists() or state.exists() or os.geteuid() != 0):
         raise RuntimeError("requires the empty release-test container")
@@ -91,6 +91,11 @@ if [[ ${!#} == "https://raw.githubusercontent.com/j2-ms/stacksmith/main/scripts/
   [[ -f /releases/start ]] || { echo 'https://example.invalid/private' >&2; exit 22; }
   cp /releases/start "$5"
   [[ ! -e /transfer-failed ]] || exit 18
+  exit
+fi
+if [[ ${!#} == "https://raw.githubusercontent.com/j2-ms/stacksmith/08ab1d0d0c6b9709478d680a5a5edbefd9f06b90/scripts/recover" ]]; then
+  [[ $# == 6 && "$1 $2 $3 $4" == "-qfsm60 --max-filesize 65536 -o" && $5 == /root/ss.* ]]
+  cp /fixture/recover "$5"
   exit
 fi
 if [[ ${!#} == https://api.github.com/repos/j2-ms/stacksmith/* ]]; then
@@ -266,6 +271,7 @@ class Release(unittest.TestCase):
         self.assertFalse(list(live.parent.glob(".stacksmith-install.*")))
         self.assertFalse(list(live.parent.glob(".stacksmith-update-*")))
         live.unlink(missing_ok=True)
+        live.with_name("stacksmith-recover").unlink(missing_ok=True)
         self.prev.unlink(missing_ok=True)
         if state.exists():
             # Keep evidence from each simulated host until the container exits.
@@ -366,6 +372,39 @@ class Release(unittest.TestCase):
 
     def test_work_history_and_removal_readiness(self):
         runpy.run_path(str(fixtures / "work.py"))["run"](self)
+
+    def offline_case(self, scenario, *args):
+        runpy.run_path(str(fixtures / "offline-recovery.py"))[scenario](self, *args)
+
+    def test_offline_first_update_v050(self):
+        self.offline_case("first_update", v050)
+
+    def test_offline_first_update_v060(self):
+        self.offline_case("first_update", candidate)
+
+    def test_offline_first_update_with_saved_installer(self):
+        self.offline_case("first_update", candidate, True)
+
+    def test_offline_current_v050(self):
+        self.offline_case("already_current", v050)
+
+    def test_offline_current_v060(self):
+        self.offline_case("already_current", candidate)
+
+    def test_offline_first_update_cancelled_and_failed(self):
+        self.offline_case("first_failures", v050)
+
+    def test_offline_fresh_and_subsequent_update(self):
+        self.offline_case("subsequent", old, new, successor)
+
+    def test_offline_disconnected_trial(self):
+        self.offline_case("trial", old, new)
+
+    def test_offline_preparation_failure_keeps_active_cli(self):
+        self.offline_case("failures", old)
+
+    def test_offline_conflicts_compatibility_and_interrupted_restore(self):
+        self.offline_case("conflicts", old, new)
 
     def test_bootstrap_pin_and_cancellation(self):
         launch = releases / "start"
@@ -1033,7 +1072,7 @@ exec /usr/bin/sync "$@"
         self.assertEqual(installed.returncode, 0)
         self.assertIn("Installed Stacksmith " + tag, installed.stdout)
         self.assertIn(str(live), installed.stdout)
-        if tag == v050:
+        if tag in (v050, candidate):
             self.assertIn("\nstacksmith setup\n", installed.stdout)
         else:
             self.assertIn("\nstacksmith --version\nstacksmith status\n", installed.stdout)

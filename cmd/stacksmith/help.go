@@ -428,6 +428,19 @@ func (p printer) help(args []string, verbose bool) error {
 	}
 	p.raw("")
 	p.text(t.effect)
+	if name == "recover" {
+		p.text("To check a CLI update offline, use the separate command on that Linux host")
+		p.raw("sudo stacksmith-recover")
+	}
+	if name == "update cli" || name == "update" && !preview {
+		p.text("Stacksmith prepares offline recovery before replacement. After a disconnect, check this host without starting the CLI.")
+		p.raw("sudo stacksmith-recover")
+		if verbose {
+			p.text("To keep a private review copy off this host before approval")
+			p.raw("sudo stacksmith-recover export")
+			p.text("Restoring a compatible previous CLI requires a separate decision. Services, settings and data stay in place.")
+		}
+	}
 	if preview {
 		p.text("This saves a private plan for 15 minutes and stops. Review it before you decide. Running the apply command starts the change.")
 	} else if name == "init server" || name == "init combined" {

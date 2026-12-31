@@ -68,6 +68,10 @@ func TestReleaseJobConditions(t *testing.T) {
 // either one between verification and the sole allowed API write.
 const verifierFixture = `
 bash() {
+  if [[ "$*" == "scripts/build-installer" ]]; then
+    cat scripts/expected-installer
+    return
+  fi
   [[ "$1 $2" == "-p scripts/start" ]] || return 1
   case "$3" in
     --download-all)
@@ -187,7 +191,7 @@ for file in LICENSE NOTICE SHA256SUMS install.sh stacksmith-linux-amd64 stacksmi
   printf '%s' "$file" > "signed/$file"
   printf '%s' "$file.sigstore.json" > "signed/$file.sigstore.json"
 done
-cp signed/install.sh scripts/start
+cp signed/install.sh scripts/expected-installer
 cp signed/{LICENSE,NOTICE,stacksmith-linux-amd64,stacksmith-linux-arm64} .
 sha256sum stacksmith-linux-amd64 stacksmith-linux-arm64 > SHA256SUMS
 `

@@ -92,6 +92,17 @@ func explanation(s string) string {
 	return s
 }
 
+func (p printer) applyFailure(o options, r control.Receipt, err error) {
+	p.componentResults(r.Components)
+	p.failure(o, err)
+	// Only a local CLI receipt establishes that the helper was prepared.
+	// The new CLI might not start, even when the final journal write fails.
+	if r.Action == "update" && r.Target == "cli" {
+		p.text("Check this host offline before running Stacksmith again")
+		p.raw("sudo stacksmith-recover")
+	}
+}
+
 func (p printer) failure(o options, err error) {
 	topic := helpTopic(o.args)
 	title := "Stacksmith"
@@ -289,6 +300,16 @@ func (p printer) preparation(x catalog.Preparation) {
 // Impact descriptions can contain absolute paths or long digests. Keep
 // these on their own logical lines even in a narrow terminal.
 func (p printer) detail(s string) {
+	if strings.Contains(s, "\n") {
+		for _, line := range strings.Split(s, "\n") {
+			if line == "sudo stacksmith-recover" || line == "sudo stacksmith-recover export" {
+				p.raw(line)
+			} else {
+				p.detail(line)
+			}
+		}
+		return
+	}
 	words := strings.Fields(s)
 	start := 0
 	for i, word := range words {
@@ -489,6 +510,8 @@ func (p printer) receipt(x control.Receipt, o options) {
 		if !p.guided {
 			p.raw("stacksmith --version")
 		}
+		p.text("If the CLI cannot start")
+		p.raw("sudo stacksmith-recover")
 	case x.Action == "maintenance" && x.Target == "disable":
 		p.text("Verified stacksmith-maintenance.timer is inactive, disabled at boot and has no next run.")
 		p.text("A service already in progress can still finish. Review recovery before resuming. A missed run may start immediately.")

@@ -1,5 +1,11 @@
 # Pick up saved work
 
+**Disconnected during a CLI update?** Start with the [offline check](release.md#interruption-and-rollback) on that host. It works even if Stacksmith cannot start.
+
+```sh
+sudo stacksmith-recover
+```
+
 Lost a terminal or deferred a decision? On the **original Linux host**, run `stacksmith resume` to choose a saved plan. System sudo may ask you to sign in to read private records. For a direct read-only check on v0.3.0 or later, use an administrator account.
 
 ```sh

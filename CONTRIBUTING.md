@@ -41,7 +41,7 @@ Expect `dev` for a local build. Use `./stacksmith` or `.\stacksmith.exe` in plac
 | Bootstrap, adoption and socket access | [Base](internal/base), [adoption](internal/adopt), [filter](internal/filter) | `go test ./internal/base ./internal/adopt ./internal/filter` |
 | Local descriptors and private preparation | [Catalogue](internal/catalog) | `go test ./internal/catalog` |
 | Backups, updates or egress | [Recovery](internal/recovery), [maintenance](internal/maintenance), [Iron](internal/egress) | `go test ./internal/recovery ./internal/maintenance ./internal/egress` |
-| Installer, CLI replacement and removal | [Launcher and verifier](scripts/start), [CLI lifecycle](internal/cliupdate), [release fixtures](tests/cli-release.py) | `bash tests/verify-release.sh` and `go test ./internal/cliupdate ./tests` |
+| Installer, CLI replacement and removal | [Launcher](scripts/start), [signed installer builder](scripts/build-installer), [offline recovery](scripts/recover), [CLI lifecycle](internal/cliupdate), [release fixtures](tests/cli-release.py) | `bash tests/verify-release.sh` and `go test ./internal/cliupdate ./tests` |
 
 ## Safe tests
 
@@ -72,7 +72,8 @@ python3 tests/docs.py
 python3 -m unittest discover -s internal/discovery -v
 python3 -m unittest discover -s internal/maintenance/assets -v
 bash tests/verify-release.sh
-shellcheck scripts/start tests/verify-release.sh
+shellcheck scripts/start scripts/build-installer scripts/recover tests/verify-release.sh
+bash scripts/build-installer | shellcheck -
 ```
 
 ## Integration tests
@@ -85,9 +86,9 @@ Use a **disposable Linux runner** for [Core CI](.github/workflows/ci.yml). Never
 
 - The Linux job checks privileged catalogue ownership, Docker adoption, refusal on drift and replay, encrypted recovery, Traefik routing, timer preservation and observer permissions. Some scripts create services, bind ports, manipulate accounts or start containers. [Portainer access](internal/base/access_linux_test.go) uses disposable TLS, local addresses and a simulated operator-controlled forward. A [separate namespace](internal/base/ports_linux_test.go) checks that a nonroot process without capabilities cannot bind a free low port, then connects to Traefik on 80 and 443 on both aliases and forces a known collision. It publishes no ports and changes no host settings. The [image check](internal/maintenance/registry_linux_test.go) compares current public Docker manifests and version tags with local Docker metadata without starting the containers.
 - [Maintenance](tests/live-maintenance.sh) checks real systemd timers, including a pause while an updater is running. A [separate boot test](tests/boot-maintenance.sh) starts a network-isolated systemd guest twice with the same private filesystem. It checks that a timer paused through the CLI stays disabled after the second boot. The runner itself never reboots.
-- The native AMD64 and ARM64 jobs [rebuild v0.1.0 through v0.5.0](docs/releasing.md#reproduction-and-tests) and exercise the README installer, upgrades to v0.6.0, offline recovery and rollback. Three synthetic versions cover a stable installation, a one-time CLI trial and a later stable update. `tests/cli-release.py` writes system paths inside a network-disabled disposable container with simulated downloads and signatures. Run it through the job, never directly on a host. The [operator session test](tests/operator-session.py) simulates sign-in under an ordinary UID. A separate administrator process checks the exact request. Neither modifies sudo policy.
+- The native AMD64 and ARM64 jobs [rebuild v0.1.0 through v0.6.0](docs/releasing.md#reproduction-and-tests) and exercise the README installer, upgrades, offline recovery and rollback. Three synthetic versions cover a stable installation, a one-time CLI trial and a later stable update. [First update and interruption tests](tests/offline-recovery.py) exercise the actual older updaters. `tests/cli-release.py` writes system paths inside a network-disabled disposable container with simulated downloads and signatures. Run it through the job, never directly on a host. The [operator session test](tests/operator-session.py) simulates sign-in under an ordinary UID. A separate administrator process checks the exact request. Neither modifies sudo policy.
 - Both architectures run [readiness](tests/readiness.py) and [guided setup](tests/setup.py) with the release candidate in network-disabled containers. These tests use synthetic inventories, real socket binds and pseudoterminals. Check that the token never appears on either output stream and that signals during hidden input restore terminal echo.
-- Fresh containers on each architecture download and verify signed v0.3.0, v0.4.0 and v0.5.0 in strict mode, compare installed bytes with the recorded digests and check temporary Cosign cleanup. Each needs public HTTPS access to GitHub and Sigstore and the distribution's curl package. It has no credentials, writable host paths or Docker socket.
+- Fresh containers on each architecture download and verify signed v0.3.0 through v0.6.0 in strict mode, compare installed bytes with the recorded digests and check temporary Cosign cleanup. Each needs public HTTPS access to GitHub and Sigstore and the distribution's curl package. It has no credentials, writable host paths or Docker socket.
 - For changes to the operator path, check the [terminal walkthrough](tests/terminal.py) and [documentation tests](tests/docs.py). Feedback from operators and contributors after release informs subsequent versions. Public signing, real DNS, tailnet access, authenticated Portainer rollout and recovery cutover remain separate operator decisions.
 
 ## Try it with a new operator

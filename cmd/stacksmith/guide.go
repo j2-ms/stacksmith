@@ -268,10 +268,8 @@ func (g *guide) perform(o options) error {
 				// Explicit apply goes through dispatch and failure directly.
 				return err
 			}
-			if r, ok := result.(control.Receipt); ok {
-				g.diag.componentResults(r.Components)
-			}
-			g.diag.failure(o, err)
+			r, _ := result.(control.Receipt)
+			g.diag.applyFailure(o, r, err)
 			return applyFailed
 		}
 		if errors.Is(err, recovery.ErrBackupRequired) && slices.Equal(o.args, []string{"upgrade"}) && !o.preview && g.backup == nil {

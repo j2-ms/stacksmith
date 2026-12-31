@@ -232,6 +232,10 @@ func Plan(ctx context.Context, r plan.Request, version string) (Change, error) {
 	if before == after {
 		return c, errors.New("the verified release is already installed")
 	}
+	c.needsRecoveryTool, err = recoveryStatus()
+	if err != nil {
+		return c, err
+	}
 	c.Before, c.After, c.Manifest, c.payload = before, after, fmt.Sprintf("%x", sha256.Sum256(manifest)), data
 	return c, nil
 }
@@ -332,16 +336,14 @@ func (c Change) Apply(ctx context.Context) error {
 	if err = dir.Sync(); err != nil {
 		return beforeChange(progress.Failure("Cannot confirm the recovery copy is durable. Replacement stopped"))
 	}
-	if c.Trial != nil {
-		progress.Report(ctx, "Checking that the stable recovery copy starts")
-		if !c.recoveryReady(ctx, true) {
-			return beforeChange(progress.Failure("Cannot confirm that the verified stable copy can start. Replacement stopped"))
-		}
-		// Taking the backup link can change ctime. The live name must
-		// still refer to this running process and the verified bytes.
-		if digest, err := installed(); err != nil || digest != c.Before {
-			return beforeChange(progress.Failure("Installed CLI changed during the recovery check"))
-		}
+	progress.Report(ctx, "Checking the saved CLI and offline recovery record")
+	if !c.recoveryReady(ctx, true) || !c.checkRecovery(ctx, "--probe") {
+		return beforeChange(progress.Failure("Cannot confirm the previous CLI and offline recovery. Run sudo stacksmith-recover before another review"))
+	}
+	// Taking the backup link can change ctime. The live name must
+	// still refer to this running process and the verified bytes.
+	if digest, err := installed(); err != nil || digest != c.Before {
+		return beforeChange(progress.Failure("Installed CLI changed during the recovery check"))
 	}
 	fi, err := os.Lstat(stage.Name())
 	if err != nil || !trustedExecutable(fi) || fi.Size() != int64(len(c.payload)) {

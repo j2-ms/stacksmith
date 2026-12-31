@@ -171,7 +171,7 @@ func build(ctx context.Context, now time.Time, r plan.Request, current, version 
 				return p, op, err
 			}
 			r.Tag, r.Commit = c.Tag, c.Commit
-			op = operation{c.Impact(), c, func() error { return c.Apply(ctx) }}
+			op = operation{c.Impact(), &c, func() error { return c.Apply(ctx) }}
 		}
 	} else {
 		if r.Tag != "" || r.Commit != "" || r.PublishedStable {
@@ -292,6 +292,17 @@ func Stage(ctx context.Context, r plan.Request, version string) (plan.Plan, erro
 	}
 	if ctx.Err() != nil {
 		return p, ctx.Err()
+	}
+	// Keep a second, independently exportable copy of the exact review
+	// before showing the decision. Never derive it from a later journal.
+	if r.Action == "update" && r.Target == "cli" {
+		const reviews = state.Home + "/cli-recovery"
+		if e = state.PrivateDir(reviews); e != nil {
+			return p, errors.New("Cannot prepare offline recovery. Check the private recovery directory before updating.")
+		}
+		if e = state.WriteJSON(reviews+"/"+p.ID+".json", p); e != nil {
+			return p, errors.New("Cannot save the recovery review. Check private storage before updating.")
+		}
 	}
 	return p, state.WriteJSON(plans+"/"+p.ID+".json", p)
 }
@@ -488,6 +499,11 @@ func Apply(ctx context.Context, id, version string) (Receipt, error) {
 	if e != nil {
 		return rec, e
 	}
+	if c, ok := op.inputs.(*cliupdate.Change); ok {
+		if e = c.PrepareRecovery(ctx, p.ID); e != nil {
+			return rec, e
+		}
+	}
 	approvedAt := time.Now().UTC()
 	if approvedAt.Before(p.Created) || !approvedAt.Before(p.Expires) {
 		return rec, errors.New("This plan has expired. Review a new plan before continuing.")
@@ -501,7 +517,7 @@ func Apply(ctx context.Context, id, version string) (Receipt, error) {
 		rec.Bootstrap = c.FollowUp()
 		rec.Bootstrap.PasswordEntered = entered
 	}
-	if c, ok := op.inputs.(cliupdate.Change); ok {
+	if c, ok := op.inputs.(*cliupdate.Change); ok {
 		rec.Tag, rec.Commit, rec.Previous = c.Tag, c.Commit, c.Previous()
 	}
 	if e = state.WriteJSON(plans+"/"+id+".used", rec); e != nil {

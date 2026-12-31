@@ -25,6 +25,23 @@ import (
 	"github.com/j2-ms/stacksmith/internal/rollout"
 )
 
+func TestOfflineCheckAfterUnconfirmedCLIUpdate(t *testing.T) {
+	for _, r := range []control.Receipt{
+		{Action: "update", Target: "cli"},
+		{Action: "update", Target: "server"},
+		{Action: "uninstall", Target: "cli"},
+		{},
+	} {
+		var diag bytes.Buffer
+		p := printer{out: &diag, width: 20, ascii: true}
+		p.applyFailure(options{args: []string{"apply"}}, r, &control.ApplyError{Host: "cedar", Dispatched: true})
+		want := r.Action == "update" && r.Target == "cli"
+		if strings.HasSuffix(diag.String(), "\nsudo stacksmith-recover\n") != want {
+			t.Errorf("after %s %s: %s", r.Action, r.Target, diag.String())
+		}
+	}
+}
+
 func TestHelpAndVersionShortFlags(t *testing.T) {
 	run := func(command string) string {
 		t.Helper()

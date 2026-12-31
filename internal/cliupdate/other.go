@@ -16,6 +16,7 @@ func CheckStable(context.Context, string) (Change, error) { return Change{}, uns
 
 func Plan(context.Context, plan.Request, string) (Change, error) { return Change{}, unsupported }
 func (Change) Apply(context.Context) error                       { return unsupported }
+func (*Change) PrepareRecovery(context.Context, string) error    { return unsupported }
 func CheckRemoval(context.Context) (Removal, RemovalChecks) {
 	return Removal{}, RemovalChecks{Unavailable: []string{"CLI removal requires the installed Linux CLI"}}
 }

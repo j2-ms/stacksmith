@@ -1,18 +1,30 @@
 package cliupdate
 
 import (
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/j2-ms/stacksmith/internal/plan"
+	"github.com/j2-ms/stacksmith/scripts"
 )
 
 func TestTrialVerificationLeavesTimeForTheDecision(t *testing.T) {
 	ordinary, trial := verificationLimit(false), verificationLimit(true)
 	if ordinary != 5*time.Minute || trial <= ordinary || 2*trial+time.Minute > plan.Lifetime {
 		t.Fatalf("verification budgets %s (stable) and %s (trial) with %s lifetime", ordinary, trial, plan.Lifetime)
+	}
+}
+
+func TestInstalledRecoveryHelperCompatibility(t *testing.T) {
+	// A previous install leaves this helper in place, even after CLI removal.
+	// Updating the guide's checksum alone would strand those installations.
+	const installed = "4e9b766893f7e73aa8f0e04e9d0124f636c4eb03b85f7fc6015d57971c75a520"
+	if got := fmt.Sprintf("%x", sha256.Sum256(scripts.Recovery)); got != installed {
+		t.Fatal("scripts/recover changed. Add a migration for installed helpers and test update, reinstall and rollback before changing these bytes (#86).")
 	}
 }
 
@@ -82,7 +94,7 @@ func TestTrialBindsInstallationAndInventoryAndKeepsOfflineEvidence(t *testing.T)
 	summary := strings.Join(review.Changes, " ") + " " + review.Recovery + " " + strings.Join(review.Verification, " ")
 	for _, expected := range []string{"One-time prerelease", c.Current, c.Tag, c.Commit, c.Before, c.After, c.Trial.Inventory,
 		"Docker filter, observer and other jobs", "next CLI call", "after rollback",
-		"Release 42", "offline rollback", "save the recovery tool", "stable", "refuse a downgrade", c.Trial.StableCommit + "/docs/release.md#interruption-and-rollback"} {
+		"Release 42", "offline rollback", "sudo stacksmith-recover", "stable", "refuse a downgrade", c.Trial.StableCommit + "/docs/release.md#interruption-and-rollback"} {
 		if !strings.Contains(summary, expected) {
 			t.Error("missing", expected)
 		}
@@ -100,6 +112,20 @@ func TestTrialBindsInstallationAndInventoryAndKeepsOfflineEvidence(t *testing.T)
 	c.Trial.Inventory = strings.Repeat("e", 64)
 	if plan.Digest(c) == first {
 		t.Fatal("changed inventory reused the trial approval")
+	}
+}
+
+func TestNewRecoveryToolRequiresItsOwnEvidence(t *testing.T) {
+	c := Change{Current: "v1.2.3", Tag: "v1.2.4", Before: strings.Repeat("a", 64), After: strings.Repeat("b", 64), ReleaseID: "42"}
+	installed := c.Impact()
+	c.needsRecoveryTool = true
+	missing := c.Impact()
+	if plan.Digest(installed) == plan.Digest(missing) ||
+		!strings.Contains(installed.Recovery, "sudo stacksmith-recover export") ||
+		strings.Contains(missing.Recovery, "sudo stacksmith-recover export") ||
+		!strings.Contains(strings.Join(missing.Changes, " "), binary+"-recover") ||
+		!strings.HasSuffix(missing.Recovery, " "+c.Previous()) {
+		t.Fatal("missing tool must be disclosed without recommending an unavailable export")
 	}
 }
 
