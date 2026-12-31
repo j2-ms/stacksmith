@@ -248,7 +248,9 @@ This checks the installed path and compares the published version before asking 
 
 Stacksmith retains a private [review you can export](#keep-an-independent-review). Before replacement it checks the standalone recovery command, saves the previous executable, syncs it and checks that it starts. A failed recovery check stops replacement. Resolve the reported problem before starting over. Never reuse a consumed approval.
 
-If a newer stable version exists, review the host and versions. System sudo can ask you to sign in before private verification. After reviewing the hashes, compatibility, effects and recovery path, answer `y` at `[y/N]` only if authorized and ready. This starts the update immediately. Enter alone or `n` saves it for later. Use [`stacksmith resume`](work.md) to recheck that plan before it expires. Confirmation replaces only the installed executable and keeps the previous file. Existing services keep running. The command exits after replacement.
+If a newer stable version exists, review the host and versions. System sudo can ask you to sign in before private verification. Type `details` at the decision to see the full ID, commit, hashes and recovery path. Use `--verbose` for each check. Strict and candidate updates always show the full evidence. Keep an [independent copy](#keep-an-independent-review) before approval.
+
+Answer `y` at `[y/N]` only if authorized and ready. This starts the update immediately. Enter alone or `n` leaves it for later. Use [`stacksmith resume`](work.md) to recheck that selection before expiry. Confirmation replaces only the installed executable and keeps the previous file. Existing services keep running. The command exits after replacement.
 
 **On v0.4.0**, run `sudo stacksmith` and choose **11**. Enter selects stable. Choose `strict` to supply an independently approved tag and commit. The menu asks for `apply`, a space and the full plan ID. A direct `sudo stacksmith update cli` stops after the preview. The installed version determines which verifier and approval prompt you use.
 
@@ -458,7 +460,7 @@ The filter runs this executable. For a replacement version, use
 
 First [save the recovery tool](#save-the-recovery-tool). On v0.3.0 and newer, `sudo stacksmith work removal` lists [blockers and unknowns](work.md) without staging a plan. Hand off external callers separately.
 
-In a Linux terminal, run `stacksmith uninstall cli`. It checks dependencies first. Read the blockers and confirm any external handoff. Type `plan` only if ready to save a removal plan. An unused plan can block another removal for 15 minutes. On v0.2.0 through v0.4.0, administrator menu **12** goes directly to a preview. Press Enter at the decision to leave it for later. If you are authorized and ready to remove the CLI now, type `remove` when prompted. Menus through v0.4.0 ask for `apply` followed by a space and the full plan ID.
+In a Linux terminal, run `stacksmith uninstall cli`. It checks dependencies first. Resolve blockers and move external callers first. Answer **y** at the handoff question to save a removal review. Enter cancels before saving. On v0.5.0 and v0.6.0, type `plan` at that question instead. An unused plan can block another removal for 15 minutes. On v0.2.0 through v0.4.0, administrator menu **12** goes directly to a preview. Press Enter at the decision to leave it for later. If you are authorized and ready to remove the CLI now, type `remove` when prompted. Menus through v0.4.0 ask for `apply` followed by a space and the full plan ID.
 
 For a separate preview, use the active, trusted installation. For an older version without `uninstall cli`, first review a [compatible update](#update-the-cli). If the executable is broken, use [rollback](#interruption-and-rollback) or ask for help. Workstation builds are separate files. Check their callers before retiring only the copy you built.
 
