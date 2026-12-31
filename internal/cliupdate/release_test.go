@@ -1,18 +1,30 @@
 package cliupdate
 
 import (
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/j2-ms/stacksmith/internal/plan"
+	"github.com/j2-ms/stacksmith/scripts"
 )
 
 func TestTrialVerificationLeavesTimeForTheDecision(t *testing.T) {
 	ordinary, trial := verificationLimit(false), verificationLimit(true)
 	if ordinary != 5*time.Minute || trial <= ordinary || 2*trial+time.Minute > plan.Lifetime {
 		t.Fatalf("verification budgets %s (stable) and %s (trial) with %s lifetime", ordinary, trial, plan.Lifetime)
+	}
+}
+
+func TestInstalledRecoveryHelperCompatibility(t *testing.T) {
+	// A previous install leaves this helper in place, even after CLI removal.
+	// Updating the guide's checksum alone would strand those installations.
+	const installed = "4e9b766893f7e73aa8f0e04e9d0124f636c4eb03b85f7fc6015d57971c75a520"
+	if got := fmt.Sprintf("%x", sha256.Sum256(scripts.Recovery)); got != installed {
+		t.Fatal("scripts/recover changed. Add a migration for installed helpers and test update, reinstall and rollback before changing these bytes (#86).")
 	}
 }
 

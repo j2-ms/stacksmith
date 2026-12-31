@@ -93,7 +93,7 @@ if [[ ${!#} == "https://raw.githubusercontent.com/j2-ms/stacksmith/main/scripts/
   [[ ! -e /transfer-failed ]] || exit 18
   exit
 fi
-if [[ ${!#} == "https://raw.githubusercontent.com/j2-ms/stacksmith/main/scripts/recover" ]]; then
+if [[ ${!#} == "https://raw.githubusercontent.com/j2-ms/stacksmith/08ab1d0d0c6b9709478d680a5a5edbefd9f06b90/scripts/recover" ]]; then
   [[ $# == 6 && "$1 $2 $3 $4" == "-qfsm60 --max-filesize 65536 -o" && $5 == /root/ss.* ]]
   cp /fixture/recover "$5"
   exit

@@ -170,6 +170,7 @@ def first_failures(case, tag):
         term.finish()
     case.assertFalse(helper.exists() or state.exists() or case.prev.exists())
     with case.terminal(["/bin/bash", "-p", "-c", bridge().replace(digest(fixture / "recover"), "f" * 64)]) as term:
+        term.expect("Could not verify the recovery tool. Stop and report this privately.", error=True)
         term.finish(1)
     case.assertFalse(helper.exists() or state.exists())
     case.prev.write_text("fixture-private")
