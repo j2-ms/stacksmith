@@ -460,12 +460,12 @@ func timeLeft(expires time.Time) string {
 	left := expires.Sub(now)
 	// A static count by itself goes stale while the operator reads. Anchor
 	// the interval to the time of this check, and recheck every answer.
-	anchor := " as of " + now.Format("15:04:05 UTC")
+	anchor := " to decide as of " + now.Format("15:04:05 UTC") + "."
 	switch {
 	case left <= 0:
-		return "Expired"
+		return "Review expired."
 	case left < time.Second:
-		return "Less than 1 sec" + anchor
+		return "Under 1 sec" + anchor
 	case left < time.Minute:
 		return fmt.Sprintf("%d sec%s", left/time.Second, anchor)
 	default:
@@ -477,7 +477,7 @@ func (p printer) expiry(expires time.Time) time.Duration {
 	remaining := time.Until(expires)
 	p.text("Expires " + expires.UTC().Format("2 Jan 2006 at 15:04:05 UTC"))
 	if remaining > 0 {
-		p.text("Time left to decide" + p.sep() + timeLeft(expires))
+		p.text(timeLeft(expires))
 	} else {
 		p.warn("This plan expired. Review a new plan before continuing.")
 	}

@@ -328,7 +328,7 @@ func (g *guide) offerRecheck(view *bytes.Buffer, item control.WorkItem) error {
 		if item.Impact != nil {
 			p.text("Type details for the saved review.")
 		}
-		p.text("Time to decide" + p.sep() + timeLeft(item.Expires) + ". Enter or n stops here.")
+		p.text(timeLeft(item.Expires) + " Enter or n stops here.")
 		p.title("Recheck on " + item.Host + "? [y/N]")
 		s, err := g.readDecision(view)
 		if err != nil {

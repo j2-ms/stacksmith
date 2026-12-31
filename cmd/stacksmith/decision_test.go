@@ -132,6 +132,18 @@ func TestStableReviewKeepsIndependentRecoveryEvidence(t *testing.T) {
 	}
 }
 
+func TestDecisionTimeFitsOneNarrowRow(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		for _, interval := range []time.Duration{plan.Lifetime, plan.Lifetime - time.Second, 59 * time.Second, time.Millisecond} {
+			now := time.Now().UTC()
+			line := timeLeft(now.Add(interval))
+			if len(line) > 44 || !strings.Contains(line, "to decide as of "+now.Format("15:04:05 UTC")) {
+				t.Fatalf("ambiguous or wrapped decision time: %s", line)
+			}
+		}
+	})
+}
+
 func TestDetailsKeepOnePlanAndRequireFreshInput(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		hash := strings.Repeat("a", 64)
@@ -141,12 +153,12 @@ func TestDetailsKeepOnePlanAndRequireFreshInput(t *testing.T) {
 		g := simulatedTask(t, &out, "remove\n",
 			freshAnswer{"Type details for the full review.", "details\nremove\n"},
 			freshAnswer{"Single-use plan ID", "typo\nremove\n"},
-			freshAnswer{"12 min 0 sec as of", "details\nremove\n"},
+			freshAnswer{"12 min 0 sec to decide as of", "details\nremove\n"},
 			freshAnswer{"Single-use plan ID", "remove\n"})
 		fresh, prompts, calls := g.fresh, 0, 0
 		g.fresh = func() error {
 			if prompts == 0 && (!strings.Contains(out.String(), hash) || !strings.Contains(out.String(), x.ID) ||
-				!strings.Contains(out.String(), cliupdate.InstalledPath) || !strings.Contains(out.String(), "14 min 0 sec as of")) {
+				!strings.Contains(out.String(), cliupdate.InstalledPath) || !strings.Contains(out.String(), "14 min 0 sec to decide as of")) {
 				t.Fatal(out.String())
 			}
 			prompts++

@@ -359,7 +359,7 @@ func TestReviewAndFreshDecision(t *testing.T) {
 		if prompts == 0 || strings.Contains(out.String(), "apply --plan") {
 			t.Fatal(out.String())
 		}
-		for _, want := range []string{"test-host", "Changes", "Preserved", "Credentials", "Restarts", "Downtime", "Recovery", "Verified backup required", "Verification", "Expires", "Time left to decide", "\n" + x.ID + "\n", "[y/N]"} {
+		for _, want := range []string{"test-host", "Changes", "Preserved", "Credentials", "Restarts", "Downtime", "Recovery", "Verified backup required", "Verification", "Expires", "to decide as of", "\n" + x.ID + "\n", "[y/N]"} {
 			if !strings.Contains(out.String(), want) {
 				t.Errorf("%s missing %q", out.String(), want)
 			}

@@ -167,7 +167,7 @@ func (g *guide) review(x plan.Plan) error {
 			p.raw("")
 		} else {
 			p.text("Type details for the full review.")
-			p.text("Time to decide" + p.sep() + timeLeft(x.Expires))
+			p.text(timeLeft(x.Expires))
 		}
 		if install {
 			if x.Request.Action == "init" && g.local {

@@ -154,7 +154,7 @@ func TestDeferredRemovalCanBeResumedByNumber(t *testing.T) {
 	text := strings.Join(strings.Fields(out.String()), " ")
 	for _, part := range []string{"Read only. Nothing saved or removed.", "Hand off external jobs", "Are external callers", "Review Stacksmith removal",
 		"No change on compute.", "Saved until", "stacksmith resume", "Saved work", "Selected - Stacksmith removal", "Type details for the saved review.",
-		"Recheck on compute? [y/N]", "Review Stacksmith removal", "Remove only the local executable", "Time left to decide", "Type remove", "Removed the CLI only"} {
+		"Recheck on compute? [y/N]", "Review Stacksmith removal", "Remove only the local executable", "to decide as of", "Type remove", "Removed the CLI only"} {
 		var found bool
 		_, text, found = strings.Cut(text, part)
 		if !found {
@@ -371,8 +371,8 @@ func TestSavedDetailsDoNotExtendTheRecheckWindow(t *testing.T) {
 		x := testPlan()
 		var out bytes.Buffer
 		g := simulatedTask(t, &out, "1\n",
-			freshAnswer{"15 min 0 sec as of", "details\ny\n"},
-			freshAnswer{"13 min 0 sec as of", "yes\n"})
+			freshAnswer{"15 min 0 sec to decide as of", "details\ny\n"},
+			freshAnswer{"13 min 0 sec to decide as of", "yes\n"})
 		next := g.fresh
 		g.fresh = func() error {
 			// Two minutes before asking for the record. The remaining
