@@ -418,8 +418,16 @@ def prepare(args):
                             stdin=subprocess.DEVNULL, timeout=30, env={"PATH": "/usr/local/bin:/usr/bin:/bin"})
     check(result.returncode == 0, "Check saved work with sudo stacksmith work before preparing an update.")
     work = document(result.stdout)
-    check(not any(row["status"] in ("unused", "uncertain") for row in work["items"]),
-          "Check saved work with sudo stacksmith work. To return to a prepared update, use stacksmith resume.")
+    if any(row["status"] in ("unused", "uncertain") for row in work["items"]):
+        # A plain preview from an earlier updater may have no recovery
+        # evidence at all. Only inspect() can offer the matching return.
+        print("Earlier work needs attention. No update prepared.", file=sys.stderr)
+        print("Check the original host and saved work\nsudo stacksmith work", file=sys.stderr)
+        print("Let an unprepared update expire. Only continue an update after its offline check says Recovery ready.",
+              file=sys.stderr)
+        if protected(tool, private=False, optional=True) and digest(tool) == digest(Path(sys.argv[1])):
+            print(command, file=sys.stderr)
+        sys.exit(1)
     print("Save a recovery copy and check for a signed update.")
     print("The CLI and services stay in place. Updating needs separate approval.")
     ask("prepare")

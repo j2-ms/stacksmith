@@ -60,10 +60,10 @@ Enter the tag and commit, review the exact target and type `install`. This path 
 Run this once from a trusted copy of the instructions. The command checks the recovery program against a fixed SHA-256 before it runs. The program checks the installed executable against the published Linux digests. It uses the **installed** updater to check the release, signatures and checksums. It saves the review and tests a protected copy of the previous CLI. It leaves existing backups, services and setup alone.
 
 ```bash
-sudo /bin/bash -pec 'PATH=/usr/bin:/bin; f=$(mktemp /root/ss.XXXXXXXX); trap "rm -f $f" EXIT; curl -qfsm60 --max-filesize 65536 -o "$f" https://raw.githubusercontent.com/j2-ms/stacksmith/main/scripts/recover 2>/dev/null || { echo "Check curl and GitHub access" >&2; exit 1; }; echo "54ad6da7dfb91252830e87dd82f9709ceb8c8478e6b3bd1f12bc30533678141e  $f" | sha256sum -c --quiet -; /bin/bash -p "$f" prepare'
+sudo /bin/bash -pec 'PATH=/usr/bin:/bin; f=$(mktemp /root/ss.XXXXXXXX); trap "rm -f $f" EXIT; curl -qfsm60 --max-filesize 65536 -o "$f" https://raw.githubusercontent.com/j2-ms/stacksmith/main/scripts/recover 2>/dev/null || { echo "Check curl and GitHub access" >&2; exit 1; }; echo "309ce9b8baa95c1e1ad92afe25b7613795ec44dfc9435c465198cb6ef57f9eb4  $f" | sha256sum -c --quiet -; /bin/bash -p "$f" prepare'
 ```
 
-1. Type `prepare` to save recovery and check for an update. Enter cancels. Wait for **Recovery ready**. A failed preparation leaves the installed CLI in place. Check `sudo stacksmith work` and resolve the cause before continuing. Never approve an update whose recovery check failed.
+1. Type `prepare` to save recovery and check for an update. Enter cancels. Wait for **Recovery ready**. A failed preparation leaves the installed CLI in place. Check `sudo stacksmith work` and resolve the cause. An unused review alone does not prove recovery. If you cannot confirm **Recovery ready** for its exact ID, let it expire and prepare again.
 2. [Save the review independently](#keep-an-independent-review). Run **`stacksmith resume`** and choose the matching saved update. Don't start another update with a different ID. Allow the recheck, then decide separately whether to replace the CLI. Enter defers. If the review expires, prepare again.
 3. After a disconnect, start with **`sudo stacksmith-recover`**. [Check the result](#interruption-and-rollback) even if the new version cannot start.
 

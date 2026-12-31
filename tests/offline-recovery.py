@@ -156,6 +156,19 @@ def first_failures(case, tag):
     case.assertEqual(identity(live), previous)
     case.assertEqual(case.prev.read_text(), "fixture-private")
     case.assertFalse(list(state.glob("plans/*")) or journal.exists() or helper.exists())
+    # An ordinary preview (or one left by a failed preparation) does not
+    # prove recovery. Never direct the user straight to its approval.
+    case.prev.unlink()
+    unprepared = case.cli("update", "cli", "--plan")["id"]
+    with case.terminal(["/bin/bash", "-p", "-c", bridge()]) as term:
+        term.finish(1)
+        warning = term.transcript[term.stderr].decode()
+        case.assertIn("Let an unprepared update expire", warning)
+        case.assertIn("sudo stacksmith work", warning)
+        case.assertNotIn("stacksmith resume", warning)
+    case.assertEqual([p.stem for p in state.glob("plans/*.json")], [unprepared])
+    case.assertFalse(helper.exists() or journal.exists() or case.prev.exists())
+    case.assertEqual(identity(live), previous)
 
 
 def subsequent(case, old, new, successor):
