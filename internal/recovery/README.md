@@ -57,7 +57,7 @@ On the source Linux host, review the app, source and mounted destination. Substi
 sudo stacksmith backup portainer
 ```
 
-Press Enter to decide later or answer `y` to start. For a preview only, add `--plan`. After success, the local result shows the **snapshot ID** and exact receipt path. Keep a private off-host copy of `/var/lib/stacksmith/recovery/<target>/<snapshot>.json`. Retain the password separately. The operation ID identifies the approved plan. Use the receipt's `Snapshot` field to select a backup.
+Press Enter to decide later or answer `y` to start. For a preview only, add `--plan`. After success, the local terminal shows the **snapshot ID** and exact receipt path. Keep a private off-host copy of `/var/lib/stacksmith/recovery/<target>/<snapshot>.json`. Retain the password separately. The ID in `--json` and `work` identifies the operation. Scripts must read the protected backup receipt and use its `Snapshot` field to select the backup.
 
 After a disconnect, [check saved work](../../docs/work.md) and the private receipts before taking further action. `latest.json` can still point to an earlier verified backup. A failed capture can leave an unverified restic snapshot. Avoid selecting by timestamp alone. Keep an off-site or immutable copy beyond the source host's deletion authority. Retention, replication and pruning remain operator-controlled.
 

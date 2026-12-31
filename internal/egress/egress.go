@@ -28,6 +28,8 @@ import (
 
 const root = "/srv/iron-proxy"
 const account = "stacksmith-iron"
+const directoryMode = 0750
+const fileMode = 0440
 const network = "stacksmith_iron_clients"
 const container = "stacksmith_iron_proxy"
 
@@ -145,7 +147,7 @@ func (c Change) impact() plan.Impact {
 			return i.WithResult(c.FollowUp().Deployment...)
 		}
 		i.Changes = []string{"Create a private certificate authority and example.com test policy in " + root,
-			"Grant read access to the private " + account + " group, including the signing key."}
+			fmt.Sprintf("Set root ownership on the directory (%04o) and files (%04o). The %s group (GID %d) can read the signing key.", directoryMode, fileMode, account, c.GID)}
 		return i.WithReview(i.Changes[0], i.Changes[1], "Back up these files securely. Deployment and client trust stay unchanged.")
 	}
 	i.Changes = []string{"Send two HTTPS GET requests through Iron Proxy. The proxy or destination may log them.",

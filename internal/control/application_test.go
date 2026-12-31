@@ -35,6 +35,19 @@ func TestPreparationProtectsExistingProjects(t *testing.T) {
 	if unknown, err := prepareApplication(s, p); err != nil || unknown.impact.Review() != nil {
 		t.Fatal("zero changes alone cannot establish that no files are needed")
 	}
+	p.FileStatus = catalog.FilesVerified
+	p.Handoff = "/var/lib/stacksmith/services/demo/secrets.env"
+	p.Secrets = []string{"DEMO_TOKEN"}
+	op, err = prepareApplication(s, p)
+	if err != nil || len(op.impact.Changes) != 0 {
+		t.Fatal(err, op.impact)
+	}
+	review = strings.Join(op.impact.Result(), " ")
+	for _, want := range []string{p.Handoff, "keep its current credentials and volumes", "For a new app, load this file privately in Portainer", "Deployment and runtime health unchecked"} {
+		if !strings.Contains(review, want) {
+			t.Fatalf("missing %q from existing app result %q", want, review)
+		}
+	}
 }
 
 func TestApplicationReviewKeepsFileDecisionsAndRemainingInputs(t *testing.T) {

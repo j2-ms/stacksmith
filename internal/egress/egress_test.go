@@ -81,6 +81,14 @@ func TestIronApprovalAndHandoff(t *testing.T) {
 	if fresh.Result() != nil || !strings.Contains(strings.Join(fresh.Review(), " "), "signing key") {
 		t.Fatal("creation requires an explicit decision", fresh.Review())
 	}
+	for _, lines := range [][]string{fresh.Changes, fresh.Review()} {
+		review := strings.Join(lines, " ")
+		for _, want := range []string{root, "root", "directory (0750)", "files (0440)", "stacksmith-iron group (GID 982)", "signing key"} {
+			if !strings.Contains(review, want) {
+				t.Fatalf("missing %q from key access review %q", want, review)
+			}
+		}
+	}
 	c.Existing = "checked"
 	existing := c.impact()
 	text := strings.Join(existing.Result(), "\n")

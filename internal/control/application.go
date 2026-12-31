@@ -49,7 +49,11 @@ func prepareApplication(s discovery.Snapshot, p catalog.Preparation) (operation,
 		}
 		i = i.WithResult(lines...)
 	case len(p.Changes) == 0 && p.FileStatus == catalog.FilesVerified && p.Handoff != "":
-		lines := []string{"Existing files and permissions verified. Reuse this private file in Portainer", p.Handoff}
+		lines := []string{
+			"Existing files and permissions verified.", p.Handoff,
+			"For an existing app, keep its current credentials and volumes.",
+			"For a new app, load this file privately in Portainer.",
+		}
 		if inputs != "" {
 			lines = append(lines, inputs)
 		}

@@ -189,15 +189,24 @@ func ValidateTarget(action, target string, interactive bool) error {
 	return nil
 }
 
-func Plan(ctx context.Context, s discovery.Snapshot, action, target string) (Change, error) {
+func selectedSettings(action, target string) (settings, error) {
 	if err := ValidateTarget(action, target, false); err != nil {
-		return Change{}, err
+		return settings{}, err
 	}
-	name, snapshot, explicit := strings.Cut(target, "@")
-	cfg, err := readSettings(name)
+	name, _, _ := strings.Cut(target, "@")
+	return readSettings(name)
+}
+
+func Plan(ctx context.Context, s discovery.Snapshot, action, target string) (Change, error) {
+	cfg, err := selectedSettings(action, target)
 	if err != nil {
 		return Change{}, err
 	}
+	return describe(ctx, s, action, target, cfg)
+}
+
+func describe(ctx context.Context, s discovery.Snapshot, action, target string, cfg settings) (Change, error) {
+	name, snapshot, explicit := strings.Cut(target, "@")
 	c := Change{Action: action, Target: name, Host: s.Host, Source: cfg.Repository, ConfigDigest: plan.Digest(cfg)}
 	c.Impact = plan.Impact{Downtime: "No service restarts", Preserves: []string{"live applications and volumes", "previous backup generations"}, Recovery: "Original data remains in place. Retain the repository and its password separately."}
 	switch action {
@@ -205,6 +214,7 @@ func Plan(ctx context.Context, s discovery.Snapshot, action, target string) (Cha
 		if !s.Docker {
 			return Change{}, errors.New("backup requires a complete host inventory")
 		}
+		var err error
 		c.Source, err = cfg.source(name)
 		if err != nil {
 			return Change{}, err
@@ -324,19 +334,18 @@ func (c *Change) Apply(ctx context.Context) error {
 	if c.Snapshot != "" && !c.latest {
 		request += "@" + c.Snapshot
 	}
-	built, err := Plan(ctx, s, c.Action, request)
+	// Use the same settings to recheck and execute the selected change.
+	// Reading a second file after the comparison could redirect the backup.
+	cfg, err := selectedSettings(c.Action, request)
+	if err != nil {
+		return err
+	}
+	built, err := describe(ctx, s, c.Action, request, cfg)
 	if err != nil {
 		return err
 	}
 	if plan.Digest(c) != plan.Digest(built) {
-		return errors.New("recovery inputs changed, review a fresh plan")
-	}
-	cfg, err := readSettings(c.Target)
-	if err != nil {
-		return err
-	}
-	if c.Action == "backup" && c.Target == server && c.ConfigDigest != plan.Digest([]any{cfg, c.admin, c.apiKeyDigest, c.previous}) {
-		return progress.Failure("Backup settings changed. Review the destination again")
+		return progress.Failure("Recovery inputs changed. Review the source and destination again")
 	}
 	if err := state.PrivateDir(private); err != nil {
 		return err

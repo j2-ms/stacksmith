@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/j2-ms/stacksmith/internal/discovery"
+	"github.com/j2-ms/stacksmith/internal/plan"
 )
 
 func archiveFixture(t *testing.T, name string) []byte {
@@ -77,6 +78,24 @@ func TestRecoverySelection(t *testing.T) {
 		err := ValidateTarget(tc.action, tc.target, tc.interactive)
 		if (err == nil) != (tc.problem == "") || err != nil && (!strings.Contains(err.Error(), tc.problem) || strings.Contains(err.Error(), "private/value")) {
 			t.Errorf("%s %s: %v", tc.action, tc.target, err)
+		}
+	}
+}
+
+func TestStagingUsesExactlyTheReviewedSettings(t *testing.T) {
+	for _, action := range []string{"restore", "recover"} {
+		cfg := settings{Repository: "/mnt/approved"}
+		target := "demo@" + strings.Repeat("a", 64)
+		s := discovery.Snapshot{Host: "cedar"}
+		original, err := describe(t.Context(), s, action, target, cfg)
+		if err != nil || original.ConfigDigest != plan.Digest(cfg) || original.Source != cfg.Repository {
+			t.Fatal(action, err, original)
+		}
+		for _, changed := range []settings{{Repository: "/mnt/other"}, {Repository: cfg.Repository, Version: "2"}} {
+			rebuilt, err := describe(t.Context(), s, action, target, changed)
+			if err != nil || plan.Digest(original) == plan.Digest(rebuilt) {
+				t.Fatal("changed settings did not invalidate the review", action, err)
+			}
 		}
 	}
 }
