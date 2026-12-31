@@ -37,7 +37,7 @@ func PlanRemoval(ctx context.Context) (Removal, error) {
 type Removal Installation
 
 func (r Removal) Impact() plan.Impact {
-	return plan.Impact{
+	i := plan.Impact{
 		Changes:   []string{"Remove only this CLI path", binary, "Installed SHA-256", r.Digest},
 		Preserves: []string{"Workloads, timers, configuration, credentials, volumes, backups, plans, journals and other files"},
 		Restarts:  []string{},
@@ -49,4 +49,11 @@ func (r Removal) Impact() plan.Impact {
 			"Check that the path is absent and review any other copies on PATH",
 		},
 	}
+	return i.WithReview(
+		"Local checks passed. Hand off fleet calls, external jobs and custom services first.",
+		"Remove only this CLI path", binary,
+		i.Downtime,
+		"Keep settings, credentials, data, schedules, backups and journals.",
+		"Reinstall a compatible signed CLI to use the saved work again.",
+	)
 }

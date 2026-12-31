@@ -24,11 +24,11 @@ func decisionPrompt(x plan.Plan) (question, word string) {
 	r, host := x.Request, x.Host
 	switch r.Action {
 	case "upgrade":
-		if len(x.Impact.Changes) == 0 {
-			return "Check the installed services on " + host + "?", ""
-		}
 		if x.Impact.BackupRequired {
 			return "Upgrade services including Portainer Server on " + host + "?", "upgrade"
+		}
+		if len(x.Impact.Changes) == 0 && len(x.Impact.Restarts) == 0 {
+			return "Check the installed services on " + host + "?", ""
 		}
 		return "Upgrade the reviewed services on " + host + "?", ""
 	case "update", "maintenance":
@@ -147,18 +147,27 @@ func (g *guide) review(x plan.Plan) error {
 	p := g.p
 	p.guided, p.out = true, &buf
 	install := x.Request.Action == "init" && (x.Request.Target == "server" || x.Request.Target == "combined") || x.Request.Action == "join"
-	if install && !g.defaults.verbose {
-		p.installReview(x)
-	} else {
+	lines := x.Impact.Review()
+	full := g.defaults.verbose || !install && len(lines) == 0
+	switch {
+	case full:
 		p.review(x, options{})
+	case install:
+		p.installReview(x)
+	default:
+		p.shortReview(x, lines)
 	}
 	for {
-		p.raw("")
+		if full {
+			p.raw("")
+		} else {
+			p.text("Type details for the full plan.")
+			p.text(timeLeft(x.Expires) + ".")
+		}
 		if install {
 			if x.Request.Action == "init" && g.local {
 				p.text("After yes, set a temporary admin password.")
 			}
-			p.text("Type details for the full plan.")
 			p.text("Enter keeps the settings for later.")
 		} else {
 			p.text("Press Enter to decide later.")
@@ -171,20 +180,29 @@ func (g *guide) review(x plan.Plan) error {
 		}
 		s, err := g.readDecision(&buf)
 		answer := strings.ToLower(s)
-		if err == nil && install && answer == "details" {
-			p.review(x, options{})
-			continue
-		}
 		if err != nil || answer == "" || answer == "n" || answer == "no" {
 			g.p.text("Plan saved. The change has not started.")
 			g.p.text(x.Host + g.p.sep() + taskName(x.Request.Action, x.Request.Target))
-			g.p.expiry(x.Expires)
-			g.continueLater(x.Request)
+			if g.p.expiry(x.Expires) > 0 {
+				g.continueLater(x.Request)
+			}
 			if err == nil || errors.Is(err, back) {
 				return nil
 			}
 			return err
 		}
+		// Reading details, correcting an answer and approving all use
+		// the same plan. Never renew its lifetime or carry input forward.
+		if now := time.Now(); !x.Matches(x.ID) || now.Before(x.Created) || !now.Before(x.Expires) {
+			g.diag.warn("This plan changed or expired. The change has not started. Review a new plan.")
+			return applyFailed
+		}
+		if answer == "details" {
+			p.review(x, options{})
+			full = true
+			continue
+		}
+		full = false
 		if word == "" && answer != "y" && answer != "yes" {
 			g.diag.warn("Answer y for yes or n for no. Enter means no.")
 			continue
@@ -192,10 +210,6 @@ func (g *guide) review(x plan.Plan) error {
 		if word != "" && s != word {
 			g.diag.warn("Type " + word + " or press Enter to decide later.")
 			continue
-		}
-		if now := time.Now(); now.Before(x.Created) || !now.Before(x.Expires) {
-			g.diag.warn("This plan expired. The change has not started. Review a new plan.")
-			return applyFailed
 		}
 		// The answer never supplies the target or ID. Apply reloads and
 		// revalidates this exact plan under the host lock before dispatch.
@@ -290,11 +304,10 @@ func (g *guide) afterChange(x control.Receipt, o options) error {
 	p.out = &buf
 	// Each receipt includes the follow-up command before returning to the shell.
 	p.guided = false
-	if x.Status == "applied" && !o.verbose && (x.Action == "join" ||
-		x.Action == "init" && (x.Target == "server" || x.Target == "combined")) {
-		p.bootstrapReceipt(x, o)
-	} else {
+	if x.Status != "applied" || o.verbose {
 		p.receipt(x, o)
+	} else {
+		p.success(x, o)
 	}
 	if _, err := buf.WriteTo(g.p.out); err != nil {
 		g.diag.warn("Could not display the result. Check the host and operation journal. Do not repeat the change.")

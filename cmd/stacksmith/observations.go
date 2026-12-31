@@ -16,14 +16,17 @@ import (
 	"github.com/j2-ms/stacksmith/internal/plan"
 )
 
+func containersSeen(count int) string {
+	if count == 1 {
+		return "1 container seen"
+	}
+	return fmt.Sprintf("%d containers seen", count)
+}
+
 func (p printer) inventory(complete bool, count int) {
 	switch {
 	case complete || count > 0:
-		noun := "containers"
-		if count == 1 {
-			noun = "container"
-		}
-		p.text(fmt.Sprintf("%d %s seen", count, noun))
+		p.text(containersSeen(count))
 		if !complete {
 			p.warn("Docker inventory incomplete. The total is unknown.")
 		}
@@ -195,16 +198,7 @@ func (p printer) snapshot(s discovery.Snapshot, o options, code int) {
 	if !s.Docker {
 		p.dockerAdvice(o)
 	}
-	switch {
-	case !s.Tailscale.Known:
-		p.warn("Tailscale status unknown")
-	case !s.Tailscale.Connected:
-		p.warn("Tailscale disconnected")
-	case len(s.Tailscale.IPs) == 0:
-		p.warn("Tailscale has no assigned address")
-	default:
-		p.text("Tailscale connected")
-	}
+	p.tailscaleStatus(tailscaleGap(s.Tailscale))
 	remote := len(o.args) > 0 && o.args[0] == "inspect"
 	narrow := remote && !o.verbose && p.width < 44
 	if remote {
@@ -215,36 +209,8 @@ func (p printer) snapshot(s discovery.Snapshot, o options, code int) {
 			p.text("Check journals directly on " + host)
 		}
 	}
-	// Combine only equivalent gaps. An installed timer or service has
-	// separate evidence below, and verbose output keeps both check IDs.
-	unknownUnits := narrow && !m.Installed && slices.Contains(s.Issues, "maintenance.service-unknown") &&
-		slices.Contains(s.Issues, "maintenance.timer-unknown")
-	seen := map[string]bool{}
-	for _, issue := range s.Issues {
-		switch issue {
-		case "remote.journals-unverified", "remote.credentials-unverified", "tailscale.status-unknown",
-			"docker.list-incomplete", "docker.unavailable", "maintenance.journal-unreadable", "maintenance.lock-unavailable":
-			continue
-		case "maintenance.timer-unknown":
-			if m.Installed && (!m.TimerKnown || !m.NextRunKnown) {
-				continue // The timer and service states below show what is known.
-			}
-		case "maintenance.service-unknown":
-			if m.Installed && m.ServiceState == "" {
-				continue
-			}
-		}
-		msg := coverageGap(issue)
-		if unknownUnits && (issue == "maintenance.timer-unknown" || issue == "maintenance.service-unknown") {
-			msg = "Maintenance service and timer unknown."
-		}
-		if msg == "" {
-			msg = "Unchecked" + p.sep() + issue
-		}
-		if !seen[msg] {
-			seen[msg] = true
-			p.warn(msg)
-		}
+	for _, msg := range p.coverageGaps(s, narrow) {
+		p.warn(msg)
 	}
 	if s.Role != "" && s.Role != "unknown" {
 		label := "Observed role"
@@ -292,6 +258,63 @@ func (p printer) snapshot(s discovery.Snapshot, o options, code int) {
 			p.findings(observedReport(s, false), o)
 		}
 	}
+}
+
+func tailscaleGap(t discovery.Tailscale) string {
+	switch {
+	case !t.Known:
+		return "Tailscale status unknown"
+	case !t.Connected:
+		return "Tailscale disconnected"
+	case len(t.IPs) == 0:
+		return "Tailscale has no assigned address"
+	}
+	return ""
+}
+
+func (p printer) tailscaleStatus(gap string) {
+	if gap != "" {
+		p.warn(gap)
+	} else {
+		p.text("Tailscale connected")
+	}
+}
+
+// Combine only equivalent gaps. An installed timer or service has
+// separate evidence below, and verbose output keeps both check IDs.
+func (p printer) coverageGaps(s discovery.Snapshot, narrow bool) []string {
+	m := s.Maintenance
+	unknownUnits := narrow && !m.Installed && slices.Contains(s.Issues, "maintenance.service-unknown") &&
+		slices.Contains(s.Issues, "maintenance.timer-unknown")
+	seen := map[string]bool{}
+	var gaps []string
+	for _, issue := range s.Issues {
+		switch issue {
+		case "remote.journals-unverified", "remote.credentials-unverified", "tailscale.status-unknown",
+			"docker.list-incomplete", "docker.unavailable", "maintenance.journal-unreadable", "maintenance.lock-unavailable":
+			continue
+		case "maintenance.timer-unknown":
+			if m.Installed && (!m.TimerKnown || !m.NextRunKnown) {
+				continue // The timer and service states below show what is known.
+			}
+		case "maintenance.service-unknown":
+			if m.Installed && m.ServiceState == "" {
+				continue
+			}
+		}
+		msg := coverageGap(issue)
+		if unknownUnits && (issue == "maintenance.timer-unknown" || issue == "maintenance.service-unknown") {
+			msg = "Maintenance service and timer unknown."
+		}
+		if msg == "" {
+			msg = "Unchecked" + p.sep() + issue
+		}
+		if !seen[msg] {
+			seen[msg] = true
+			gaps = append(gaps, msg)
+		}
+	}
+	return gaps
 }
 
 func (p printer) maintenance(s discovery.Snapshot, o options) {
@@ -655,12 +678,13 @@ func (p printer) followUp(o options) {
 
 type displayedHost struct {
 	fleet.Result
-	priority int
+	priority   int
+	inspection *discovery.Snapshot
 }
 
 // Keep JSON in request order. In human output surface lost connections
 // first, then any urgent problems even among partial inspections.
-func fleetDisplay(rows []fleet.Result, inspect bool) ([]displayedHost, [3]int) {
+func fleetDisplay(rows []fleet.Result, o options) ([]displayedHost, [3]int) {
 	hosts := make([]displayedHost, len(rows))
 	var totals [3]int
 	for i, r := range rows {
@@ -672,8 +696,13 @@ func fleetDisplay(rows []fleet.Result, inspect bool) ([]displayedHost, [3]int) {
 			totals[1]++
 			h.priority = 2
 			var s discovery.Snapshot
-			if inspect && json.Unmarshal(r.Output, &s) == nil && (!s.Docker || len(hostWarnings(s)) != 0) {
-				h.priority = 1
+			if o.args[0] == "inspect" && json.Unmarshal(r.Output, &s) == nil {
+				if !s.Docker || len(hostWarnings(s)) != 0 {
+					h.priority = 1
+				}
+				if o.all && !o.verbose && s.SchemaVersion == 1 && s.OS == "linux" && s.Host == r.Name && s.Role == r.Role {
+					h.inspection = &s
+				}
 			}
 		default:
 			totals[2]++
@@ -694,10 +723,18 @@ func (p printer) fleetHeading(o options, totals [3]int) {
 }
 
 func (p printer) fleet(rows []fleet.Result, o options) {
-	hosts, totals := fleetDisplay(rows, o.args[0] == "inspect")
+	hosts, totals := fleetDisplay(rows, o)
 	p.fleetHeading(o, totals)
 	if o.args[0] == "export" {
 		p.warn("Export incomplete. Keep the existing inventory.")
+	}
+	// Failed and unconfirmed responses retain their own evidence. Only
+	// group matching partial inspections, never unrelated fleet commands.
+	var inspections []displayedHost
+	rest := hosts[totals[0]:]
+	if len(rest) > 1 && !slices.ContainsFunc(rest, func(h displayedHost) bool { return h.inspection == nil }) {
+		inspections = rest
+		hosts = hosts[:totals[0]]
 	}
 	for _, displayed := range hosts {
 		r := displayed.Result
@@ -722,10 +759,19 @@ func (p printer) fleet(rows []fleet.Result, o options) {
 			continue
 		}
 	}
+	if len(inspections) > 0 {
+		if totals[0] > 0 {
+			p.raw("")
+			p.title("Partial inspections")
+		}
+		p.fleetInspections(inspections, o)
+	}
 	if len(rows) == 0 || o.args[0] == "apply" || o.args[0] == "plan" {
 		return
 	}
-	if o.all && len(rows) > 1 && o.args[0] != "export" {
+	if len(inspections) > 0 && totals[0] == 0 && safeInventoryPath(o.inventory) {
+		p.text("For one inventory host, replace --fleet with --host NAME.")
+	} else if o.all && len(rows) > 1 && o.args[0] != "export" {
 		p.raw("")
 		p.text("For one host, replace --fleet with --host NAME. Use the inventory name. This opens a new SSH connection.")
 	}
@@ -738,6 +784,56 @@ func (p printer) fleet(rows []fleet.Result, o options) {
 		return
 	}
 	p.followUp(o)
+}
+
+// Print a gap once only when it affects every host in this group. Keep
+// workload failures, recovery warnings and schedules beside their host.
+func (p printer) fleetInspections(hosts []displayedHost, o options) {
+	gaps := make([][]string, len(hosts))
+	affected := map[string]int{}
+	tailscale := tailscaleGap(hosts[0].inspection.Tailscale)
+	sameTailscale := true
+	for i, h := range hosts {
+		s := *h.inspection
+		sameTailscale = sameTailscale && tailscaleGap(s.Tailscale) == tailscale
+		gaps[i] = p.coverageGaps(s, p.width < 44)
+		for _, gap := range gaps[i] {
+			affected[gap]++
+		}
+	}
+	p.warn("Credentials and journals unchecked. Check both directly on each host below.")
+	if sameTailscale {
+		p.tailscaleStatus(tailscale)
+	}
+	for _, gap := range gaps[0] {
+		if affected[gap] == len(hosts) {
+			p.warn(gap)
+		}
+	}
+	for i, h := range hosts {
+		s := *h.inspection
+		label := s.Host + p.sep() + s.Role
+		if s.Docker {
+			label += p.sep() + containersSeen(len(s.Containers))
+		}
+		p.title(label)
+		for _, warning := range hostWarnings(s) {
+			p.warn(warning)
+		}
+		if !s.Docker {
+			p.inventory(false, len(s.Containers))
+			p.dockerAdvice(o)
+		}
+		if !sameTailscale {
+			p.tailscaleStatus(tailscaleGap(s.Tailscale))
+		}
+		for _, gap := range gaps[i] {
+			if affected[gap] < len(hosts) {
+				p.warn(gap)
+			}
+		}
+		p.maintenance(s, o)
+	}
 }
 
 // Check the complete plan against the local request before reporting a

@@ -185,6 +185,16 @@ func TestOneReviewCoversOnlyLocalManagedServices(t *testing.T) {
 					strings.Contains(u.Impact.Downtime, "Agent") != (tc.role != "server") {
 					t.Error("incorrect outage scope", u.Impact.Downtime)
 				}
+				brief := strings.Join(u.Impact.Review(), " ")
+				if !strings.Contains(brief, u.Impact.Downtime) || !strings.Contains(brief, u.Impact.Recovery) ||
+					strings.Contains(brief, u.Backup.Expires.UTC().Format(time.RFC3339)) != wantBackup || strings.Contains(brief, "sha256:") {
+					t.Error("incomplete service review", brief)
+				}
+				for _, c := range u.Services {
+					if !strings.Contains(brief, "Restart "+c.label()+" "+c.Current+" with "+c.Target) {
+						t.Error("missing proposed restart", brief)
+					}
+				}
 			})
 		}
 	}
@@ -269,6 +279,21 @@ inspect_settings(json.loads(`)
 	}
 }
 
+func TestDifferentImageAtSameVersionStillNeedsAServiceReview(t *testing.T) {
+	_, u := upgradeFixture(t, "server", true, false)
+	for i := range u.Services {
+		c := &u.Services[i]
+		c.Target, c.Proposed.Manifest = c.Current, shaID("f")
+	}
+	u.Backup = proofFixture()
+	impact := u.impact()
+	brief := strings.Join(impact.Review(), " ")
+	if !impact.BackupRequired || strings.Count(brief, "different image at the same version") != len(u.Services) ||
+		!strings.Contains(brief, "database migration") || strings.Contains(brief, "is current") {
+		t.Fatal(brief)
+	}
+}
+
 func TestCurrentServerNeedsNoBackup(t *testing.T) {
 	s, u := upgradeFixture(t, "combined", true, false)
 	fail := func(context.Context, discovery.Snapshot, recovery.Server, string) (recovery.VerifiedBackup, error) {
@@ -277,6 +302,10 @@ func TestCurrentServerNeedsNoBackup(t *testing.T) {
 	}
 	if err := u.review(t.Context(), s, fixtureRegistry(t, u, true), fail); err != nil || len(u.Impact.Changes) != 0 || len(u.Impact.Restarts) != 0 || u.Impact.BackupRequired {
 		t.Fatal(err, u.Impact)
+	}
+	brief := strings.Join(u.Impact.Review(), " ")
+	if strings.Count(brief, "is current") != len(u.Services) || !strings.Contains(brief, "No image pulls or restarts") {
+		t.Fatal(brief)
 	}
 	results := make([]Result, len(u.Services))
 	err := u.run(t.Context(), results, func(Upgrade, string) (string, Upgrade, error) {

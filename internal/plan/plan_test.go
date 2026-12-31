@@ -1,11 +1,32 @@
 package plan
 
 import (
+	"encoding/json"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/j2-ms/stacksmith/internal/discovery"
 )
+
+func TestShortReviewStaysLocalAndFollowsTheWholeImpact(t *testing.T) {
+	i := Impact{Changes: []string{"Remove this CLI"}, Verification: []string{"Check local callers"}}
+	p := New(time.Now(), Request{Action: "uninstall", Target: "cli"}, discovery.Snapshot{Host: "cedar"}, nil, i)
+	p.Impact = i.WithReview("Local checks passed.")
+	if !p.Matches(p.ID) || !slices.Equal(p.Impact.Review(), []string{"Local checks passed."}) {
+		t.Fatal("display changed the plan identity or was unavailable")
+	}
+	b, err := json.Marshal(p)
+	var saved Plan
+	if err != nil || json.Unmarshal(b, &saved) != nil || !saved.Matches(p.ID) || saved.Impact.Review() != nil {
+		t.Fatal("reading a saved record must not supply the short review")
+	}
+	// Removal may gain reconciliation requirements after local checks.
+	p.Impact.Verification = append(p.Impact.Verification, "Earlier outcomes remain unconfirmed")
+	if p.Impact.Review() != nil {
+		t.Fatal("a stale summary hid a new warning")
+	}
+}
 
 func TestTimerPredictionDoesNotExpireApproval(t *testing.T) {
 	now := time.Now()

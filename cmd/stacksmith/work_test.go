@@ -76,6 +76,7 @@ func TestResumeUsesListedIDAndCannotApplyBySelection(t *testing.T) {
 			code  int
 		}{
 			{"99\n1\n\n", []string{"work", "work " + id}, 0},
+			{"1\ndetails\n\n", []string{"work", "work " + id}, 0},
 			{"r\nb\nq\n0\n-1\n01\n+1\n\n", []string{"work"}, 0},
 			{"\n", []string{"work"}, 0},
 			{"1", []string{"work"}, 1},
@@ -107,7 +108,8 @@ func TestResumeUsesListedIDAndCannotApplyBySelection(t *testing.T) {
 				t.Fatal("resume must identify the host and explain how to open a record", text)
 			}
 			if !strings.Contains(text, "\n"+id+"\n") || strings.Contains(text, "apply --plan") || strings.Contains(text, "Decision") ||
-				strings.Contains(text, "Original impact") != slices.Contains(tc.want, "work "+id) {
+				strings.Contains(text, "Type details for the saved plan.") != slices.Contains(tc.want, "work "+id) ||
+				strings.Contains(text, "Original impact") != strings.Contains(tc.input, "details") {
 				t.Fatal(text)
 			}
 		}
@@ -142,6 +144,55 @@ func TestResumeVerboseIncludesOlderWorkInOneReport(t *testing.T) {
 			!strings.Contains(text, "routine service update") || strings.Contains(text, older.ID) != all ||
 			strings.Contains(text, "Approval expiry") != all || strings.Contains(text, "resume --verbose") == all {
 			t.Fatal(command, text)
+		}
+	}
+}
+
+func TestSavedWorkKeepsUncertainOutcomesAndReleaseChoicesVisible(t *testing.T) {
+	record := func(id, status string) control.WorkItem {
+		return control.WorkItem{ID: strings.Repeat(id, 64), Host: "cedar", Action: "update", Target: "cli",
+			Status: status, Tag: "v1.2.4", Created: time.Date(2026, 12, 25, 0, 3, 8, 0, time.UTC)}
+	}
+	pinned, stable, trial := record("a", "unused"), record("b", "unused"), record("c", "unused")
+	stable.PublishedStable, trial.Candidate = true, true
+	failed, uncertain := record("d", "failed"), record("e", "uncertain")
+	failed.Explanation = "A failed operation may have changed the host."
+	uncertain.Explanation = "Consumed marker without a final receipt."
+	uncertain.Created, uncertain.Host = time.Time{}, "old-host"
+	completed, expired := record("f", "applied"), record("1", "expired")
+	completed.Created = pinned.Created.Add(-time.Hour)
+	expired.Created = completed.Created.Add(-time.Minute)
+	x := savedList(pinned, stable, trial, failed, completed, expired, uncertain)
+	x.Omitted = 2
+	x.Unavailable = []string{"Pending write"}
+	before, _ := json.Marshal(x)
+	for _, width := range []int{20, 44, 80} {
+		for _, verbose := range []bool{false, true} {
+			var out bytes.Buffer
+			p := printer{out: &out, ascii: true, width: width}
+			p.render(x, options{args: []string{"work"}, verbose: verbose}, 2)
+			screen := strings.Join(strings.Fields(out.String()), " ")
+			for _, part := range []string{"Pending write", "pinned CLI update v1.2.4", "stable CLI update v1.2.4", "CLI candidate v1.2.4",
+				"failed", failed.Explanation, "uncertain", "old-host", uncertain.Explanation, "Do not replay", "2 older records omitted",
+				"/var/lib/stacksmith/operations.jsonl", "sudo stacksmith work --verbose"} {
+				if !strings.Contains(screen, part) {
+					t.Fatalf("missing %q at %d columns: %s", part, width, out.String())
+				}
+			}
+			for _, item := range x.Items {
+				wantID := verbose || item.Status != "applied" && item.Status != "expired"
+				if strings.Contains(out.String(), "\n"+item.ID+"\n") != wantID {
+					t.Fatal(item.Status, out.String())
+				}
+			}
+			if !verbose && (strings.Count(screen, "Saved 25 Dec 2026 UTC") != 1 ||
+				strings.Count(screen, "Saved 24 Dec 2026 UTC") != 1 || !strings.Contains(screen, "23:03 applied") ||
+				!strings.Contains(screen, "Saved time unknown")) {
+				t.Fatal(out.String())
+			}
+			if after, _ := json.Marshal(x); !bytes.Equal(before, after) || strings.Contains(screen, "apply --plan") || strings.Contains(out.String(), "> ") {
+				t.Fatal("read-only report changed scope or evidence", out.String())
+			}
 		}
 	}
 }

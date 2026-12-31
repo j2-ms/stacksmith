@@ -84,6 +84,8 @@ func disableImpact(s discovery.Snapshot, owner installation) plan.Impact {
 	} else {
 		i.Changes = append(i.Changes, "Stop and disable only "+job+" (now "+m.TimerState+", "+m.TimerFileState+" at boot)")
 	}
+	// Include every exception, even when the timer is already off.
+	warnings := len(i.Preserves)
 	if m.ServiceRunning() {
 		i.Preserves = append(i.Preserves, "The service is "+m.ServiceState+". An in-flight update can still change workloads")
 	}
@@ -101,7 +103,12 @@ func disableImpact(s discovery.Snapshot, owner installation) plan.Impact {
 	} else {
 		i.Recovery += "Review a separate maintenance enable plan."
 	}
-	return i
+	review := []string{job + " is already paused. Check that it stays off at boot and has no next run."}
+	if !m.Disabled() {
+		review = []string{i.Changes[0], "The service keeps running if active. No other schedules change."}
+	}
+	review = append(review, i.Preserves[warnings:]...)
+	return i.WithReview(append(review, i.Recovery)...)
 }
 
 func disableArgs(m discovery.Maintenance) []string {

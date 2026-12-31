@@ -463,7 +463,7 @@ func revalidate(ctx context.Context, id, version string) (plan.Plan, operation, 
 	if verification != nil {
 		return p, operation{}, verification
 	}
-	progress.Report(ctx, "Rechecking the approved plan on "+p.Host)
+	progress.Report(ctx, "Rechecking the saved plan on "+p.Host)
 	fresh, op, e := build(ctx, p.Created, p.Request, id, version)
 	if e != nil {
 		return p, operation{}, e
@@ -475,7 +475,9 @@ func revalidate(ctx context.Context, id, version string) (plan.Plan, operation, 
 	if ctx.Err() != nil {
 		return p, operation{}, ctx.Err()
 	}
-	return p, op, nil
+	// The saved and rebuilt documents match in full. Use the local
+	// planner's display text for a resumed decision, just as on first use.
+	return fresh, op, nil
 }
 
 func Apply(ctx context.Context, id, version string) (Receipt, error) {

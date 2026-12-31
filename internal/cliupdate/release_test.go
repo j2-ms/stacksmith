@@ -76,7 +76,7 @@ func TestTrialBindsInstallationAndInventoryAndKeepsOfflineEvidence(t *testing.T)
 	c.Trial = &Trial{Installation: Installation{Digest: c.Before, Inode: 14},
 		StableCommit: strings.Repeat("f", 40), Inventory: strings.Repeat("d", 64)}
 	review := c.Impact()
-	if !strings.Contains(review.Downtime, "new CLI calls fail") || len(review.Restarts) != 0 {
+	if !strings.Contains(review.Downtime, "new CLI calls fail") || len(review.Restarts) != 0 || review.Review() != nil {
 		t.Fatal("missing trial availability risk or unexpected restart", review)
 	}
 	summary := strings.Join(review.Changes, " ") + " " + review.Recovery + " " + strings.Join(review.Verification, " ")
@@ -126,7 +126,7 @@ func TestPublishedUpdatesOnlyMoveForward(t *testing.T) {
 		}
 	}
 	strict := Change{Current: "v1.1.0", Tag: "v1.0.0"}
-	if !strings.Contains(strings.Join(strict.Impact().Changes, " "), "Strict downgrade") {
+	if !strings.Contains(strings.Join(strict.Impact().Changes, " "), "Strict downgrade") || strict.Impact().Review() != nil {
 		t.Fatal("missing explicit downgrade warning")
 	}
 }

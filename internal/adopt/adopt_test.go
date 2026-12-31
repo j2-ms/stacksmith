@@ -2,6 +2,7 @@ package adopt
 
 import (
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/j2-ms/stacksmith/internal/discovery"
@@ -47,6 +48,10 @@ func TestPartial(t *testing.T) {
 	second, err := prepare(s, "portainer", same)
 	if err != nil || len(second.Items) != 0 {
 		t.Fatal("not idempotent")
+	}
+	if !strings.Contains(strings.Join(c.Impact.Review(), " "), "Record portainer baseline") ||
+		!strings.Contains(strings.Join(second.Impact.Review(), " "), "Existing portainer baseline matches.") {
+		t.Fatal("review did not distinguish recording from comparison")
 	}
 	s.Containers[0].ID = "bb"
 	if _, err = prepare(s, "portainer", same); err == nil {

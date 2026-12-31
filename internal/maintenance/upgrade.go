@@ -147,13 +147,20 @@ func (u Upgrade) impact() plan.Impact {
 	if !u.Scheduled {
 		i.Preserves = append(i.Preserves, "No scheduler will be installed or enabled.")
 	}
-	var outages, rollback []string
+	var outages, rollback, review []string
 	for _, c := range u.Services {
 		if c.current() {
-			i.Preserves = append(i.Preserves, c.label()+" "+c.Current+" is current.")
+			line := c.label() + " " + c.Current + " is current."
+			i.Preserves = append(i.Preserves, line)
+			review = append(review, line)
 		} else {
 			i.Changes = append(i.Changes, fmt.Sprintf("%s %s to %s. Replace image %s with platform manifest %s.", c.label(), c.Current, c.Target, c.ImageID, c.Proposed.Manifest))
 			i.Restarts = append(i.Restarts, c.label())
+			if c.Current == c.Target {
+				review = append(review, c.label()+" "+c.Current+" restarts with a different image at the same version.")
+			} else {
+				review = append(review, "Restart "+c.label()+" "+c.Current+" with "+c.Target+".")
+			}
 		}
 		switch c.Name {
 		case "portainer":
@@ -169,7 +176,9 @@ func (u Upgrade) impact() plan.Impact {
 				outages = append(outages, "Agent management pauses during replacement.")
 				rollback = append(rollback, "Agent")
 			}
-			i.Verification = append(i.Verification, "Match the local Agent to "+u.Server.Host+" only after checking its running version. Confirm authenticated connectivity separately in Portainer.")
+			agentCheck := "Match the local Agent to " + u.Server.Host + " only after checking its running version. Confirm authenticated connectivity separately in Portainer."
+			i.Verification = append(i.Verification, agentCheck)
+			review = append(review, agentCheck)
 		case "traefik":
 			if !c.current() {
 				outages = append(outages, "Local routing pauses during the Traefik restart.")
@@ -185,6 +194,13 @@ func (u Upgrade) impact() plan.Impact {
 		if len(rollback) != 0 {
 			i.Recovery += " It attempts local rollback for a failed replacement of " + strings.Join(rollback, " or ") + "."
 		}
+		if i.BackupRequired {
+			review = append([]string{"Backup valid until " + u.Backup.Expires.UTC().Format(time.RFC3339) + ".", "I'll recheck it before replacement."}, review...)
+		}
+		review = append(review, "Download images and update local tags.", i.Downtime, i.Recovery)
+	} else {
+		review = append(review, "Check only. No image pulls or restarts.")
 	}
-	return i
+	review = append(review, "No CLI, app, schedule or other host changes.")
+	return i.WithReview(review...)
 }

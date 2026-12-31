@@ -60,7 +60,8 @@ func (p printer) render(result any, o options, code int) {
 	case control.Receipt:
 		p.receipt(x, o)
 	case control.WorkReport:
-		p.work(x, len(o.args) > 1)
+		detail := len(o.args) > 1
+		p.workReport(x, detail, detail || o.verbose)
 	case control.RemovalReport:
 		p.removal(x)
 	case rollout.Progress:
@@ -335,15 +336,19 @@ func (p printer) detail(s string) {
 	}
 }
 
-func (p printer) impact(r plan.Request, i plan.Impact) {
-	if r.Config != "" {
+func (p printer) planSources(config string, roots []string) {
+	if config != "" {
 		p.text("Private bootstrap settings")
-		p.raw(r.Config)
+		p.raw(config)
 	}
-	for _, root := range r.Catalogs {
+	for _, root := range roots {
 		p.text("Catalogue")
 		p.raw(root)
 	}
+}
+
+func (p printer) impact(r plan.Request, i plan.Impact) {
+	p.planSources(r.Config, r.Catalogs)
 	section := func(title string, items []string) {
 		p.raw("")
 		p.title(title)
@@ -424,6 +429,31 @@ func taskName(action, target string) string {
 	return strings.TrimSpace(action + " " + target)
 }
 
+func (p printer) shortReview(x plan.Plan, lines []string) {
+	r := x.Request
+	title := "Review " + taskName(r.Action, r.Target)
+	if r.ChangesCLI() {
+		title = "Stacksmith " + version
+		if r.Action == "update" {
+			title += " to " + r.Tag
+		} else {
+			title += " removal"
+		}
+	}
+	p.title(x.Host + p.sep() + title)
+	p.planSources(r.Config, r.Catalogs)
+	if x.Impact.BackupRequired {
+		p.warn("Verified backup required")
+	}
+	for _, line := range lines {
+		p.detail(line)
+	}
+	if r.ChangesCLI() && r.Action == "update" {
+		p.title("Single-use plan ID")
+		p.raw(x.ID)
+	}
+}
+
 func (p printer) review(x plan.Plan, o options) {
 	p.title(x.Host + p.sep() + "Review " + taskName(x.Request.Action, x.Request.Target))
 	if x.Request.ChangesCLI() && o.host == "" {
@@ -462,6 +492,20 @@ func (p printer) review(x plan.Plan, o options) {
 	}
 }
 
+func timeLeft(expires time.Time) string {
+	left := time.Until(expires)
+	switch {
+	case left <= 0:
+		return "Expired"
+	case left < time.Second:
+		return "Less than 1 sec left"
+	case left < time.Minute:
+		return fmt.Sprintf("%d sec left", left/time.Second)
+	default:
+		return fmt.Sprintf("%d min %d sec left", left/time.Minute, left/time.Second%60)
+	}
+}
+
 func (p printer) expiry(expires time.Time) time.Duration {
 	remaining := time.Until(expires)
 	p.text("Expires " + expires.UTC().Format("2 Jan 2006 at 15:04:05 UTC"))
@@ -488,6 +532,43 @@ func (p printer) receipt(x control.Receipt, o options) {
 		p.warn("The change is unconfirmed. Check the host, saved work and operation journal before continuing. Do not replay it.")
 		return
 	}
+	p.followReceipt(x, o)
+}
+
+// Only shorten a confirmed interactive result. Explicit apply, failure
+// reports and --verbose keep the complete receipt and audit ID.
+func (p printer) success(x control.Receipt, o options) {
+	switch {
+	case x.Action == "join" || x.Action == "init" && (x.Target == "server" || x.Target == "combined"):
+		p.bootstrapReceipt(x, o)
+	case x.Action == "update" && x.Target == "cli":
+		p.title(x.Host + p.sep() + "Installed Stacksmith " + x.Tag)
+		p.text("Services and timers were left alone. Other saved changes need new plans.")
+		p.text("Check which version your shell runs")
+		p.raw("stacksmith --version")
+	case x.Action == "uninstall" && x.Target == "cli":
+		p.title(x.Host + p.sep() + "Removed the CLI only.")
+		p.text("Services, settings and backups remain.")
+		p.next("Check for other copies", "type", "-a", "stacksmith")
+	case x.Action == "upgrade" && maintenance.ValidResults(x.Components) &&
+		!slices.ContainsFunc(x.Components, func(c maintenance.Result) bool { return c.Status != "current" }):
+		p.title(x.Host + p.sep() + "Managed services are current")
+		p.followReceipt(x, o)
+	case x.Action == "maintenance" && x.Target == "disable":
+		p.title(x.Host + p.sep() + "Scheduled maintenance is paused")
+		p.text("No next run. The timer stays off at boot. Active work can still finish.")
+		p.text("A missed run may start immediately when you resume.")
+		p.next("Check jobs and recovery first", "sudo", installedCLI, "status")
+	case x.Action == "adopt":
+		p.title(x.Host + p.sep() + taskName(x.Action, x.Target) + " verified")
+		p.next("Check health and access", o.command("doctor")...)
+	default:
+		p.title(x.Host + p.sep() + taskName(x.Action, x.Target) + " " + x.Status)
+		p.followReceipt(x, o)
+	}
+}
+
+func (p printer) followReceipt(x control.Receipt, o options) {
 	switch {
 	case x.Action == "init" || x.Action == "join":
 		p.bootstrapReceipt(x, o)

@@ -7,9 +7,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/j2-ms/stacksmith/internal/discovery"
 	"regexp"
+	"slices"
 	"time"
+
+	"github.com/j2-ms/stacksmith/internal/discovery"
 )
 
 type Request struct {
@@ -40,7 +42,30 @@ type Impact struct {
 	Recovery       string   `json:"recovery"`
 	BackupRequired bool     `json:"backupRequired"`
 	Verification   []string `json:"verification"`
+
+	review *review
 }
+
+// Only a local planner can supply a shorter account of its own impact.
+// Never read it from a saved plan or a remote host. If another check adds
+// evidence (e.g. reconciliation on removal), show the full impact instead.
+type review struct {
+	digest string
+	lines  []string
+}
+
+func (i Impact) WithReview(lines ...string) Impact {
+	i.review = &review{Digest(i), slices.Clone(lines)}
+	return i
+}
+
+func (i Impact) Review() []string {
+	if i.review == nil || i.review.digest != Digest(i) {
+		return nil
+	}
+	return slices.Clone(i.review.lines)
+}
+
 type Plan struct {
 	SchemaVersion int       `json:"schemaVersion"`
 	ID            string    `json:"id"`

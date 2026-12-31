@@ -8,8 +8,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/j2-ms/stacksmith/internal/cliupdate"
 	"github.com/j2-ms/stacksmith/internal/control"
 	"github.com/j2-ms/stacksmith/internal/discovery"
 	"github.com/j2-ms/stacksmith/internal/plan"
@@ -86,6 +88,100 @@ func TestDecisionDoesNotPromiseChangesWhenOnlyVerifying(t *testing.T) {
 		if !strings.HasPrefix(question, "Check ") || !strings.Contains(question, "compute") || word != "" {
 			t.Errorf("%s %s with no changes: %q %q", r.Action, r.Target, question, word)
 		}
+	}
+	// A missing changes list alone cannot turn a migration into a check.
+	x := plan.Plan{Request: plan.Request{Action: "upgrade"}, Impact: plan.Impact{BackupRequired: true}}
+	if question, word := decisionPrompt(x); !strings.Contains(question, "Portainer Server") || word != "upgrade" {
+		t.Fatal(question, word)
+	}
+}
+
+func TestStableReviewKeepsIndependentRecoveryEvidence(t *testing.T) {
+	c, x := stableReviewFixture(t)
+	for _, width := range []int{20, 44, 80} {
+		for _, verbose := range []bool{false, true} {
+			var out, diag bytes.Buffer
+			g := newGuide(t.Context(), strings.NewReader("\n"), printer{out: &out, width: width, ascii: true}, printer{out: &diag, width: width}, options{verbose: verbose})
+			var review string
+			g.fresh = func() error { review = out.String(); return nil }
+			if g.directReview(x) != 0 || diag.Len() != 0 || !strings.Contains(out.String(), "\nstacksmith resume\n") {
+				t.Fatal(out.String(), diag.String())
+			}
+			plain := strings.Join(strings.Fields(review), " ")
+			for _, want := range []string{"cedar", c.Current, c.Tag, c.Commit, c.Before, c.After, c.Previous(), x.ID,
+				"Press Enter to decide later.", "Update Stacksmith to v1.2.4 on cedar? [y/N]"} {
+				if !strings.Contains(plain, want) {
+					t.Fatalf("missing %q at %d columns: %s", want, width, review)
+				}
+			}
+			if strings.Contains(plain, "Verification") != verbose || strings.Contains(plain, "Type details") == verbose ||
+				strings.Contains(plain, "apply --plan") || strings.ContainsAny(review, "\x1b·") {
+				t.Fatal(review)
+			}
+			if !verbose && width >= 44 && rowsUsed(review, width) > 24 {
+				t.Fatalf("decision takes %d rows at %d columns: %s", rowsUsed(review, width), width, review)
+			}
+		}
+	}
+}
+
+func TestDetailsKeepOnePlanAndRequireFreshInput(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		hash := strings.Repeat("a", 64)
+		x := plan.New(time.Now().Add(-time.Minute), plan.Request{Action: "uninstall", Target: "cli"},
+			discovery.Snapshot{Host: "cedar"}, nil, cliupdate.Removal{Digest: hash}.Impact())
+		var out bytes.Buffer
+		g := simulatedTask(t, &out, "remove\n",
+			freshAnswer{"Type details for the full plan.", "details\nremove\n"},
+			freshAnswer{"Single-use plan ID", "typo\nremove\n"},
+			freshAnswer{"12 min 0 sec left.", "details\nremove\n"},
+			freshAnswer{"Single-use plan ID", "remove\n"})
+		fresh, prompts, calls := g.fresh, 0, 0
+		g.fresh = func() error {
+			if prompts == 0 && (strings.Contains(out.String(), hash) || strings.Contains(out.String(), x.ID) ||
+				!strings.Contains(out.String(), cliupdate.InstalledPath) || !strings.Contains(out.String(), "14 min 0 sec left.")) {
+				t.Fatal(out.String())
+			}
+			prompts++
+			time.Sleep(time.Minute)
+			return fresh()
+		}
+		g.run = func(_ context.Context, o options) (any, int, error) {
+			calls++
+			if prompts != 4 || !slices.Equal(o.args, []string{"apply"}) || o.id != x.ID {
+				t.Fatal(prompts, o)
+			}
+			return appliedReceipt(x), 0, nil
+		}
+		if g.directReview(x) != 0 || calls != 1 || strings.Count(out.String(), x.ID) != 2 ||
+			strings.Count(out.String(), hash) != 2 || strings.Count(out.String(), "Type remove to continue.") != 4 ||
+			!strings.Contains(out.String(), "13 min 0 sec") || !strings.Contains(out.String(), "11 min 0 sec") ||
+			!strings.Contains(out.String(), "cedar - Removed the CLI only.") {
+			t.Fatal(out.String())
+		}
+	})
+}
+
+func TestExpiredReviewCannotBeRenewedWithDetails(t *testing.T) {
+	for _, answer := range []string{"details", "y", "typo"} {
+		t.Run(answer, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				x := testPlan()
+				var out bytes.Buffer
+				g := simulatedTask(t, &out, "", freshAnswer{x.ID, "details\n"}, freshAnswer{x.ID, answer + "\n"})
+				fresh, prompts := g.fresh, 0
+				g.fresh = func() error {
+					prompts++
+					if prompts == 2 {
+						time.Sleep(plan.Lifetime)
+					}
+					return fresh()
+				}
+				if g.directReview(x) != 1 || !strings.Contains(out.String(), "expired") || prompts != 2 {
+					t.Fatal(out.String())
+				}
+			})
+		})
 	}
 }
 

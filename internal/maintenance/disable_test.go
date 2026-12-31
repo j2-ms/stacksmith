@@ -141,10 +141,15 @@ func TestDisableOnlyTheTimer(t *testing.T) {
 			if (len(i.Changes) == 0) != m.Disabled() || len(i.Restarts) != 0 {
 				t.Fatal(i)
 			}
+			brief := strings.Join(i.Review(), " ")
 			for _, want := range []string{"service is activating", "Pending recovery remains for agent", "journal unreadable"} {
-				if !strings.Contains(strings.Join(i.Preserves, " "), want) {
+				if !strings.Contains(strings.Join(i.Preserves, " "), want) || !strings.Contains(brief, want) {
 					t.Fatalf("missing %q: %+v", want, i)
 				}
+			}
+			if !strings.Contains(brief, i.Recovery) || !strings.Contains(brief, string(owner)+" "+discovery.TimerName) ||
+				strings.Contains(brief, "already paused") != m.Disabled() {
+				t.Fatal("incorrect pause review", brief)
 			}
 			if !strings.Contains(i.Recovery, "missed run") || !strings.Contains(i.Verification[0], string(owner)+" "+discovery.TimerName) {
 				t.Fatal(i)

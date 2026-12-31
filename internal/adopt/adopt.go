@@ -82,6 +82,7 @@ func prepare(s discovery.Snapshot, target string, lookup func(string) (Baseline,
 		return c, errors.New("unknown adoption component")
 	}
 	found := false
+	var review []string
 	for _, k := range components {
 		if target != "" && target != "all" && target != k {
 			continue
@@ -104,6 +105,7 @@ func prepare(s discovery.Snapshot, target string, lookup func(string) (Baseline,
 				return c, errors.New("existing " + k + " baseline differs; review drift first")
 			}
 			c.Impact.Preserves = append(c.Impact.Preserves, k+" baseline")
+			review = append(review, "Existing "+k+" baseline matches.")
 			continue
 		}
 		if !errors.Is(err, os.ErrNotExist) {
@@ -119,6 +121,9 @@ func prepare(s discovery.Snapshot, target string, lookup func(string) (Baseline,
 	if !found {
 		return c, errors.New("no matching infrastructure to adopt")
 	}
+	review = append(review, c.Impact.Changes...)
+	review = append(review, "Services, data, credentials and schedules stay in place. Existing owners keep control.")
+	c.Impact = c.Impact.WithReview(review...)
 	return c, nil
 }
 func Apply(c Change) error {

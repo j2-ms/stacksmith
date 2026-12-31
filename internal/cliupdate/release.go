@@ -188,6 +188,18 @@ func (c Change) Impact() plan.Impact {
 			"After promotion the installed version stays in place. A newer stable version needs a fresh decision.",
 			"The Docker filter, observer and other jobs use the candidate on their next CLI call. Check those callers again after rollback.",
 		}
+	} else if c.ReleaseID != "" && plan.ValidID.MatchString(c.Before) && plan.ValidID.MatchString(c.After) {
+		// The installed CLI can be unusable after a disconnect. Keep the
+		// independent record in sight until it can be saved automatically.
+		impact = impact.WithReview(
+			"Signed stable release verified.",
+			"Save the recovery tool. Finish pending work.",
+			"Only the CLI changes. Services stay up.",
+			"Other saved changes need new plans.",
+			"Keep this review privately. Source commit", c.Commit,
+			"Current SHA-256", c.Before, "Proposed SHA-256", c.After,
+			"I'll save "+c.Current+" for rollback at", c.Previous(),
+		)
 	}
 	return impact
 }

@@ -37,6 +37,9 @@ func prepareApplication(s discovery.Snapshot, p catalog.Preparation) (operation,
 		i.Verification = append(i.Verification, "Supply privately in Portainer "+strings.Join(p.Inputs, ", "))
 	}
 	i.Verification = append(i.Verification, "Check deployment and runtime health separately.")
+	if p.FileStatus == catalog.FilesNone && len(p.Changes) == 0 {
+		i = i.WithReview(append([]string{"Portainer handles deployment. No containers start."}, i.Verification...)...)
+	}
 	return operation{i, p, func() error {
 		if err := catalog.Apply(p); err != nil {
 			return err
