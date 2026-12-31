@@ -310,10 +310,6 @@ func (p printer) impact(r plan.Request, i plan.Impact) {
 		p.text("When you install the update, Stacksmith saves a copy of the current version first.")
 	}
 	section("Recovery", []string{i.Recovery})
-	if r.Action == "update" && r.Target == "cli" && strings.Contains(i.Recovery, "\nsudo stacksmith-recover\n") {
-		p.text("Save the review privately off this host before approval")
-		p.raw("sudo stacksmith-recover export")
-	}
 	section("Verification", i.Verification)
 }
 
