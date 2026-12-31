@@ -125,19 +125,12 @@ func parse(args []string) (options, error) {
 			}
 		case "--help", "-h":
 			if len(o.args) == 0 {
-				for _, topic := range args[i+1:] {
-					if !strings.HasPrefix(topic, "-") {
-						o.args = append(o.args, topic)
-					}
-				}
+				o.args = []string{"help"}
+				continue
 			}
-			if len(o.args) == 0 || o.args[0] != "help" {
-				if o.preview && o.host != "" && slices.Equal(o.args, []string{"update"}) {
-					o.args = []string{"plan", "update"}
-				}
+			if o.args[0] != "help" {
 				o.args = append([]string{"help"}, o.args...)
 			}
-			return o, nil
 		case "--version", "-v":
 			if slices.Contains(args, "--help") || slices.Contains(args, "-h") {
 				o.args = []string{"help", "version"}

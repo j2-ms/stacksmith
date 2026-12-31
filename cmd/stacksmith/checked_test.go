@@ -115,7 +115,7 @@ func TestHelpFollowsTheTaskAndKeepsPreviews(t *testing.T) {
 	}
 	for _, line := range []string{"upgrade", "update cli", "init combined", "join", "maintenance disable"} {
 		want := read("plan "+line+" --help", 0)
-		for _, variant := range []string{line + " --plan -h", "help " + line + " --plan"} {
+		for _, variant := range []string{line + " --plan -h", "help " + line + " --plan", "--help " + line + " --plan", line + " -h --plan"} {
 			got := read(variant, 0)
 			if got != want || !strings.Contains(got, "plan "+line) || strings.Contains(got, "\nstacksmith "+line+"\n") {
 				t.Errorf("%s changed the scope: %s", variant, got)

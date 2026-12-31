@@ -57,12 +57,12 @@ var topics = map[string]topic{
 		"See which values to supply in Portainer and which files Stacksmith can prepare. Run from a reviewed catalogue checkout or pass its absolute path with --catalog. This reads names only and generates no secrets.",
 		"stacksmith secrets list paperless"},
 	"plan": {
-		"plan CHANGE [--host NAME]",
+		"plan CHANGE",
 		"Preview a change and save it on the Linux host for 15 minutes. Choose adopt, init, join, prepare, maintenance, update, upgrade, uninstall, backup, restore, recover or egress. Add --help after the task for its inputs.",
 		sudoCLI + "plan adopt --component maintenance"},
 	"adopt": {
 		"adopt [--component NAME]",
-		"Record a write-once comparison baseline on apply. Choose portainer, agent, traefik, maintenance or applications. The default covers all recognized components. Existing workloads and owners stay in place.",
+		"Save a reference for future comparisons. In a terminal, choose a detected component. Use --component to select portainer, agent, traefik, maintenance, applications or all. A preview without a selection covers all recognized components. Existing workloads and owners stay in place.",
 		"stacksmith adopt --component maintenance --plan"},
 	"setup": {
 		"setup",
@@ -82,7 +82,7 @@ var topics = map[string]topic{
 		"stacksmith init combined --plan"},
 	"init filter": {
 		"init filter",
-		"Install a systemd service that limits which Docker information Traefik can read. Existing containers keep their mounts. Connect Traefik to the filtered socket separately.",
+		"Limit which Docker information Traefik can read. Installation enables the systemd socket now and at boot. If it already exists, testing it may start the filter service. Existing containers keep their mounts. Connect Traefik separately.",
 		sudoCLI + "init filter --plan"},
 	"join": {
 		"join [SERVER] [--config PATH]",
@@ -157,7 +157,7 @@ var topics = map[string]topic{
 		"Apply tests the deployed Iron Proxy with connection probes. Review destinations and policy first. System trust stays unchanged.",
 		sudoCLI + "egress verify --plan"},
 	"apply": {
-		"apply --plan ID [--host NAME]",
+		"apply --plan ID",
 		"This command starts the reviewed change without another prompt. Replace ID with the full single-use ID on the selected Linux host within 15 minutes. If the result is missing, check saved work before acting. Never retry automatically.",
 		sudoCLI + "apply --plan ID"},
 	"rollout": {
@@ -444,7 +444,9 @@ func (p printer) help(args []string, verbose bool) error {
 	} else {
 		p.title("Stacksmith" + p.sep() + name)
 	}
-	if runtime.GOOS != "linux" && (isChange(command) || command == "setup" || command == "resume" || command == "work" || command == "rollout") {
+	if runtime.GOOS != "linux" && (name == "apply" || name == "plan") {
+		p.text("Run commands that use sudo on the Linux host.")
+	} else if runtime.GOOS != "linux" && (isChange(command) || command == "setup" || command == "resume" || command == "work" || command == "rollout") {
 		p.text("Run these examples on the Linux host.")
 		p.executable = nil
 	}
@@ -464,15 +466,13 @@ func (p printer) help(args []string, verbose bool) error {
 	}
 	if name == "plan" {
 		p.text("plan update previews routine services. plan update cli previews the CLI. Use upgrade to check all managed services on one host.")
-		if verbose {
-			p.text("From a workstation, select a host with an installed CLI")
-			p.raw("stacksmith plan adopt --host compute --inventory fleet.yml")
-			p.text("For supported previews, --fleet saves one review per host. Approval always targets a single host.")
-		}
+		p.text("From a workstation, select a host with an installed CLI")
+		p.shell("stacksmith plan adopt --host compute --inventory fleet.yml")
+		p.text("For supported previews, --fleet saves one review per host. Approval always targets a single host.")
 	}
 	if name == "apply" {
-		p.text("For an SSH preview, use that same host and inventory")
-		p.raw("stacksmith apply --plan ID --host compute --inventory fleet.yml")
+		p.text("To start an approved change over SSH, use the same host and inventory as the preview")
+		p.shell("stacksmith apply --plan ID --host compute --inventory fleet.yml")
 	}
 	if name == "egress" {
 		if preview {
@@ -492,7 +492,7 @@ func (p printer) help(args []string, verbose bool) error {
 		p.text("Stacksmith prepares offline recovery before replacement. After a disconnect, check this host without starting the CLI.")
 		p.raw("sudo stacksmith-recover")
 		if verbose {
-			p.text("To keep a private review copy off this host before approval")
+			p.text("If the recovery tool is already installed, export a private copy of the review before approval")
 			p.raw("sudo stacksmith-recover export")
 			p.text("Restoring a compatible previous CLI requires a separate decision. Services, settings and data stay in place.")
 		}

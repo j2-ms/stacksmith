@@ -130,6 +130,22 @@ func TestBriefHelpExplainsInventoryPrivacy(t *testing.T) {
 	}
 }
 
+func TestRemoteApprovalHelpUsesTheLocalClientAndNamesTheConsequence(t *testing.T) {
+	for _, cmd := range []string{"plan", "apply"} {
+		var out bytes.Buffer
+		p := printer{out: &out, width: 44, executable: func() string { return "./workstation" }}
+		if err := p.help([]string{cmd}, false); err != nil {
+			t.Fatal(err)
+		}
+		plain := strings.Join(strings.Fields(out.String()), " ")
+		if !strings.Contains(plain, "./workstation "+cmd) || !strings.Contains(plain, "sudo stacksmith "+cmd) ||
+			strings.Contains(plain, "sudo ./workstation") || strings.Contains(plain, "[--host NAME]") ||
+			cmd == "apply" && !strings.Contains(plain, "start an approved change over SSH") {
+			t.Fatal(out.String())
+		}
+	}
+}
+
 func TestShellArgumentQuoting(t *testing.T) {
 	for _, tc := range []struct{ arg, posix, powershell string }{
 		{"operator@compute", "operator@compute", "operator@compute"},
