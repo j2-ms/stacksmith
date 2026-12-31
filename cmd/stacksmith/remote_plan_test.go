@@ -34,6 +34,19 @@ func TestRemotePlanShorthand(t *testing.T) {
 	}
 }
 
+func TestRemoteCatalogOrderSurvivesLeadingOptions(t *testing.T) {
+	for _, task := range []string{"prepare demo --plan", "catalog search demo", "verify demo", "secrets list demo"} {
+		want, err := parse(strings.Fields(task + " --host spark --catalog /a --catalog /b"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := parse(strings.Fields("--catalog /a " + task + " --catalog /b --host spark"))
+		if err != nil || !reflect.DeepEqual(got, want) {
+			t.Fatalf("%s: %v, %v, want %v", task, got.remote, err, want.remote)
+		}
+	}
+}
+
 func TestRemotePlanScope(t *testing.T) {
 	for _, tc := range []struct {
 		args string
@@ -53,6 +66,7 @@ func TestRemotePlanScope(t *testing.T) {
 		{"init server --config /a", plan.Request{Action: "init", Target: "server", Config: "/b"}, false},
 		{"prepare app", plan.Request{Action: "prepare", Target: "app", Catalogs: []string{"/remote"}}, true},
 		{"prepare app --catalog /a --catalog /b", plan.Request{Action: "prepare", Target: "app", Catalogs: []string{"/a", "/b"}}, true},
+		{"--catalog /a prepare app --catalog /b", plan.Request{Action: "prepare", Target: "app", Catalogs: []string{"/a", "/b"}}, true},
 		{"prepare app --catalog /a --catalog /b", plan.Request{Action: "prepare", Target: "app", Catalogs: []string{"/b", "/a"}}, false},
 	} {
 		o, err := parse(strings.Fields(tc.args + " --plan --host spark --inventory private.yml"))

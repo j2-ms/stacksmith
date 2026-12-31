@@ -26,7 +26,7 @@ func (c upgradeService) pinned() string {
 func (c upgradeService) fetch(ctx context.Context, arch string) error {
 	ctx, cancel := context.WithTimeout(ctx, 6*time.Minute)
 	defer cancel()
-	progress.Report(ctx, "Downloading the reviewed "+c.label()+" image")
+	progress.Step(ctx, "Downloading the reviewed "+c.label()+" image")
 	if _, err := command(ctx, nil, "docker", "pull", "--quiet", c.pinned()); err != nil {
 		return progress.Failure("Could not download all reviewed images. Check Docker and registry access. No service replacement started")
 	}
@@ -122,6 +122,7 @@ func (u Upgrade) prepare(ctx context.Context, lock *os.File) error {
 	}
 	// Downloads can take minutes. Re-resolve every tag and read the
 	// encrypted snapshot again while holding both locks, before any restart.
+	progress.Step(ctx, "Checking downloaded images before restarting services")
 	s, err = lockedSnapshot(ctx, lock)
 	if err != nil {
 		return stopped
@@ -216,7 +217,7 @@ func (u Upgrade) run(ctx context.Context, results []Result, change func(Upgrade,
 		if c.Name == "portainer" && (u.Backup.Digest == "" || !time.Now().Before(u.Backup.Expires)) {
 			return expiredBackup
 		}
-		progress.Report(ctx, "Replacing and checking "+c.label()+" on "+u.Host)
+		progress.Step(ctx, "Replacing and checking "+c.label()+" on "+u.Host)
 		// Recheck each completed service by its verified running identity,
 		// including a newly migrated Server before replacing its local Agent.
 		active := u

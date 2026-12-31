@@ -138,6 +138,9 @@ func readVersion(ctx context.Context, host string, transport http.RoundTripper) 
 	if ctx.Err() != nil {
 		return "", ctx.Err()
 	}
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return "", errors.New("Access to GET /api/status was denied. Ask the Server administrator to allow status-only HTTPS access from this host's Tailscale address. This check needs no sign-in access.")
+	}
 	if resp.StatusCode != 200 || e != nil || len(data) > 65536 || json.Unmarshal(data, &out) != nil || !version.MatchString(out.Version) {
 		return "", errors.New("Could not confirm the Portainer Server version. Check access to GET /api/status over HTTPS.")
 	}
@@ -157,10 +160,17 @@ func credential(target string) (string, error) {
 	}
 	t := strings.TrimSpace(string(b))
 	if !validToken(t) {
-		return "", errors.New("Check the " + name + " file privately. Use a dedicated token of 32 to 256 characters.")
+		return "", errors.New("Check the " + name + " file privately. " + tokenGuidance(target))
 	}
 	// Bind the exact file contents. Only trim when passing the value on.
 	return string(b), nil
+}
+
+func tokenGuidance(role string) string {
+	if role == "join" {
+		return "Use the Server's existing AGENT_SECRET. Ask its administrator to confirm the value privately. It must contain 32 to 256 letters, digits, underscores or hyphens."
+	}
+	return "Use a dedicated token of 32 to 256 letters, digits, underscores or hyphens."
 }
 
 var tailnet = netip.MustParsePrefix(discovery.TailnetRange)
@@ -250,8 +260,11 @@ func Plan(ctx context.Context, s discovery.Snapshot, target, path, requested str
 		if !vacant(root + "/docker") {
 			return c, errors.New("The reserved Docker configuration path already exists. Preserve it for review.")
 		}
-		err := planFilter(ctx, &c)
-		return c, err
+		if err := planFilter(ctx, &c); err != nil {
+			return c, err
+		}
+		c.describeStandaloneFilter()
+		return c, nil
 	}
 	if target != "join" && target != "server" && target != "combined" {
 		return c, errors.New("Choose server, combined or filter.")

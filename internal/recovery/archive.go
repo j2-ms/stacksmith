@@ -96,7 +96,7 @@ func (repo repository) save(ctx context.Context, r receipt, reader io.Reader) (r
 		return r, err
 	}
 	r.Checksum = hex.EncodeToString(hash.Sum(nil))
-	progress.Report(ctx, "Reading back the encrypted snapshot and checking the archive")
+	progress.Step(ctx, "Reading back the encrypted snapshot and checking the archive")
 	digest, err := repo.verify(ctx, r.Snapshot, io.Discard)
 	if err != nil || digest != r.Checksum {
 		return r, errors.New("backup readback or structural verification failed, no receipt published")

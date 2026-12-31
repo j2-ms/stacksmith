@@ -160,10 +160,12 @@ func Filter(entries []Entry, query string) []Entry {
 	return filtered
 }
 
+var ErrPath = errors.New("use a clean absolute catalogue path")
+
 // CheckCheckout validates a catalogue root without loading unrelated apps.
 func CheckCheckout(root string) error {
 	if !filepath.IsAbs(root) || root != filepath.Clean(root) || strings.ContainsAny(root, "\r\n\x1b") {
-		return errors.New("use a clean absolute catalogue path")
+		return ErrPath
 	}
 	info, err := os.Lstat(root)
 	if err != nil {
@@ -177,7 +179,7 @@ func CheckCheckout(root string) error {
 
 func load(root, id string) (e Entry, m descriptor, err error) {
 	if !slug.MatchString(id) {
-		return e, m, errors.New("invalid service ID")
+		return e, m, ErrInvalidID
 	}
 	if err = CheckCheckout(root); err != nil {
 		return

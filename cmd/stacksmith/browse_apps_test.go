@@ -40,3 +40,35 @@ func TestCatalogueUsesTheListedSource(t *testing.T) {
 		t.Fatal(err, calls, out.String(), diag.String())
 	}
 }
+
+func TestCatalogueChangesExplainHowToReload(t *testing.T) {
+	root := t.TempDir()
+	entry := catalog.Entry{ID: "demo", Name: "Demo", Root: root, Digest: strings.Repeat("a", 64)}
+	revised := entry
+	revised.Digest = strings.Repeat("b", 64)
+	var out, diag bytes.Buffer
+	optionsForList := options{args: []string{"catalog", "list"}, roots: []string{root}}
+	g := newGuide(t.Context(), strings.NewReader("1\n*\n1\n\n"),
+		printer{out: &out, width: 44, guided: true}, printer{out: &diag, width: 44}, optionsForList)
+	g.workstation = true
+	calls := 0
+	g.run = func(_ context.Context, o options) (any, int, error) {
+		calls++
+		if !slices.Equal(o.roots, optionsForList.roots) {
+			t.Fatal(o.roots)
+		}
+		if calls == 2 && slices.Equal(o.args, optionsForList.args) {
+			return []catalog.Entry{revised}, 0, nil
+		}
+		if !slices.Equal(o.args, []string{"secrets", "list", "demo"}) {
+			t.Fatal(o.args)
+		}
+		return catalog.Preparation{Entry: revised, FileStatus: catalog.FilesProposed, Inputs: []string{"DEMO_USER"}}, 0, nil
+	}
+	err := g.browseApps([]catalog.Entry{entry}, optionsForList)
+	if err != nil || calls != 3 || !strings.Contains(strings.Join(strings.Fields(diag.String()), " "), "type * to reload") ||
+		strings.Count(out.String(), "DEMO_USER") != 1 || !strings.Contains(out.String(), "Linux Docker host") ||
+		strings.Contains(out.String(), "sudo ") || strings.Contains(out.String(), "Review file preparation?") {
+		t.Fatal(err, out.String(), diag.String())
+	}
+}

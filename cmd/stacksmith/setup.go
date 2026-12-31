@@ -19,7 +19,19 @@ func (g *guide) setupInputs(role string) (*base.Setup, error) {
 			return nil, g.ctx.Err()
 		}
 		g.diag.warn(explanation(err.Error()))
-		g.diag.next("After resolving this, continue with", installedCLI, "setup")
+		if errors.Is(err, base.ErrAgentForwarding) {
+			g.diag.raw(bootstrapGuide + "join-an-agent")
+			return nil, applyFailed
+		}
+		g.diag.text("After resolving this, continue with")
+		switch role {
+		case "join":
+			g.diag.shell("stacksmith join")
+		case "combined":
+			g.diag.shell("stacksmith init combined --setup")
+		default:
+			g.diag.shell("stacksmith setup")
+		}
 		return nil, applyFailed
 	}
 	if s.HasConfig() && s.HasToken() && !s.NeedsDevices() {
@@ -261,6 +273,8 @@ func (g *guide) setupField(s *base.Setup, field string) error {
 	case "token", "secret":
 		label := "Cloudflare token"
 		if field == "secret" {
+			g.p.text("Before sharing the secret, confirm that " + s.Address + " can read GET /api/status over HTTPS on " + cfg.Server + ". Ask for status access only. The Agent needs no sign-in access.")
+			g.p.text("Before registration, only that Server should be able to reach this Agent on TCP 9001.")
 			g.p.text("Use the existing Server's AGENT_SECRET. Get it privately from its administrator.")
 			label = "Shared Agent secret"
 		} else {

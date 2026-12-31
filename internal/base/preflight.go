@@ -102,6 +102,22 @@ func planFilter(ctx context.Context, c *Change) error {
 	return nil
 }
 
+// A request to an existing systemd socket can start its service. This
+// needs a decision even though there are no unit files to install.
+func (c *Change) describeStandaloneFilter() {
+	const handoff = "Existing containers keep their mounts. Switching Traefik is a separate step."
+	if c.FilterExisting {
+		c.Impact.Recovery = "Keep the existing units and investigate any failed socket check before switching Traefik."
+		c.Impact.Verification = append(c.Impact.Verification, "Testing the installed socket may start the Docker filter service.")
+		c.Impact = c.Impact.WithReview("The Docker filter is already installed. Testing the socket may start its service.",
+			filterSocket, handoff)
+		return
+	}
+	c.Impact = c.Impact.WithReview("Install the systemd Docker filter. Enable its socket now and at boot.",
+		"Only root can use this socket for filtered Docker access", filterSocket, handoff,
+		"If installation stops, partial files can remain.")
+}
+
 func installFilter(ctx context.Context, c Change) error {
 	existing, e := filterExists(ctx)
 	if e != nil || existing != c.FilterExisting {

@@ -121,6 +121,73 @@ func TestFleetInspectionRetainsSelectionAndUsesOneConnectionPerHost(t *testing.T
 	}
 }
 
+func TestFleetGroupsOnlyConfirmedInspectionsAndKeepsExceptionsBesideTheirHost(t *testing.T) {
+	inv := fleet.Inventory{Hosts: map[string]fleet.Host{}}
+	for _, name := range []string{"alpha", "alias", "lost", "nolist", "sick"} {
+		inv.Hosts[name] = fleet.Host{Role: "server", Address: "ops@" + name}
+	}
+	rows, code, err := inspectFleet(t.Context(), inv, "", func(_ context.Context, address string) (discovery.Snapshot, error) {
+		s, err := fixtureObservation(address)
+		if err != nil || s.Host == "untrusted" {
+			return s, err
+		}
+		s.Issues = append(s.Issues, "tailscale.serve-unknown")
+		s.Tailscale = discovery.Tailscale{Known: true, Connected: true, IPs: []string{"100.64.0.2"}}
+		switch s.Host {
+		case "nolist":
+			// Without a Docker list the probe cannot identify Portainer.
+			s.Docker, s.Role = false, "unknown"
+			s.Issues = []string{"docker.list-incomplete", "remote.credentials-unverified", "remote.journals-unverified"}
+			s.Tailscale.Connected = false
+		case "sick":
+			s.Tailscale.AgentFunnel = true
+			s.Maintenance = discovery.Maintenance{
+				Installed: true, Pending: []string{"agent"}, TimerState: "inactive", ServiceState: "active",
+			}
+			s.Issues = append(s.Issues, "maintenance.lock-unavailable")
+		case "alpha":
+			// Repeated codes on one host cannot make its gap look universal.
+			s.Issues = append(s.Issues, "new.check", "new.check", "new.check")
+		}
+		return s, nil
+	})
+	if err != nil || code != 1 || len(rows) != 5 {
+		t.Fatal(err, code, rows)
+	}
+	before, _ := json.Marshal(rows)
+	for _, width := range []int{20, 44, 80} {
+		var out bytes.Buffer
+		o := options{args: []string{"inspect"}, all: true, inventory: "fleet.yml"}
+		(printer{out: &out, width: width, ascii: true}).render(rows, o, code)
+		screen := strings.Join(strings.Fields(out.String()), " ")
+		rest := screen
+		for _, part := range []string{
+			"3 failed, 2 partial, 0 succeeded", "Needs attention - sick", "alias - Failed", "Unconfirmed response", "Reported hostname untrusted",
+			"lost - Failed", "nolist - Failed", "Role unknown", "Expected role server", "nolist - Unconfirmed inspection",
+			"Docker inventory unavailable", "number of containers is unknown", "Tailscale disconnected",
+			"Partial inspections", "Credentials and journals unchecked", "Tailscale connected", "Tailscale Serve settings are unknown.",
+			"sick - server - 1 container seen", "Funnel is enabled", "Pending maintenance on agent", "Maintenance lock busy",
+			"web - unhealthy", "Next run - unknown", "The service can continue",
+			"alpha - server - 0 containers seen", "Unchecked - new.check", "replace --fleet with --host NAME",
+		} {
+			var found bool
+			_, rest, found = strings.Cut(rest, part)
+			if !found {
+				t.Fatalf("missing or out of order %q at %d columns: %s", part, width, out.String())
+			}
+		}
+		if strings.Count(screen, "Credentials and journals unchecked") != 3 || strings.Contains(screen, "nolist - server") ||
+			strings.Count(screen, "Tailscale Serve settings are unknown.") != 1 ||
+			strings.Count(screen, "Unchecked - new.check") != 1 ||
+			strings.Contains(screen, "PRIVATE") || strings.Contains(screen, "stacksmith inspect") || strings.Contains(screen, "sudo") {
+			t.Fatal(out.String())
+		}
+	}
+	if after, _ := json.Marshal(rows); !bytes.Equal(before, after) {
+		t.Fatal("rendering altered the JSON response")
+	}
+}
+
 func TestFleetRequiresExplicitValidInventoryScope(t *testing.T) {
 	t.Chdir(t.TempDir())
 	writeInventoryFixture(t, "fleet.yml", "alpha")

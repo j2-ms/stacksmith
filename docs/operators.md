@@ -61,7 +61,11 @@ stacksmith inspect --fleet --inventory fleet.local.yml
 
 On Linux, [verify the installation](release.md#first-install) and [confirm that sudo selects it](release.md#find-the-active-copy). Interactive tasks can use system sudo to request administrator access. Signing in grants access. You decide separately whether to start a change. [Guided Server setup](bootstrap.md#guided-server-setup) also asks before saving private settings.
 
-Review the host, effects, recovery and time left. **Enter** or **n** leaves the plan for later. To start now, answer **y** at `[y/N]` or type the exact word shown for a higher-impact change. Use `--plan` on a change to stop at the preview. **`apply --plan ID` starts the approved change without another prompt.**
+When the requested state is verified, the interactive command can finish immediately. For example, an up-to-date service check shows the installed versions and exits. There is no approval or new work record. An incomplete check still needs attention.
+
+When a decision is needed, review the host, proposed changes, downtime and recovery. Type `details` at the question to see the full evidence, including paths, hashes and the exact ID. Use `--verbose` from the start for individual checks and full reviews. The time shown is measured when the question appears. Reading more or correcting an answer never adds time.
+
+**Enter** or **n** postpones a reviewed change. To start now, answer **y** at `[y/N]` or type the exact word shown for a higher-impact change. For a saved preview even when everything is current, use `--plan`. **`apply --plan ID` starts the approved change without another prompt.**
 
 Run `stacksmith resume` on the original host. A number opens the record read-only. For an eligible plan, you can request a recheck before making a fresh decision within the original 15 minutes. Check [saved work and receipts](work.md) after a disconnect. Never retry an uncertain operation.
 
@@ -77,7 +81,9 @@ sudo stacksmith doctor
 sudo stacksmith plan adopt --component maintenance
 ```
 
-In a Linux terminal, `stacksmith adopt` shows detected components and gaps. Review existing owners, storage, current images, listeners, timer and active transactions. A plan writes only private metadata. Repeat for `portainer`, `agent`, `traefik` or `applications` as applicable, or use `adopt` for all recognized components.
+In a Linux terminal, `stacksmith adopt` lists detected components. Choose `portainer`, `agent`, `traefik`, `maintenance` or `applications` as applicable. When all checks are available, the default covers all recognized components. Check existing owners, storage, images, listeners and active work. Matching baselines need no approval.
+
+If maintenance checks are incomplete, choose a single listed component or press Enter to cancel and check `sudo stacksmith status`. If your account cannot inspect Docker, Stacksmith offers to check again with sudo before reviewing all components. With no matching inventory it saves nothing.
 
 Adoption saves a write-once reference under `/var/lib/stacksmith/baseline`. The current owner keeps control. Run `sudo stacksmith doctor` to compare the host against available baselines. Container and image IDs can differ after an update. Investigate drift before changing anything. Preserve project names, credentials and volume identities. Never run a fresh bootstrap over an existing deployment.
 

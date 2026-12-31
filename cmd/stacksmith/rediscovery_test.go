@@ -111,7 +111,7 @@ func TestDeferralUsesTheShortestApplicableReturn(t *testing.T) {
 		var out bytes.Buffer
 		g := guide{local: tc.local, p: printer{out: &out, width: 44, ascii: true}}
 		g.continueLater(tc.request)
-		if !strings.HasSuffix(out.String(), "\nstacksmith "+tc.want+"\n") {
+		if !strings.HasSuffix("\n"+out.String(), "\nstacksmith "+tc.want+"\n") {
 			t.Fatal(tc, out.String())
 		}
 	}
@@ -126,14 +126,14 @@ func TestReturnPreservesTheOriginalPlanAndAsksBeforeCheckingAnAgent(t *testing.T
 		item := plan.New(time.Now(), request, discovery.Snapshot{Host: "cedar"}, "first review", plan.Impact{})
 		if request.Action == "join" {
 			var out bytes.Buffer
-			g := simulatedTask(t, &out, "yes\n", freshAnswer{"Recheck this plan", "\n"})
+			g := simulatedTask(t, &out, "yes\n", freshAnswer{"Recheck on", "\n"})
 			if err := g.resumeSetup(savedItem(item)); err != nil || !strings.Contains(out.String(), request.Target+" over HTTPS") {
 				t.Fatal(err, out.String())
 			}
 		}
 		var answers []freshAnswer
 		if request.Action == "join" {
-			answers = append(answers, freshAnswer{"Recheck this plan", "y\njoin\n"})
+			answers = append(answers, freshAnswer{"Recheck on", "y\njoin\n"})
 		}
 		answers = append(answers, freshAnswer{"cedar", "\n"})
 		var out bytes.Buffer

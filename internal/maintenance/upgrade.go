@@ -147,13 +147,21 @@ func (u Upgrade) impact() plan.Impact {
 	if !u.Scheduled {
 		i.Preserves = append(i.Preserves, "No scheduler will be installed or enabled.")
 	}
-	var outages, rollback []string
+	var outages, rollback, review, current []string
 	for _, c := range u.Services {
 		if c.current() {
-			i.Preserves = append(i.Preserves, c.label()+" "+c.Current+" is current.")
+			line := c.label() + " " + c.Current + " is current."
+			i.Preserves = append(i.Preserves, line)
+			review = append(review, line)
+			current = append(current, c.label()+" "+c.Current)
 		} else {
 			i.Changes = append(i.Changes, fmt.Sprintf("%s %s to %s. Replace image %s with platform manifest %s.", c.label(), c.Current, c.Target, c.ImageID, c.Proposed.Manifest))
 			i.Restarts = append(i.Restarts, c.label())
+			if c.Current == c.Target {
+				review = append(review, c.label()+" "+c.Current+" restarts with a different image at the same version.")
+			} else {
+				review = append(review, "Restart "+c.label()+" "+c.Current+" with "+c.Target+".")
+			}
 		}
 		switch c.Name {
 		case "portainer":
@@ -169,7 +177,11 @@ func (u Upgrade) impact() plan.Impact {
 				outages = append(outages, "Agent management pauses during replacement.")
 				rollback = append(rollback, "Agent")
 			}
-			i.Verification = append(i.Verification, "Match the local Agent to "+u.Server.Host+" only after checking its running version. Confirm authenticated connectivity separately in Portainer.")
+			agentCheck := "Match the local Agent to " + u.Server.Host + " only after checking its running version. Confirm authenticated connectivity separately in Portainer."
+			i.Verification = append(i.Verification, agentCheck)
+			if !c.current() {
+				review = append(review, "The Agent will match the Server on "+u.Server.Host+".")
+			}
 		case "traefik":
 			if !c.current() {
 				outages = append(outages, "Local routing pauses during the Traefik restart.")
@@ -178,6 +190,9 @@ func (u Upgrade) impact() plan.Impact {
 			i.Verification = append(i.Verification, "Check the local Traefik HTTPS listener, private ping endpoint and Docker discovery filter.")
 		}
 	}
+	if len(current) > 0 && len(current) == len(u.Services) {
+		return i.WithResult(current...)
+	}
 	if len(i.Restarts) > 0 {
 		i.Changes = append(i.Changes, "Download reviewed images and update their local tags. Keep recovery records in "+journalDir+".")
 		i.Downtime = strings.Join(outages, " ")
@@ -185,6 +200,21 @@ func (u Upgrade) impact() plan.Impact {
 		if len(rollback) != 0 {
 			i.Recovery += " It attempts local rollback for a failed replacement of " + strings.Join(rollback, " or ") + "."
 		}
+		if i.BackupRequired {
+			review = append([]string{"Backup verified until " + u.Backup.Expires.UTC().Format("2 Jan, 15:04:05 UTC") + "."}, review...)
+		}
+		review = append(review, "Download images and update local tags.", i.Downtime)
+		if i.BackupRequired {
+			review = append(review, "A migrated database may need a backup restore. Never downgrade it.")
+		}
+		if len(rollback) != 0 {
+			review = append(review, "Stacksmith stops on failure. It attempts rollback only for a failed "+strings.Join(rollback, " or ")+" replacement.")
+		} else {
+			review = append(review, "Stacksmith stops on failure.")
+		}
+	} else {
+		review = append(review, "Check only. No image pulls or restarts.")
 	}
-	return i
+	review = append(review, "No CLI, app, schedule or other host changes.")
+	return i.WithReview(review...)
 }

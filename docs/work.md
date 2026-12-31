@@ -12,7 +12,7 @@ Lost a terminal or deferred a decision? On the **original Linux host**, run `sta
 sudo stacksmith work
 ```
 
-The newest plans appear first. The list includes every unused or uncertain item and up to ten completed or expired items. Add `--verbose` for older records. In `stacksmith resume`, choose the number of the record you want to read. A later change to the list cannot redirect the choice. Enter alone stops. Reading a record never starts a change.
+The newest changes appear first. The list includes every unused or uncertain item and up to ten completed or expired items. Use `sudo stacksmith work --verbose` for all records with full IDs and times, including completed and expired work. In `stacksmith resume`, choose a record by number. A later change to the list cannot redirect your choice. Enter alone stops. Reading a record never starts a change.
 
 To see the original impact, expiry and receipt evidence directly, supply the full 64-character ID from the list. In Bash, read it into a variable to keep the ID out of the command history.
 
@@ -24,7 +24,7 @@ Keep this output private. The list and details can identify hosts, projects, loc
 
 ## Resume an unused plan
 
-1. Confirm the host, task and original impact. Answer **y** when asked whether to recheck it. This can contact a service or download signed files. Rechecking alone never applies the change or extends the 15-minute window. If the host or devices changed, [guided setup](bootstrap.md#guided-server-setup) can offer a separate review of corrected settings and a new plan.
+1. Confirm the host and task. Type `details` to see the original impact and ID. Answer **y** to recheck the selection. This can contact a service or download signed files. Rechecking alone never applies a change or extends the 15-minute window. If the host or devices changed, [guided setup](bootstrap.md#guided-server-setup) can offer a separate review of corrected settings.
 2. Review the current effect. Type `details` where offered to check the full ID and expiry. If authorized, answer the question on screen. A local Server or combined installation then asks for a temporary password in private. Enter without a password cancels. Stacksmith checks the reviewed plan again under the host lock before starting.
 3. Enter leaves it for later. If another session acted first, the executable changed, evidence is missing or the time ran out, stop and [check the evidence](#read-the-evidence). Only a new review can authorize a different change. An Agent rollout belongs to its [coordinator](../internal/rollout/README.md#recovery).
 
@@ -52,7 +52,7 @@ sudo stacksmith work removal
 
 Run `sudo stacksmith work removal` for a read-only check. The report separates known blockers, unavailable evidence and callers you must review with their owners. It checks saved work, rollout progress, the installed CLI, filter and observer dependencies, and maintenance journals. An unused plan can block removal until expiry, including a previously deferred removal. A missing receipt needs [independent reconciliation](release.md#reconcile-interrupted-work-before-removal).
 
-`stacksmith uninstall cli` checks the same dependencies before offering a preview. If checks pass, type `plan` to save a proposal only. Confirm with `remove` after review or press Enter to defer it. Use `stacksmith resume` to return to that removal.
+`stacksmith uninstall cli` checks the same dependencies. After moving any external callers, answer **y** to review removal. Enter at this first question exits without saving anything. Record the digest and ID off-host, then type `remove` to remove the CLI or press Enter to defer. Use `stacksmith resume` to return to an ordinary removal. An unresolved earlier outcome needs [independent reconciliation](release.md#reconcile-interrupted-work-before-removal) and can block resumption.
 
 Hand off fleet calls, external jobs and custom services even when local checks pass. A [removal preview and approval](release.md#uninstall-the-cli) still require their own checks.
 

@@ -13,7 +13,6 @@ import (
 	"regexp"
 	"runtime"
 	"slices"
-	"strings"
 	"syscall"
 	"time"
 
@@ -81,11 +80,13 @@ func (o options) operatorArgs(guided bool) ([]string, error) {
 		valid = guided && plain && (target == "" || target == "removal")
 	case "adopt":
 		valid = adopt.ValidComponent(target)
-	case "prepare", "backup", "restore":
+	case "prepare":
 		valid = appID.MatchString(target)
-	case "recover":
-		app, id, _ := strings.Cut(target, "@")
-		valid = appID.MatchString(app) && plan.ValidID.MatchString(id)
+	case "backup", "restore", "recover", "egress":
+		if err := validateProtectionTarget(cmd, target, true); err != nil {
+			return nil, err
+		}
+		valid = true
 	case "init":
 		valid = target == "server" || target == "combined" || target == "filter" && o.config == ""
 	case "join":
@@ -98,8 +99,6 @@ func (o options) operatorArgs(guided bool) ([]string, error) {
 		valid = target == "cli" || target == "server" || target == "" && !plain
 	case "uninstall":
 		valid = target == "cli"
-	case "egress":
-		valid = target == "init" || target == "verify"
 	}
 	if !valid {
 		return nil, invalid
@@ -251,6 +250,9 @@ func (g *guide) access(o options) (bool, error) {
 		if err != nil {
 			return true, err
 		}
+		if !o.verbose {
+			progress.Step(g.ctx, "Checking the published stable version of Stacksmith")
+		}
 		c, err := cliupdate.CheckStable(g.ctx, version)
 		if errors.Is(err, cliupdate.ErrLatest) {
 			g.p.title(host + g.p.sep() + "Stacksmith " + version)
@@ -263,7 +265,7 @@ func (g *guide) access(o options) (bool, error) {
 		}
 		g.binding = plan.Digest(c)
 		g.p.title(host + g.p.sep() + "Stacksmith " + version + " to " + c.Tag)
-		g.p.text("Services and timers keep running. Finish pending work and check compatibility before replacing the CLI. The previous executable is saved during installation.")
+		g.p.text("Finish pending work and check compatibility first.")
 	}
 	if !g.child && os.Geteuid() != 0 {
 		return true, g.requestAccess(o)
@@ -302,20 +304,24 @@ func (g *guide) requestAccess(o options) error {
 		return errors.New("The system sudo program is missing or unsafe. No task started. Ask an administrator on this host to run it.")
 	}
 	cmd, target := o.localCommand()
-	reason := "prepare a plan for " + taskName(cmd, target)
+	reason := "check " + taskName(cmd, target)
 	switch {
 	case cmd == "work" && target == "removal":
-		reason = "check removal dependencies and private work before saving any plan"
+		reason = "check what still needs this CLI"
 	case cmd == "work":
 		reason = "read private work and receipts"
 	case cmd == "join":
 		reason = "check the configured Portainer Server"
 	case o.setup:
 		reason = "check private Server settings"
+	case cmd == "update" && target == "cli" && o.candidate:
+		reason = "verify candidate " + o.tag + " and the way back to stable"
+	case cmd == "update" && target == "cli" && o.tag != "":
+		reason = "verify " + o.tag + " against your chosen commit"
 	case cmd == "update" && target == "cli":
-		reason = "verify and save the Stacksmith update for review"
+		reason = "verify the signed update"
 	case cmd == "upgrade":
-		reason = "check managed services and backups for this upgrade"
+		reason = "check for service updates"
 	}
 	var notice bytes.Buffer
 	p := g.p
@@ -323,9 +329,8 @@ func (g *guide) requestAccess(o options) error {
 	if o.setup || cmd == "join" && target == "" {
 		p.text("I need sudo to finish checking " + host + ". Nothing will be installed yet.")
 	} else {
-		p.title("Administrator access on " + host)
-		p.text("Stacksmith needs administrator access to " + reason + ".")
-		p.text("sudo may ask for your password. Signing in does not approve a change.")
+		p.text("I need sudo on " + host + " to " + reason + ".")
+		p.text("Signing in does not approve a change.")
 	}
 	// Rediscovery already explained the read-only check before asking.
 	if !o.firstHost {

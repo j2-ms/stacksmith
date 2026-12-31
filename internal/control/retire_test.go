@@ -106,6 +106,32 @@ func TestWorkEvidence(t *testing.T) {
 	}
 }
 
+func TestSavedCLISelectionStaysOutOfWorkJSON(t *testing.T) {
+	for _, request := range []plan.Request{
+		{Action: "update", Target: "cli", Tag: "v1.2.3", PublishedStable: true},
+		{Action: "update", Target: "cli", Tag: "v1.2.4", Candidate: true},
+		{Action: "update", Target: "cli", Tag: "v1.2.2", Commit: strings.Repeat("b", 40)},
+	} {
+		x := plan.New(time.Now(), request, discovery.Snapshot{Host: "cedar"}, nil, plan.Impact{})
+		for _, detail := range []bool{false, true} {
+			item, _ := inspectItem(x.ID, journalRecord{}, true, x.Created, detail, func(path string) ([]byte, error) {
+				if path == plans+"/"+x.ID+".json" {
+					return []byte(line(t, x)), nil
+				}
+				return nil, os.ErrNotExist
+			})
+			if item.Status != "unused" || item.Tag != request.Tag || item.Candidate != request.Candidate || item.PublishedStable != request.PublishedStable {
+				t.Fatal(item)
+			}
+			raw := line(t, item)
+			item.Tag, item.Candidate, item.PublishedStable = "", false, false
+			if raw != line(t, item) {
+				t.Fatal("display fields changed the work report", raw)
+			}
+		}
+	}
+}
+
 func TestLongJournal(t *testing.T) {
 	line := `{"action":"rollout","progress":{"schemaVersion":1,"status":"complete","verified":["` + strings.Repeat("a", 1<<16) + `"]}}` + "\n"
 	if _, err := scanJournal(t.Context(), strings.NewReader(strings.Repeat(line, 128)), ""); err != nil {

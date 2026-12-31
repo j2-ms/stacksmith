@@ -88,7 +88,7 @@ func TestTrialBindsInstallationAndInventoryAndKeepsOfflineEvidence(t *testing.T)
 	c.Trial = &Trial{Installation: Installation{Digest: c.Before, Inode: 14},
 		StableCommit: strings.Repeat("f", 40), Inventory: strings.Repeat("d", 64)}
 	review := c.Impact()
-	if !strings.Contains(review.Downtime, "new CLI calls fail") || len(review.Restarts) != 0 {
+	if !strings.Contains(review.Downtime, "new CLI calls fail") || len(review.Restarts) != 0 || review.Review() != nil {
 		t.Fatal("missing trial availability risk or unexpected restart", review)
 	}
 	summary := strings.Join(review.Changes, " ") + " " + review.Recovery + " " + strings.Join(review.Verification, " ")
@@ -120,7 +120,7 @@ func TestNewRecoveryToolRequiresItsOwnEvidence(t *testing.T) {
 	installed := c.Impact()
 	c.needsRecoveryTool = true
 	missing := c.Impact()
-	if plan.Digest(installed) == plan.Digest(missing) ||
+	if plan.Digest(installed) == plan.Digest(missing) || len(installed.Review()) == 0 || len(missing.Review()) != 0 ||
 		!strings.Contains(installed.Recovery, "sudo stacksmith-recover export") ||
 		strings.Contains(missing.Recovery, "sudo stacksmith-recover export") ||
 		!strings.Contains(strings.Join(missing.Changes, " "), binary+"-recover") ||
@@ -151,8 +151,35 @@ func TestPublishedUpdatesOnlyMoveForward(t *testing.T) {
 			t.Fatal("missing publisher trust warning")
 		}
 	}
-	strict := Change{Current: "v1.1.0", Tag: "v1.0.0"}
-	if !strings.Contains(strings.Join(strict.Impact().Changes, " "), "Strict downgrade") {
-		t.Fatal("missing explicit downgrade warning")
+}
+
+func TestStrictUpdatesKeepFullReview(t *testing.T) {
+	const commit = "0123456789012345678901234567890123456789"
+	pinned := Change{
+		Current: "v1.0.0", Tag: "v1.1.0", Commit: commit, PinnedReleaseID: "42",
+		Before: strings.Repeat("a", 64), After: strings.Repeat("b", 64), Manifest: strings.Repeat("c", 64),
+	}
+	// The same verified binaries qualify for a short review when the
+	// publisher selected the release. A strict pin records its ID separately.
+	stable := pinned
+	stable.ReleaseID, stable.TagObject, stable.PinnedReleaseID = pinned.PinnedReleaseID, commit, ""
+	if len(stable.Impact().Review()) == 0 {
+		t.Fatal("expected a short review for the published stable update")
+	}
+	for _, tc := range []struct{ current, policy string }{
+		{"v1.0.0", "Strict selection"},
+		{"v1.2.0", "Strict downgrade"},
+	} {
+		pinned.Current = tc.current
+		impact := pinned.Impact()
+		if impact.Review() != nil {
+			t.Errorf("%s received a short review", tc.policy)
+		}
+		changes := strings.Join(impact.Changes, " ")
+		for _, evidence := range []string{tc.policy, commit, pinned.Before, pinned.After} {
+			if !strings.Contains(changes, evidence) {
+				t.Errorf("%s review missing %q", tc.policy, evidence)
+			}
+		}
 	}
 }

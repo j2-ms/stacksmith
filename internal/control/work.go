@@ -49,6 +49,12 @@ type WorkItem struct {
 	Catalogs      []string             `json:"catalogs,omitempty"`
 	Impact        *plan.Impact         `json:"impact,omitempty"`
 	Components    []maintenance.Result `json:"components,omitempty"`
+
+	// Distinguish saved CLI versions in the local picker without changing
+	// the v1 work report or treating the saved choice as approval.
+	Tag             string `json:"-"`
+	Candidate       bool   `json:"-"`
+	PublishedStable bool   `json:"-"`
 }
 
 func (r WorkReport) Incomplete() bool {
@@ -206,6 +212,9 @@ func inspectItem(id string, entry journalRecord, journalKnown bool, now time.Tim
 		item.Host, item.Action, item.Target = p.Host, p.Request.Action, p.Request.Target
 		item.Created, item.Expires = p.Created, p.Expires
 		item.customConfig = p.Request.Config != ""
+		if item.Action == "update" && item.Target == "cli" {
+			item.Tag, item.Candidate, item.PublishedStable = p.Request.Tag, p.Request.Candidate, p.Request.PublishedStable
+		}
 		if detail {
 			item.Config, item.Catalogs = p.Request.Config, p.Request.Catalogs
 			item.Impact = &p.Impact

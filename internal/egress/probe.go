@@ -107,20 +107,28 @@ func verify(ctx context.Context, p Probe, pool *x509.CertPool, addr string) erro
 
 func check(ctx context.Context, p Probe, do func(*http.Request) (*http.Response, error)) error {
 	for _, test := range []struct {
-		path string
-		want int
-	}{{p.Allowed, http.StatusOK}, {p.Denied, http.StatusForbidden}} {
+		label string
+		path  string
+		want  int
+	}{{"allowed", p.Allowed, http.StatusOK}, {"denied", p.Denied, http.StatusForbidden}} {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+p.Host+test.path, nil)
 		if err != nil {
 			return errors.New("invalid probe target")
 		}
+		progress.Step(ctx, "Testing the "+test.label+" request through Iron Proxy")
 		resp, err := do(req)
 		if err != nil {
-			return progress.Failure("Iron HTTPS probe failed. Verify proxy health, key, client network and policy")
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return progress.Failure("Could not complete the " + test.label + " request. Check proxy health, certificate, client network and policy")
 		}
 		resp.Body.Close()
 		if resp.StatusCode != test.want {
-			return progress.Failure(fmt.Sprintf("Iron policy test expected HTTP %d but received %d", test.want, resp.StatusCode))
+			return progress.Failure(fmt.Sprintf("The %s request expected HTTP %d but received %d. Check the destination and proxy policy", test.label, test.want, resp.StatusCode))
 		}
 	}
 	return nil

@@ -130,6 +130,22 @@ func TestBriefHelpExplainsInventoryPrivacy(t *testing.T) {
 	}
 }
 
+func TestRemoteApprovalHelpUsesTheLocalClientAndNamesTheConsequence(t *testing.T) {
+	for _, cmd := range []string{"plan", "apply"} {
+		var out bytes.Buffer
+		p := printer{out: &out, width: 44, executable: func() string { return "./workstation" }}
+		if err := p.help([]string{cmd}, false); err != nil {
+			t.Fatal(err)
+		}
+		plain := strings.Join(strings.Fields(out.String()), " ")
+		if !strings.Contains(plain, "./workstation "+cmd) || !strings.Contains(plain, "sudo stacksmith "+cmd) ||
+			strings.Contains(plain, "sudo ./workstation") || strings.Contains(plain, "[--host NAME]") ||
+			cmd == "apply" && !strings.Contains(plain, "start an approved change over SSH") {
+			t.Fatal(out.String())
+		}
+	}
+}
+
 func TestShellArgumentQuoting(t *testing.T) {
 	for _, tc := range []struct{ arg, posix, powershell string }{
 		{"operator@compute", "operator@compute", "operator@compute"},
@@ -336,7 +352,9 @@ func TestReviewAndFreshDecision(t *testing.T) {
 		}
 		g.run = func(ctx context.Context, o options) (any, int, error) {
 			if slices.Equal(o.args, []string{"status"}) {
-				return discovery.Snapshot{Host: "test-host", Docker: true}, 0, nil
+				return discovery.Snapshot{Host: "test-host", Docker: true, Maintenance: discovery.Maintenance{
+					Installed: true, TimerKnown: true, ConfigKnown: true, ScriptSHA256: strings.Repeat("a", 64),
+				}}, 0, nil
 			}
 			if o.id != "" {
 				apply++
@@ -357,12 +375,12 @@ func TestReviewAndFreshDecision(t *testing.T) {
 		if prompts == 0 || strings.Contains(out.String(), "apply --plan") {
 			t.Fatal(out.String())
 		}
-		for _, want := range []string{"test-host", "Changes", "Preserved", "Credentials", "Restarts", "Downtime", "Recovery", "Verified backup required", "Verification", "Expires", "Time left to decide", "\n" + x.ID + "\n", "[y/N]"} {
+		for _, want := range []string{"test-host", "Changes", "Preserved", "Credentials", "Restarts", "Downtime", "Recovery", "Verified backup required", "Verification", "Expires", "to decide as of", "\n" + x.ID + "\n", "[y/N]"} {
 			if !strings.Contains(out.String(), want) {
 				t.Errorf("%s missing %q", out.String(), want)
 			}
 		}
-		if !strings.Contains(diag.String(), "Try again") || tc.applied && !strings.Contains(diag.String(), "/var/lib/stacksmith/operations.jsonl") || !tc.applied && !strings.Contains(out.String(), "Plan saved.") {
+		if !strings.Contains(diag.String(), "Try again") || tc.applied && !strings.Contains(diag.String(), "/var/lib/stacksmith/operations.jsonl") || !tc.applied && !strings.Contains(out.String(), "Saved until") {
 			t.Fatal(out.String(), diag.String())
 		}
 	}

@@ -128,7 +128,7 @@ func Plan(ctx context.Context, s discovery.Snapshot, target string) (Change, err
 	if target == "install" {
 		for _, p := range []string{scriptPath, configPath, "/etc/systemd/system/timers.target.wants/stacksmith-maintenance.timer"} {
 			if _, err := os.Lstat(p); !errors.Is(err, os.ErrNotExist) {
-				return Change{}, errors.New("existing maintenance files or journal detected; preserve the installation")
+				return Change{}, errors.New("Maintenance files already exist. Check this host with stacksmith status before changing the installation.")
 			}
 		}
 		if _, err := os.Lstat(journalDir); !errors.Is(err, os.ErrNotExist) {

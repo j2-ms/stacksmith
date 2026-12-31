@@ -89,6 +89,15 @@ func TestFindAndPlan(t *testing.T) {
 	if p.Handoff != filepath.Join(base, "demo", "secrets.env") || len(p.Secrets) != 2 || len(p.Inputs) != 1 || len(p.Directories) != 1 {
 		t.Fatalf("%+v", p)
 	}
+	review := strings.Join(p.FileReview(), " ")
+	for _, item := range []string{p.Handoff, p.Directories[0], "DEMO_DIR", "1000:1000", "0700", "0600", "DEMO_SECRET", "DEMO_KEY"} {
+		if !strings.Contains(review, item) {
+			t.Fatalf("missing %q in %q", item, review)
+		}
+	}
+	if d.FileReview() != nil {
+		t.Fatal("a catalogue-only read cannot provide an approval screen")
+	}
 	want := []string{"deployment", "runtimeHealth", "operatorInputs", "managedFiles"}
 	if d.FileStatus != FilesProposed || !slices.Equal(d.Unchecked, want) || p.FileStatus != FilesMissing || !slices.Equal(p.Unchecked, want) {
 		t.Fatalf("catalogue %s %v, plan %s %v", d.FileStatus, d.Unchecked, p.FileStatus, p.Unchecked)

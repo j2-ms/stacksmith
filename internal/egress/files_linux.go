@@ -24,15 +24,15 @@ func readFiles(gid int) (map[string][]byte, error) {
 		return nil, err
 	}
 	f, err := os.Stat(root)
-	if err != nil || int(f.Sys().(*syscall.Stat_t).Gid) != gid || f.Mode().Perm() != 0750 {
-		return nil, errors.New("expected root:stacksmith-iron mode 0750 on /srv/iron-proxy; preserve existing deployments")
+	if err != nil || int(f.Sys().(*syscall.Stat_t).Gid) != gid || f.Mode().Perm() != directoryMode {
+		return nil, fmt.Errorf("expected root:%s mode %04o on %s; preserve existing deployments", account, directoryMode, root)
 	}
 	files := map[string][]byte{}
 	for _, name := range fileNames {
 		path := filepath.Join(root, name)
 		fi, err := os.Lstat(path)
-		if err != nil || !fi.Mode().IsRegular() || fi.Mode().Perm() != 0440 {
-			return nil, fmt.Errorf("expected a private 0440 regular file at %s; restore missing files from backup", path)
+		if err != nil || !fi.Mode().IsRegular() || fi.Mode().Perm() != fileMode {
+			return nil, fmt.Errorf("expected a private %04o regular file at %s; restore missing files from backup", fileMode, path)
 		}
 		stat := fi.Sys().(*syscall.Stat_t)
 		if stat.Uid != 0 || int(stat.Gid) != gid || stat.Nlink != 1 {
@@ -78,12 +78,12 @@ func install(ctx context.Context, gid int) error {
 		if err = os.Chown(path, 0, gid); err != nil {
 			return err
 		}
-		if err = os.Chmod(path, 0440); err != nil {
+		if err = os.Chmod(path, fileMode); err != nil {
 			return err
 		}
 	}
 	if err = os.Chown(root, 0, gid); err != nil {
 		return err
 	}
-	return os.Chmod(root, 0750)
+	return os.Chmod(root, directoryMode)
 }

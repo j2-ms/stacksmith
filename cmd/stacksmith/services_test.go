@@ -18,6 +18,7 @@ import (
 	"github.com/j2-ms/stacksmith/internal/discovery"
 	"github.com/j2-ms/stacksmith/internal/maintenance"
 	"github.com/j2-ms/stacksmith/internal/plan"
+	"github.com/j2-ms/stacksmith/internal/progress"
 	"github.com/j2-ms/stacksmith/internal/recovery"
 )
 
@@ -58,6 +59,83 @@ func simulatedTask(t *testing.T, out *bytes.Buffer, input string, answers ...fre
 func appliedReceipt(x plan.Plan) control.Receipt {
 	return control.Receipt{SchemaVersion: 1, Host: x.Host, Action: x.Request.Action, Target: x.Request.Target,
 		ID: x.ID, Time: time.Now().UTC(), Status: "applied"}
+}
+
+func TestAdoptionOffersOnlyObservedComponents(t *testing.T) {
+	empty := discovery.Snapshot{Host: "cedar", Docker: true}
+	known := empty
+	known.Containers = []discovery.Container{{Kind: "portainer"}, {Kind: "other"}, {Kind: "other"}}
+	incomplete := known
+	incomplete.Issues = []string{"maintenance.timer-unknown"}
+	unverified := empty
+	unverified.Maintenance.Installed = true
+	verified := unverified
+	verified.Maintenance.TimerKnown, verified.Maintenance.ConfigKnown, verified.Maintenance.ScriptSHA256 = true, true, "observed"
+	for _, tc := range []struct {
+		name                       string
+		s                          discovery.Snapshot
+		input, target, want, avoid string
+		err                        error
+	}{
+		{"empty", empty, "all\n", "", "No plan saved.", "> ", back},
+		{"only unknown maintenance", unverified, "all\n", "", "sudo stacksmith status", "> ", applyFailed},
+		{"verify before maintenance", unverified, "maintenance\n", "", "stacksmith adopt --component maintenance --plan", "> ", applyFailed},
+		{"verified maintenance", verified, "maintenance\n", "maintenance", "maintenance", "Maintenance checks are incomplete", nil},
+		{"complete", known, "\n", "all", "portainer, applications", "applications, applications", nil},
+		{"absent component", known, "agent\napplications\n", "applications", "Try again", "maintenance or applications", nil},
+		{"partial", incomplete, "all\nmaintenance\nportainer\n", "portainer", "Maintenance checks are incomplete", "Enter for all", nil},
+		{"partial cancelled", incomplete, "\n", "", "Enter cancels.", "Enter for all", back},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out bytes.Buffer
+			g := simulatedTask(t, &out, tc.input)
+			g.p.width = 44
+			g.run = func(_ context.Context, o options) (any, int, error) {
+				if !slices.Equal(o.args, []string{"status"}) {
+					t.Fatal("unexpected task", o)
+				}
+				return tc.s, 0, nil
+			}
+			args, err := g.chooseBaseline()
+			var want []string
+			if tc.target != "" {
+				want = []string{"plan", "adopt", tc.target}
+			}
+			text := strings.Join(strings.Fields(out.String()), " ")
+			if !errors.Is(err, tc.err) || !slices.Equal(args, want) || !strings.Contains(text, tc.want) || strings.Contains(out.String(), tc.avoid) {
+				t.Fatal(args, err, out.String())
+			}
+		})
+	}
+}
+
+func TestAdoptionDoesNotTreatUnavailableDockerAsEmpty(t *testing.T) {
+	var out bytes.Buffer
+	var answers []freshAnswer
+	if os.Geteuid() != 0 {
+		answers = []freshAnswer{{"Check again with sudo", "\n"}}
+	}
+	g := simulatedTask(t, &out, "yes\n", answers...)
+	g.run = func(_ context.Context, o options) (any, int, error) {
+		if !slices.Equal(o.args, []string{"status"}) {
+			t.Fatal("unexpected task", o)
+		}
+		return discovery.Snapshot{Host: "cedar"}, 2, nil
+	}
+	args, err := g.chooseBaseline()
+	if err == nil || args != nil || !strings.Contains(out.String(), "number of containers is unknown") ||
+		strings.Contains(out.String(), "No components") || strings.Contains(out.String(), "Enter for all") {
+		t.Fatal(args, err, out.String())
+	}
+	if os.Geteuid() != 0 {
+		out.Reset()
+		retry := simulatedTask(t, &out, "\n", freshAnswer{"review all components on cedar?", "yes\n"})
+		retry.run = g.run
+		args, err = retry.chooseBaseline()
+		if err != nil || !slices.Equal(args, []string{"plan", "adopt", "all"}) {
+			t.Fatal(args, err, out.String())
+		}
+	}
 }
 
 func TestUpgradeStaysLocalAndPreviewOnlyWhenRequested(t *testing.T) {
@@ -104,6 +182,7 @@ func TestScheduleReviewUsesObservedState(t *testing.T) {
 		{"policy", func(m *discovery.Maintenance) { m.PortainerAutoUpdate = true }, "", ""},
 		{"active work", func(m *discovery.Maintenance) { m.ServiceState = "activating" }, "", ""},
 		{"failed service", func(m *discovery.Maintenance) { m.ServiceState = "failed" }, "", ""},
+		{"failed timer", func(m *discovery.Maintenance) { m.TimerState = "failed" }, "", ""},
 		{"failed run", func(m *discovery.Maintenance) { m.ServiceResult = "exit-code" }, "", ""},
 		{"pause only", func(m *discovery.Maintenance) {
 			m.ServiceState, m.TimerState, m.TimerFileState = "active", "active", "enabled"
@@ -171,6 +250,7 @@ func TestUpgradeBackupNeedsSeparateFreshApprovals(t *testing.T) {
 		{"defer upgrade", []freshAnswer{offer, approve, {upgrade.ID, "\n\n"}}, 4, nil},
 		{"cancel upgrade", []freshAnswer{offer, approve, {upgrade.ID, "upgrade"}}, 4, io.EOF},
 		{"upgrade", []freshAnswer{offer, approve, {upgrade.ID, "y\nupgrade\n"}, {"Type upgrade", "upgrade\n\n"}}, 5, nil},
+		{"details before upgrade", []freshAnswer{offer, approve, {"Verified until noon", "details\nupgrade\n"}, {upgrade.ID, "upgrade\n"}}, 5, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var out bytes.Buffer
@@ -204,6 +284,11 @@ func TestUpgradeBackupNeedsSeparateFreshApprovals(t *testing.T) {
 					if tc.name == "missing after backup" {
 						return nil, 1, recovery.ErrBackupRequired
 					}
+					if tc.name == "details before upgrade" {
+						short := upgrade
+						short.Impact = upgrade.Impact.WithReview("Verified until noon")
+						return short, 0, nil
+					}
 					return upgrade, 0, nil
 				default:
 					r := appliedReceipt(upgrade)
@@ -227,6 +312,11 @@ func TestLocalAgentUpgradeNeedsNoServerBackup(t *testing.T) {
 		plan.Impact{Changes: []string{"Replace Portainer Agent"}, Restarts: []string{"Portainer Agent"}})
 	var out bytes.Buffer
 	g := simulatedTask(t, &out, "upgrade\n", freshAnswer{"Upgrade the reviewed services on worker? [y/N]", "yes\n\n"})
+	g.ctx = progress.With(g.ctx, func(phase string) {
+		if strings.Contains(phase, "backup") {
+			t.Fatal("Agent upgrade never checks a Server backup", phase)
+		}
+	})
 	plans, applies := 0, 0
 	g.run = func(_ context.Context, o options) (any, int, error) {
 		if slices.Equal(o.args, []string{"upgrade"}) {

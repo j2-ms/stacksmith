@@ -26,6 +26,26 @@ PASSWORD = "Disposable_Test.Value-Only_1234"
 
 
 class Setup(ServerFixture):
+    def test_no_files_needs_no_approval_or_record_but_explicit_preview_still_works(self):
+        app = MOCK / "catalogue" / "demo"
+        app.mkdir(parents=True)
+        (app / "stacksmith.yml").write_text("schemaVersion: 1\nname: Demo\naccess: private\nbackup: demo\ninputs: [DEMO_USER]\n")
+        (app / ".env.example").write_text("DEMO_USER=\n")
+        (app / "docker-compose.yml").write_text('services:\n  demo:\n    environment: ["${DEMO_USER}"]\n')
+        args = ("prepare", "demo", "--catalog", str(app.parent))
+        for width in (20, 44, 80):
+            with self.terminal(command=args, width=width) as term:
+                term.finish()
+                result = " ".join(term.transcript[term.stdout].decode().split())
+                self.assertIn("No file changes needed for demo", result)
+                self.assertIn("DEMO_USER", result)
+                for unwanted in ("plan ID", "applied", "[y/N]", "> ", "Expires"):
+                    self.assertNotIn(unwanted, result)
+            self.assertFalse(list((STATE / "plans").glob("*")) or (STATE / "operations.jsonl").exists())
+        preview = json.loads(self.run_cli(*args, "--plan", "--json").stdout)
+        self.assertTrue((STATE / "plans" / (preview["id"] + ".json")).is_file())
+        self.assertFalse((STATE / "operations.jsonl").exists())
+
     @contextmanager
     def terminal(self, *, width=44, umask=-1, config=None, command=SETUP):
         args = [CLI, *command]
@@ -123,7 +143,9 @@ class Setup(ServerFixture):
             agent_start = len(term.transcript[term.stdout])
             term.send("2\n")
             self.prompt(term, "Portainer hostname", "remote.mydomain.test")
-            self.prompt(term, "Shared Agent secret", " " + SECRET + " ")
+            before_secret = self.prompt(term, "Shared Agent secret", " " + SECRET + " ")
+            for part in (IP, "remote.mydomain.test", "GET /api/status", "status access only", "TCP 9001"):
+                self.assertIn(part, before_secret)
             self.assertFalse(ROOT.exists() or STATE.exists())
             self.prompt(term, SAVE, "y")
             self.prompt(term, "Check remote.mydomain.test? [y/N]", "")
@@ -159,7 +181,7 @@ class Setup(ServerFixture):
         original = AGENT_SECRET.stat().st_ino
         with self.terminal(command=("setup",)) as term:
             first = self.prompt(term, "Portainer hostname", "remote.mydomain.test")
-            self.assertIn("The Server settings file is missing.", first)
+            self.assertIn("The Agent settings file is missing.", first)
             self.prompt(term, SAVE, "y")
             self.prompt(term, "Check remote.mydomain.test? [y/N]", "")
             term.expect("No Server contacted.")
@@ -169,6 +191,73 @@ class Setup(ServerFixture):
         self.assertEqual(AGENT_SECRET.read_text(), SECRET + "\n")
         self.assertEqual(CONFIG.read_text().strip(), "server: remote.mydomain.test")
         self.assertFalse(any((STATE / "plans").glob("*.json")))
+
+    def test_credentials_alone_cannot_choose_routing_or_a_role(self):
+        ROOT.mkdir(mode=0o700)
+        for path in (AGENT_SECRET, TOKEN):
+            path.write_text(SECRET + "\n")
+            path.chmod(0o600)
+        before = [(p.read_bytes(), p.stat().st_ino) for p in (AGENT_SECRET, TOKEN)]
+        for command in (("setup",), ("join",), SETUP, ("init", "combined", "--setup")):
+            with self.subTest(command=command), self.terminal(command=command) as term:
+                term.finish(1)
+                error = " ".join(term.transcript[term.stderr].decode().split())
+                self.assertIn("Restore the intended settings", error)
+                self.assertIn("local routing", error)
+                self.assertNotIn(b"> ", term.transcript[term.stdout])
+            self.assertFalse(CONFIG.exists() or (MOCK / "inventory-called").exists() or STATE.exists())
+            self.assertEqual([(p.read_bytes(), p.stat().st_ino) for p in (AGENT_SECRET, TOKEN)], before)
+
+    def test_join_rechecks_for_a_routing_token_before_saving(self):
+        ROOT.mkdir(mode=0o700)
+        AGENT_SECRET.write_text(SECRET + "\n")
+        AGENT_SECRET.chmod(0o600)
+        with self.terminal(command=("join",)) as term:
+            self.prompt(term, "Portainer hostname", "remote.mydomain.test")
+            self.prompt(term, SAVE)
+            TOKEN.write_text(SECRET + "\n")
+            TOKEN.chmod(0o600)
+            before = [(p.read_bytes(), p.stat().st_ino) for p in (AGENT_SECRET, TOKEN)]
+            term.send("y\n")
+            term.finish(1)
+            error = " ".join(term.transcript[term.stderr].decode().split())
+            self.assertIn("Restore the intended settings", error)
+            self.assertNotIn(b"Check remote.mydomain.test?", term.transcript[term.stdout])
+        self.assertFalse(CONFIG.exists() or any((STATE / "plans").glob("*.json")))
+        self.assertEqual([(p.read_bytes(), p.stat().st_ino) for p in (AGENT_SECRET, TOKEN)], before)
+
+    def test_restored_agent_settings_decide_routing_with_both_credentials(self):
+        ROOT.mkdir(mode=0o700)
+        for path in (AGENT_SECRET, TOKEN):
+            path.write_text(SECRET + "\n")
+            path.chmod(0o600)
+        custom = MOCK / "restored agent.yml"
+        for path in (custom, CONFIG):
+            with self.subTest(path=path):
+                path.write_text("server: remote.mydomain.test\nrouting: true\nemail: ops@mydomain.test\n")
+                path.chmod(0o600)
+                before = [(p.read_bytes(), p.stat().st_ino) for p in (AGENT_SECRET, TOKEN, path)]
+                with self.terminal(command=("join",), config=path if path == custom else None) as term:
+                    review = self.prompt(term, "Check remote.mydomain.test? [y/N]", "")
+                    self.assertIn("includes Traefik for local apps", review)
+                    if path == custom:
+                        self.assertIn(str(custom), review)
+                        self.assertFalse(CONFIG.exists())
+                    term.finish()
+                self.assertFalse((MOCK / "inventory-called").exists() or STATE.exists())
+                self.assertEqual([(p.read_bytes(), p.stat().st_ino) for p in (AGENT_SECRET, TOKEN, path)], before)
+
+    def test_token_alone_does_not_imply_a_settings_file(self):
+        self.write_inputs()
+        CONFIG.unlink()
+        original = TOKEN.read_bytes(), TOKEN.stat().st_ino
+        with self.terminal(command=("setup",)) as term:
+            choices = self.prompt(term, "Which service should manage Docker", "")
+            self.assertIn("Cloudflare token without a settings file", choices)
+            self.assertIn("restore the Agent settings", choices)
+            term.finish()
+        self.assertFalse(CONFIG.exists() or (MOCK / "inventory-called").exists())
+        self.assertEqual((TOKEN.read_bytes(), TOKEN.stat().st_ino), original)
 
     def test_agent_never_needs_a_free_server_port(self):
         with listening("127.0.0.2", 443), self.terminal(command=("setup",)) as term:
@@ -341,7 +430,7 @@ class Setup(ServerFixture):
                 self.assertIn("Single-use plan ID", details)
                 self.assertIn("now? [y/N]", Terminal.last_rows(details, width))
                 term.send("\n")
-                term.expect("Plan saved.")
+                term.expect("Saved until")
                 term.finish()
         self.assertTrue(CONFIG.is_file() and TOKEN.is_file())
 
@@ -420,7 +509,7 @@ class Setup(ServerFixture):
             changes = " ".join(plan["impact"]["changes"] + plan["impact"]["verification"])
             for item in ("127.0.0.1:9443", HOST + ":9443", "GET /api/status", "100.64.0.3"):
                 self.assertIn(item, changes)
-            term.expect("Plan saved.")
+            term.expect("Saved until")
             term.expect("stacksmith setup")
             term.finish()
         self.assertIn("adminAccess: loopback", CONFIG.read_text())
@@ -585,6 +674,7 @@ class Setup(ServerFixture):
         TOKEN.unlink()
         original = CONFIG.read_bytes(), CONFIG.stat().st_ino
         with self.terminal(command=("setup",)) as term:
+            self.prompt(term, "Which service should manage Docker", "server")
             self.prompt(term, ASK_TOKEN, SECRET)
             self.prompt(term, SAVE, "n")
             term.finish()
@@ -605,8 +695,9 @@ class Setup(ServerFixture):
         source.write_text(SECRET)
         source.chmod(0o644)
         with self.terminal(command=("setup",)) as term:
-            text = self.prompt(term, ASK_TOKEN, str(source))
+            text = self.prompt(term, "Which service should manage Docker", "server")
             self.assertIn("Found private Server settings.", text)
+            text = self.prompt(term, ASK_TOKEN, str(source))
             self.assertNotIn("Portainer hostname", text)
             term.expect("Try again", error=True)
             source.chmod(0o600)
@@ -711,6 +802,22 @@ class Setup(ServerFixture):
             self.assertNotIn(b"(hidden)", term.transcript[term.stdout])
         self.assertFalse(ROOT.exists() or STATE.exists())
 
+    def test_saved_server_settings_before_first_plan_require_a_role(self):
+        self.write_inputs()
+        saved = CONFIG.read_bytes(), TOKEN.read_bytes()
+        with self.terminal(command=("setup",)) as term:
+            choices = self.prompt(term, "Which service should manage Docker", "")
+            self.assertIn("Portainer gets direct Docker access", choices)
+            self.assertIn("A local Agent gets Docker access", choices)
+            term.finish()
+        self.assertFalse(any((STATE / "plans").glob("*.json")))
+        with self.terminal(command=("setup",)) as term:
+            self.prompt(term, "Which service should manage Docker", "combined")
+            self.expect_plan(term, role="combined")
+            term.finish()
+            self.assertNotIn(b"(hidden)", term.transcript[term.stdout])
+        self.assertEqual(saved, (CONFIG.read_bytes(), TOKEN.read_bytes()))
+
     def test_combined_checks_agent_before_saving_and_preserves_explicit_access(self):
         combined = ("init", "combined", "--setup")
         with listening("127.0.0.1", 9001), self.terminal(command=combined) as term:
@@ -727,7 +834,7 @@ class Setup(ServerFixture):
             self.assertIn(IP, review)
             plan = self.expect_plan(term, role="combined")
             self.assertIn("portainer_agent:9001", str(plan["impact"]))
-            term.expect("Plan saved.")
+            term.expect("Saved until")
             term.finish()
         self.assertIn(IP, CONFIG.read_text())
         with self.terminal(command=combined) as term:
@@ -747,7 +854,7 @@ class Setup(ServerFixture):
             self.prompt(term, "Combined", "combined")
             plan = self.expect_plan(term, role="combined")
             self.assertEqual(plan["request"]["config"], str(settings))
-            term.expect("Plan saved.")
+            term.expect("Saved until")
             term.finish()
             self.assertNotIn(b"(hidden)", term.transcript[term.stdout])
         self.assertFalse(CONFIG.exists())
@@ -824,6 +931,18 @@ class Setup(ServerFixture):
                 term.finish(1)
                 self.assertNotIn(b"[y/N]", term.transcript[term.stdout])
             self.assertFalse((MOCK / "inventory-called").exists() or STATE.exists())
+
+    def test_agent_forwarding_does_not_collect_a_secret_or_recommend_a_bare_retry(self):
+        self.write_inputs()
+        CONFIG.write_text(f"server: {HOST}\nforwardAgent: true\n")
+        with self.terminal(command=("join",)) as term:
+            term.finish(1)
+            self.assertNotIn(b"(hidden)", term.transcript[term.stdout])
+            error = " ".join(term.transcript[term.stderr].decode().split())
+            for part in ("No Server contacted", "TCP 9001", "--plan", "#join-an-agent"):
+                self.assertIn(part, error)
+            self.assertNotIn("After resolving this", error)
+        self.assertFalse(AGENT_SECRET.exists() or STATE.exists())
 
 
 if __name__ == "__main__":

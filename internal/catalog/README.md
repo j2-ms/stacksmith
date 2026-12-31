@@ -2,9 +2,41 @@
 
 Place `stacksmith.yml` next to `docker-compose.yml` and `.env.example` under a service ID such as `paperless/` in a reviewed catalogue checkout. Those three files contribute to the plan digest. Local checkouts can be searched together. An ID present in two catalogues needs an explicit choice of checkout for preparation.
 
-Run `stacksmith catalog`. Type a name, ID or requirement to search or enter a displayed number to read the input names. After reading inputs you can choose another app from the same list. Enter finishes. A new search reads the selected sources again. Type `*` to clear a search. If files changed, search again and review the new selection. Stacksmith does not try a different source for that selection.
+## Find an app
 
-On Linux, answer **y** when asked to review file preparation for a new app. Verify the source, credentials policy, volumes and owner before approving preparation. Preparation verifies managed files. The receipt gives you a command to check them again. Deployment, operator inputs and runtime health remain separate checks. Workstations only browse and read inputs.
+Start in a reviewed application catalogue checkout. For example, if the
+descriptor is `paperless/stacksmith.yml`, start in the folder containing
+`paperless`. Stacksmith Core and the catalogue are separate checkouts.
+
+```sh
+stacksmith catalog
+```
+
+Press Enter to use this folder. Type a name, ID or requirement to search.
+Enter a displayed number to read the inputs. Another number selects an app
+from the same list. Enter finishes. If the files change, search again or
+type `*` to reload all apps. Review the new list before choosing a number.
+Stacksmith never switches sources for a selection.
+
+For a search without prompts, run `stacksmith catalog search paper`.
+The suggested `secrets list` command includes the checkout path. To compare
+sources, repeat `--catalog` with each absolute path. If the same ID appears
+twice, select one source when reviewing the inputs.
+
+Workstations can browse local catalogues. For a new app, use the same
+reviewed revision on the Linux Docker host. In its catalogue menu, answer
+**y** to review file preparation. Check the paths, credentials policy,
+volumes and owners. Type `details` for the full plan. Enter defers the
+decision. Use `stacksmith resume` on that host within 15 minutes.
+
+If the files already pass their checks or the app needs no managed files,
+an interactive `prepare` reports that result without creating a new plan
+or asking you to approve a change. Explicit previews and scripts still
+return the full plan. After creating files, Stacksmith checks them and
+shows a command to check them again. Supply any remaining inputs privately
+and deploy through Portainer. Check the running app separately.
+
+## Example descriptor
 
 ```yaml
 schemaVersion: 1

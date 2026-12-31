@@ -23,6 +23,7 @@ func (g *guide) confirmJoin(o *options) error {
 	}
 	if o.config == "" && base.AgentInputsMissing() {
 		g.p.text("Checking this host for the Agent. No Server contact yet.")
+		g.p.text("The Agent needs Docker Engine 28 or later with storage at /var/lib/docker.")
 		s, err := g.setupInputs("join")
 		if err != nil {
 			if errors.Is(err, back) || errors.Is(err, quit) {
@@ -52,7 +53,10 @@ func (g *guide) reviewJoin(o *options, host string, settings base.JoinSettings) 
 	}
 	if settings.Forward {
 		g.p.title("Configured Server" + g.p.sep() + settings.Server)
-		return errors.New("The selected settings request Tailscale forwarding. No Server contacted. Review your policy and use a named join preview if forwarding is intended. Otherwise remove forwardAgent from the settings.")
+		if o.config != "" {
+			g.p.raw(o.config)
+		}
+		return base.ErrAgentForwarding
 	}
 	for {
 		var review bytes.Buffer
@@ -98,9 +102,13 @@ func (p printer) bootstrapReceipt(x control.Receipt, o options) {
 	// tell us the access mode, the address or whether forwarding was added.
 	switch {
 	case x.Action == "init" && x.Target == "filter":
-		p.text("The Docker filter is ready. Existing containers still use their original mounts.")
+		p.title(x.Host + p.sep() + "The Docker filter is ready.")
+		p.text("Existing containers still use their original mounts.")
 		p.text("Before switching Traefik, review the separate handoff and remove raw Docker socket access. Use the filter socket")
 		p.raw("/run/stacksmith/docker.sock")
+		if o.host == "" {
+			p.raw(bootstrapGuide + "filter-only-and-partial-failures")
+		}
 	case x.Action == "init" && (x.Target == "server" || x.Target == "combined"):
 		p.title(x.Host + p.sep() + "Portainer answered over HTTPS")
 		switch {

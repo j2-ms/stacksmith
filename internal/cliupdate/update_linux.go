@@ -329,7 +329,7 @@ func (c Change) Apply(ctx context.Context) error {
 	if err != nil || before.Digest != c.Before || c.Trial != nil && before != c.Trial.Installation {
 		return beforeChange(progress.Failure("Installed CLI changed since verification"))
 	}
-	progress.Report(ctx, "Saving the recovery copy before replacement")
+	progress.Step(ctx, "Saving the recovery copy before replacement")
 	if err = preserve(binary, c.Previous(), c.Before); err != nil {
 		return beforeChange(progress.Failure("Cannot preserve the previous CLI. Check the recovery copy before replacement"))
 	}

@@ -5,12 +5,97 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/j2-ms/stacksmith/internal/base"
+	"github.com/j2-ms/stacksmith/internal/discovery"
+	"github.com/j2-ms/stacksmith/internal/plan"
 )
+
+func TestServerSettingsWithoutAPlanRequireAFreshDockerChoice(t *testing.T) {
+	for _, tc := range []struct {
+		input, role string
+		err         error
+	}{
+		{"1\n", "server", nil}, {"s\n", "server", nil}, {"Server\n", "server", nil},
+		{"2\n", "combined", nil}, {"c\n", "combined", nil}, {"combined\n", "combined", nil},
+		{"\n", "", back}, {"q\n", "", quit}, {"2", "", io.EOF},
+	} {
+		var out bytes.Buffer
+		g := simulatedTask(t, &out, "1\n", freshAnswer{"Docker on cedar?", "join\n2\n"}, freshAnswer{"Docker on cedar?", tc.input})
+		g.p.width = 44
+		role, err := g.savedServerRole("cedar")
+		text := strings.Join(strings.Fields(out.String()), " ")
+		if !errors.Is(err, tc.err) || role != tc.role || !strings.Contains(text, "Portainer gets direct Docker access") ||
+			!strings.Contains(text, "A local Agent gets Docker access") || !strings.Contains(text, "Enter keeps the settings") {
+			t.Fatal(tc, role, err, text)
+		}
+	}
+}
+
+func TestSingleCustomSetupShowsItsPathBeforeRechecking(t *testing.T) {
+	for _, r := range []plan.Request{
+		{Action: "init", Target: "combined", Config: "/private/my server.yml"},
+		{Action: "join", Target: "admin.orchard.test", Config: "/private/my agent.yml"},
+	} {
+		x := plan.New(time.Now(), r, discovery.Snapshot{Host: "cedar"}, nil, plan.Impact{})
+		item := savedItem(x)
+		item.Config = r.Config
+		var out bytes.Buffer
+		g := simulatedTask(t, &out, "y\n", freshAnswer{r.Config, "\n"})
+		g.run = func(_ context.Context, o options) (any, int, error) {
+			if !slices.Equal(o.args, []string{"work", x.ID}) {
+				t.Fatal(o)
+			}
+			return savedList(item), 0, nil
+		}
+		if err := g.resumeSetup(item); err != nil || !strings.Contains(out.String(), "No recheck or change started.") {
+			t.Fatal(err, out.String())
+		}
+	}
+}
+
+func TestStatusAccessComesBeforeTheAgentSecret(t *testing.T) {
+	var out bytes.Buffer
+	g := simulatedTask(t, &out, "buffered-value\n")
+	if _, err := g.input.Peek(1); err != nil {
+		t.Fatal(err)
+	}
+	s := &base.Setup{Address: "100.64.0.2", Config: base.Config{Server: "admin.orchard.test"}}
+	if err := g.setupField(s, "secret"); !errors.Is(err, applyFailed) {
+		t.Fatal(err)
+	}
+	text := strings.Join(strings.Fields(out.String()), " ")
+	for _, want := range []string{s.Address, s.Config.Server, "GET /api/status", "status access only", "TCP 9001", "AGENT_SECRET"} {
+		if !strings.Contains(text, want) {
+			t.Fatal(want, text)
+		}
+	}
+	if strings.Contains(text, "buffered-value") || strings.Index(text, "GET /api/status") > strings.Index(text, "AGENT_SECRET") {
+		t.Fatal("unsafe or late Agent guidance", text)
+	}
+}
+
+func TestGuidedJoinRefusesForwardingBeforeContact(t *testing.T) {
+	var out bytes.Buffer
+	g := simulatedTask(t, &out, "yes\n")
+	o := options{args: []string{"join"}, config: "/private/agent settings.yml"}
+	s := base.JoinSettings{Server: "admin.orchard.test", Forward: true}
+	err := g.reviewJoin(&o, "cedar", s)
+	if !errors.Is(err, base.ErrAgentForwarding) || !slices.Equal(o.args, []string{"join"}) ||
+		!strings.Contains(out.String(), s.Server) || !strings.Contains(out.String(), o.config) {
+		t.Fatal(o, err, out.String())
+	}
+	for _, want := range []string{"No Server contacted", "forwardAgent", "TCP 9001", "--plan"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatal(want, err)
+		}
+	}
+}
 
 func TestFirstHostAsksBeforeAnyServerChecks(t *testing.T) {
 	o, err := parse([]string{"setup", "--ascii"})

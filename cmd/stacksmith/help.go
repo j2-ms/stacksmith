@@ -39,30 +39,30 @@ var topics = map[string]topic{
 	"verify": {
 		"verify [APP] [--catalog PATH]",
 		"Check Linux host health. With APP, use the original catalogue to check only declared directories and the private handoff. For SSH, add --host NAME and use the catalogue path on that host. Operator inputs, deployment and runtime health stay unchecked.",
-		sudoCLI + "verify paperless --catalog /srv/catalogue"},
+		"stacksmith verify paperless --host compute --inventory fleet.yml --catalog /srv/catalogue"},
 	"catalog": {
 		"catalog [list | search TERM] [--catalog PATH]",
-		"Run catalog to choose an app and see its inputs. Portainer deploys apps. For scripts, use catalog list or catalog search. No hooks run. Repeat --catalog with absolute paths to compare sources. The default is the current directory.",
-		"stacksmith catalog list --catalog /srv/catalogue"},
+		"Choose an app and see what to supply in Portainer. Run from a reviewed catalogue checkout or pass its absolute path with --catalog. Repeat --catalog to compare sources. No hooks run.",
+		"stacksmith catalog list"},
 	"catalog list": {
 		"catalog list [--catalog PATH]",
-		"List apps in local catalogues without running hooks. Repeat --catalog with absolute paths to compare sources. Use catalog in a terminal to choose an app and see its inputs.",
-		"stacksmith catalog list --catalog /srv/catalogue"},
+		"List apps without running hooks. Run from a reviewed catalogue checkout or pass its absolute path with --catalog. Use catalog in a terminal to choose an app and see its inputs.",
+		"stacksmith catalog list"},
 	"catalog search": {
 		"catalog search TERM [--catalog PATH]",
-		"Search local app names, IDs and requirements without running hooks. Repeat --catalog to search more checkouts.",
-		"stacksmith catalog search paper --catalog /srv/catalogue"},
+		"Search app names, IDs and requirements without running hooks. Run from a reviewed catalogue checkout or pass its absolute path with --catalog.",
+		"stacksmith catalog search paper"},
 	"secrets": {
 		"secrets list APP [--catalog PATH]",
-		"Review operator inputs, generated secret names, directory variables and intended paths and owners. Reads only the catalogue. No host files checked or secrets generated. Select one source for a duplicate ID.",
-		"stacksmith secrets list paperless --catalog /srv/catalogue"},
+		"See which values to supply in Portainer and which files Stacksmith can prepare. Run from a reviewed catalogue checkout or pass its absolute path with --catalog. This reads names only and generates no secrets.",
+		"stacksmith secrets list paperless"},
 	"plan": {
-		"plan CHANGE [--host NAME]",
-		"Save a change for review on Linux. Use --inventory FILE for an installed SSH host. Check the host, effects, recovery and expiry. Running the apply command starts the change without another prompt.",
+		"plan CHANGE",
+		"Preview a change and save it on the Linux host for 15 minutes. Choose adopt, init, join, prepare, maintenance, update, upgrade, uninstall, backup, restore, recover or egress. Add --help after the task for its inputs.",
 		sudoCLI + "plan adopt --component maintenance"},
 	"adopt": {
 		"adopt [--component NAME]",
-		"Record a write-once comparison baseline on apply. Choose portainer, agent, traefik, maintenance or applications. The default covers all recognized components. Existing workloads and owners stay in place.",
+		"Save a reference for future comparisons. In a terminal, choose a detected component. Use --component to select portainer, agent, traefik, maintenance, applications or all. A preview without a selection covers all recognized components. Existing workloads and owners stay in place.",
 		"stacksmith adopt --component maintenance --plan"},
 	"setup": {
 		"setup",
@@ -74,20 +74,20 @@ var topics = map[string]topic{
 		"stacksmith init combined --plan"},
 	"init server": {
 		"init server [--check | --setup | --config PATH]",
-		"Use --check locally before DNS or credentials to check reserved Docker names and Traefik ports. This saves no plan. Exit 2 means blocked or unchecked resources. In a terminal, --setup asks before saving missing inputs or replacing a stale device list. Planning repeats the checks. Apply starts Traefik and Portainer Server with Docker socket access.",
-		sudoCLI + "init server --plan"},
+		"Use --check locally before DNS or credentials to check reserved Docker names and Traefik ports. This saves no plan. Exit 2 means blocked or unchecked resources. Use --setup to review settings and install Portainer Server with Docker access and Traefik.",
+		"stacksmith init server --check"},
 	"init combined": {
 		"init combined [--setup | --config PATH]",
 		"Use private bootstrap settings or review missing inputs with --setup. A separate installation starts Traefik, Portainer Server and a matching local Agent with Docker access.",
 		"stacksmith init combined --plan"},
 	"init filter": {
 		"init filter",
-		"Apply installs the systemd socket filter for Traefik. Existing containers keep their mounts until a separate handoff.",
+		"Limit which Docker information Traefik can read. Installation enables the systemd socket now and at boot. If it already exists, testing it may start the filter service. Existing containers keep their mounts. Connect Traefik separately.",
 		sudoCLI + "init filter --plan"},
 	"join": {
 		"join [SERVER] [--config PATH]",
-		"Without a name, fill missing Agent settings and confirm the configured Server in a local terminal before contact. For a preview, script or Tailscale forwarding, supply the full Server name from the private settings. Installation grants the Server Docker administration through the Agent. Register the Agent in Portainer and check authenticated access separately.",
-		"stacksmith join admin.example.net --plan"},
+		"Connect this Linux Docker host to a Portainer Server. You need its hostname, shared secret and a private route. Check the destination before allowing contact. Installation gives that Server control of Docker through the Agent.",
+		"stacksmith join"},
 	"prepare": {
 		"prepare APP [--catalog PATH]",
 		"For a new deployment, select a reviewed absolute catalogue path. Apply creates only declared directories and a private handoff when needed. Portainer deploys the app. For migration, preserve existing credentials and volumes. Adoption records a baseline only.",
@@ -114,7 +114,7 @@ var topics = map[string]topic{
 		"stacksmith update"},
 	"upgrade": {
 		"upgrade [--plan]",
-		"Review a one-time upgrade of the managed services on this Linux host. Check current and proposed images, restarts, downtime and recovery. Replacing Portainer Server needs a matching verified backup less than 24 hours old. Review a new backup separately if offered. This leaves other hosts, apps, the CLI and schedules alone.",
+		"Check for service upgrades on this Linux host. If all images match, the command finishes here. Otherwise review restarts, downtime and recovery. Replacing Portainer Server needs a matching verified backup less than 24 hours old. Other hosts, apps, the CLI and schedules stay unchanged.",
 		"stacksmith upgrade"},
 	"maintenance update": {
 		"maintenance update",
@@ -122,7 +122,7 @@ var topics = map[string]topic{
 		sudoCLI + "maintenance update --plan"},
 	"update server": {
 		"update server",
-		"Apply can replace Portainer Server and migrate its database. First verify a matching backup and rehearse recovery. This leaves the CLI alone.",
+		"Run the installed updater for Portainer Server alone. A new image can restart the Server and migrate its database. You need a matching verified backup less than 24 hours old and a tested way to restore it.",
 		sudoCLI + "update server --plan"},
 	"update cli": {
 		"update cli [--tag TAG --commit SHA | --candidate TAG]",
@@ -130,23 +130,23 @@ var topics = map[string]topic{
 		"stacksmith update cli --plan"},
 	"uninstall": {
 		"uninstall cli [--reconciled ID ...]",
-		"Check this host before removing only /usr/local/bin/stacksmith. Type plan to save a preview if the checks pass. Use work removal to check blockers without saving a plan. Hand off filter, observer, fleet and job dependencies first. Apply stops no services and preserves data, backups and journals. For interrupted work, check the host, saved plan and journal first. Only after independent reconciliation, repeat --reconciled once per unresolved full plan ID. This records your review for this removal only.",
+		"Remove only /usr/local/bin/stacksmith. Running services and data stay in place. Check dependencies with work removal. Once the filter, observer, fleet and external jobs no longer need the CLI, confirm the handoff to review removal.",
 		"stacksmith uninstall cli"},
 	"backup": {
 		"backup APP",
-		"Apply writes an encrypted restic snapshot from Portainer or a prepared export. Confirm private recovery settings and a separate password copy first.",
+		"Create and verify an encrypted restic snapshot. Portainer's archive excludes deployed workloads. Other apps need a fresh export. Configure the repository first and save its password separately.",
 		sudoCLI + "backup portainer --plan"},
 	"restore": {
-		"restore APP",
-		"Apply stages the latest verified local snapshot as private plaintext for an isolated rehearsal. Live data stays in place.",
+		"restore APP[@SNAPSHOT]",
+		"Stage a private plaintext copy for an isolated rehearsal. Use the latest local receipt or specify its full snapshot ID after @. Live data stays in place.",
 		sudoCLI + "restore portainer --plan"},
 	"recover": {
 		"recover APP@SNAPSHOT",
-		"Apply stages a private archive on a replacement host. Supply the complete approved snapshot ID and verify it against the independent receipt. No live data is replaced.",
-		sudoCLI + "recover \"portainer@$snapshot\" --plan"},
+		"Stage a private plaintext archive on a replacement host. Replace SNAPSHOT with the full 64-character snapshot ID from the backup receipt. This is different from the operation ID. No live data is replaced.",
+		sudoCLI + "recover portainer@SNAPSHOT --plan"},
 	"egress": {
-		"egress init | verify",
-		"Plan private Iron Proxy resources or policy checks. Apply can create a CA and policy or run connection probes. Deployment and client trust are separate.",
+		"egress ACTION",
+		"Use init to prepare a private certificate authority and policy for Iron Proxy. After deployment, use verify to test real connections. Configure client trust separately.",
 		sudoCLI + "egress init --plan"},
 	"egress init": {
 		"egress init",
@@ -157,9 +157,9 @@ var topics = map[string]topic{
 		"Apply tests the deployed Iron Proxy with connection probes. Review destinations and policy first. System trust stays unchanged.",
 		sudoCLI + "egress verify --plan"},
 	"apply": {
-		"apply --plan ID [--host NAME]",
-		"This command starts the reviewed change without another prompt. Use its full ID on the selected Linux host within 15 minutes. If the result is missing, check the host and operation journal. Never retry automatically.",
-		sudoCLI + "apply --plan \"$id\""},
+		"apply --plan ID",
+		"This command starts the reviewed change without another prompt. Replace ID with the full single-use ID on the selected Linux host within 15 minutes. If the result is missing, check saved work before acting. Never retry automatically.",
+		sudoCLI + "apply --plan ID"},
 	"rollout": {
 		"rollout ACTION --inventory FILE",
 		"On the trusted Linux coordinator, status reads progress. start:HOST and next stage Agent batches. approve:ID replaces Agents. resume verifies an uncertain outcome without replaying it. Review each batch separately.",
@@ -178,19 +178,19 @@ var topics = map[string]topic{
 		sudoCLI + "rollout next --inventory fleet.yml"},
 	"rollout approve": {
 		"rollout approve:ID --inventory FILE",
-		"On the trusted Linux coordinator, use the full reviewed approval ID. Replaces Agents one at a time and checks access through Portainer. Management may be interrupted. Check status after any disconnect.",
-		sudoCLI + "rollout approve:\"$id\" --inventory fleet.yml"},
+		"Replace ID with the batch approval ID from rollout status on the trusted Linux coordinator. This immediately replaces Agents one at a time and checks access through Portainer. Management may be interrupted. Check status after any disconnect.",
+		sudoCLI + "rollout approve:ID --inventory fleet.yml"},
 	"rollout resume": {
 		"rollout resume --inventory FILE",
 		"On the trusted Linux coordinator, verify the pending host and save confirmed progress without repeating an apply. Review the host journal first.",
 		sudoCLI + "rollout resume --inventory fleet.yml"},
 	"resume": {
 		"resume [--verbose]",
-		"Choose a saved change on this Linux host. Read it, recheck the original plan and decide whether to start it. Opening a record changes nothing. Use work for a read-only report.",
+		"Choose a saved change on the original Linux host. Opening a record changes nothing. Recheck the original selection before deciding whether to start it. Type details at either question for the full review.",
 		"stacksmith resume"},
 	"work": {
 		"work [ID | removal]",
-		"Read private plans and receipts on the original Linux host as an administrator. Use a full ID for the original effects or --verbose for all records. Use work removal to check blockers. This command never saves, resumes or approves work.",
+		"Read private records on the original Linux host as an administrator. Use --verbose for every ID and time, or a full ID for the original effects. Use work removal to check blockers. Nothing is started or approved.",
 		sudoCLI + "work"},
 	"work removal": {
 		"work removal",
@@ -327,7 +327,7 @@ func (p printer) commandIndex(verbose bool) {
 	entry("verify", "Check prepared files or host health.")
 
 	section("Maintain services")
-	entry("upgrade", "Upgrade managed services on this host once.")
+	entry("upgrade", "Check managed services on the Linux host for updates.")
 	entry("maintenance", "Check, pause or resume scheduled maintenance.")
 	entry("maintenance update", "Run routine Traefik or Agent maintenance once.")
 	entry("update server", "Update Portainer Server alone.")
@@ -346,8 +346,9 @@ func (p printer) commandIndex(verbose bool) {
 	entry("apply", "Start a reviewed change without another prompt.")
 
 	section("Manage the CLI")
-	entry("update", "Check for a signed Stacksmith update on this host.")
+	entry("update", "Check the installed Linux CLI for a signed update.")
 	entry("update cli", "Review a CLI update or select a specific release.")
+	entry("stacksmith-recover", "Separate Linux command to check CLI updates offline.")
 	entry("uninstall cli", "Check dependencies before removing the CLI.")
 	entry("licenses", "Read the license and third-party notices.")
 
@@ -369,10 +370,25 @@ func (p printer) commandHelp(o options) error {
 		p.commandIndex(o.verbose)
 		return nil
 	}
-	return p.help(o.args[1:], o.verbose)
+	args := o.args[1:]
+	if o.preview && args[0] != "plan" && isChange(args[0]) {
+		if len(args) == 1 && args[0] == "update" && o.host == "" {
+			p.title("Choose what to preview on the Linux host")
+			p.text("Stacksmith itself")
+			p.raw(sudoCLI + "update cli --plan")
+			p.text("Routine service maintenance")
+			p.raw(sudoCLI + "plan update")
+			return nil
+		}
+		args = append([]string{"plan"}, args...)
+	}
+	return p.help(args, o.verbose)
 }
 
 func (p printer) help(args []string, verbose bool) error {
+	if len(args) > 1 && args[0] == "plan" && (!isChange(args[1]) || args[1] == "plan") {
+		return errors.New("Only host changes can be previewed. See stacksmith plan --help.")
+	}
 	name := helpTopic(args)
 	if name == "" || name == "help" {
 		p.gettingStarted(runtime.GOOS != "linux")
@@ -383,11 +399,24 @@ func (p printer) help(args []string, verbose bool) error {
 		return errors.New("unknown command")
 	}
 	command, _, _ := strings.Cut(name, " ")
+	task := args
+	if args[0] == "plan" {
+		task = args[1:]
+	}
+	if len(task) > 1 && name == task[0] {
+		switch name {
+		case "init":
+			return errors.New("Choose init server, init combined or init filter. For help choosing, use stacksmith setup on the Linux host.")
+		case "catalog", "egress", "maintenance", "update", "rollout":
+			return errors.New("Unknown action for " + name + ".")
+		}
+	}
 	preview := args[0] == "plan" && command != "plan" && isChange(command)
 	if preview {
 		t.usage = "plan " + t.usage
 		if name == "init server" || name == "init combined" {
 			t.usage = "plan " + name + " [--config PATH]"
+			t.example = "stacksmith " + name
 			t.effect = "Check the selected private files and review the services that would start. This preview never collects or writes setup answers."
 		}
 		switch name {
@@ -400,21 +429,24 @@ func (p printer) help(args []string, verbose bool) error {
 		case "uninstall":
 			t.effect = "Check dependencies and save a proposal to remove only the installed CLI. To check blockers without saving a plan, use work removal."
 		case "update":
-			t.effect = topics["maintenance update"].effect
+			t.effect = "This previews routine services. For the CLI itself use plan update cli. " + topics["maintenance update"].effect
 		}
 		if name == "upgrade" {
 			t.usage = "plan upgrade"
 		}
 		if name == "join" {
 			t.usage = "plan join SERVER [--config PATH]"
-			t.effect = "Supply the full name from the selected private settings. This preview checks that Server without prompting. Installation would let the Server administer Docker through the Agent."
+			t.effect = "Replace SERVER with the lowercase hostname from the private settings, without a scheme or port. This checks that Server without prompting. Installation would let it administer Docker through the Agent."
+			t.example = "stacksmith join SERVER"
 		}
 		t.example = sudoCLI + "plan " + strings.TrimPrefix(strings.TrimPrefix(strings.TrimSuffix(t.example, " --plan"), "sudo "), "stacksmith ")
 		p.title("Stacksmith" + p.sep() + "plan " + name)
 	} else {
 		p.title("Stacksmith" + p.sep() + name)
 	}
-	if runtime.GOOS != "linux" && (isChange(command) || command == "setup" || command == "resume" || command == "work" || command == "rollout") {
+	if runtime.GOOS != "linux" && (name == "apply" || name == "plan") {
+		p.text("Run commands that use sudo on the Linux host.")
+	} else if runtime.GOOS != "linux" && (isChange(command) || command == "setup" || command == "resume" || command == "work" || command == "rollout") {
 		p.text("Run these examples on the Linux host.")
 		p.executable = nil
 	}
@@ -432,11 +464,35 @@ func (p printer) help(args []string, verbose bool) error {
 		p.text("To check a CLI update offline, use the separate command on that Linux host")
 		p.raw("sudo stacksmith-recover")
 	}
+	if name == "plan" {
+		p.text("plan update previews routine services. plan update cli previews the CLI. Use upgrade to check all managed services on one host.")
+		p.text("From a workstation, select a host with an installed CLI")
+		p.shell("stacksmith plan adopt --host compute --inventory fleet.yml")
+		p.text("For supported previews, --fleet saves one review per host. Approval always targets a single host.")
+	}
+	if name == "apply" {
+		p.text("To start an approved change over SSH, use the same host and inventory as the preview")
+		p.shell("stacksmith apply --plan ID --host compute --inventory fleet.yml")
+	}
+	if name == "egress" {
+		if preview {
+			p.raw(sudoCLI + "plan egress verify")
+		} else {
+			p.raw(sudoCLI + "egress verify --plan")
+		}
+	}
+	if name == "join" && !preview {
+		p.text("Use the lowercase Server hostname without a scheme or port. After installation, register the Agent in Portainer and check access.")
+		if verbose {
+			p.text("This host needs Docker 28 or newer, the default /var/lib/docker location and Tailscale. Allow access to the Server status route before entering the secret.")
+			p.raw(bootstrapGuide + "join-an-agent")
+		}
+	}
 	if name == "update cli" || name == "update" && !preview {
 		p.text("Stacksmith prepares offline recovery before replacement. After a disconnect, check this host without starting the CLI.")
 		p.raw("sudo stacksmith-recover")
 		if verbose {
-			p.text("To keep a private review copy off this host before approval")
+			p.text("If the recovery tool is already installed, export a private copy of the review before approval")
 			p.raw("sudo stacksmith-recover export")
 			p.text("Restoring a compatible previous CLI requires a separate decision. Services, settings and data stay in place.")
 		}
@@ -448,7 +504,12 @@ func (p printer) help(args []string, verbose bool) error {
 		p.shell("stacksmith " + name + " --setup")
 		p.text("Allow individual admin devices or restrict login to this host. Saving private settings does not start services. Review the installation before deciding whether to start them. For scripts, use private files and --plan.")
 	} else if isChange(args[0]) && args[0] != "plan" {
-		p.text("In a Linux terminal, sudo may ask you to sign in. Review the change before deciding. Enter saves the plan for later. It expires after 15 minutes.")
+		if name == "uninstall" {
+			p.text("Enter cancels at the handoff question. Only typing remove at the final review starts removal.")
+			p.text("For interrupted work, check the host, saved record and journal. Only after independent reconciliation, repeat --reconciled once per unresolved full ID.")
+		} else {
+			p.text("If there is a change, review it before deciding. Type details for the full review. Enter postpones it.")
+		}
 		switch name {
 		case "update":
 			p.text("Preview the CLI update without installing it")
@@ -466,13 +527,19 @@ func (p printer) help(args []string, verbose bool) error {
 	p.raw("")
 	p.title("Example")
 	p.shell(t.example)
+	if verbose {
+		p.appHelp(name)
+	}
 	p.raw("")
 	if !preview && (name == "init server" || name == "init combined") {
 		p.text("For scripts, use private files with --plan --json. Interactive setup requires a terminal.")
 	} else if name == "update" && !preview {
 		p.text("For scripts, run with administrator access and name the target.")
 		p.raw(sudoCLI + "update cli --plan --json")
-	} else if !preview && (name == "init" || name == "maintenance" || name == "join") {
+	} else if !preview && name == "join" {
+		p.text("For scripts, use the configured Server hostname in place of SERVER")
+		p.raw(sudoCLI + "join SERVER --plan --json")
+	} else if !preview && (name == "init" || name == "maintenance") {
 		p.text("For scripts, run the explicit preview as an administrator.")
 		p.raw(sudoCLI + strings.TrimPrefix(t.example, "stacksmith ") + " --json")
 	} else if name == "resume" {

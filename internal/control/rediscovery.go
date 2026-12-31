@@ -30,13 +30,17 @@ func SetupEvidence() bool {
 // an unused plan, and an unused plan wins over collecting missing settings.
 // A failed check never becomes an invitation to start over.
 type SetupState struct {
-	Host, Role       string
-	SecretOnly       bool
-	Installed        maintenance.Retained
-	Pending          []WorkItem
-	receipt, machine string
-	hasSetupRecord   bool
+	Host, Role                   string
+	SecretOnly, ChooseServerRole bool
+	Installed                    maintenance.Retained
+	Pending                      []WorkItem
+	receipt, machine             string
+	hasSetupRecord               bool
 }
+
+// The normal work list omits private paths. Reopen a custom setup by
+// its full ID so the operator sees the selected file before a recheck.
+func (item WorkItem) UsesCustomConfig() bool { return item.customConfig || item.Config != "" }
 
 var ErrSetupHistory = errors.New("Cannot confirm earlier work. Check the operation journal before continuing. Do not replay a change.")
 var ErrStatusOnly = errors.New("Found a Portainer status file but no Stacksmith setup record. This host may use Stacksmith only for maintenance.")
@@ -72,24 +76,25 @@ func setupHistory(work WorkReport) (SetupState, WorkItem, error) {
 		case "applied":
 			x.receipt = item.ID
 			return x, item, nil
-		case "failed":
-			if item.StoppedBefore != "dispatch" {
+		case "failed", "expired":
+			if item.Status == "failed" && item.StoppedBefore != "dispatch" {
 				return x, applied, ErrSetupHistory
+			}
+			// A plan that never reached dispatch can identify the role
+			// chosen for the default files. It never supplies approval.
+			if x.Role == "" && !item.UsesCustomConfig() {
+				x.Role = role
 			}
 		case "unused":
 			// Correcting a device list leaves the original plan on disk for
 			// audit. Recheck only the latest plan for the same default setup.
 			// Different roles and custom paths still require a choice.
-			if item.Action == "init" && !item.customConfig && slices.ContainsFunc(x.Pending, func(newer WorkItem) bool {
-				return newer.Action == "init" && newer.Target == item.Target && !newer.customConfig
+			if item.Action == "init" && !item.UsesCustomConfig() && slices.ContainsFunc(x.Pending, func(newer WorkItem) bool {
+				return newer.Action == "init" && newer.Target == item.Target && !newer.UsesCustomConfig()
 			}) {
 				continue
 			}
 			x.Pending = append(x.Pending, item)
-		case "expired":
-			if x.Role == "" {
-				x.Role = role
-			}
 		}
 	}
 	return x, applied, nil
@@ -111,9 +116,17 @@ func readSetup(ctx context.Context, work WorkReport, saved func() (base.SetupFil
 		return x, fmt.Errorf("Setup files and receipts disagree. %w", ErrSetupHistory)
 	}
 	if applied.ID == "" {
-		// Both Server roles use the same settings. Keep a previous explicit
-		// choice of a local Agent, but don't use an expired plan as settings.
-		if files.Role != "server" || x.Role != "combined" {
+		if files.MixedCredentials && len(x.Pending) == 0 {
+			return x, fmt.Errorf("%w %w", base.ErrMixedCredentials, ErrSetupHistory)
+		}
+		// Both Server roles use the same settings. A disconnect after
+		// saving them can precede the first plan that records the choice.
+		if files.Role == "server" {
+			if x.Role != "server" && x.Role != "combined" {
+				x.Role = ""
+				x.ChooseServerRole = len(x.Pending) == 0
+			}
+		} else {
 			x.Role = files.Role
 		}
 		x.SecretOnly = files.SecretOnly

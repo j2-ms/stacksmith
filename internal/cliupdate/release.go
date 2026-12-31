@@ -196,8 +196,20 @@ func (c Change) Impact() plan.Impact {
 	}
 	if c.needsRecoveryTool {
 		impact.Recovery = "Keep this full review privately off-host. The recovery command becomes available after approval.\n" + impact.Recovery
-	} else {
-		impact.Recovery = "For a private off-host copy before approval\nsudo stacksmith-recover export\n" + impact.Recovery
+		return impact
+	}
+	impact.Recovery = "For a private off-host copy before approval\nsudo stacksmith-recover export\n" + impact.Recovery
+	if c.Trial == nil && c.ReleaseID != "" && plan.ValidID.MatchString(c.Before) && plan.ValidID.MatchString(c.After) {
+		// The full, exportable review is saved before this decision. It
+		// stays available without a running CLI, network or terminal history.
+		impact = impact.WithReview(
+			"Signed stable release verified.",
+			"Only the CLI changes. Services stay up.",
+			"Finish pending work first. Other saved changes will need a new review.",
+			"I'll keep "+c.Current+" for offline recovery.",
+			"For a private copy before approval", "sudo stacksmith-recover export",
+			"After a disconnect", "sudo stacksmith-recover",
+		)
 	}
 	return impact
 }

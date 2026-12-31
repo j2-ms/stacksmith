@@ -839,7 +839,7 @@ exec /usr/bin/sync "$@"
             self.assertIn("new CLI calls fail", prompt)
             self.assertIn("Docker filter, observer and other jobs use the candidate", term.last_rows(review, 80))
             term.send("\n")
-            term.expect("Plan saved.")
+            term.expect("Saved until")
             term.finish()
         self.check_live(old)
         self.assertFalse(self.prev.exists())
@@ -995,7 +995,7 @@ exec /usr/bin/sync "$@"
         with self.terminal([live, "resume"], width=80) as term:
             self.assertIn(preview["id"], term.expect("> "))
             term.send("1\n")
-            self.assertIn("Recheck this plan", term.expect("> "))
+            self.assertIn("Recheck on", term.expect("> "))
             term.send("y\n")
             review = term.question()
             self.assertIn(preview["id"], review)
@@ -1493,6 +1493,14 @@ exec /usr/bin/sync "$@"
     def expect_decision(self, term, *, removal=False, version=new):
         review = term.expect("> ")
         self.assertNotIn("apply --plan", review)
+        if not removal and "Type details for the full review." in " ".join(review.split()):
+            self.assertNotIn("Single-use plan ID", review)
+            self.assertNotIn("SHA-256", review)
+            self.assertIn("\nsudo stacksmith-recover export\n", review)
+            self.assertIn("\nsudo stacksmith-recover\n", review)
+            term.send("details\nyes\n")
+            review = term.expect("> ")
+            self.assertNotIn("apply --plan", review)
         prompt = " ".join(review.split())
         self.assertIn("Press Enter to decide later.", prompt)
         plan = review.split("Single-use plan ID\n")[1].splitlines()[0]
@@ -1500,6 +1508,7 @@ exec /usr/bin/sync "$@"
         saved = json.loads((state / "plans" / (plan + ".json")).read_text())
         host = saved["host"]
         if removal:
+            self.assertIn(digest(live), review)
             self.assertIn(f"Remove the Stacksmith CLI from {host}? Type remove to continue.", prompt)
             self.assertNotIn("[y/N]", prompt)
         else:
@@ -1559,23 +1568,23 @@ exec /usr/bin/sync "$@"
     def test_direct_terminal_defer_and_interrupt_never_apply(self):
         self.install()
         with self.terminal(["stacksmith", "uninstall", "cli"]) as term:
-            self.assertIn("Type plan", term.expect("> "))
+            self.assertIn("Are external callers", term.expect("> "))
             term.send("\n")
             term.finish()
         self.assertFalse(state.exists())
         with self.terminal(["stacksmith", "uninstall", "cli"]) as term:
-            self.assertIn("Type plan", term.expect("> "))
-            term.send("plan\n")
+            self.assertIn("Are external callers", term.expect("> "))
+            term.send("y\n")
             self.expect_decision(term, removal=True)
             term.send("yes\n")
             self.assertIn("Type remove to continue.", term.expect("> "))
             term.send("\n")
-            term.expect("Plan saved.")
+            term.expect("Saved until")
             term.finish()
         with self.terminal(["stacksmith", *self.args]) as term:
             self.expect_decision(term)
             term.send("N\n")
-            term.expect("Plan saved.")
+            term.expect("Saved until")
             term.finish()
         for interrupt in (signal.SIGINT, signal.SIGHUP):
             with self.subTest(interrupt=interrupt), self.terminal(["stacksmith", *self.args]) as term:
@@ -1618,10 +1627,10 @@ exec /usr/bin/sync "$@"
             retry = " ".join(term.expect("> ").split())
             self.assertIn(f"Update Stacksmith to {new} on {socket.gethostname()}? [y/N]", retry)
             term.send("\n")
-            term.expect("Plan saved.")
+            term.expect("Saved until")
             term.finish()
-            saved = " ".join(term.transcript[term.stdout].decode().split()).split("Plan saved.", 1)[1]
-            self.assertIn("Time left to decide", saved)
+            saved = " ".join(term.transcript[term.stdout].decode().split()).split("Saved until", 1)[1]
+            self.assertIn("UTC", saved)
             self.assertIn("stacksmith resume", saved)
             self.assertNotIn("> ", saved)
         self.check_live(old)
@@ -1642,7 +1651,7 @@ exec /usr/bin/sync "$@"
         with self.terminal([live, "resume"], width=80) as term:
             self.assertIn(saved, term.expect("> "))
             term.send("1\n")
-            self.assertIn("Recheck this plan", term.expect("> "))
+            self.assertIn("Recheck on", term.expect("> "))
             replacement = self.plan()
             self.cli("apply", "--plan", replacement)
             term.send("yes\n")
@@ -1671,10 +1680,15 @@ exec /usr/bin/sync "$@"
             for session in (first, second):
                 session.send("1\ny\n")
                 detail = session.expect("> ")
-                self.assertIn(saved, detail)
+                self.assertNotIn(saved, detail)
                 self.assertIn("release and signatures on GitHub", detail)
-                self.assertIn(f"Recheck this plan on {socket.gethostname()}? [y/N]", detail)
+                self.assertIn(f"Recheck on {socket.gethostname()}? [y/N]", detail)
                 self.assertNotIn("Single-use plan ID", detail)
+                session.send("details\nyes\n")
+                full = session.expect("> ")
+                self.assertIn(saved, full)
+                self.assertNotIn(later, full)
+                self.assertIn("Recheck on", full)
                 session.send("yes\ny\n")
                 selected, review = self.expect_decision(session)
                 self.assertEqual(selected, saved)
@@ -1694,10 +1708,10 @@ exec /usr/bin/sync "$@"
         self.install()
         with self.terminal([live, "uninstall", "cli"], width=80) as term:
             checks = term.expect("> ")
-            self.assertIn("No plan saved", checks)
-            self.assertIn("Type plan", checks)
+            self.assertIn("Nothing saved or removed", checks)
+            self.assertIn("Are external callers", checks)
             self.assertFalse(state.exists())
-            term.send("plan\n")
+            term.send("y\n")
             saved, _ = self.expect_decision(term, removal=True)
             term.send("\n")
             term.expect("stacksmith resume")
@@ -1706,7 +1720,7 @@ exec /usr/bin/sync "$@"
             self.assertIn(saved, term.expect("> "))
             term.send("1\n")
             detail = term.expect("> ")
-            self.assertIn("Recheck this plan", detail)
+            self.assertIn("Recheck on", detail)
             self.assertNotIn("Type remove", detail)
             term.send("y\nremove\n")
             selected, _ = self.expect_decision(term, removal=True)
@@ -1725,14 +1739,16 @@ exec /usr/bin/sync "$@"
             with self.terminal(["stacksmith", *args]) as term:
                 if removal:
                     checks = term.expect("> ")
-                    self.assertIn("No plan saved", checks)
-                    self.assertIn("Type plan", checks)
+                    self.assertIn("Nothing saved or removed", checks)
+                    self.assertIn("Are external callers", checks)
                     self.assertEqual({path: digest(path) for path in state.glob("plans/*")}, records)
-                    term.send("plan\n")
+                    term.send("y\n")
                 plan, _ = self.expect_decision(term, removal=removal)
                 term.send(answer + "\n")
-                term.expect("applied")
-                if not removal:
+                if removal:
+                    term.expect("Removed the CLI only.")
+                    term.expect(plan)
+                else:
                     term.expect("Installed Stacksmith " + new)
                 term.finish()
                 self.assertTrue((state / "plans" / (plan + ".used")).is_file())

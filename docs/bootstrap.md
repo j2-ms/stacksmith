@@ -76,7 +76,11 @@ Setup can ask for sudo to finish checking the host. Signing in with sudo never a
 6. Check the installation and access list. **y** approves installation. Enter keeps the plan for later.
 7. Generate a unique temporary password in your password manager. Use 20 to 64 printable ASCII characters without spaces, with at least eight different characters. Wait for **Temporary password for admin (hidden)**. Submitting it starts the final checks and installation. Enter with no password cancels before the plan is consumed.
 
-After a pause, run `stacksmith setup` on the same host. Setup rechecks the latest plan for the same role and default settings. If it no longer matches, review a new plan. To choose a saved plan, run `stacksmith resume`. Add `--verbose` for older records. If installation succeeded before you disconnected, [complete sign-in](#complete-sign-in) with the password you saved.
+After a pause, run `stacksmith setup` on the same host. If installation already succeeded, [complete sign-in](#complete-sign-in) with the password you saved. Otherwise check what Stacksmith found.
+
+- **Settings without a recorded role.** Server and Combined share the same file. Choose **Server** for direct Docker access or **Combined** for access through a local Agent. Enter keeps the settings and quits. You still review the installation separately. If only a Cloudflare token remains and it was for apps on a standalone Agent, quit and restore the [Agent settings](#join-an-agent) first.
+- **A saved plan.** Setup rechecks the latest plan for the same role and default settings. For another settings file, check its path before allowing a recheck. Use `stacksmith resume` to choose a specific plan and `--verbose` for older records.
+- **An expired or outdated plan.** Review a new plan. If you used `--config`, use the same role and protected file again. Check [saved work](work.md) if you are unsure which file you selected.
 
 **How device names work.** Setup asks the local Tailscale client for online peers. It requires one unambiguous name, stable device identity and Tailscale IPv4 per selection. No extra Tailscale credentials are required. It saves the selected devices in `browserDevices` and the Server address in `accessHost`. It rechecks both before installation. If a device went to sleep, wake it and run `stacksmith setup` again to keep its identity check. A changed device requires a fresh review. Existing `adminIPs` lists remain valid. After installation, Traefik allows the **saved IPs**. Names, tags and device replacements do not update this list. [Revoke access before replacing a device](#change-or-revoke-device-access).
 
@@ -194,11 +198,15 @@ Protect the generated `core/.env` and backups as credentials. Transfer just the 
 
 ## Join an Agent
 
+Use Docker Engine 28 or later with storage at `/var/lib/docker` on the joining host. Plan a private connection from the Server to this Agent on TCP 9001. Keep it restricted to that Server.
+
 Before sharing a secret, check that the joining host can read `GET https://admin.example.net/api/status` over trusted HTTPS without credentials. Use the reviewed Server name on TCP 443, even with a separate management listener. A new Server can allow the joining host's Tailscale IPv4 through `peers` in setup or `agentIPs` in [private settings](#server-or-combined). This grants only the status request. Keep the Agent out of `adminIPs`. If an existing Server denies the check, review the live status route with its administrator. Editing bootstrap settings alone leaves installed routes unchanged.
 
 Choose **2** in `stacksmith setup` or run `stacksmith join` directly. The Server must already use `AGENT_SECRET`. Obtain that value privately from its administrator. Adding or rotating a secret on existing infrastructure requires a coordinated change across the Server and all Agents.
 
 If the default files are missing, enter the Portainer hostname and wait for the hidden prompt before entering the shared secret or a protected file path. Review and save the missing settings. This step contacts no Server. A standalone Agent needs no Cloudflare token.
+
+If setup finds only the Agent secret, it keeps it and asks for the missing hostname. If both the Agent secret and a Cloudflare token remain without a settings file or an active plan, setup cannot tell whether to include local routing. Preserve both files. Restore your protected settings or check the original `--config` path in [saved work](work.md).
 
 For file-based setup, save the shared raw value in `/etc/stacksmith/agent-secret`. Accepted tokens contain 32 to 256 letters, digits, underscores or hyphens. Prefer the generated random value.
 
@@ -250,6 +258,8 @@ In Portainer, choose **Add Environments → Docker Standalone → Start Wizard �
 
 ## Filter only and partial failures
 
-Use `sudo stacksmith init filter --plan` and review before applying the returned plan. The socket is `/run/stacksmith/docker.sock`. Mount the dedicated parent directory read-only into Traefik, remove its raw Docker socket mount and point the provider at `unix:///run/stacksmith/docker.sock`. Filter installation leaves running containers untouched.
+Run `stacksmith init filter` to review installation. For a preview only, use `sudo stacksmith init filter --plan`. Installation enables the systemd socket now and at boot. If already installed, the interactive command asks before testing the socket because that can start the filter service. Running containers keep their existing mounts.
+
+The socket is `/run/stacksmith/docker.sock`. During a separate handoff, mount the dedicated parent directory read-only into Traefik, remove its raw Docker socket mount and point the provider at `unix:///run/stacksmith/docker.sock`.
 
 On failure, preserve the plan ID, inspect the local services and use `sudo stacksmith status` again. Check the [operation journal and saved work](work.md) before trying another change. A late port conflict, DNS, certificate, permission or connectivity failure can leave new units, private files or containers in place. Avoid repeated provisioning and volume deletion. Resolve the underlying problem, verify the deployment manually and review adoption. Bootstrap leaves existing services and timer ownership in place.

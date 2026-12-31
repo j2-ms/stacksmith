@@ -11,11 +11,16 @@ The script and unit files on existing hosts are never rewritten.
 
 ## Upgrade this host
 
-Run `stacksmith upgrade` on the installed Linux host for one review.
-For a preview without image pulls or restarts, run `sudo stacksmith upgrade --plan`.
-Check the host, proposed versions, image identities, outages and recovery
-before authorizing the displayed plan. `--host` and `--fleet` cannot select
-this task. `stacksmith update` checks the CLI.
+Run `stacksmith upgrade` on the installed Linux host. When the managed images
+all match, the terminal shows their running versions and exits. Nothing
+needs approval and no saved work is added. A matching version label alone
+cannot establish that the image is current.
+
+If services need changes, review the host, versions, restarts and recovery.
+Type `details` for image identities and backup evidence or use `--verbose`
+for every check. For a saved preview without image pulls or restarts, run
+`sudo stacksmith upgrade --plan`. This always stops before approval.
+`--host` and `--fleet` cannot select this task. `stacksmith update` checks the CLI.
 
 | Installation | Services checked in order |
 | --- | --- |
@@ -130,7 +135,9 @@ systemd's loaded definitions, dependencies and boot link. A modified unit,
 drop-in, alias, runtime-only enablement or missing required systemd evidence
 requires review by the installation owner. The timer-only path runs no
 Python, Docker or updater preflight. It works even during pending recovery.
-An already disabled and inactive timer gets a verification-only plan.
+If the timer is already off, the interactive check confirms its boot state
+and absence of a next run. It still shows running work, failures and pending
+recovery. An explicit preview saves a verification-only plan.
 
 After apply, expect the timer to be inactive and disabled with no next run.
 Check `status` again on the next boot. Only this timer was paused. A service

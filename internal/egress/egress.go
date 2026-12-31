@@ -22,11 +22,14 @@ import (
 
 	"github.com/j2-ms/stacksmith/internal/discovery"
 	"github.com/j2-ms/stacksmith/internal/plan"
+	"github.com/j2-ms/stacksmith/internal/progress"
 	"github.com/j2-ms/stacksmith/internal/state"
 )
 
 const root = "/srv/iron-proxy"
 const account = "stacksmith-iron"
+const directoryMode = 0750
+const fileMode = 0440
 const network = "stacksmith_iron_clients"
 const container = "stacksmith_iron_proxy"
 
@@ -40,6 +43,28 @@ type Change struct {
 	Existing string
 	ProxyID  string
 	Probe    Probe
+}
+
+// FollowUp carries only local deployment instructions or the exact pair
+// of successful tests. Never infer either from a remote receipt.
+type FollowUp struct {
+	Deployment []string
+	Probe      Probe
+}
+
+func (c Change) FollowUp() FollowUp {
+	if c.Target == "verify" {
+		return FollowUp{Probe: c.Probe}
+	}
+	outcome := "Created the Iron Proxy files. Keep an encrypted backup of the full directory."
+	if c.Existing != "" {
+		outcome = "Checked the existing Iron Proxy files. The certificate authority and policy are unchanged."
+	}
+	return FollowUp{Deployment: []string{
+		outcome, "Deployment stays in Portainer. Check the container user mapping before using these settings.",
+		"IRON_PROXY_CONFIG_DIR=" + root, fmt.Sprintf("IRON_PROXY_UID=%d", c.UID), fmt.Sprintf("IRON_PROXY_GID=%d", c.GID),
+		"Once the proxy is healthy, review the test destinations", "sudo stacksmith egress verify --plan",
+	}}
 }
 
 func identity() (int, int, error) {
@@ -56,13 +81,20 @@ func identity() (int, int, error) {
 	return uid, gid, nil
 }
 
+func ValidateTarget(target string) error {
+	if target != "init" && target != "verify" {
+		return errors.New("Use egress init to prepare Iron Proxy files or egress verify to test a deployed proxy.")
+	}
+	return nil
+}
+
 func Plan(ctx context.Context, s discovery.Snapshot, target string) (Change, error) {
 	var c Change
 	if err := ctx.Err(); err != nil {
 		return c, err
 	}
-	if target != "init" && target != "verify" {
-		return c, errors.New("choose egress init or verify")
+	if err := ValidateTarget(target); err != nil {
+		return c, err
 	}
 	if !s.Docker || s.OS != "linux" {
 		return c, errors.New("egress requires a complete inventory on the Linux Docker host")
@@ -81,12 +113,6 @@ func Plan(ctx context.Context, s discovery.Snapshot, target string) (Change, err
 			return c, err
 		}
 	}
-	c.Impact = plan.Impact{
-		Changes: []string{}, Restarts: []string{}, Downtime: "None",
-		Preserves:    []string{"Existing trust anchors, policy, Docker resources and system trust"},
-		Recovery:     "Retain the private CA with your protected backups. Rotate only through a separate client migration.",
-		Verification: []string{"CA validity, matching private key, policy identity and permissions"},
-	}
 	if target == "init" {
 		if c.Existing == "" {
 			for _, v := range s.Containers {
@@ -94,20 +120,41 @@ func Plan(ctx context.Context, s discovery.Snapshot, target string) (Change, err
 					return c, errors.New("existing Iron deployment detected; preserve its configuration and trust anchor")
 				}
 			}
-			c.Impact.Changes = append(c.Impact.Changes, "Create "+root+" with a private CA and an example.com smoke-test policy")
 		}
-		c.Impact.Preserves = append(c.Impact.Preserves, fmt.Sprintf("Portainer deployment stays manual. IRON_PROXY_CONFIG_DIR=%s IRON_PROXY_UID=%d IRON_PROXY_GID=%d", root, uid, gid))
-		return c, nil
+	} else {
+		if c.Existing == "" {
+			return c, errors.New("No Iron Proxy files found in " + root + ". For a new proxy, review egress init. For an existing proxy, locate its original files and signing key.")
+		}
+		c.ProxyID, err = topology(s)
+		if err != nil {
+			return c, err
+		}
 	}
-	if c.Existing == "" {
-		return c, errors.New("no prepared Iron configuration to verify")
-	}
-	c.ProxyID, err = topology(s)
-	if err != nil {
-		return c, err
-	}
-	c.Impact.Verification = append(c.Impact.Verification, "Check proxy health and network membership", fmt.Sprintf("Through Iron, HTTPS GET %s%s must return 200 and %s%s must return 403", c.Probe.Host, c.Probe.Allowed, c.Probe.Host, c.Probe.Denied))
+	c.Impact = c.impact()
 	return c, nil
+}
+
+func (c Change) impact() plan.Impact {
+	i := plan.Impact{
+		Changes: []string{}, Restarts: []string{}, Downtime: "None",
+		Preserves:    []string{"Existing trust anchors, policy, Docker resources and system trust"},
+		Recovery:     "Retain the private CA with your protected backups. Rotate only through a separate client migration.",
+		Verification: []string{"CA validity, matching private key, policy identity and permissions"},
+	}
+	if c.Target == "init" {
+		i.Preserves = append(i.Preserves, fmt.Sprintf("Portainer deployment stays manual. IRON_PROXY_CONFIG_DIR=%s IRON_PROXY_UID=%d IRON_PROXY_GID=%d", root, c.UID, c.GID))
+		if c.Existing != "" {
+			return i.WithResult(c.FollowUp().Deployment...)
+		}
+		i.Changes = []string{"Create a private certificate authority and example.com test policy in " + root,
+			fmt.Sprintf("Set root ownership on the directory (%04o) and files (%04o). The %s group (GID %d) can read the signing key.", directoryMode, fileMode, account, c.GID)}
+		return i.WithReview(i.Changes[0], i.Changes[1], "Back up these files securely. Deployment and client trust stay unchanged.")
+	}
+	i.Changes = []string{"Send two HTTPS GET requests through Iron Proxy. The proxy or destination may log them.",
+		"Expect HTTP 200 from https://" + c.Probe.Host + c.Probe.Allowed,
+		"Expect HTTP 403 from https://" + c.Probe.Host + c.Probe.Denied}
+	i.Verification = append(i.Verification, "Check proxy health and network membership. Test each client's isolation separately.")
+	return i.WithReview(append(i.Changes, "No policy or trust changes. Client isolation needs a separate test.")...)
 }
 
 func Apply(ctx context.Context, c Change) error {
@@ -122,23 +169,30 @@ func Apply(ctx context.Context, c Change) error {
 		return errors.New("Iron identity changed")
 	}
 	if c.Target == "init" && c.Existing == "" {
+		progress.Step(ctx, "Creating the private Iron Proxy signing key and test policy")
 		if err = install(ctx, gid); err != nil {
-			return err
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return progress.Failure("Could not finish preparing Iron Proxy. Preserve any files in " + root + " and check permissions before continuing")
 		}
 	}
 	existing, probe, pool, err := current(gid)
 	if err != nil {
-		return err
+		return progress.Failure("Could not verify the Iron Proxy files. Preserve the original signing key and check the file permissions and test settings")
 	}
 	if c.Existing != "" && (existing != c.Existing || probe != c.Probe) {
-		return errors.New("Iron files or probes changed; re-plan")
+		return progress.Failure("Iron Proxy files or test destinations changed. Check the settings before a new review")
 	}
 	if c.Target == "init" {
 		return nil
 	}
 	addr, err := address(ctx, c.ProxyID)
 	if err != nil {
-		return err
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return progress.Failure("Check the internal Iron Proxy client bridge and its private IPv4 address. No requests sent")
 	}
 	return verify(ctx, probe, pool, addr)
 }

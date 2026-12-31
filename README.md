@@ -130,6 +130,11 @@ previous CLI is a separate decision.
 | Continue a review | [`stacksmith resume`](docs/work.md) |
 | Recover or remove the CLI | [Rollback](docs/release.md#interruption-and-rollback) · [Removal](docs/release.md#uninstall-the-cli) · [Reinstall](docs/release.md#verify-removal-and-reinstall) |
 
+If the CLI or managed services are current, the interactive check ends
+there. For a change, review the effects and recovery before answering.
+Type `details` where offered for the full evidence. Use `--verbose` for
+individual checks or `--plan` on an explicit change for a saved preview.
+
 **On v0.4.0 or earlier**, [save the recovery tool](docs/release.md#save-the-recovery-tool)
 and the review details first. Bare `update` meant service maintenance.
 [Migrate existing scripts](docs/release.md#migrate-service-commands-from-v040).

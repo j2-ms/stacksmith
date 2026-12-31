@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/j2-ms/stacksmith/internal/discovery"
+	"github.com/j2-ms/stacksmith/internal/plan"
 )
 
 func archiveFixture(t *testing.T, name string) []byte {
@@ -50,6 +51,89 @@ func TestArchive(t *testing.T) {
 	} {
 		if _, err := checkArchive(bytes.NewReader(bad), io.Discard, true); err == nil {
 			t.Fatal("accepted corrupt or wrong archive")
+		}
+	}
+}
+
+func TestRecoverySelection(t *testing.T) {
+	id := strings.Repeat("a", 64)
+	for _, tc := range []struct {
+		action, target string
+		interactive    bool
+		problem        string
+	}{
+		{"backup", "portainer", true, ""},
+		{"backup", "paperless@" + id, false, "Omit any snapshot ID"},
+		{"backup", "", true, "backup portainer"},
+		{"restore", "paperless", true, ""},
+		{"restore", "paperless@" + id, true, ""},
+		{"restore", "", false, "restore portainer"},
+		{"recover", "paperless", true, "64-character Snapshot"},
+		{"recover", "paperless", false, ""}, // legacy scripted latest
+		{"recover", "paperless@" + id, true, ""},
+		{"recover", "paperless@", false, "independent backup receipt"},
+		{"recover", "paperless@abc", false, "plan ID"},
+		{"recover", "private/value@" + id, true, "APP@SNAPSHOT"},
+	} {
+		err := ValidateTarget(tc.action, tc.target, tc.interactive)
+		if (err == nil) != (tc.problem == "") || err != nil && (!strings.Contains(err.Error(), tc.problem) || strings.Contains(err.Error(), "private/value")) {
+			t.Errorf("%s %s: %v", tc.action, tc.target, err)
+		}
+	}
+}
+
+func TestStagingUsesExactlyTheReviewedSettings(t *testing.T) {
+	for _, action := range []string{"restore", "recover"} {
+		cfg := settings{Repository: "/mnt/approved"}
+		target := "demo@" + strings.Repeat("a", 64)
+		s := discovery.Snapshot{Host: "cedar"}
+		original, err := describe(t.Context(), s, action, target, cfg)
+		if err != nil || original.ConfigDigest != plan.Digest(cfg) || original.Source != cfg.Repository {
+			t.Fatal(action, err, original)
+		}
+		for _, changed := range []settings{{Repository: "/mnt/other"}, {Repository: cfg.Repository, Version: "2"}} {
+			rebuilt, err := describe(t.Context(), s, action, target, changed)
+			if err != nil || plan.Digest(original) == plan.Digest(rebuilt) {
+				t.Fatal("changed settings did not invalidate the review", action, err)
+			}
+		}
+	}
+}
+
+func TestBackupAndStagingReviews(t *testing.T) {
+	if reviewPath("/srv/one  two") != "/srv/one  two" || reviewPath("/srv/unsafe\tpath") != `"/srv/unsafe\tpath"` {
+		t.Fatal("review changed a private path or hid an invisible character")
+	}
+	for _, tc := range []struct{ target, source, scope string }{
+		{"portainer", "https://mgmt.example.test", "Back up deployed apps separately"},
+		{"paperless", "/srv/export.tar.gz", "Only the prepared export"},
+	} {
+		c := Change{Target: tc.target, Source: tc.source}
+		c.Impact.Downtime = "No service restarts"
+		c.describeBackup("/mnt/copies")
+		text := strings.Join(c.Impact.Review(), " ")
+		for _, want := range []string{tc.source, tc.scope, "Encrypt and verify", "/mnt/copies", c.Impact.Downtime, "password"} {
+			if !strings.Contains(text, want) || c.Impact.Result() != nil {
+				t.Fatalf("missing %q or skipped approval: %s", want, text)
+			}
+		}
+	}
+	for _, latest := range []bool{true, false} {
+		c := Change{Target: server, Snapshot: strings.Repeat("b", 64), Source: "/mnt/copies", latest: latest}
+		c.describeStaging()
+		text := strings.Join(c.Impact.Review(), " ")
+		for _, want := range []string{c.Snapshot, c.Source, private + "/" + server, "plaintext", "isolation", "independent receipt"} {
+			if !strings.Contains(text, want) || strings.Contains(text, "latest local") != latest || c.Impact.Result() != nil {
+				t.Fatalf("unclear staging review: %s", text)
+			}
+		}
+		r := receipt{Snapshot: c.Snapshot, Checksum: "matched"}
+		if c.checkStaged("matched", r, nil) != nil || c.checkStaged("wrong", r, nil) == nil {
+			t.Fatal("staged archive checksum not checked against matching receipt")
+		}
+		if (c.checkStaged("matched", receipt{}, os.ErrNotExist) != nil) != latest ||
+			(c.checkStaged("matched", receipt{Snapshot: "other"}, nil) != nil) != latest {
+			t.Fatal("lost selection from latest.json or required local state for a replacement host")
 		}
 	}
 }

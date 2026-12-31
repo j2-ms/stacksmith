@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/j2-ms/stacksmith/internal/state"
@@ -36,7 +37,7 @@ func Describe(roots []string, id, base string) (Preparation, error) {
 func resolve(roots []string, id, base string, local bool) (Preparation, error) {
 	var empty Preparation
 	if !slug.MatchString(id) {
-		return empty, errors.New("invalid service ID")
+		return empty, ErrInvalidID
 	}
 	if local && (!filepath.IsAbs(base) || base != filepath.Clean(base) || base == filepath.Dir(base) ||
 		!dataPath.MatchString(filepath.ToSlash(strings.TrimPrefix(base, filepath.VolumeName(base))))) {
@@ -53,13 +54,18 @@ func resolve(roots []string, id, base string, local bool) (Preparation, error) {
 	return p, err
 }
 
-var ErrAmbiguous = errors.New("ambiguous service ID; select one catalogue")
+var (
+	ErrAmbiguous    = errors.New("ambiguous service ID; select one catalogue")
+	ErrInvalidID    = errors.New("invalid service ID")
+	ErrNotFound     = errors.New("service not found in the selected catalogues")
+	ErrHostRequired = errors.New("verify managed files on the Linux host. Use --host NAME with that host's --catalog path")
+)
 
 // Sources locates the same candidates for interactive selection and for
 // unambiguous direct commands. No descriptor hooks or secrets are read.
 func Sources(roots []string, id string) ([]string, error) {
 	if !slug.MatchString(id) {
-		return nil, errors.New("invalid service ID")
+		return nil, ErrInvalidID
 	}
 	var matches []string
 	for _, root := range roots {
@@ -86,7 +92,7 @@ func Sources(roots []string, id string) ([]string, error) {
 		matches = append(matches, root)
 	}
 	if len(matches) == 0 {
-		return nil, errors.New("service not found in the selected catalogues")
+		return nil, ErrNotFound
 	}
 	return matches, nil
 }
@@ -132,14 +138,7 @@ func describe(root, id, base string, local bool) (Preparation, descriptor, error
 	}
 	if _, err := os.Lstat(dir); errors.Is(err, os.ErrNotExist) {
 		p.setFileStatus(FilesMissing)
-		p.Changes = append(p.Changes, "Create private service directory "+dir)
-		for _, d := range p.DirectoryVariables {
-			p.Changes = append(p.Changes, fmt.Sprintf("Create %s for %s with owner %d:%d (0700)", d.Path, d.Variable, d.UID, d.GID))
-		}
-		for _, s := range m.Secrets {
-			p.Changes = append(p.Changes, "Generate "+s.Variable+" once")
-		}
-		p.Changes = append(p.Changes, "Save private Portainer handoff "+p.Handoff+" (0600)")
+		p.Changes, _ = p.fileChanges(dir)
 	} else if err != nil {
 		return p, m, err
 	} else if err := verifyFiles(p, m); err != nil {
@@ -149,6 +148,37 @@ func describe(root, id, base string, local bool) (Preparation, descriptor, error
 	}
 	p.Digest = digest(p)
 	return p, m, nil
+}
+
+// Keep the existing plan text and the interactive review together. In
+// the short form, put each path after its label, owner and permissions.
+func (p Preparation) fileChanges(dir string) (full, short []string) {
+	full = append(full, "Create private service directory "+dir)
+	short = append(short, "Create private directory (0700) "+dir)
+	for _, d := range p.DirectoryVariables {
+		full = append(full, fmt.Sprintf("Create %s for %s with owner %d:%d (0700)", d.Path, d.Variable, d.UID, d.GID))
+		short = append(short, fmt.Sprintf("%s owner %d:%d (0700) %s", d.Variable, d.UID, d.GID, d.Path))
+	}
+	for _, name := range p.Secrets {
+		change := "Generate " + name + " once"
+		full, short = append(full, change), append(short, change)
+	}
+	full = append(full, "Save private Portainer handoff "+p.Handoff+" (0600)")
+	short = append(short, "Save and check private handoff (0600) "+p.Handoff)
+	return full, short
+}
+
+// FileReview cannot hide a change outside the declared file layout.
+func (p Preparation) FileReview() []string {
+	dir, _ := filepath.Split(p.Handoff)
+	if p.FileStatus != FilesMissing || dir == "" {
+		return nil
+	}
+	full, short := p.fileChanges(strings.TrimRight(dir, "/\\"))
+	if !slices.Equal(p.Changes, full) {
+		return nil
+	}
+	return short
 }
 
 func (p *Preparation) setFileStatus(status string) {
@@ -202,7 +232,7 @@ func Check(roots []string, id, base string) (Preparation, error) {
 	}
 	switch p.FileStatus {
 	case FilesProposed:
-		return Preparation{}, errors.New("verify managed files on the Linux host. Use --host NAME with that host's --catalog path")
+		return Preparation{}, ErrHostRequired
 	case FilesMissing:
 		return Preparation{}, fmt.Errorf("managed files missing for %s. Check the host and existing deployment before preparing anything", p.Entry.ID)
 	}

@@ -27,6 +27,9 @@ type Host struct {
 	Address      string   `json:"address" yaml:"address"`
 	Role         string   `json:"role" yaml:"role"`
 	Applications []string `json:"applications,omitempty" yaml:"applications"`
+	// Local evidence about this export only. Never load it from an
+	// inventory or remote response, or write it into a proposal.
+	partialExport bool
 }
 type Inventory struct {
 	SchemaVersion int             `json:"schemaVersion" yaml:"schemaVersion"`
@@ -35,6 +38,10 @@ type Inventory struct {
 
 var word = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,252}$`)
 var argument = regexp.MustCompile(`^[a-zA-Z0-9@/._=-]{1,1000}$`)
+
+func ValidName(name string) bool { return word.MatchString(name) }
+
+func ValidArgument(value string) bool { return argument.MatchString(value) }
 
 func Read(path string) (Inventory, error) {
 	var inv Inventory
@@ -52,22 +59,31 @@ func Read(path string) (Inventory, error) {
 	}
 	d := yaml.NewDecoder(bytes.NewReader(b))
 	d.KnownFields(true)
-	if d.Decode(&inv) != nil || d.Decode(&struct{}{}) != io.EOF || inv.SchemaVersion != 1 || len(inv.Hosts) == 0 {
+	if d.Decode(&inv) != nil || d.Decode(&struct{}{}) != io.EOF {
 		return inv, errors.New("invalid v1 fleet inventory")
+	}
+	return inv, inv.Validate()
+}
+
+// Validate checks both parsed inventories and proposals before an operator
+// saves one. An observed unknown role cannot select a fleet destination.
+func (inv Inventory) Validate() error {
+	if inv.SchemaVersion != 1 || len(inv.Hosts) == 0 {
+		return errors.New("invalid v1 fleet inventory")
 	}
 	seen := map[string]bool{}
 	for n, h := range inv.Hosts {
-		if !word.MatchString(n) || !discovery.ValidDestination(h.Address) || seen[h.Address] || !slices.Contains([]string{"agent", "server", "combined"}, h.Role) {
-			return inv, errors.New("invalid or duplicate fleet host")
+		if !ValidName(n) || !discovery.ValidDestination(h.Address) || seen[h.Address] || !slices.Contains([]string{"agent", "server", "combined"}, h.Role) {
+			return errors.New("invalid or duplicate fleet host")
 		}
 		seen[h.Address] = true
 		for _, app := range h.Applications {
-			if !word.MatchString(app) {
-				return inv, errors.New("invalid application ID")
+			if !ValidName(app) {
+				return errors.New("invalid application ID")
 			}
 		}
 	}
-	return inv, nil
+	return nil
 }
 
 type Result struct {
@@ -76,6 +92,18 @@ type Result struct {
 	Code   int             `json:"exitCode"`
 	Output json.RawMessage `json:"output,omitempty"`
 	Error  string          `json:"error,omitempty"`
+}
+
+const NotStarted = "Interrupted before this host was checked. No connection requested."
+
+// Keep the original selection with interrupted reads. Never re-read a file
+// that could now name different hosts to find out which ones remain.
+func (inv Inventory) Unchecked(names []string) []Result {
+	rows := make([]Result, 0, len(names))
+	for _, name := range names {
+		rows = append(rows, Result{Name: name, Role: inv.Hosts[name].Role, Code: 1, Error: NotStarted})
+	}
+	return rows
 }
 
 func Run(ctx context.Context, inv Inventory, name string, args []string) ([]Result, error) {
@@ -89,7 +117,7 @@ func Run(ctx context.Context, inv Inventory, name string, args []string) ([]Resu
 		return nil, errors.New("unsupported remote operation")
 	}
 	for _, arg := range args {
-		if !argument.MatchString(arg) || slices.Contains([]string{"--host", "--fleet", "--inventory"}, arg) {
+		if !ValidArgument(arg) || slices.Contains([]string{"--host", "--fleet", "--inventory"}, arg) {
 			return nil, errors.New("unsupported remote argument")
 		}
 	}
@@ -107,8 +135,11 @@ func Run(ctx context.Context, inv Inventory, name string, args []string) ([]Resu
 	}
 	sort.Strings(names)
 	out := []Result{}
-	for _, n := range names {
+	for i, n := range names {
 		if ctx.Err() != nil {
+			if name == "" && args[0] != "plan" {
+				out = append(out, inv.Unchecked(names[i:])...)
+			}
 			return out, ctx.Err()
 		}
 		h := inv.Hosts[n]
