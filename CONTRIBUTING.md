@@ -1,10 +1,38 @@
 # Contributing to Stacksmith Core
 
-[Install and use the CLI](docs/release.md) · [Build and test](#build-and-test) · [Find the code](#code-map) · [Run safe tests](#safe-tests) · [Check a disposable system](#integration-tests) · [Prepare a release](docs/releasing.md)
+[Install and use the CLI](docs/release.md) · [Plan a change](#plan-a-change) · [Build and test](#build-and-test) · [Find the code](#code-map) · [Run safe tests](#safe-tests) · [Check a disposable system](#integration-tests) · [Prepare a release](docs/releasing.md)
 
 ## Report a problem
 
 Check the [troubleshooting guide](docs/release.md#troubleshooting) and [report a problem safely](docs/release.md#report-a-problem). Use [private reporting](SECURITY.md) for sensitive details or a possible signature discrepancy.
+
+## Plan a change
+
+Use the [j2-ms engineering principles](https://github.com/j2-ms/handbook/blob/main/PRINCIPLES.md)
+when planning, implementing and reviewing changes. Start with the operator's
+goal. For installation, updates, recovery or removal, follow the
+[installed software guide](https://github.com/j2-ms/handbook/blob/main/experiences/installed-software.md)
+and check what happens to an existing installation.
+
+### Add or change a command
+
+1. Follow the [CLI guidance](https://github.com/j2-ms/handbook/blob/main/experiences/cli.md).
+   Sketch the first useful result, one mistake and a return after interruption.
+2. Check [command routing](cmd/stacksmith/main.go). For routine changes,
+   use Stacksmith's existing [help](cmd/stacksmith/help.go),
+   [result renderer](cmd/stacksmith/render.go) and
+   [terminal helpers](cmd/stacksmith/terminal.go).
+3. Keep checks, permissions and actions in Stacksmith. Use the
+   [help and redirection tests](cmd/stacksmith/experience_test.go) to check
+   the [automation contract](docs/operators.md#agent-contract). With `--json`,
+   expect one JSON value on stdout and empty stderr even on a handled error.
+
+Stacksmith doesn't yet depend on [j2-ms/cli](https://github.com/j2-ms/cli).
+[Issue #73](https://github.com/j2-ms/stacksmith/issues/73) tracks the move
+to the [shared Go components](https://github.com/j2-ms/cli/blob/main/USAGE.md).
+Adding a [reviewed revision](https://github.com/j2-ms/cli/blob/main/USAGE.md#ship-a-reviewed-revision)
+to `go.mod` and updating `go.sum` are part of that migration. In the
+meantime, propose reusable behavior in the shared library.
 
 ## Build and test
 
@@ -124,6 +152,6 @@ checks separate from both kinds of operator experience.
 
 ## Submit a pull request
 
-Read the [engineering principles](https://github.com/j2-ms/handbook/blob/main/PRINCIPLES.md) and [CLI guidance](https://github.com/j2-ms/handbook/blob/main/experiences/cli.md). Keep human and automated paths on the same checks. Include a regression test for changed behavior, expected stdout, stderr and exit codes. Explain the operator impact, recovery after interruption, checks you ran and what remains unverified. Link the issue and request independent review. Address findings and request another review after changes.
+Keep human and automated paths on the same checks. Include a regression test for changed behavior, expected stdout, stderr and exit codes. Explain the operator impact, recovery after interruption, checks you ran and what remains unverified. Link the issue and request independent review. Address findings and request another review after changes.
 
 Tagging, signing, publication and reproducible release builds belong to the [maintainer procedure](docs/releasing.md#maintainer-procedure). A merged PR or passing test run alone does not authorize publication.

@@ -189,7 +189,7 @@ For an existing project, [record a baseline](docs/operators.md#baseline-a-host) 
 
 ## Contribute
 
-[Vision](VISION.md) · [Ubiquitous Language](UBIQUITOUS_LANGUAGE.md) · [Contributor guide](CONTRIBUTING.md#build-and-test) · [Report a problem safely](docs/release.md#report-a-problem)
+[Vision](VISION.md) · [Ubiquitous Language](UBIQUITOUS_LANGUAGE.md) · [Contributor guide](CONTRIBUTING.md) · [Report a problem safely](docs/release.md#report-a-problem)
 
 ## License
 
