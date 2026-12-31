@@ -102,7 +102,8 @@ func (p printer) bootstrapReceipt(x control.Receipt, o options) {
 	// tell us the access mode, the address or whether forwarding was added.
 	switch {
 	case x.Action == "init" && x.Target == "filter":
-		p.text("The Docker filter is ready. Existing containers still use their original mounts.")
+		p.title(x.Host + p.sep() + "The Docker filter is ready.")
+		p.text("Existing containers still use their original mounts.")
 		p.text("Before switching Traefik, review the separate handoff and remove raw Docker socket access. Use the filter socket")
 		p.raw("/run/stacksmith/docker.sock")
 		if o.host == "" {

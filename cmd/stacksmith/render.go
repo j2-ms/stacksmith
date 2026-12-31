@@ -324,7 +324,7 @@ func taskName(action, target string) string {
 		case "combined":
 			return "setup for Portainer Server, Agent and Traefik"
 		case "filter":
-			return "Docker socket filter installation"
+			return "Docker socket filter"
 		}
 	case "adopt":
 		if target == "" || target == "all" {
@@ -509,12 +509,10 @@ func (p printer) receipt(x control.Receipt, o options) {
 // reports and --verbose keep the complete receipt and audit ID.
 func (p printer) success(x control.Receipt, o options) {
 	switch {
-	case x.Action == "join" || x.Action == "init" && (x.Target == "server" || x.Target == "combined"):
+	case x.Action == "join" || x.Action == "init":
 		p.bootstrapReceipt(x, o)
 	case x.Action == "update" && x.Target == "cli":
 		p.title(x.Host + p.sep() + "Installed Stacksmith " + x.Tag)
-		p.text("Previous executable")
-		p.raw(x.Previous)
 		p.text("Check which version your shell runs")
 		p.raw("stacksmith --version")
 		p.text("If the CLI cannot start")

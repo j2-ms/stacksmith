@@ -96,6 +96,13 @@ func TestDecisionDoesNotPromiseChangesWhenOnlyVerifying(t *testing.T) {
 	}
 }
 
+func TestInstalledFilterReviewAsksAboutServiceStartup(t *testing.T) {
+	x := plan.Plan{Host: "cedar", Request: plan.Request{Action: "init", Target: "filter"}}
+	if question, word := decisionPrompt(x); question != "Test the existing Docker filter on cedar?" || word != "" {
+		t.Fatal(question, word)
+	}
+}
+
 func TestStableReviewKeepsIndependentRecoveryEvidence(t *testing.T) {
 	c, x := stableReviewFixture(t)
 	for _, width := range []int{20, 44, 80} {

@@ -260,8 +260,11 @@ func Plan(ctx context.Context, s discovery.Snapshot, target, path, requested str
 		if !vacant(root + "/docker") {
 			return c, errors.New("The reserved Docker configuration path already exists. Preserve it for review.")
 		}
-		err := planFilter(ctx, &c)
-		return c, err
+		if err := planFilter(ctx, &c); err != nil {
+			return c, err
+		}
+		c.describeStandaloneFilter()
+		return c, nil
 	}
 	if target != "join" && target != "server" && target != "combined" {
 		return c, errors.New("Choose server, combined or filter.")

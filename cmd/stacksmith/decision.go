@@ -71,6 +71,9 @@ func decisionPrompt(x plan.Plan) (question, word string) {
 		case "combined":
 			return "Install Portainer, Agent and Traefik on " + host + " now?", ""
 		case "filter":
+			if len(x.Impact.Changes) == 0 {
+				return "Test the existing Docker filter on " + host + "?", ""
+			}
 			return "Install the Docker socket filter on " + host + "?", "install"
 		}
 	case "adopt":

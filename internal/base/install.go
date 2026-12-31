@@ -45,7 +45,11 @@ func (c Change) steps(ctx context.Context, dns, agent string) []installStep {
 	var steps []installStep
 	add := func(name string, run func() error) { steps = append(steps, installStep{name, run}) }
 	if c.routing() {
-		add("Docker filter installation", func() error { return installFilter(ctx, c) })
+		step := "Docker filter installation"
+		if c.FilterExisting {
+			step = "Docker filter check"
+		}
+		add(step, func() error { return installFilter(ctx, c) })
 		if c.Target == "filter" {
 			return steps
 		}
