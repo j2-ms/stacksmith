@@ -189,16 +189,15 @@ func (c Change) Impact() plan.Impact {
 			"The Docker filter, observer and other jobs use the candidate on their next CLI call. Check those callers again after rollback.",
 		}
 	} else if c.ReleaseID != "" && plan.ValidID.MatchString(c.Before) && plan.ValidID.MatchString(c.After) {
-		// The installed CLI can be unusable after a disconnect. Keep the
-		// independent record in sight until it can be saved automatically.
+		// The full, exportable review is saved before this decision. It
+		// stays available without a running CLI, network or terminal history.
 		impact = impact.WithReview(
 			"Signed stable release verified.",
-			"Save the recovery tool. Finish pending work.",
 			"Only the CLI changes. Services stay up.",
-			"Other saved changes need new plans.",
-			"Keep this review privately. Source commit", c.Commit,
-			"Current SHA-256", c.Before, "Proposed SHA-256", c.After,
-			"I'll save "+c.Current+" for rollback at", c.Previous(),
+			"Finish pending work first. Other saved changes will need a new review.",
+			"I'll keep "+c.Current+" for offline recovery.",
+			"Save the review privately off this host", "sudo stacksmith-recover export",
+			"After a disconnect", "sudo stacksmith-recover",
 		)
 	}
 	return impact

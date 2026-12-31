@@ -186,8 +186,10 @@ func TestOneReviewCoversOnlyLocalManagedServices(t *testing.T) {
 					t.Error("incorrect outage scope", u.Impact.Downtime)
 				}
 				brief := strings.Join(u.Impact.Review(), " ")
-				if !strings.Contains(brief, u.Impact.Downtime) || !strings.Contains(brief, u.Impact.Recovery) ||
-					strings.Contains(brief, u.Backup.Expires.UTC().Format(time.RFC3339)) != wantBackup || strings.Contains(brief, "sha256:") {
+				if !strings.Contains(brief, u.Impact.Downtime) || !strings.Contains(brief, "failure") ||
+					strings.Contains(brief, "backup restore") != wantBackup || strings.Contains(brief, "Never downgrade") != wantBackup ||
+					strings.Contains(brief, "attempts rollback") != (tc.routing || tc.role != "server") ||
+					strings.Contains(brief, u.Backup.Expires.UTC().Format("2 Jan, 15:04:05 UTC")) != wantBackup || strings.Contains(brief, "sha256:") {
 					t.Error("incomplete service review", brief)
 				}
 				for _, c := range u.Services {
@@ -304,8 +306,16 @@ func TestCurrentServerNeedsNoBackup(t *testing.T) {
 		t.Fatal(err, u.Impact)
 	}
 	brief := strings.Join(u.Impact.Review(), " ")
-	if strings.Count(brief, "is current") != len(u.Services) || !strings.Contains(brief, "No image pulls or restarts") {
+	if len(u.Impact.Result()) != len(u.Services) {
 		t.Fatal(brief)
+	}
+	for _, c := range u.Services {
+		if !strings.Contains(brief, c.label()+" "+c.Current) {
+			t.Fatal("Current version missing", brief)
+		}
+	}
+	if len((Upgrade{}).impact().Result()) != 0 {
+		t.Fatal("empty inventory cannot establish that this host is current")
 	}
 	results := make([]Result, len(u.Services))
 	err := u.run(t.Context(), results, func(Upgrade, string) (string, Upgrade, error) {

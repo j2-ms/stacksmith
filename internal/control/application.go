@@ -33,12 +33,35 @@ func prepareApplication(s discovery.Snapshot, p catalog.Preparation) (operation,
 	default:
 		i.Verification = append(i.Verification, "After apply, verify the private handoff "+p.Handoff)
 	}
+	var inputs string
 	if len(p.Inputs) > 0 {
-		i.Verification = append(i.Verification, "Supply privately in Portainer "+strings.Join(p.Inputs, ", "))
+		inputs = "Supply privately in Portainer " + strings.Join(p.Inputs, ", ")
+		i.Verification = append(i.Verification, inputs)
 	}
 	i.Verification = append(i.Verification, "Check deployment and runtime health separately.")
-	if p.FileStatus == catalog.FilesNone && len(p.Changes) == 0 {
-		i = i.WithReview(append([]string{"Portainer handles deployment. No containers start."}, i.Verification...)...)
+	// Only a positive local observation can finish an interactive request.
+	// Explicit previews and scripts still get the same full, reusable impact.
+	switch {
+	case len(p.Changes) == 0 && p.FileStatus == catalog.FilesNone && p.Handoff == "":
+		lines := []string{"No managed files declared. Deploy through Portainer."}
+		if inputs != "" {
+			lines = append(lines, inputs)
+		}
+		i = i.WithResult(lines...)
+	case len(p.Changes) == 0 && p.FileStatus == catalog.FilesVerified && p.Handoff != "":
+		lines := []string{"Existing files and permissions verified. Reuse this private file in Portainer", p.Handoff}
+		if inputs != "" {
+			lines = append(lines, inputs)
+		}
+		i = i.WithResult(append(lines, "Deployment and runtime health unchecked.")...)
+	case len(p.Changes) > 0:
+		if changes := p.FileReview(); len(changes) > 0 {
+			lines := append([]string{"New apps only. Keep existing credentials and volumes."}, changes...)
+			if inputs != "" {
+				lines = append(lines, inputs)
+			}
+			i = i.WithReview(append(lines, "No app starts. Deploy and check runtime health in Portainer.")...)
+		}
 	}
 	return operation{i, p, func() error {
 		if err := catalog.Apply(p); err != nil {

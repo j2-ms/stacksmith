@@ -43,6 +43,13 @@ func example(t *testing.T, role string, installed bool) (discovery.Snapshot, []b
 }
 
 func TestWaitForIdleUpdaterBeforeResume(t *testing.T) {
+	for _, result := range []string{"exit-code", "timeout", "signal"} {
+		s, cfg := example(t, "agent", true)
+		s.Maintenance.ServiceResult = result
+		if _, err := prepare(s, "enable", cfg, nil); err == nil || !strings.Contains(err.Error(), "failed") {
+			t.Fatalf("accepted direct enable after a failed run: %+v", s.Maintenance)
+		}
+	}
 	for _, target := range []string{"enable", "agent-v2.99.2"} {
 		for _, change := range []func(*discovery.Maintenance){
 			func(m *discovery.Maintenance) { m.ServiceState = "activating" },
@@ -72,6 +79,9 @@ func TestTargets(t *testing.T) {
 			}
 			if c.WithAgent != (role != "server") || c.Impact.BackupRequired || c.ConfigDigest == "" || c.ScriptDigest == "" {
 				t.Fatal(c)
+			}
+			if len(c.Impact.Review()) == 0 || len(c.Impact.Result()) > 0 {
+				t.Fatalf("missing decision for %s %s", role, target)
 			}
 			if target == "install" && len(c.Impact.Restarts) > 0 {
 				t.Fatal("installation restarted services")

@@ -103,12 +103,23 @@ func disableImpact(s discovery.Snapshot, owner installation) plan.Impact {
 	} else {
 		i.Recovery += "Review a separate maintenance enable plan."
 	}
-	review := []string{job + " is already paused. Check that it stays off at boot and has no next run."}
-	if !m.Disabled() {
-		review = []string{i.Changes[0], "The service keeps running if active. No other schedules change."}
+	if m.Disabled() {
+		review := []string{"No next run. The timer stays off at boot."}
+		review = append(review, i.Preserves[warnings:]...)
+		if owner == legacyJob {
+			review = append(review, "Only the legacy owner should resume this timer.")
+		}
+		if len(i.Preserves) > warnings {
+			review = append(review, "Resolve outstanding recovery first. A missed run may start immediately when you resume.")
+		}
+		return i.WithResult(review...)
 	}
+	review := []string{i.Changes[0], "The service keeps running if active. No other schedules change."}
 	review = append(review, i.Preserves[warnings:]...)
-	return i.WithReview(append(review, i.Recovery)...)
+	if owner == legacyJob {
+		review = append(review, "Only the legacy owner should resume this timer.")
+	}
+	return i.WithReview(append(review, "A missed run may start immediately when you resume.")...)
 }
 
 func disableArgs(m discovery.Maintenance) []string {

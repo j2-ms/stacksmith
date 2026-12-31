@@ -72,6 +72,38 @@ func ValidComponent(target string) bool {
 	return target == "" || target == "all" || slices.Contains(components, target)
 }
 
+func maintenanceProblem(s discovery.Snapshot) error {
+	for _, id := range s.Issues {
+		if strings.HasPrefix(id, "maintenance.") {
+			return errors.New("maintenance observation incomplete, resolve before adopting it")
+		}
+	}
+	m := s.Maintenance
+	if m.Installed && (!m.ConfigKnown || !m.TimerKnown || m.ScriptSHA256 == "") {
+		return errors.New("maintenance installation has unknown provenance")
+	}
+	return nil
+}
+
+// Candidates lists components visible to this account. The planner repeats
+// these checks with administrator access and compares any private baselines.
+func Candidates(s discovery.Snapshot) (names []string, maintenanceUnchecked bool) {
+	maintenanceUnchecked = maintenanceProblem(s) != nil
+	if !s.Docker {
+		return nil, maintenanceUnchecked
+	}
+	for _, k := range components {
+		if k == "maintenance" && maintenanceUnchecked {
+			continue
+		}
+		b := selectComponent(s, k)
+		if len(b.Containers) > 0 || b.Maintenance != nil {
+			names = append(names, k)
+		}
+	}
+	return names, maintenanceUnchecked
+}
+
 func Prepare(s discovery.Snapshot, target string) (Change, error) { return prepare(s, target, read) }
 func prepare(s discovery.Snapshot, target string, lookup func(string) (Baseline, error)) (Change, error) {
 	c := Change{Impact: plan.Impact{Changes: []string{}, Preserves: []string{"Credentials, listeners, workloads, volumes and maintenance schedules"}, Restarts: []string{}, Downtime: "None", Recovery: "Only new local baselines are written. Original owners retain control.", Verification: []string{"Compare each recorded component with local inventory"}}}
@@ -89,13 +121,8 @@ func prepare(s discovery.Snapshot, target string, lookup func(string) (Baseline,
 		}
 		b := selectComponent(s, k)
 		if k == "maintenance" {
-			for _, id := range s.Issues {
-				if strings.HasPrefix(id, "maintenance.") {
-					return c, errors.New("maintenance observation incomplete, resolve before adopting it")
-				}
-			}
-			if b.Maintenance != nil && (!b.Maintenance.ConfigKnown || !b.Maintenance.TimerKnown || b.Maintenance.ScriptSHA256 == "") {
-				return c, errors.New("maintenance installation has unknown provenance")
+			if err := maintenanceProblem(s); err != nil {
+				return c, err
 			}
 		}
 		prev, err := lookup(k)
@@ -120,6 +147,10 @@ func prepare(s discovery.Snapshot, target string, lookup func(string) (Baseline,
 	}
 	if !found {
 		return c, errors.New("no matching infrastructure to adopt")
+	}
+	if len(c.Items) == 0 && len(review) != 0 {
+		c.Impact = c.Impact.WithResult(review...)
+		return c, nil
 	}
 	review = append(review, c.Impact.Changes...)
 	review = append(review, "Services, data, credentials and schedules stay in place. Existing owners keep control.")

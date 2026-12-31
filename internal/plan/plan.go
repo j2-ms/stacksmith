@@ -50,13 +50,30 @@ type Impact struct {
 // Never read it from a saved plan or a remote host. If another check adds
 // evidence (e.g. reconciliation on removal), show the full impact instead.
 type review struct {
-	digest string
-	lines  []string
+	digest   string
+	lines    []string
+	complete bool
 }
 
 func (i Impact) WithReview(lines ...string) Impact {
-	i.review = &review{Digest(i), slices.Clone(lines)}
+	i.review = &review{digest: Digest(i), lines: slices.Clone(lines)}
 	return i
+}
+
+// WithResult records the planner's positive evidence that this local task
+// is already complete. Empty changes alone never skip a decision. An
+// interactive check may finish here without writing an unused approval.
+func (i Impact) WithResult(lines ...string) Impact {
+	i = i.WithReview(lines...)
+	i.review.complete = len(i.Changes) == 0 && len(i.Restarts) == 0 && !i.BackupRequired
+	return i
+}
+
+func (i Impact) Result() []string {
+	if i.review == nil || !i.review.complete {
+		return nil
+	}
+	return i.Review()
 }
 
 func (i Impact) Review() []string {

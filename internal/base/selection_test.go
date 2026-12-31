@@ -32,6 +32,7 @@ func TestJoinChecksSelectionBeforeContact(t *testing.T) {
 		{"cancelled", 0, 0}, {"unavailable DNS", 1, 0}, {"DNS interrupted", 1, 0},
 		{"public IP", 1, 0}, {"same host", 1, 0}, {"multiple IPs", 1, 0},
 		{"failed TLS", 1, 1}, {"redirect", 1, 1}, {"interrupted status", 1, 1},
+		{"unauthorized", 1, 1}, {"forbidden", 1, 1}, {"server error", 1, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
@@ -99,6 +100,9 @@ func TestJoinChecksSelectionBeforeContact(t *testing.T) {
 					case "redirect":
 						response.StatusCode = http.StatusTemporaryRedirect
 						response.Header.Set("Location", "https://"+other+"/")
+					case "unauthorized", "forbidden", "server error":
+						response.StatusCode = map[string]int{"unauthorized": 401, "forbidden": 403, "server error": 500}[tc.name]
+						response.Body = io.NopCloser(strings.NewReader(private))
 					case "interrupted status":
 						cancel()
 						return nil, errors.New(private)
@@ -113,6 +117,10 @@ func TestJoinChecksSelectionBeforeContact(t *testing.T) {
 			}
 			if err != nil && (strings.Contains(err.Error(), private) || strings.Contains(err.Error(), "/secret")) {
 				t.Fatal("private data escaped into a diagnostic")
+			}
+			denied := tc.name == "unauthorized" || tc.name == "forbidden"
+			if err != nil && strings.Contains(err.Error(), "status-only HTTPS access") != denied {
+				t.Fatal("incorrect status route guidance", err)
 			}
 			if ctx.Err() != nil && !errors.Is(err, context.Canceled) {
 				t.Fatal("interruption lost", err)

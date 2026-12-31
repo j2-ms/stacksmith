@@ -36,7 +36,7 @@ func TestReadSetupMatchesFilesToSetupHistory(t *testing.T) {
 		{"URL and expired plan", status, []WorkItem{combined("expired")}, "", ErrSetupHistory},
 		{"only URL left after install", status, []WorkItem{combined("applied")}, "", ErrSetupHistory},
 		{"receipt without project", server, []WorkItem{combined("applied")}, "", ErrSetupHistory},
-		{"settings only", server, nil, "server", nil},
+		{"settings only", server, nil, "", nil},
 		{"preserve combined choice", server, []WorkItem{combined("expired")}, "combined", nil},
 		{"missing Agent hostname", secret, nil, "agent", nil},
 		{"no settings from expired plan", base.SetupFiles{}, []WorkItem{combined("expired")}, "", nil},
@@ -55,6 +55,51 @@ func TestReadSetupMatchesFilesToSetupHistory(t *testing.T) {
 	})
 	if !errors.Is(err, ErrSetupHistory) {
 		t.Fatal(err)
+	}
+}
+
+func TestReturningSetupNeverGuessesWhoGetsDockerAccess(t *testing.T) {
+	const host = "cedar"
+	server := base.SetupFiles{Role: "server"}
+	credentials := base.SetupFiles{MixedCredentials: true}
+	combined := WorkItem{Host: host, Action: "init", Target: "combined", Status: "expired"}
+	direct := combined
+	direct.Target = "server"
+	failed := combined
+	failed.Status, failed.StoppedBefore = "failed", "dispatch"
+	custom := combined
+	custom.customConfig = true
+	pending := custom
+	pending.Status = "unused"
+	agent := WorkItem{Host: host, Action: "join", Target: "admin.orchard.test", Status: "expired"}
+	for _, tc := range []struct {
+		name    string
+		files   base.SetupFiles
+		items   []WorkItem
+		role    string
+		choose  bool
+		wantErr error
+	}{
+		{"settings before first plan", server, nil, "", true, nil},
+		{"preserve direct Docker access", server, []WorkItem{direct}, "server", false, nil},
+		{"preserve combined before dispatch", server, []WorkItem{failed}, "combined", false, nil},
+		{"do not reuse custom role", server, []WorkItem{custom}, "", true, nil},
+		{"prior Agent cannot choose a Server role", server, []WorkItem{agent}, "", true, nil},
+		{"Agent file still identifies Agent", base.SetupFiles{Role: "agent"}, []WorkItem{combined}, "agent", false, nil},
+		{"missing routed Agent settings", credentials, nil, "", false, ErrSetupHistory},
+		{"custom plan still available", credentials, []WorkItem{pending}, "", false, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			x, err := readSetup(t.Context(), WorkReport{Host: host, Items: tc.items}, func() (base.SetupFiles, error) {
+				return tc.files, nil
+			})
+			if !errors.Is(err, tc.wantErr) || x.Role != tc.role || x.ChooseServerRole != tc.choose {
+				t.Fatalf("role=%q choose=%t error=%v", x.Role, x.ChooseServerRole, err)
+			}
+			if len(tc.items) == 1 && tc.items[0].Status == "unused" && (len(x.Pending) != 1 || !x.Pending[0].UsesCustomConfig()) {
+				t.Fatal("lost custom configuration while returning")
+			}
+		})
 	}
 }
 

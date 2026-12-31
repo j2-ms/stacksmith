@@ -138,6 +138,9 @@ func readVersion(ctx context.Context, host string, transport http.RoundTripper) 
 	if ctx.Err() != nil {
 		return "", ctx.Err()
 	}
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return "", errors.New("Access to GET /api/status was denied. Ask the Server administrator to allow status-only HTTPS access from this host's Tailscale address. This check needs no sign-in access.")
+	}
 	if resp.StatusCode != 200 || e != nil || len(data) > 65536 || json.Unmarshal(data, &out) != nil || !version.MatchString(out.Version) {
 		return "", errors.New("Could not confirm the Portainer Server version. Check access to GET /api/status over HTTPS.")
 	}

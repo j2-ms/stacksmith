@@ -14,6 +14,7 @@ import (
 )
 
 var ErrServerInputs = errors.New("Some Server settings are missing. Use guided setup on this host or supply the private bootstrap file and Cloudflare token.")
+var ErrAgentForwarding = errors.New("The selected settings request Tailscale forwarding. No Server contacted. Remove forwardAgent to manage the private connection yourself. To enable forwarding, restrict TCP 9001 to the Server, supply both private files and use the Server hostname with join and --plan.")
 
 const (
 	SetupDir        = root
@@ -61,6 +62,7 @@ func AgentInputsMissing() bool {
 type SetupFiles struct {
 	Role                            string
 	Project, StatusOnly, SecretOnly bool
+	MixedCredentials                bool
 }
 
 func SavedSetup() (SetupFiles, error) {
@@ -86,11 +88,16 @@ func savedSetup(absent func(string) bool, read func(string) ([]byte, error)) (Se
 	}
 	data, err := read(SetupFile)
 	if errors.Is(err, os.ErrNotExist) {
+		secret, token := !absent(AgentSecretFile), !absent(TokenFile)
 		switch {
-		case !absent(AgentSecretFile):
+		case secret && token:
+			// A routed Agent also uses a DNS token. Never infer routing
+			// or discard it by creating an Agent-only settings file.
+			return SetupFiles{MixedCredentials: true}, nil
+		case secret:
 			return SetupFiles{Role: "agent", SecretOnly: true}, nil
-		case !absent(TokenFile):
-			return SetupFiles{Role: "server"}, nil
+		case token:
+			return SetupFiles{Role: "server", SecretOnly: true}, nil
 		default:
 			return SetupFiles{}, nil
 		}
@@ -180,7 +187,7 @@ func ReadSetup(ctx context.Context, role string) (*Setup, error) {
 			return nil, err
 		}
 		if s.Config.Forward {
-			return nil, errors.New("The selected settings request Tailscale forwarding. No Server contacted. Review your policy and use a named join preview.")
+			return nil, ErrAgentForwarding
 		}
 	}
 	s.Host, s.Address = r.Host, r.Address
@@ -213,6 +220,9 @@ func ReadSetup(ctx context.Context, role string) (*Setup, error) {
 
 func (s *Setup) CheckName(ctx context.Context, host string) error {
 	if !ValidServer(host) {
+		if placeholder(strings.ToLower(host)) {
+			return errors.New("Replace the example with your real Portainer hostname.")
+		}
 		return errors.New("Use the full lowercase name without https://, a path or a port.")
 	}
 	if s.role == "join" {
@@ -237,6 +247,9 @@ func (s *Setup) SetToken(answer string) error {
 		answer = strings.TrimSpace(data)
 	}
 	if !validToken(answer) {
+		if s.role == "join" {
+			return errors.New("Use the Server's existing AGENT_SECRET. Ask its administrator to confirm the value privately. It must contain 32 to 256 letters, digits, underscores or hyphens.")
+		}
 		return errors.New("Use a dedicated token of 32 to 256 letters, digits, underscores or hyphens.")
 	}
 	s.token = answer

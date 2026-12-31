@@ -171,7 +171,7 @@ func prepare(s discovery.Snapshot, target string, cfgBytes []byte, verify func(s
 		}
 	}
 	if target == "install" && m.Installed {
-		return fail("maintenance artifacts already exist; inspect and preserve the current installation")
+		return fail("Maintenance files already exist. Check this host with stacksmith status before changing the installation.")
 	}
 	if target != "install" && (!m.Installed || !m.ConfigKnown) {
 		return fail("existing maintenance configuration is required")
@@ -258,7 +258,19 @@ func prepare(s discovery.Snapshot, target string, cfgBytes []byte, verify func(s
 	case "install":
 		c.Impact.Changes = []string{"install root-owned maintenance configuration, compatible updater and disabled systemd units", "run updater preflight without image pulls"}
 		c.Impact.Preserves = append(c.Impact.Preserves, "timer remains disabled", "Portainer Server updates remain manual")
+		c.Impact = c.Impact.WithReview(
+			"Install the updater, protected settings and a systemd timer.",
+			"Check the installation without downloading images or restarting services.",
+			"Scheduling stays off until you enable it. Portainer Server updates stay manual.",
+			"An interrupted installation may leave files to inspect before retrying.",
+		)
 	case "enable":
+		if m.ServiceState == "failed" || m.ServiceResult != "" && m.ServiceResult != "success" {
+			return fail("The last maintenance run failed. Check the service journal and resolve recovery before enabling the timer.")
+		}
+		if m.Enabled && m.Active {
+			return fail("Scheduled maintenance is already enabled. See stacksmith status for the next run.")
+		}
 		if isLegacy || !m.Disabled() || cfg.Core != nil && cfg.Core.PortainerAutoUpdate {
 			return fail("enable is limited to the inactive Core timer without server auto-updates")
 		}
@@ -277,6 +289,22 @@ func prepare(s discovery.Snapshot, target string, cfgBytes []byte, verify func(s
 		c.Impact.Preserves = append(c.Impact.Preserves, "Portainer Server and existing update policy")
 		c.Impact.Downtime = "brief routing or management interruption if an image changes"
 		c.Impact.Recovery = "The updater attempts scoped rollback on failure. Preserve pending journals and review recovery before retrying."
+		if target == "enable" || c.Target == "update" {
+			lines := []string{"Run the installed updater once. Scheduling stays unchanged."}
+			if target == "enable" {
+				lines = []string{"Start the daily timer at 04:00 UTC, with up to 15 minutes of random delay.",
+					"A missed run may start immediately. Check for another scheduler first."}
+			}
+			if cfg.Core != nil {
+				lines = append(lines, "A new Traefik image briefly interrupts routing.")
+			}
+			if c.WithAgent {
+				lines = append(lines, "Matching the Agent to the Server can briefly interrupt management. No downgrades.")
+			}
+			c.Impact = c.Impact.WithReview(append(lines,
+				"Portainer Server, apps and the CLI stay in place.",
+				"The updater attempts rollback if a replacement fails.")...)
+		}
 	case "update-server":
 		if cfg.Core == nil || !digest.MatchString(server.ImageID) || !plan.ValidID.MatchString(server.ID) {
 			return fail("server update requires a recognized core project and image ID")
@@ -297,6 +325,13 @@ func prepare(s discovery.Snapshot, target string, cfgBytes []byte, verify func(s
 		c.Impact.Downtime = "Portainer management unavailable during replacement or migration"
 		c.Impact.Recovery = "No automatic database downgrade. Preserve the transaction journal and restore a compatible backup after manual review."
 		c.Impact.Verification = []string{"confirm the running server image matches the backup before replacement", "verify Portainer HTTPS response after startup"}
+		c.Impact = c.Impact.WithReview(
+			"Matching backup verified until "+proof.Expires.UTC().Format("2 Jan at 15:04:05 UTC")+".",
+			"Download the latest Portainer CE image. Restart the Server only if the image changes.",
+			"Administration pauses during replacement and any database migration.",
+			"No automatic database downgrade. Recovery may require restoring a compatible backup.",
+			"Apps, the CLI and scheduling stay in place.",
+		)
 	default:
 		return fail("unknown maintenance operation")
 	}
