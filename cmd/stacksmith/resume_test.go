@@ -38,8 +38,8 @@ func TestDeferredRemovalCanBeResumedByNumber(t *testing.T) {
 	var out bytes.Buffer
 	// A queued "remove" at the original review, at the record and after a
 	// generic "yes" must never substitute for the final deliberate answer.
-	g := simulatedTask(t, &out, "plan\nremove\n",
-		freshAnswer{"Type plan", "plan\nremove\n"},
+	g := simulatedTask(t, &out, "y\nremove\n",
+		freshAnswer{"Are external callers", "y\nremove\n"},
 		freshAnswer{x.ID, "\n"})
 	var calls []string
 	g.run = func(_ context.Context, o options) (any, int, error) {
@@ -81,7 +81,7 @@ func TestDeferredRemovalCanBeResumedByNumber(t *testing.T) {
 	}
 	var resumed bytes.Buffer
 	resume := simulatedTask(t, &resumed, "1\ny\nremove\n",
-		freshAnswer{"Recheck this plan on compute? [y/N]", "yes\nremove\n"},
+		freshAnswer{"Recheck on compute? [y/N]", "yes\nremove\n"},
 		freshAnswer{"Type remove", "yes\nremove\n"},
 		freshAnswer{"Type remove", "remove\n"})
 	resume.run, resume.recheck = g.run, g.recheck
@@ -96,9 +96,9 @@ func TestDeferredRemovalCanBeResumedByNumber(t *testing.T) {
 		t.Fatal(out.String())
 	}
 	text := strings.Join(strings.Fields(out.String()), " ")
-	for _, part := range []string{"Read only. No plan saved.", "Hand off external jobs", "Type plan", "Review Stacksmith removal",
-		"Plan saved.", "compute", "Time left to decide", "stacksmith resume", "Saved work", "Selected - Stacksmith removal", "Type details for the saved plan.",
-		"Recheck this plan on compute? [y/N]", "Review Stacksmith removal", "Remove only the local executable", "Time left to decide", "Type remove", "Removed the CLI only"} {
+	for _, part := range []string{"Read only. Nothing saved or removed.", "Hand off external jobs", "Are external callers", "Review Stacksmith removal",
+		"No change on compute.", "Saved until", "stacksmith resume", "Saved work", "Selected - Stacksmith removal", "Type details for the saved review.",
+		"Recheck on compute? [y/N]", "Review Stacksmith removal", "Remove only the local executable", "Time left to decide", "Type remove", "Removed the CLI only"} {
 		var found bool
 		_, text, found = strings.Cut(text, part)
 		if !found {
@@ -113,8 +113,8 @@ func TestConcurrentResumeSessionsKeepTheirRowsAndRejectConsumedWork(t *testing.T
 	// Both operators see an unused record, in different positions. The
 	// second finishes it as the first begins a read-only recheck.
 	var first, second bytes.Buffer
-	a := simulatedTask(t, &first, "2\n", freshAnswer{"Recheck this plan", "y\n"})
-	b := simulatedTask(t, &second, "1\n", freshAnswer{"Recheck this plan", "yes\ny\n"}, freshAnswer{x.ID, "yes\n"})
+	a := simulatedTask(t, &first, "2\n", freshAnswer{"Recheck on", "y\n"})
+	b := simulatedTask(t, &second, "1\n", freshAnswer{"Recheck on", "yes\ny\n"}, freshAnswer{x.ID, "yes\n"})
 	reads, checks, applies := 0, 0, 0
 	a.run = func(_ context.Context, o options) (any, int, error) {
 		if slices.Equal(o.args, []string{"work", x.ID}) && o.id == "" {
@@ -214,7 +214,7 @@ func TestSavedWorkEvidenceAloneCannotReachAReview(t *testing.T) {
 				expected = applyFailed
 			}
 			if err := g.chooseWork(savedList(item)); !errors.Is(err, expected) || !strings.Contains(out.String(), tc.hint) ||
-				strings.Contains(out.String(), "Recheck this plan") || strings.Count(out.String(), "> ") != 1 {
+				strings.Contains(out.String(), "Recheck on") || strings.Count(out.String(), "> ") != 1 {
 				t.Fatal(err, out.String())
 			}
 		})
@@ -236,7 +236,7 @@ func TestSavedWorkRechecksBeforeTakingFreshInput(t *testing.T) {
 				expected = nil
 			}
 			var out bytes.Buffer
-			g := simulatedTask(t, &out, "1\nyes\n", append([]freshAnswer{{"Recheck this plan", "y\nyes\n"}}, answer...)...)
+			g := simulatedTask(t, &out, "1\nyes\n", append([]freshAnswer{{"Recheck on", "y\nyes\n"}}, answer...)...)
 			g.run = func(_ context.Context, o options) (any, int, error) {
 				if !slices.Equal(o.args, []string{"work", x.ID}) || o.id != "" {
 					t.Fatal(o)
@@ -263,7 +263,8 @@ func TestSavedWorkRechecksBeforeTakingFreshInput(t *testing.T) {
 			}
 			if err := g.chooseWork(savedList(savedItem(x))); !errors.Is(err, expected) || rechecks != 1 ||
 				strings.Contains(out.String(), "Single-use plan ID") != (len(answer) > 0) ||
-				strings.Contains(out.String(), "match the saved plan") != (len(answer) > 0) {
+				strings.Contains(out.String(), "match the saved plan") ||
+				strings.Contains(out.String(), "Saved until") != (len(answer) > 0) {
 				t.Fatal(err, rechecks, out.String())
 			}
 		})
@@ -277,12 +278,12 @@ func TestResumeRequiresFreshPermissionBeforeRecheck(t *testing.T) {
 		answers []freshAnswer
 		want    error
 	}{
-		{"Enter", []freshAnswer{{"Recheck this plan", "\n"}}, nil},
-		{"no", []freshAnswer{{"Recheck this plan", "NO\n"}}, nil},
-		{"invalid", []freshAnswer{{"Recheck this plan", "c\ny\n"}, {"Recheck this plan", "n\n"}}, nil},
-		{"details", []freshAnswer{{"Recheck this plan", "DETAILS\ny\n"}, {"Original plan", "\n"}}, nil},
-		{"disconnect after details", []freshAnswer{{"Recheck this plan", "details\ny\n"}, {"Original plan", "yes"}}, io.EOF},
-		{"lost terminal", []freshAnswer{{"Recheck this plan", "y"}}, io.EOF},
+		{"Enter", []freshAnswer{{"Recheck on", "\n"}}, nil},
+		{"no", []freshAnswer{{"Recheck on", "NO\n"}}, nil},
+		{"invalid", []freshAnswer{{"Recheck on", "c\ny\n"}, {"Recheck on", "n\n"}}, nil},
+		{"details", []freshAnswer{{"Recheck on", "DETAILS\ny\n"}, {"Original plan", "\n"}}, nil},
+		{"disconnect after details", []freshAnswer{{"Recheck on", "details\ny\n"}, {"Original plan", "yes"}}, io.EOF},
+		{"lost terminal", []freshAnswer{{"Recheck on", "y"}}, io.EOF},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var out bytes.Buffer
@@ -301,7 +302,7 @@ func TestResumeRequiresFreshPermissionBeforeRecheck(t *testing.T) {
 			if strings.Contains(text, "Original plan") != details || strings.Contains(text, x.Impact.Recovery) != details ||
 				strings.Contains(text, x.Expires.Format(time.RFC3339)) != details ||
 				strings.Count(text, "Enter or n stops here.") != len(tc.answers) ||
-				strings.Count(text, "Recheck this plan") != len(tc.answers) ||
+				strings.Count(text, "Recheck on") != len(tc.answers) ||
 				strings.Contains(text, "Single-use plan ID") || strings.Count(text, "> ") != 1+len(tc.answers) {
 				t.Fatal(text)
 			}
@@ -314,8 +315,8 @@ func TestSavedDetailsDoNotExtendTheRecheckWindow(t *testing.T) {
 		x := testPlan()
 		var out bytes.Buffer
 		g := simulatedTask(t, &out, "1\n",
-			freshAnswer{"15 min 0 sec left", "details\ny\n"},
-			freshAnswer{"13 min 0 sec left", "yes\n"})
+			freshAnswer{"15 min 0 sec as of", "details\ny\n"},
+			freshAnswer{"13 min 0 sec as of", "yes\n"})
 		next := g.fresh
 		g.fresh = func() error {
 			// Two minutes before asking for the record. The remaining
@@ -352,13 +353,13 @@ func TestRemovalDependencyChecksCannotAccidentallySaveAPlan(t *testing.T) {
 			case "unavailable":
 				x.Unavailable = []string{"unreadable maintenance journal"}
 			case "cancel":
-				answers = []freshAnswer{{"Type plan", "\n"}}
+				answers = []freshAnswer{{"Are external callers", "\n"}}
 			case "invalid":
-				answers = []freshAnswer{{"Type plan", "yes\nplan\n"}, {"Type plan", "\n"}}
+				answers = []freshAnswer{{"Are external callers", "not sure\ny\n"}, {"Are external callers", "\n"}}
 			}
 			x.LocalChecksPassed = x.Clear()
 			var out bytes.Buffer
-			g := simulatedTask(t, &out, "plan\nremove\n", answers...)
+			g := simulatedTask(t, &out, "y\nremove\n", answers...)
 			checked := 0
 			g.run = func(_ context.Context, o options) (any, int, error) {
 				if !slices.Equal(o.args, []string{"work", "removal"}) || o.id != "" {
@@ -368,13 +369,13 @@ func TestRemovalDependencyChecksCannotAccidentallySaveAPlan(t *testing.T) {
 				return x, 0, nil
 			}
 			if code := startGuideTask(t, g, "uninstall cli", false); code != 0 || checked != 1 ||
-				strings.Count(out.String(), "Read only. No plan saved.") != 1 || strings.Contains(out.String(), "Type plan") != x.Clear() {
+				strings.Count(out.String(), "Read only. Nothing saved or removed.") != 1 || strings.Contains(out.String(), "Are external callers") != x.Clear() {
 				t.Fatal(code, checked, out.String())
 			}
 			// The work removal report never asks the operator to save a plan.
 			out.Reset()
 			g.p.render(x, options{args: []string{"work", "removal"}}, 0)
-			if strings.Contains(out.String(), "Type plan") || strings.Contains(out.String(), "> ") ||
+			if strings.Contains(out.String(), "Are external callers") || strings.Contains(out.String(), "> ") ||
 				!strings.Contains(out.String(), "fleet callers") ||
 				strings.Contains(out.String(), "Confirmed blockers") != (name == "blocked") ||
 				strings.Contains(out.String(), "Unavailable evidence") != (name == "unavailable") {

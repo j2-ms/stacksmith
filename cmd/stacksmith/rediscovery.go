@@ -65,13 +65,29 @@ func (g *guide) rediscover(o options) (bool, error) {
 		return true, g.savedResult(g.resumeSetup(x.Pending[0]))
 	case x.Role == "agent":
 		if x.SecretOnly {
-			g.p.text("Found an Agent secret. I'll keep it. The Server settings file is missing.")
+			g.p.text("Found an Agent secret. I'll keep it. The Agent settings file is missing.")
 		} else {
 			g.p.text("Found private Agent settings. I'll keep them.")
 		}
 		return true, g.savedResult(g.task([]string{"join"}))
-	case x.Role == "server" || x.Role == "combined":
-		g.p.text("Found private Server settings. I'll keep them.")
+	case x.ChooseServerRole || x.Role == "server" || x.Role == "combined":
+		if x.SecretOnly {
+			g.p.text("Found a Cloudflare token without a settings file. I'll keep the token. If it was for apps on an Agent, quit and restore the Agent settings first.")
+		} else {
+			g.p.text("Found private Server settings. I'll keep them.")
+		}
+		if x.ChooseServerRole {
+			role, err := g.savedServerRole(x.Host)
+			if err != nil {
+				g.p.text("Kept the saved settings. No services started.")
+				return true, err
+			}
+			x.Role = role
+		} else if x.Role == "combined" {
+			g.p.text("I'll recheck the previous choice to let a local Agent manage Docker.")
+		} else {
+			g.p.text("I'll recheck the previous choice to let Portainer manage Docker directly.")
+		}
 		return true, g.savedResult(g.task([]string{"init", x.Role, "--setup"}))
 	default:
 		g.p.text("No prior Portainer setup in the saved work.")
@@ -79,6 +95,30 @@ func (g *guide) rediscover(o options) (bool, error) {
 			return true, changeGoal
 		}
 		return false, nil
+	}
+}
+
+func (g *guide) savedServerRole(host string) (string, error) {
+	for {
+		var view bytes.Buffer
+		p := g.p
+		p.out = &view
+		p.title("Which service should manage Docker on " + host + "?")
+		p.text("Both choices run Portainer Server here. You'll review installation separately.")
+		p.text("1. Server (s). Portainer gets direct Docker access.")
+		p.text("2. Combined (c). A local Agent gets Docker access. Register it in Portainer.")
+		p.title("Choose 1 or 2. Enter keeps the settings and quits.")
+		answer, err := g.readDecision(&view)
+		if err != nil || answer == "" {
+			return "", backOr(err)
+		}
+		switch strings.ToLower(answer) {
+		case "1", "s", "server":
+			return "server", nil
+		case "2", "c", "combined":
+			return "combined", nil
+		}
+		g.diag.warn("Choose 1 for Server or 2 for Combined.")
 	}
 }
 
@@ -140,6 +180,9 @@ func (g *guide) confirmReturn(lines []string, question string) (bool, error) {
 }
 
 func (g *guide) resumeSetup(item control.WorkItem) error {
+	if item.UsesCustomConfig() {
+		return g.openWork(control.WorkReport{Host: item.Host, Items: []control.WorkItem{item}}, item)
+	}
 	if item.Action == "join" {
 		var view bytes.Buffer
 		p := g.p
@@ -163,7 +206,7 @@ func (g *guide) resumeManagement(host, role, server, login string, reconnect fun
 	}
 	yes, err := g.confirmReturn([]string{
 		service + " is already running on " + host + ".",
-		"I'll keep its settings, identity and access rules.",
+		"I'll keep its settings, identity, ownership and access rules.",
 		"This checks " + server + " over HTTPS without credentials. No services will restart.",
 	}, "Resume managing it here?")
 	if err != nil || !yes {

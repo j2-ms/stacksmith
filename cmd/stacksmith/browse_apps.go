@@ -63,7 +63,7 @@ func (g *guide) browseApps(entries []catalog.Entry, o options) error {
 		case errors.Is(err, back):
 			continue
 		case errors.Is(err, catalog.ErrChanged):
-			g.diag.warn(err.Error())
+			g.diag.warn("The selected app or catalogue changed or disappeared. Search again or type * to reload before choosing.")
 		default:
 			return err
 		}
@@ -82,8 +82,11 @@ func (g *guide) appInputs(selected catalog.Entry, index int) error {
 	}
 	canPrepare := !g.workstation && runtime.GOOS == "linux" && info.FileStatus == catalog.FilesProposed
 	g.p.title(fmt.Sprintf("%d  %s", index, selected.ID))
-	g.p.preparation(info)
+	g.p.preparation(info, o)
 	if !canPrepare {
+		if info.FileStatus == catalog.FilesProposed {
+			g.p.text("For a new app, review preparation on the Linux Docker host. Portainer deploys the app.")
+		}
 		return nil
 	}
 	g.p.text("For new apps only. Portainer deploys the app separately. Keep existing credentials and volumes when migrating.")

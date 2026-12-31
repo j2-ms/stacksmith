@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"os"
 	"slices"
 	"strings"
 
+	"github.com/j2-ms/stacksmith/internal/adopt"
 	"github.com/j2-ms/stacksmith/internal/control"
 	"github.com/j2-ms/stacksmith/internal/discovery"
 	"github.com/j2-ms/stacksmith/internal/maintenance"
@@ -39,7 +41,7 @@ func (g *guide) scheduleTask() ([]string, error) {
 	g.p.title(s.Host + g.p.sep() + "Scheduled maintenance")
 	m := s.Maintenance
 	if len(m.Pending) > 0 {
-		g.p.warn("Recovery pending. Preserve the journal and rollback containers. Pausing prevents a later run.")
+		g.p.warn("Recovery pending. Preserve the journal and rollback containers.")
 	}
 	if m.ServiceResult != "" && m.ServiceResult != "success" {
 		g.p.warn("Last service result" + g.p.sep() + m.ServiceResult)
@@ -50,6 +52,10 @@ func (g *guide) scheduleTask() ([]string, error) {
 		g.p.text(reason)
 	}
 	if action == "" {
+		if m.TimerKnown && m.TimerState == "absent" && m.ServiceState == "absent" && !m.Installed {
+			g.p.text("To review installing the updater with scheduling off")
+			g.p.shell("stacksmith maintenance install")
+		}
 		return nil, back
 	}
 	verb := "pause"
@@ -78,6 +84,8 @@ func scheduleChoice(s discovery.Snapshot) (string, string) {
 		return "", "No timer found. A one-time service upgrade does not need a schedule."
 	case m.TimerState == "absent" || m.ServiceState == "absent" || m.TimerFileState != "enabled" && m.TimerFileState != "disabled":
 		return "", "Incomplete or unsupported timer. Check the installation and its owner before continuing."
+	case m.TimerState != "active" && m.TimerState != "inactive" || m.TimerState == "inactive" && m.NextRun != "":
+		return "", "Check the timer state and next run in systemd before changing the schedule."
 	case !m.Disabled():
 		return "disable", "A pause leaves active work running. Stacksmith must verify the timer and its owner first."
 	case m.ServiceRunning() || m.ServiceState == "failed" || len(m.Pending) > 0 || m.ServiceResult != "" && m.ServiceResult != "success":
@@ -97,7 +105,7 @@ func scheduleChoice(s discovery.Snapshot) (string, string) {
 func (g *guide) backupForUpgrade(o options, cause error) error {
 	g.p.warn("Service upgrade paused. No services changed.")
 	g.p.text(cause.Error())
-	g.p.text("Review a separate encrypted Portainer backup. After it is verified, review a new upgrade plan.")
+	g.p.text("Review a separate encrypted Portainer backup first. Once it passes, you can review the upgrade.")
 	var view bytes.Buffer
 	p := g.p
 	p.out = &view
@@ -137,41 +145,62 @@ func displayUpgradeFailure(o options, r control.Receipt, err error, diag printer
 	return 1
 }
 
-func (g *guide) describeAdoption() error {
+func (g *guide) chooseBaseline() ([]string, error) {
 	g.p.title("Record this host's current setup")
 	g.p.text("Save a reference for future comparisons. Existing owners keep control. Running services and data stay in place.")
 	x, _, err := g.run(g.ctx, options{args: []string{"status"}})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	s, ok := x.(discovery.Snapshot)
 	if !ok {
-		return errors.New("Cannot read the local inventory.")
-	}
-	var detected []string
-	for _, c := range s.Containers {
-		name := c.Kind
-		if name == "other" {
-			name = "applications"
-		}
-		if !slices.Contains(detected, name) {
-			detected = append(detected, name)
-		}
-	}
-	if s.Maintenance.Installed {
-		detected = append(detected, "maintenance")
-	}
-	if len(detected) > 0 {
-		g.p.text("Found on " + s.Host + g.p.sep() + strings.Join(detected, ", "))
-	} else if s.Docker {
-		g.p.text("No containers found on " + s.Host + ".")
+		return nil, errors.New("Cannot read the local inventory.")
 	}
 	if !s.Docker {
 		g.p.warn("Docker inventory incomplete. The number of containers is unknown.")
+		if os.Geteuid() == 0 {
+			g.diag.warn("Check Docker access on " + s.Host + " before recording a baseline. No plan saved.")
+			return nil, applyFailed
+		}
+		yes, err := g.confirmReturn([]string{"A complete Docker inventory is required. You can review the plan before recording anything."},
+			"Check again with sudo and review all components on "+s.Host+"?")
+		if err != nil || !yes {
+			return nil, backOr(err)
+		}
+		return []string{"plan", "adopt", "all"}, nil
 	}
-	if slices.ContainsFunc(s.Issues, func(id string) bool { return strings.HasPrefix(id, "maintenance.") }) {
-		g.p.warn("Maintenance checks are incomplete. Review the timer and private settings first.")
+	detected, unchecked := adopt.Candidates(s)
+	if unchecked {
+		g.p.warn("Maintenance checks are incomplete. Check the timer and private settings separately.")
+		g.p.raw(sudoCLI + "status")
+		if s.Maintenance.Installed {
+			g.p.text("Once verified, review maintenance separately")
+			g.p.shell("stacksmith adopt --component maintenance --plan")
+		}
 	}
+	if len(detected) == 0 {
+		g.p.text("No components ready to record on " + s.Host + ". No plan saved.")
+		if unchecked {
+			return nil, applyFailed
+		}
+		g.p.text("If you expected containers, check this host")
+		g.p.shell("stacksmith discover")
+		return nil, back
+	}
+	g.p.text("Found on " + s.Host + g.p.sep() + strings.Join(detected, ", "))
 	g.p.text("The review checks existing records. It cannot overwrite a saved reference.")
-	return nil
+	label, initial := "Component", "all"
+	if unchecked {
+		label, initial = "Choose one listed component. Enter cancels.", ""
+	}
+	target, err := g.ask(question{label, initial, func(s string) error {
+		if s == initial || slices.Contains(detected, s) {
+			return nil
+		}
+		return errors.New("choose " + strings.Join(detected, ", ") + " or press Enter")
+	}})
+	if err != nil || target == "" {
+		return nil, backOr(err)
+	}
+	return []string{"plan", "adopt", target}, nil
 }

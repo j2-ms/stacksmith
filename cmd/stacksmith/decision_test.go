@@ -108,13 +108,20 @@ func TestStableReviewKeepsIndependentRecoveryEvidence(t *testing.T) {
 				t.Fatal(out.String(), diag.String())
 			}
 			plain := strings.Join(strings.Fields(review), " ")
-			for _, want := range []string{"cedar", c.Current, c.Tag, c.Commit, c.Before, c.After, c.Previous(), x.ID,
+			for _, want := range []string{"cedar", c.Current, c.Tag, "as of", "sudo stacksmith-recover", "sudo stacksmith-recover export",
 				"Press Enter to decide later.", "Update Stacksmith to v1.2.4 on cedar? [y/N]"} {
 				if !strings.Contains(plain, want) {
 					t.Fatalf("missing %q at %d columns: %s", want, width, review)
 				}
 			}
-			if strings.Contains(plain, "Verification") != verbose || strings.Contains(plain, "Type details") == verbose ||
+			for _, evidence := range []string{c.Commit, c.Before, c.After, c.Previous(), x.ID} {
+				if strings.Contains(review, evidence) != verbose {
+					t.Fatalf("unexpected evidence at %d columns, verbose=%v: %s", width, verbose, review)
+				}
+			}
+			if !strings.Contains(review, "\nsudo stacksmith-recover export\n") ||
+				!strings.Contains(review, "\nsudo stacksmith-recover\n") ||
+				strings.Contains(plain, "Verification") != verbose || strings.Contains(plain, "Type details") == verbose ||
 				strings.Contains(plain, "apply --plan") || strings.ContainsAny(review, "\x1b·") {
 				t.Fatal(review)
 			}
@@ -132,14 +139,14 @@ func TestDetailsKeepOnePlanAndRequireFreshInput(t *testing.T) {
 			discovery.Snapshot{Host: "cedar"}, nil, cliupdate.Removal{Digest: hash}.Impact())
 		var out bytes.Buffer
 		g := simulatedTask(t, &out, "remove\n",
-			freshAnswer{"Type details for the full plan.", "details\nremove\n"},
+			freshAnswer{"Type details for the full review.", "details\nremove\n"},
 			freshAnswer{"Single-use plan ID", "typo\nremove\n"},
-			freshAnswer{"12 min 0 sec left.", "details\nremove\n"},
+			freshAnswer{"12 min 0 sec as of", "details\nremove\n"},
 			freshAnswer{"Single-use plan ID", "remove\n"})
 		fresh, prompts, calls := g.fresh, 0, 0
 		g.fresh = func() error {
-			if prompts == 0 && (strings.Contains(out.String(), hash) || strings.Contains(out.String(), x.ID) ||
-				!strings.Contains(out.String(), cliupdate.InstalledPath) || !strings.Contains(out.String(), "14 min 0 sec left.")) {
+			if prompts == 0 && (!strings.Contains(out.String(), hash) || !strings.Contains(out.String(), x.ID) ||
+				!strings.Contains(out.String(), cliupdate.InstalledPath) || !strings.Contains(out.String(), "14 min 0 sec as of")) {
 				t.Fatal(out.String())
 			}
 			prompts++
@@ -153,8 +160,8 @@ func TestDetailsKeepOnePlanAndRequireFreshInput(t *testing.T) {
 			}
 			return appliedReceipt(x), 0, nil
 		}
-		if g.directReview(x) != 0 || calls != 1 || strings.Count(out.String(), x.ID) != 2 ||
-			strings.Count(out.String(), hash) != 2 || strings.Count(out.String(), "Type remove to continue.") != 4 ||
+		if g.directReview(x) != 0 || calls != 1 || strings.Count(out.String(), x.ID) != 4 ||
+			strings.Count(out.String(), hash) != 3 || strings.Count(out.String(), "Type remove to continue.") != 4 ||
 			!strings.Contains(out.String(), "13 min 0 sec") || !strings.Contains(out.String(), "11 min 0 sec") ||
 			!strings.Contains(out.String(), "cedar - Removed the CLI only.") {
 			t.Fatal(out.String())

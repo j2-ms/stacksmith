@@ -33,6 +33,10 @@ func (o options) guidedTask() bool {
 // different task or run a host check just to print the command index.
 func (g *guide) startTask(o options, workstation bool) int {
 	g.defaults, g.workstation = o, workstation
+	if workstation && len(o.args) != 0 && o.args[0] == "resume" {
+		g.diag.failure(o, terminalRequired("resume"))
+		return 1
+	}
 	g.p.guided, g.diag.guided = true, true
 	location, access := "Linux host", "Standard user"
 	if workstation {

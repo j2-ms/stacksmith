@@ -1,5 +1,7 @@
 # Backup and isolated restore
 
+**Back up each service separately.** A Portainer backup covers Portainer's own state. To protect a deployed app, prepare its export first. To [rehearse a restore or recover on a replacement host](#stage-and-rehearse-a-restore), start with the backup receipt and the original repository password. To recover the Stacksmith CLI itself, use the [offline update check](../../docs/release.md#interruption-and-rollback).
+
 Stacksmith streams a native [Portainer Server archive](https://github.com/portainer/portainer/blob/develop/api/http/handler/backup/backup.go) or an application-consistent export to an existing [restic](https://restic.readthedocs.io/en/stable/) repository. Backup reads back the **exact snapshot**, compares the SHA-256 checksum and checks the gzip trailer, tar headers and payload. Portainer backups must include a nonempty `portainer.db`. This establishes archive integrity. Prove application recovery separately with an isolated rehearsal.
 
 ## Provision once
@@ -45,11 +47,19 @@ For another application, stage a **complete, application-consistent** gzip-compr
 }
 ```
 
-The export must be a root-private file less than 24 hours old. Refresh both the export and version before each backup. Stacksmith checks the local Docker image ID, records a registry digest, and relies on the operator-provided application version for external exports. An image without a registry digest requires a separate recovery procedure. Preserve any required images, bind mounts, environment files, certificate keys and secondary service versions separately. A Portainer archive covers Portainer's own state, not deployed workloads.
+The export must be a root-private file less than 24 hours old. Refresh both the export and version before each backup. Stacksmith checks the local Docker image ID, records a registry digest, and relies on the operator-provided application version for external exports. An image without a registry digest requires a separate recovery procedure. Preserve any required images, bind mounts, environment files, certificate keys and secondary service versions separately.
 
 ## Operation and verification
 
-Use the CLI plan/apply workflow with `backup portainer` or `backup paperless`. Verify the destination before approving. After success, preserve a copy of `/var/lib/stacksmith/recovery/<target>/<snapshot>.json` and the independently stored password. `latest.json` is the local receipt for the last verified snapshot. A failed capture can leave an unverified restic snapshot. Avoid selecting by timestamp alone. Keep an off-site or immutable copy beyond the source host's deletion authority. Retention, replication and pruning remain operator-controlled.
+On the source Linux host, review the app, source and mounted destination. Substitute the app ID from your recovery settings for `portainer` to protect an export.
+
+```sh
+sudo stacksmith backup portainer
+```
+
+Press Enter to decide later or answer `y` to start. For a preview only, add `--plan`. After success, the local result shows the **snapshot ID** and exact receipt path. Keep a private off-host copy of `/var/lib/stacksmith/recovery/<target>/<snapshot>.json`. Retain the password separately. The operation ID identifies the approved plan. Use the receipt's `Snapshot` field to select a backup.
+
+After a disconnect, [check saved work](../../docs/work.md) and the private receipts before taking further action. `latest.json` can still point to an earlier verified backup. A failed capture can leave an unverified restic snapshot. Avoid selecting by timestamp alone. Keep an off-site or immutable copy beyond the source host's deletion authority. Retention, replication and pruning remain operator-controlled.
 
 For a [local upgrade](../maintenance/README.md#upgrade-this-host), only a Portainer Server replacement requires a backup. Stacksmith compares `latest.json` with the saved snapshot receipt, verifies the host, container ID, image, administration origin and running version, then reads back that exact encrypted snapshot. The backup must be **less than 24 hours old** at replacement. The separate `update server` action also requires this check. Coordinate a window without competing writes or updates. A legacy scheduler retains its existing policy.
 
@@ -59,9 +69,30 @@ If a receipt is unreadable, mismatched or damaged, stop and preserve the evidenc
 
 Portainer receipts now record the Server instance ID. A database restore can change that ID even when the same container and image are running. Keep older receipts for recovery. A v0.4.0 receipt without the instance ID cannot establish upgrade eligibility. Confirm the Server and review a separate `sudo stacksmith backup portainer --plan` before replacing it. Keep a v0.5.0 reader for new receipts because v0.4.0 rejects unknown fields.
 
-For local staging use `restore portainer`. On a replacement Linux Docker host with the repository mounted and private credentials restored, use `recover portainer@<full-64-character-snapshot-id>`. For a different application, replace the service name. Both commands only stage a private compressed archive under `/var/lib/stacksmith/recovery/<target>/restore-<short-id>-*/`. A verified generation has a sibling `VERIFIED.json`. Discard incomplete attempts after review. Restore stages plaintext, so use protected storage and remove it after the rehearsal.
+## Stage and rehearse a restore
 
-1. Compare the snapshot ID and SHA-256 digest with the off-host receipt.
+Both commands below stage a private **plaintext** archive on the Linux Docker host. Choose protected storage and check available space. Live services and volumes stay in place. Use the app ID from the receipt in place of `portainer` for another service.
+
+**On the original host**, review the snapshot selected from the latest local receipt. For a specific snapshot, use the `restore APP@SNAPSHOT` command shown after backup.
+
+```sh
+sudo stacksmith restore portainer --plan
+```
+
+**On a replacement host**, mount the original repository and restore the private settings and password. Staging needs no Portainer API key. In Bash, supply the full 64-character `Snapshot` value from the independently saved backup receipt.
+
+```bash
+read -r -p 'Snapshot ID from the backup receipt ' snapshot
+sudo stacksmith recover "portainer@$snapshot" --plan
+```
+
+Older scripts can select the latest local receipt with bare `recover APP`. For a replacement host, always give the snapshot ID explicitly.
+
+Check the preview and approve only the intended snapshot. The local result gives the archive and `VERIFIED.json` paths under `/var/lib/stacksmith/recovery/<target>/restore-<short-id>-*/`. The short ID is the first 12 characters of the snapshot ID.
+
+If disconnected, check [saved work](../../docs/work.md), the operation journal and the staging directories for that snapshot. Each attempt gets a new directory. Preserve unfinished attempts for review. If you cannot identify the correct attempt or its matching verification file, stop before importing anything.
+
+1. Compare `snapshot` and `sha256` in `VERIFIED.json` with `Snapshot` and `Checksum` in the off-host receipt. Stop on a mismatch.
 2. Prepare an isolated Docker environment with fresh storage and the recorded compatible image. Block access to real agents, automation, scanner inputs and live data.
 3. Import the staged Portainer archive through the fresh server's restore flow or follow the service's native importer runbook. Avoid extracting archives as root.
-4. Verify login, representative data and permissions. Record the generation and rehearsal result. Require a separate cutover decision. Never start an older image against migrated production data.
+4. Verify login, representative data and permissions. Record the generation and rehearsal result. Remove the staged plaintext after the rehearsal. Require a separate cutover decision. Never start an older image against migrated production data.

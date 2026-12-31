@@ -135,7 +135,9 @@ func TestFleetGroupsOnlyConfirmedInspectionsAndKeepsExceptionsBesideTheirHost(t 
 		s.Tailscale = discovery.Tailscale{Known: true, Connected: true, IPs: []string{"100.64.0.2"}}
 		switch s.Host {
 		case "nolist":
-			s.Docker = false
+			// Without a Docker list the probe cannot identify Portainer.
+			s.Docker, s.Role = false, "unknown"
+			s.Issues = []string{"docker.list-incomplete", "remote.credentials-unverified", "remote.journals-unverified"}
 			s.Tailscale.Connected = false
 		case "sick":
 			s.Tailscale.AgentFunnel = true
@@ -160,12 +162,13 @@ func TestFleetGroupsOnlyConfirmedInspectionsAndKeepsExceptionsBesideTheirHost(t 
 		screen := strings.Join(strings.Fields(out.String()), " ")
 		rest := screen
 		for _, part := range []string{
-			"2 failed, 3 partial, 0 succeeded", "alias - Failed", "Unconfirmed response", "Reported hostname untrusted",
-			"lost - Failed", "Partial inspections", "Credentials and journals unchecked", "Tailscale Serve settings are unknown.",
-			"nolist - server", "Docker inventory unavailable", "number of containers is unknown", "Tailscale disconnected",
+			"3 failed, 2 partial, 0 succeeded", "Needs attention - sick", "alias - Failed", "Unconfirmed response", "Reported hostname untrusted",
+			"lost - Failed", "nolist - Failed", "Role unknown", "Expected role server", "nolist - Unconfirmed inspection",
+			"Docker inventory unavailable", "number of containers is unknown", "Tailscale disconnected",
+			"Partial inspections", "Credentials and journals unchecked", "Tailscale connected", "Tailscale Serve settings are unknown.",
 			"sick - server - 1 container seen", "Funnel is enabled", "Pending maintenance on agent", "Maintenance lock busy",
-			"web - unhealthy", "Tailscale connected", "Next run - unknown", "The service can continue",
-			"alpha - server - 0 containers seen", "Tailscale connected", "Unchecked - new.check", "replace --fleet with --host NAME",
+			"web - unhealthy", "Next run - unknown", "The service can continue",
+			"alpha - server - 0 containers seen", "Unchecked - new.check", "replace --fleet with --host NAME",
 		} {
 			var found bool
 			_, rest, found = strings.Cut(rest, part)
@@ -173,7 +176,7 @@ func TestFleetGroupsOnlyConfirmedInspectionsAndKeepsExceptionsBesideTheirHost(t 
 				t.Fatalf("missing or out of order %q at %d columns: %s", part, width, out.String())
 			}
 		}
-		if strings.Count(screen, "Credentials and journals unchecked") != 2 ||
+		if strings.Count(screen, "Credentials and journals unchecked") != 3 || strings.Contains(screen, "nolist - server") ||
 			strings.Count(screen, "Tailscale Serve settings are unknown.") != 1 ||
 			strings.Count(screen, "Unchecked - new.check") != 1 ||
 			strings.Contains(screen, "PRIVATE") || strings.Contains(screen, "stacksmith inspect") || strings.Contains(screen, "sudo") {

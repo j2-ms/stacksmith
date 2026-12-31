@@ -79,7 +79,7 @@ func TestResumeUpdateScreenSize(t *testing.T) {
 	summary.Impact = nil
 	for _, width := range []int{44, 80} {
 		var out bytes.Buffer
-		g := simulatedTask(t, &out, "1\n", freshAnswer{"Recheck this plan", "y\n"}, freshAnswer{"[y/N]", ""})
+		g := simulatedTask(t, &out, "1\n", freshAnswer{"Recheck on", "y\n"}, freshAnswer{"[y/N]", ""})
 		g.p.width = width
 		g.run = func(_ context.Context, o options) (any, int, error) {
 			if len(o.args) != 2 || o.args[0] != "work" || o.args[1] != x.ID {
@@ -106,8 +106,8 @@ func TestResumeUpdateScreenSize(t *testing.T) {
 		t.Logf("resume %d: %d rows", width, rowsUsed(screen, width))
 		if rowsUsed(screen, width) > 46 || strings.Contains(screen, "Original plan") ||
 			!strings.Contains(lines[0], "stable CLI update "+c.Tag) ||
-			!strings.Contains(lines[1], "Type details for the saved plan.") ||
-			!strings.Contains(lines[1], "Recheck this plan on cedar? [y/N]") ||
+			!strings.Contains(lines[1], "Type details for the saved review.") ||
+			!strings.Contains(lines[1], "Recheck on cedar? [y/N]") ||
 			!strings.Contains(lines[2], "Update Stacksmith to "+c.Tag+" on cedar? [y/N]") ||
 			!strings.Contains(lines[2], "Press Enter to decide later.") {
 			t.Fatal(screen)

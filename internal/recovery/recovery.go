@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -53,9 +54,17 @@ type Change struct {
 	Snapshot     string      `json:"snapshot,omitempty"`
 	ConfigDigest string      `json:"configDigest"`
 	Impact       plan.Impact `json:"impact"`
+	FollowUp     FollowUp    `json:"-"`
 	admin        administration
 	apiKeyDigest string
 	previous     string
+	latest       bool
+}
+
+// FollowUp identifies the files written by this invocation. A later backup
+// may already have moved latest.json by the time the operator reads it.
+type FollowUp struct {
+	Snapshot, Checksum, Receipt, Archive string
 }
 
 type receipt struct {
@@ -106,7 +115,11 @@ func readSettings(target string) (settings, error) {
 	if !slug.MatchString(target) {
 		return s, errors.New("invalid recovery target")
 	}
-	if err := readJSON(configDir+"/"+target+".json", &s); err != nil {
+	path := configDir + "/" + target + ".json"
+	if err := readJSON(path, &s); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return s, errors.New("No recovery settings found. Check the app ID and prepare " + path + " using the backup guide.")
+		}
 		return s, err
 	}
 	if s.Repository == "/" || strings.ContainsAny(s.Repository, ":\n\r\x1b") {
@@ -116,11 +129,11 @@ func readSettings(target string) (settings, error) {
 		return s, err
 	}
 	if err := state.CheckPath(filepath.Join(s.Repository, "config"), true); err != nil {
-		return s, errors.New("initialize a private restic repository first")
+		return s, errors.New("Check that the intended restic repository is mounted and its config is private. Initialize only a new repository.")
 	}
 	pass, err := state.Read(configDir + "/" + target + ".password")
 	if err != nil || len(bytes.TrimSpace(pass)) < 16 || bytes.ContainsAny(bytes.TrimSpace(pass), "\n\r") {
-		return s, errors.New("provide a private single-line restic password of at least 16 bytes")
+		return s, errors.New("Check " + configDir + "/" + target + ".password for a private, single-line restic password of at least 16 bytes.")
 	}
 	return s, nil
 }
@@ -154,11 +167,33 @@ func pendingReceipt(target string) (receipt, error) {
 	return r, nil
 }
 
-func Plan(ctx context.Context, s discovery.Snapshot, action, target string) (Change, error) {
+// ValidateTarget checks the selection before requesting access or reading
+// settings. Older scripts can select latest with either staging command.
+func ValidateTarget(action, target string, interactive bool) error {
 	name, snapshot, explicit := strings.Cut(target, "@")
-	if !slug.MatchString(name) || explicit && !sha.MatchString(snapshot) {
-		return Change{}, errors.New("use an app ID and optional @full-restic-snapshot-id for restore")
+	switch action {
+	case "backup":
+		if explicit || !slug.MatchString(name) {
+			return errors.New("Choose the app to back up, for example backup portainer. Omit any snapshot ID.")
+		}
+	case "restore", "recover":
+		if !explicit && action == "restore" && !slug.MatchString(name) {
+			return errors.New("Choose an app, for example restore portainer to stage the latest local backup.")
+		}
+		if !slug.MatchString(name) || explicit && !sha.MatchString(snapshot) || action == "recover" && interactive && !explicit {
+			return errors.New("Use " + action + " APP@SNAPSHOT. Copy the full 64-character Snapshot field from the independent backup receipt. The plan ID identifies a different record.")
+		}
+	default:
+		return errors.New("unknown recovery action")
 	}
+	return nil
+}
+
+func Plan(ctx context.Context, s discovery.Snapshot, action, target string) (Change, error) {
+	if err := ValidateTarget(action, target, false); err != nil {
+		return Change{}, err
+	}
+	name, snapshot, explicit := strings.Cut(target, "@")
 	cfg, err := readSettings(name)
 	if err != nil {
 		return Change{}, err
@@ -167,8 +202,8 @@ func Plan(ctx context.Context, s discovery.Snapshot, action, target string) (Cha
 	c.Impact = plan.Impact{Downtime: "No service restarts", Preserves: []string{"live applications and volumes", "previous backup generations"}, Recovery: "Original data remains in place. Retain the repository and its password separately."}
 	switch action {
 	case "backup":
-		if explicit || !s.Docker {
-			return Change{}, errors.New("backup requires a complete host inventory and a target without a snapshot suffix")
+		if !s.Docker {
+			return Change{}, errors.New("backup requires a complete host inventory")
 		}
 		c.Source, err = cfg.source(name)
 		if err != nil {
@@ -225,37 +260,68 @@ func Plan(ctx context.Context, s discovery.Snapshot, action, target string) (Cha
 		if !image.MatchString(c.ImageID) || !sha.MatchString(c.ContainerID) {
 			return Change{}, errors.New("missing matching local container and image identity")
 		}
-		c.Impact.Changes = []string{"Archive " + c.Source + " in " + cfg.Repository + " using restic", "Record snapshot, running version, image and archive digest"}
-		if name == server && c.previous != "" {
-			c.Impact.Changes = append(c.Impact.Changes, "After verification, mark the new backup as latest. Keep the previous snapshot and its receipt.")
-		}
-		c.Impact.Verification = []string{"Read back the exact encrypted snapshot and verify archive structure and checksum"}
+		c.describeBackup(cfg.Repository)
 	case "restore", "recover":
+		c.latest = !explicit
 		if !explicit {
 			r, err := pendingReceipt(name)
+			if errors.Is(err, os.ErrNotExist) {
+				return Change{}, errors.New("No local backup receipt found. Check the app and host. On a replacement host use recover APP@SNAPSHOT with the full Snapshot field from the independent receipt.")
+			}
 			if err != nil {
 				return Change{}, err
 			}
 			snapshot = r.Snapshot
 		}
 		c.Snapshot = snapshot
-		c.Impact.Changes = []string{"Stage " + snapshot + " as a private archive in a new directory under " + private + "/" + name}
-		c.Impact.Verification = []string{"Verify archive integrity. Run the application's restore rehearsal in isolation before any cutover."}
-	default:
-		return Change{}, errors.New("unknown recovery action")
+		c.describeStaging()
 	}
 	return c, ctx.Err()
 }
 
+// Preserve spaces in a standalone path line. Make any invisible characters
+// explicit rather than letting a terminal silently drop them.
+func reviewPath(path string) string {
+	if strings.ContainsFunc(path, func(r rune) bool { return !strconv.IsPrint(r) }) {
+		return strconv.Quote(path)
+	}
+	return path
+}
+
+func (c *Change) describeBackup(repository string) {
+	scope := "Only the prepared export is included. Check that it contains everything needed to restore this app."
+	if c.Target == server {
+		scope = "This covers Portainer's own data. Back up deployed apps separately."
+	}
+	c.Impact.Changes = []string{scope, "Source", reviewPath(c.Source), "Encrypt and verify a new restic snapshot in", reviewPath(repository),
+		"Mark the verified backup as latest. Keep earlier backups."}
+	c.Impact.Verification = []string{"Read back the exact encrypted snapshot and verify archive structure and checksum",
+		"Record snapshot, running version, image and archive digest"}
+	c.Impact = c.Impact.WithReview(append(c.Impact.Changes, c.Impact.Downtime, "Keep a separate copy of the repository password.")...)
+}
+
+func (c *Change) describeStaging() {
+	selected := "Selected snapshot"
+	if c.latest {
+		selected = "Using the latest local backup receipt"
+	}
+	c.Impact.Changes = []string{selected, c.Snapshot, "Read the encrypted backup from", reviewPath(c.Source),
+		"Write a private plaintext archive in a new directory under", private + "/" + c.Target}
+	c.Impact.Verification = []string{"Check archive integrity. Compare the snapshot and checksum with the independent receipt before an isolated import."}
+	c.Impact = c.Impact.WithReview(append(c.Impact.Changes, "Live services and data stay in place. Import separately in isolation.",
+		"Compare the snapshot with your independent receipt before proceeding.")...)
+}
+
 func recent(when, now time.Time) bool { return !when.After(now) && now.Sub(when) < 24*time.Hour }
 
-func Apply(ctx context.Context, c Change) error {
+func (c *Change) Apply(ctx context.Context) error {
+	c.FollowUp = FollowUp{}
 	s, err := discovery.Collect(ctx)
 	if err != nil {
 		return err
 	}
 	request := c.Target
-	if c.Snapshot != "" {
+	if c.Snapshot != "" && !c.latest {
 		request += "@" + c.Snapshot
 	}
 	built, err := Plan(ctx, s, c.Action, request)
@@ -285,7 +351,9 @@ func Apply(ctx context.Context, c Change) error {
 		if err != nil {
 			return err
 		}
-		f, err := os.OpenFile(filepath.Join(stage, c.Target+".tar.gz"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		progress.Step(ctx, "Staging a private plaintext archive in "+stage)
+		archive := filepath.Join(stage, c.Target+".tar.gz")
+		f, err := os.OpenFile(archive, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 		if err != nil {
 			return err
 		}
@@ -299,12 +367,18 @@ func Apply(ctx context.Context, c Change) error {
 		if err != nil {
 			return progress.Failure("Incomplete recovery archive. Do not use without VERIFIED.json")
 		}
-		if r, e := pendingReceipt(c.Target); e == nil && r.Snapshot == c.Snapshot && r.Checksum != sum {
-			return progress.Failure("Archive checksum differs from receipt. Do not use the archive")
+		r, e := pendingReceipt(c.Target)
+		if err = c.checkStaged(sum, r, e); err != nil {
+			return err
 		}
-		return state.WriteJSON(filepath.Join(stage, "VERIFIED.json"), map[string]string{"snapshot": c.Snapshot, "sha256": sum, "target": c.Target})
+		marker := filepath.Join(stage, "VERIFIED.json")
+		if err = state.WriteJSON(marker, map[string]string{"snapshot": c.Snapshot, "sha256": sum, "target": c.Target}); err != nil {
+			return progress.Failure("Could not confirm VERIFIED.json. Preserve the staged files and do not use the archive")
+		}
+		c.FollowUp = FollowUp{Snapshot: c.Snapshot, Checksum: sum, Receipt: marker, Archive: archive}
+		return nil
 	}
-	r, err := repo.archive(ctx, c, cfg)
+	r, err := repo.archive(ctx, *c, cfg)
 	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -312,7 +386,7 @@ func Apply(ctx context.Context, c Change) error {
 		if c.Target == server {
 			return progress.Failure("Could not create and verify a Portainer backup. Check the administration route, API key, repository and archive. Preserve any partial snapshot and the previous receipt")
 		}
-		return err
+		return progress.Failure("Could not create and verify the app backup. Check the export, running image and repository. Preserve any partial snapshot and the previous receipt")
 	}
 	if c.Target == server {
 		previous, err := previousReceipt()
@@ -324,10 +398,27 @@ func Apply(ctx context.Context, c Change) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err = state.WriteJSON(filepath.Join(dir, r.Snapshot+".json"), r); err != nil {
-		return err
+	path := filepath.Join(dir, r.Snapshot+".json")
+	if err = state.WriteJSON(path, r); err != nil {
+		return progress.Failure("Could not save the snapshot receipt. Preserve the repository and check the private backup records")
 	}
-	return publish(dir, r)
+	if err = publish(dir, r); err != nil {
+		return progress.Failure("Could not confirm the latest backup receipt. Preserve the snapshot and compare the private receipts before proceeding")
+	}
+	c.FollowUp = FollowUp{Snapshot: r.Snapshot, Receipt: path}
+	return nil
+}
+
+func (c Change) checkStaged(sum string, r receipt, readErr error) error {
+	// A replacement host may have no local receipt. A selection made from
+	// latest.json, however, still depends on that receipt after readback.
+	if c.latest && (readErr != nil || r.Snapshot != c.Snapshot) {
+		return progress.Failure("The latest local receipt changed or cannot be read. Do not use the archive")
+	}
+	if readErr == nil && r.Snapshot == c.Snapshot && r.Checksum != sum {
+		return progress.Failure("Archive checksum differs from receipt. Do not use the archive")
+	}
+	return nil
 }
 
 func publish(dir string, r receipt) error {

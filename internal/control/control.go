@@ -97,7 +97,7 @@ func prepare(ctx context.Context, s discovery.Snapshot, r plan.Request) (operati
 		return operation{c.Impact, c, func() error { return maintenance.Apply(ctx, c) }}, e
 	case "backup", "restore", "recover":
 		c, e := recovery.Plan(ctx, s, r.Action, r.Target)
-		return operation{c.Impact, c, func() error { return recovery.Apply(ctx, c) }}, e
+		return operation{c.Impact, &c, func() error { return c.Apply(ctx) }}, e
 	case "egress":
 		c, e := egress.Plan(ctx, s, r.Target)
 		return operation{c.Impact, c, func() error { return egress.Apply(ctx, c) }}, e
@@ -272,8 +272,9 @@ func upgradeReady(ctx context.Context, host string) error {
 	return nil
 }
 
-// Stage writes only the nonsecret plan to the root-private spool.
-func Stage(ctx context.Context, r plan.Request, version string) (plan.Plan, error) {
+// Stage always saves an explicit preview. An interactive task can finish
+// during inspection, but only with affirmative evidence from its planner.
+func Stage(ctx context.Context, r plan.Request, version string, interactive bool) (plan.Plan, error) {
 	var p plan.Plan
 	if e := authorized(); e != nil {
 		return p, e
@@ -292,6 +293,9 @@ func Stage(ctx context.Context, r plan.Request, version string) (plan.Plan, erro
 	}
 	if ctx.Err() != nil {
 		return p, ctx.Err()
+	}
+	if interactive && len(p.Impact.Result()) != 0 {
+		return p, nil
 	}
 	// Keep a second, independently exportable copy of the exact review
 	// before showing the decision. Never derive it from a later journal.
@@ -322,9 +326,12 @@ type Receipt struct {
 	// Older readers still see a terminal failure and a consumed plan.
 	StoppedBefore string `json:"stoppedBefore,omitempty"`
 	// Local follow-up instructions only. Keep paths out of receipts and audit.
-	Catalogs   []string             `json:"-"`
-	Bootstrap  base.FollowUp        `json:"-"`
-	Components []maintenance.Result `json:"components,omitempty"`
+	Catalogs    []string             `json:"-"`
+	Application *catalog.Preparation `json:"-"`
+	Bootstrap   base.FollowUp        `json:"-"`
+	Recovery    recovery.FollowUp    `json:"-"`
+	Egress      egress.FollowUp      `json:"-"`
+	Components  []maintenance.Result `json:"components,omitempty"`
 }
 
 func (r Receipt) cliStep() string {
@@ -519,6 +526,9 @@ func Apply(ctx context.Context, id, version string) (Receipt, error) {
 		rec.Bootstrap = c.FollowUp()
 		rec.Bootstrap.PasswordEntered = entered
 	}
+	if app, ok := op.inputs.(catalog.Preparation); ok {
+		rec.Application = &app
+	}
 	if c, ok := op.inputs.(*cliupdate.Change); ok {
 		rec.Tag, rec.Commit, rec.Previous = c.Tag, c.Commit, c.Previous()
 	}
@@ -541,6 +551,12 @@ func Apply(ctx context.Context, id, version string) (Receipt, error) {
 	}
 	if err != nil {
 		return rec, applyFailure(rec, err)
+	}
+	switch c := op.inputs.(type) {
+	case *recovery.Change:
+		rec.Recovery = c.FollowUp
+	case egress.Change:
+		rec.Egress = c.FollowUp()
 	}
 	return rec, nil
 }

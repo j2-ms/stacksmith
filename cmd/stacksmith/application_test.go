@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/j2-ms/stacksmith/internal/catalog"
+	"github.com/j2-ms/stacksmith/internal/control"
 )
 
 const demoDescriptor = "schemaVersion: 1\nname: Demo\naccess: private\nbackup: demo\n"
@@ -46,6 +47,12 @@ func TestDesktopVerificationNeedsTheHost(t *testing.T) {
 	var out, diag bytes.Buffer
 	if code := execute(t.Context(), []string{"verify", "demo", "--catalog", root, "--json"}, &out, &diag); code != 1 ||
 		diag.Len() != 0 || !json.Valid(out.Bytes()) || !strings.Contains(out.String(), "--host NAME") || strings.Contains(out.String(), "PRIVATE_") {
+		t.Fatal(code, out.String(), diag.String())
+	}
+	out.Reset()
+	if code := execute(t.Context(), []string{"verify", "demo", "--catalog", root}, &out, &diag); code != 1 ||
+		out.Len() != 0 || !strings.Contains(diag.String(), "--host NAME") || !strings.Contains(diag.String(), "\nsudo stacksmith verify demo\n") ||
+		strings.Contains(diag.String(), root) {
 		t.Fatal(code, out.String(), diag.String())
 	}
 }
@@ -102,5 +109,119 @@ func TestCatalogueScope(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestCatalogueFollowUpKeepsTheChosenSource(t *testing.T) {
+	root := appCatalogue(t, demoInputs)
+	empty := t.TempDir()
+	quoted := quoteArg(root, runtime.GOOS == "windows")
+	for _, tc := range []struct {
+		args []string
+		code int
+		want string
+	}{
+		{[]string{"catalog", "list", "--catalog", root}, 0, "stacksmith secrets list demo --catalog " + quoted},
+		{[]string{"catalog", "search", "DEMO", "--catalog", empty, "--catalog", root}, 0, "stacksmith secrets list demo --catalog " + quoted},
+		{[]string{"catalog", "search", "absent", "--catalog", root}, 0, "stacksmith catalog list --catalog " + quoted},
+		{[]string{"catalog", "list", "--catalog", empty}, 0, "APP/stacksmith.yml"},
+		{[]string{"catalog", "list", "--catalog", filepath.Join(empty, "absent")}, 1, "Catalogue folder not found"},
+		{[]string{"secrets", "list", "dem", "--catalog", root}, 1, "stacksmith catalog list --catalog " + quoted},
+		{[]string{"verify", "PRIVATE_INPUT", "--catalog", root}, 1, "stacksmith catalog list --catalog " + quoted},
+		{[]string{"secrets", "list", "PRIVATE_INPUT", "--catalog", "PRIVATE_PATH"}, 1, "Choose an absolute path"},
+	} {
+		var out, diag bytes.Buffer
+		code := execute(t.Context(), tc.args, &out, &diag)
+		result := out.String() + diag.String()
+		if code != tc.code || (code == 0) != (diag.Len() == 0) || code != 0 && out.Len() != 0 ||
+			!strings.Contains(result, tc.want) || strings.Contains(result, "PRIVATE_") || strings.Contains(result, "secrets list --help") {
+			t.Fatalf("%v: exit %d, output %q", tc.args, code, result)
+		}
+	}
+	var out, diag bytes.Buffer
+	if code := execute(t.Context(), []string{"secrets", "list", "demo", "--catalog", root, "--catalog", root}, &out, &diag); code != 1 ||
+		out.Len() != 0 || !strings.Contains(diag.String(), "path is repeated") || strings.Count(diag.String(), quoted) != 1 {
+		t.Fatal(code, out.String(), diag.String())
+	}
+}
+
+func TestPreparationReceiptKeepsLocalInstructionsOutOfJSON(t *testing.T) {
+	for _, status := range []string{catalog.FilesMissing, catalog.FilesVerified, catalog.FilesNone} {
+		t.Run(status, func(t *testing.T) {
+			const root = "/srv/reviewed apps"
+			app := catalog.Preparation{
+				Entry: catalog.Entry{ID: "demo", Root: root}, FileStatus: status,
+				Inputs: []string{"DEMO_DOMAIN"},
+			}
+			if status != catalog.FilesNone {
+				app.Handoff = "/var/lib/stacksmith/services/demo/secrets.env"
+			}
+			r := control.Receipt{
+				Action: "prepare", Target: "demo", Host: "lab", Status: "applied",
+				Catalogs: []string{"/other", root}, Application: &app,
+			}
+			data, err := json.Marshal(r)
+			if err != nil || strings.Contains(string(data), "DEMO_DOMAIN") || strings.Contains(string(data), root) || strings.Contains(string(data), "secrets.env") {
+				t.Fatal(err, string(data))
+			}
+			var out bytes.Buffer
+			(printer{out: &out, width: 44, ascii: true}).receipt(r, options{})
+			plain := strings.Join(strings.Fields(out.String()), " ")
+			for _, want := range []string{"DEMO_DOMAIN", "Portainer", "Deployment and runtime health unchecked"} {
+				if !strings.Contains(plain, want) {
+					t.Fatal(out.String())
+				}
+			}
+			if strings.Contains(plain, "/other") || strings.Contains(plain, "Created and verified") != (status == catalog.FilesMissing) {
+				t.Fatal(out.String())
+			}
+			if status == catalog.FilesNone {
+				if strings.Contains(plain, "handoff") || strings.Contains(plain, "stacksmith verify") {
+					t.Fatal(out.String())
+				}
+			} else if !strings.Contains(plain, app.Handoff) ||
+				!strings.Contains(out.String(), "\nsudo stacksmith verify demo --catalog '/srv/reviewed apps'\n") {
+				t.Fatal(out.String())
+			}
+		})
+	}
+}
+
+func TestRemoteApplicationNamesStayOutOfSuggestedCommands(t *testing.T) {
+	var out bytes.Buffer
+	p := printer{out: &out, width: 44, ascii: true}
+	o := options{args: []string{"catalog", "list"}, host: "lab", inventory: "fleet.yml"}
+	entry := catalog.Entry{ID: "demo", Root: "/remote", Name: "Demo", Access: "private"}
+	p.catalogue([]catalog.Entry{entry}, o, "")
+	p.catalogue([]catalog.Entry{entry, entry}, o, "")
+	o.args = []string{"secrets", "list", "demo"}
+	p.preparation(catalog.Preparation{Entry: entry, FileStatus: catalog.FilesProposed, Secrets: []string{"DEMO_KEY"}}, o)
+	if strings.Contains(out.String(), "stacksmith ") || strings.Contains(out.String(), "sudo ") || !strings.Contains(out.String(), "DEMO_KEY") {
+		t.Fatal(out.String())
+	}
+}
+
+func TestAppHelpSeparatesLocalAndLinuxExamples(t *testing.T) {
+	for _, command := range []string{"catalog", "catalog list", "catalog search", "secrets list", "verify", "prepare"} {
+		var out bytes.Buffer
+		p := printer{out: &out, width: 44, executable: func() string { return "./local" }}
+		if err := p.help(strings.Fields(command), true); err != nil {
+			t.Fatal(err)
+		}
+		got := strings.Join(strings.Fields(out.String()), " ")
+		switch command {
+		case "verify":
+			if !strings.Contains(got, "./local verify paperless --host") || !strings.Contains(got, "sudo stacksmith verify paperless") {
+				t.Fatal(out.String())
+			}
+		case "prepare":
+			if !strings.Contains(got, "remote preview") || !strings.Contains(got, "sudo stacksmith prepare paperless") {
+				t.Fatal(out.String())
+			}
+		default:
+			if !strings.Contains(got, "APP/stacksmith.yml") || strings.Contains(got, "/srv/catalogue") || strings.Contains(got, "sudo ") {
+				t.Fatal(command, out.String())
+			}
+		}
 	}
 }

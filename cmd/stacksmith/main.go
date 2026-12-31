@@ -41,6 +41,7 @@ type options struct {
 	args, remote, roots, reconciled      []string
 	asJSON, all, preview, verbose, ascii bool
 	check, setup, firstHost, candidate   bool
+	interactive                          bool
 	id, config, inventory, host          string
 	tag, commit                          string
 }
@@ -123,7 +124,19 @@ func parse(args []string) (options, error) {
 				o.preview = true
 			}
 		case "--help", "-h":
-			o.args = append([]string{"help"}, o.args...)
+			if len(o.args) == 0 {
+				for _, topic := range args[i+1:] {
+					if !strings.HasPrefix(topic, "-") {
+						o.args = append(o.args, topic)
+					}
+				}
+			}
+			if len(o.args) == 0 || o.args[0] != "help" {
+				if o.preview && o.host != "" && slices.Equal(o.args, []string{"update"}) {
+					o.args = []string{"plan", "update"}
+				}
+				o.args = append([]string{"help"}, o.args...)
+			}
 			return o, nil
 		case "--version", "-v":
 			if slices.Contains(args, "--help") || slices.Contains(args, "-h") {
@@ -142,7 +155,7 @@ func parse(args []string) (options, error) {
 	}
 	if len(o.args) > 0 && (o.args[0] == "resume" || o.args[0] == "catalog" && len(o.args) == 1) {
 		if len(o.args) != 1 || o.all || o.host != "" || o.asJSON || o.config != "" || len(o.roots) > 0 && o.args[0] != "catalog" {
-			return o, errors.New("Choose one local task in a terminal. For scripts, use work or catalog list.")
+			return o, terminalRequired(o.args[0])
 		}
 	}
 	// The interactive goal is chosen before dispatch. The initial options
@@ -166,6 +179,9 @@ func parse(args []string) (options, error) {
 	}
 	if len(command) > 0 && command[0] == "plan" {
 		command = command[1:]
+	}
+	if err := o.validateScope(command); err != nil {
+		return o, err
 	}
 	if o.candidate && (!slices.Equal(command, []string{"update", "cli"}) || seen["--tag"] || seen["--commit"] ||
 		cliupdate.ValidateCandidate(o.tag) != nil) {
@@ -206,6 +222,9 @@ func parse(args []string) (options, error) {
 		return o, errors.New("select one host or the whole fleet")
 	}
 	if seen["--inventory"] && !o.all && o.host == "" && (len(o.args) == 0 || o.args[0] != "rollout") {
+		if len(o.args) != 0 && o.args[0] == "apply" {
+			return o, errors.New("Choose exactly one --host NAME from the inventory to apply this change.")
+		}
 		return o, errors.New("select --host or --fleet with --inventory")
 	}
 	if o.preview && (len(o.args) == 0 || !isChange(o.args[0])) {
@@ -284,7 +303,7 @@ func execute(ctx context.Context, args []string, out, errOut io.Writer) int {
 		return g.startTask(o, runtime.GOOS != "linux")
 	}
 	if err == nil && !interactive && (slices.Equal(o.args, []string{"resume"}) || slices.Equal(o.args, []string{"catalog"})) {
-		err = errors.New("Use this task in a terminal. For scripts, use work or catalog list.")
+		err = terminalRequired(o.args[0])
 	}
 	if err == nil && interactive && runtime.GOOS == "linux" && o.localChange() {
 		g := newGuide(ctx, os.Stdin, p, diag, o)
@@ -315,11 +334,20 @@ func execute(ctx context.Context, args []string, out, errOut io.Writer) int {
 						return 1
 					}
 				} else {
+					if inv, ok := result.(fleet.Inventory); ok {
+						diag.exportAdvice(inv, o, code)
+					}
 					p.render(result, o, code)
 				}
 				return code
 			}
 			err = e
+			if !o.asJSON && o.all && errors.Is(e, context.Canceled) &&
+				slices.Contains([]string{"inspect", "status", "discover", "doctor", "brief", "export", "verify"}, o.args[0]) {
+				if rows, ok := result.([]fleet.Result); ok && len(rows) > 0 {
+					diag.interruptedFleet(rows, o)
+				}
+			}
 			if receipt, ok := result.(control.Receipt); ok && len(receipt.Components) > 0 {
 				return displayUpgradeFailure(o, receipt, e, diag, out)
 			}
@@ -554,7 +582,7 @@ func dispatch(ctx context.Context, o options) (any, int, error) {
 			}
 			r.Catalogs = o.roots
 		}
-		p, e := control.Stage(ctx, r, version)
+		p, e := control.Stage(ctx, r, version, o.interactive)
 		return p, 0, e
 	}
 	return nil, 1, errors.New("unknown command")

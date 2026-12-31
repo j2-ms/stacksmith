@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/j2-ms/stacksmith/internal/adopt"
 	"github.com/j2-ms/stacksmith/internal/base"
 	"github.com/j2-ms/stacksmith/internal/catalog"
 	"github.com/j2-ms/stacksmith/internal/control"
@@ -155,20 +154,6 @@ func (g *guide) application() ([]string, error) {
 	return withRoots([]string{"catalog", "list"}, roots), nil
 }
 
-func (g *guide) chooseBaseline() ([]string, error) {
-	if err := g.describeAdoption(); err != nil {
-		return nil, err
-	}
-	g.p.text("Choose portainer, agent, traefik, maintenance or applications.")
-	target, err := g.ask(question{"Component", "all", func(s string) error {
-		if !adopt.ValidComponent(s) {
-			return errors.New("choose a listed component or all")
-		}
-		return nil
-	}})
-	return []string{"plan", "adopt", target}, err
-}
-
 func (g *guide) taskError(o options, cause error) error {
 	if errors.Is(cause, applyFailed) || errors.Is(cause, quit) || errors.Is(cause, back) || errors.Is(cause, changeGoal) || errors.Is(cause, io.EOF) {
 		return cause
@@ -202,8 +187,14 @@ func (g *guide) perform(o options) error {
 	if g.ctx.Err() != nil {
 		return g.ctx.Err()
 	}
-	if !o.verbose && (o.setup || slices.Equal(o.args, []string{"join"})) {
+	if !o.verbose && (o.localChange() || len(o.args) != 0 && o.args[0] == "work") {
 		g.ctx = progress.StepsOnly(g.ctx)
+	}
+	if o.offerDecision() {
+		cmd, target := o.localCommand()
+		if err := validateProtectionTarget(cmd, target, true); err != nil {
+			return g.taskError(o, err)
+		}
 	}
 	if o.firstHost {
 		if handled, err := g.rediscover(o); handled {
@@ -248,6 +239,24 @@ func (g *guide) perform(o options) error {
 			return g.taskError(o, err)
 		}
 		o.setup = false
+	}
+	o.interactive = !g.direct || o.offerDecision()
+	if !o.verbose && o.localChange() {
+		cmd, target := o.localCommand()
+		phase := "Checking " + taskName(cmd, target)
+		switch {
+		case cmd == "upgrade":
+			phase = "Checking managed services for updates"
+		case cmd == "update" && target == "cli":
+			phase = "Downloading and verifying the CLI update"
+		case cmd == "uninstall":
+			phase = "Checking for services that need the CLI"
+		case cmd == "join":
+			phase = "Checking the connection to Portainer"
+		case cmd == "maintenance":
+			phase = "Checking scheduled maintenance"
+		}
+		progress.Step(g.ctx, phase)
 	}
 	result, code, err := g.run(g.ctx, o)
 	if err != nil {

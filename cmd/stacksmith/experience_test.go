@@ -336,7 +336,9 @@ func TestReviewAndFreshDecision(t *testing.T) {
 		}
 		g.run = func(ctx context.Context, o options) (any, int, error) {
 			if slices.Equal(o.args, []string{"status"}) {
-				return discovery.Snapshot{Host: "test-host", Docker: true}, 0, nil
+				return discovery.Snapshot{Host: "test-host", Docker: true, Maintenance: discovery.Maintenance{
+					Installed: true, TimerKnown: true, ConfigKnown: true, ScriptSHA256: strings.Repeat("a", 64),
+				}}, 0, nil
 			}
 			if o.id != "" {
 				apply++
@@ -362,7 +364,7 @@ func TestReviewAndFreshDecision(t *testing.T) {
 				t.Errorf("%s missing %q", out.String(), want)
 			}
 		}
-		if !strings.Contains(diag.String(), "Try again") || tc.applied && !strings.Contains(diag.String(), "/var/lib/stacksmith/operations.jsonl") || !tc.applied && !strings.Contains(out.String(), "Plan saved.") {
+		if !strings.Contains(diag.String(), "Try again") || tc.applied && !strings.Contains(diag.String(), "/var/lib/stacksmith/operations.jsonl") || !tc.applied && !strings.Contains(out.String(), "Saved until") {
 			t.Fatal(out.String(), diag.String())
 		}
 	}

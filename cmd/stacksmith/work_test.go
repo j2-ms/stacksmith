@@ -57,7 +57,7 @@ func TestDeferralShowsResumeCommand(t *testing.T) {
 			if code := g.directReview(testPlan()); code != 0 {
 				t.Fatal(code, out.String())
 			}
-			_, hint, ok := strings.Cut(out.String(), "Plan saved.")
+			_, hint, ok := strings.Cut(out.String(), "Saved until")
 			if !ok || !strings.Contains(hint, "\nstacksmith resume\n") || strings.Contains(hint, "apply --plan") || strings.Contains(hint, "> ") {
 				t.Fatalf("width=%d answer=%q: %s", width, answer, out.String())
 			}
@@ -104,11 +104,11 @@ func TestResumeUsesListedIDAndCannotApplyBySelection(t *testing.T) {
 			}
 			text := out.String()
 			if strings.Count(text, "compute - Saved work") != 1 || !strings.Contains(text, "Enter a record number") ||
-				!strings.Contains(strings.Join(strings.Fields(text), " "), "recheck an eligible plan") || strings.Contains(text, "Saved work (read only)") {
+				!strings.Contains(strings.Join(strings.Fields(text), " "), "Select an unused change to review it.") || strings.Contains(text, "Saved work (read only)") {
 				t.Fatal("resume must identify the host and explain how to open a record", text)
 			}
 			if !strings.Contains(text, "\n"+id+"\n") || strings.Contains(text, "apply --plan") || strings.Contains(text, "Decision") ||
-				strings.Contains(text, "Type details for the saved plan.") != slices.Contains(tc.want, "work "+id) ||
+				strings.Contains(text, "Type details for the saved review.") != slices.Contains(tc.want, "work "+id) ||
 				strings.Contains(text, "Original impact") != strings.Contains(tc.input, "details") {
 				t.Fatal(text)
 			}

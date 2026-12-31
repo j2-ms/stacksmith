@@ -133,7 +133,7 @@ func TestObservationUrgencyAndOmittedChecks(t *testing.T) {
 	r := observedReport(s, false)
 	p.health(r, options{args: []string{"doctor"}})
 	got = out.String()
-	for _, part := range []string{"resolve recovery", "7 failed", fmt.Sprintf("%d checks omitted", len(r.Findings)-3), "stacksmith doctor --verbose"} {
+	for _, part := range []string{"resolve recovery", "app-4 - unhealthy", "7 failed", "2 more checks", "stacksmith doctor --verbose"} {
 		if !strings.Contains(got, part) {
 			t.Fatalf("missing %q in %s", part, got)
 		}

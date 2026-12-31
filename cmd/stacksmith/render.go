@@ -50,11 +50,13 @@ func (p printer) render(result any, o options, code int) {
 		p.readiness(x, o.verbose)
 	case brief:
 		p.brief(x, o.verbose)
-		p.followUp(o)
+		if x.Checks["unverified"]["host.unsupported"] == 0 {
+			p.followUp(o)
+		}
 	case []catalog.Entry:
 		p.catalogue(x, o, "")
 	case catalog.Preparation:
-		p.preparation(x)
+		p.preparation(x, o)
 	case plan.Plan:
 		p.review(x, o)
 	case control.Receipt:
@@ -106,12 +108,33 @@ func (p printer) applyFailure(o options, r control.Receipt, err error) {
 
 func (p printer) failure(o options, err error) {
 	topic := helpTopic(o.args)
+	if o.firstHost {
+		topic = "setup"
+	}
+	usage := topic
+	if len(o.args) > 1 && o.args[0] == "plan" {
+		if o.args[1] != "plan" && isChange(o.args[1]) {
+			usage = "plan " + topic
+		} else {
+			usage = "plan"
+		}
+	}
 	title := "Stacksmith"
 	if topics[topic].usage != "" {
-		title += " " + topic
+		title += " " + usage
 	}
 	p.warn(title + p.sep() + "Request failed")
 	switch {
+	case topic == "update server" && (errors.Is(err, cliupdate.ErrReleaseSyntax) || errors.Is(err, cliupdate.ErrCandidateSyntax)):
+		p.text("Portainer Server uses the installed service updater. It accepts no CLI release options.")
+		p.next("Preview Portainer Server maintenance", "stacksmith", "update", "server", "--plan")
+		return
+	case topic == "resume" && (o.asJSON || !o.guidedTask() || !p.guided):
+		p.text("Run this in a terminal on the original Linux host")
+		p.raw("stacksmith resume")
+		p.text("For scripts, read the saved work there")
+		p.raw(sudoCLI + "work --json")
+		return
 	case errors.Is(err, cliupdate.ErrReleaseSyntax):
 		p.text("Supply a stable tag and its independently approved 40-character commit SHA together. Replace vX.Y.Z and SHA in this preview.")
 		p.next("Preview the specific CLI release", "stacksmith", "update", "cli", "--tag", "vX.Y.Z", "--commit", "SHA", "--plan")
@@ -137,6 +160,10 @@ func (p printer) failure(o options, err error) {
 	// a cancelled operation may need a journal check after dispatch.
 	if failure, ok := errors.AsType[*control.ApplyError](err); ok {
 		p.detail(failure.Error())
+		if plan.ValidID.MatchString(o.id) && o.host == "" {
+			p.text("If Stacksmith is still installed, check this operation")
+			p.raw(sudoCLI + "work " + o.id)
+		}
 		return
 	}
 	if failure, ok := errors.AsType[*discovery.InspectionError](err); ok {
@@ -181,6 +208,9 @@ func (p printer) failure(o options, err error) {
 		p.text("Interrupted.")
 		return
 	}
+	if p.applicationError(o, err) {
+		return
+	}
 	if helpTopic(o.args) == "uninstall" {
 		p.detail(explanation(err.Error()))
 		if _, blocked := errors.AsType[progress.Failure](err); blocked {
@@ -191,111 +221,11 @@ func (p printer) failure(o options, err error) {
 		p.text(explanation(err.Error()))
 	}
 	switch {
-	case errors.Is(err, catalog.ErrAmbiguous) && len(o.args) > 1:
-		p.text("Compare the sources, then pass just one --catalog path.")
-		p.next("Find the sources", withRoots(o.command("catalog", "search", o.args[len(o.args)-1]), o.roots)...)
-	case len(o.args) > 0 && topics[helpTopic(o.args)].usage != "":
-		p.next("Review usage", append([]string{"stacksmith"}, append(strings.Fields(helpTopic(o.args)), "--help")...)...)
+	case len(o.args) > 0 && topics[topic].usage != "":
+		p.next("Review usage", append([]string{"stacksmith"}, append(strings.Fields(usage), "--help")...)...)
 	default:
 		p.next("See available commands", "stacksmith", "--help")
 	}
-}
-
-func (p printer) catalogue(entries []catalog.Entry, o options, query string) {
-	title := fmt.Sprintf("%d apps", len(entries))
-	if len(entries) == 1 {
-		title = "1 app"
-	}
-	if query != "" {
-		title += p.sep() + query
-	}
-	p.title(title)
-	counts := map[string]int{}
-	for _, e := range entries {
-		counts[e.ID]++
-	}
-	for i, e := range entries {
-		line := e.ID + p.sep() + e.Name + p.sep() + e.Access
-		if p.guided {
-			line = fmt.Sprintf("%d  %s", i+1, line)
-		}
-		p.text(line)
-		if counts[e.ID] > 1 || o.verbose || len(o.roots) > 1 {
-			p.raw(e.Root)
-		}
-		if !p.guided && counts[e.ID] > 1 && o.host == "" {
-			p.command("stacksmith", "secrets", "list", e.ID, "--catalog", e.Root)
-		}
-	}
-	if p.guided {
-		if len(entries) == 0 {
-			p.text("No matching apps. Check the source or search again.")
-		}
-		if query != "" {
-			p.text("Type * for all apps.")
-		}
-		return
-	}
-	if len(entries) == 0 {
-		p.text("Check the catalogue directory and search term.")
-	} else if slices.ContainsFunc(entries, func(e catalog.Entry) bool { return counts[e.ID] > 1 }) {
-		p.text("Duplicate app IDs. Select one reviewed source with --catalog.")
-	} else if o.host == "" {
-		p.next("Choose an app ID to see its inputs", "stacksmith", "secrets", "list", "--help")
-	}
-}
-
-func (p printer) preparation(x catalog.Preparation) {
-	p.title(x.Entry.Name + p.sep() + x.Entry.Access)
-	switch x.FileStatus {
-	case catalog.FilesNone:
-		p.text("No managed files declared.")
-	case catalog.FilesProposed:
-		p.text("Catalogue only. Host files unchecked.")
-	case catalog.FilesVerified:
-		p.text("Managed files verified.")
-	default:
-		p.warn("File checks unconfirmed.")
-	}
-	p.text("Source and Compose file")
-	p.raw(x.Entry.Root)
-	p.raw(x.Entry.ComposePath)
-	if len(x.Entry.Requires) > 0 {
-		p.text("Needs " + strings.Join(x.Entry.Requires, ", "))
-	}
-	if len(x.Inputs) > 0 {
-		p.text("Operator inputs (values unchecked)")
-		p.text(strings.Join(x.Inputs, ", "))
-	}
-	if len(x.Secrets) > 0 {
-		p.text("Generated secret names")
-		p.text(strings.Join(x.Secrets, ", "))
-	}
-	if len(x.DirectoryVariables) > 0 {
-		p.text("Directory variables")
-		for _, d := range x.DirectoryVariables {
-			p.text(fmt.Sprintf("%s%sowner %d:%d (0700)", d.Variable, p.sep(), d.UID, d.GID))
-			p.raw(d.Path)
-		}
-	} else if len(x.Directories) > 0 {
-		p.text("Directory paths. This CLI did not report variable names or owners.")
-		for _, target := range x.Directories {
-			p.raw(target)
-		}
-	}
-	if x.Handoff != "" {
-		if x.FileStatus == catalog.FilesVerified {
-			p.text("Verified private handoff (0600)")
-		} else {
-			p.text("Proposed private handoff (0600)")
-		}
-		p.raw(x.Handoff)
-	}
-	if len(x.Secrets)+len(x.Inputs)+len(x.Directories) == 0 {
-		p.text("No variables declared. Check the application guide.")
-	}
-	p.text("Deployment and runtime health unchecked.")
-	p.text("Recovery" + p.sep() + x.Entry.Backup)
 }
 
 // Impact descriptions can contain absolute paths or long digests. Keep
@@ -303,12 +233,13 @@ func (p printer) preparation(x catalog.Preparation) {
 func (p printer) detail(s string) {
 	if strings.Contains(s, "\n") {
 		for _, line := range strings.Split(s, "\n") {
-			if line == "sudo stacksmith-recover" {
-				p.raw(line)
-			} else {
-				p.detail(line)
-			}
+			p.detail(line)
 		}
+		return
+	}
+	// Keep copyable, locally supplied commands on one logical line.
+	if strings.HasPrefix(s, "/") || s == "sudo stacksmith-recover" || s == "sudo stacksmith-recover export" || s == "sudo stacksmith egress verify --plan" {
+		p.raw(s)
 		return
 	}
 	words := strings.Fields(s)
@@ -367,8 +298,6 @@ func (p printer) impact(r plan.Request, i plan.Impact) {
 		p.warn("Verified backup required")
 	} else if r.ChangesCLI() && r.Action == "update" {
 		p.text("When you install the update, Stacksmith saves a copy of the current version first.")
-	} else {
-		p.text("No backup required by this plan")
 	}
 	section("Recovery", []string{i.Recovery})
 	if r.Action == "update" && r.Target == "cli" && strings.Contains(i.Recovery, "\nsudo stacksmith-recover\n") {
@@ -424,9 +353,37 @@ func taskName(action, target string) string {
 	case "backup":
 		return "backup of " + target
 	case "restore", "recover":
-		return "recovery staging for " + target
+		app, _, _ := strings.Cut(target, "@")
+		return "recovery staging for " + app
+	case "egress":
+		if target == "verify" {
+			return "Iron Proxy connection test"
+		}
+		return "Iron Proxy settings"
 	}
 	return strings.TrimSpace(action + " " + target)
+}
+
+func (p printer) unchanged(x plan.Plan, lines []string, verbose bool) {
+	task := taskName(x.Request.Action, x.Request.Target) + " checked"
+	switch x.Request.Action {
+	case "upgrade":
+		task = "All managed services are up to date."
+	case "maintenance":
+		task = "Scheduled maintenance is paused."
+	case "adopt":
+		task = "Existing setup"
+	case "prepare":
+		task = "No file changes needed for " + x.Request.Target
+	}
+	p.title(x.Host + p.sep() + task)
+	p.planSources(x.Request.Config, x.Request.Catalogs)
+	for _, line := range lines {
+		p.detail(line)
+	}
+	if verbose {
+		p.impact(x.Request, x.Impact)
+	}
 }
 
 func (p printer) shortReview(x plan.Plan, lines []string) {
@@ -442,13 +399,10 @@ func (p printer) shortReview(x plan.Plan, lines []string) {
 	}
 	p.title(x.Host + p.sep() + title)
 	p.planSources(r.Config, r.Catalogs)
-	if x.Impact.BackupRequired {
-		p.warn("Verified backup required")
-	}
 	for _, line := range lines {
 		p.detail(line)
 	}
-	if r.ChangesCLI() && r.Action == "update" {
+	if r.ChangesCLI() && r.Action == "uninstall" {
 		p.title("Single-use plan ID")
 		p.raw(x.ID)
 	}
@@ -483,7 +437,7 @@ func (p printer) review(x plan.Plan, o options) {
 		return
 	}
 	if plan.ValidID.MatchString(x.ID) && remaining > 0 {
-		if o.host == "" && !(x.Request.Action == "maintenance" && strings.HasPrefix(x.Request.Target, "agent-v")) {
+		if o.host == "" && len(x.Request.Reconciled) == 0 && !(x.Request.Action == "maintenance" && strings.HasPrefix(x.Request.Target, "agent-v")) {
 			p.next("To recheck this plan and decide later on this host", installedCLI, "resume")
 		}
 		p.next("Review the changes above. If you are authorized and ready, run this command to start the change on "+x.Host+". Stacksmith will not ask again.", o.command("apply", "--plan", x.ID)...)
@@ -493,16 +447,20 @@ func (p printer) review(x plan.Plan, o options) {
 }
 
 func timeLeft(expires time.Time) string {
-	left := time.Until(expires)
+	now := time.Now().UTC()
+	left := expires.Sub(now)
+	// A static count by itself goes stale while the operator reads. Anchor
+	// the interval to the time of this check, and recheck every answer.
+	anchor := " as of " + now.Format("15:04:05 UTC")
 	switch {
 	case left <= 0:
 		return "Expired"
 	case left < time.Second:
-		return "Less than 1 sec left"
+		return "Less than 1 sec" + anchor
 	case left < time.Minute:
-		return fmt.Sprintf("%d sec left", left/time.Second)
+		return fmt.Sprintf("%d sec%s", left/time.Second, anchor)
 	default:
-		return fmt.Sprintf("%d min %d sec left", left/time.Minute, left/time.Second%60)
+		return fmt.Sprintf("%d min %d sec%s", left/time.Minute, left/time.Second%60, anchor)
 	}
 }
 
@@ -510,7 +468,7 @@ func (p printer) expiry(expires time.Time) time.Duration {
 	remaining := time.Until(expires)
 	p.text("Expires " + expires.UTC().Format("2 Jan 2006 at 15:04:05 UTC"))
 	if remaining > 0 {
-		p.text(fmt.Sprintf("Time left to decide%s%d min %d sec", p.sep(), int(remaining/time.Minute), int(remaining/time.Second)%60))
+		p.text("Time left to decide" + p.sep() + timeLeft(expires))
 	} else {
 		p.warn("This plan expired. Review a new plan before continuing.")
 	}
@@ -526,6 +484,9 @@ func (p printer) componentResults(items []maintenance.Result) {
 
 func (p printer) receipt(x control.Receipt, o options) {
 	p.title(x.Host + p.sep() + taskName(x.Action, x.Target) + " " + x.Status)
+	if x.Action == "backup" || x.Action == "recover" || x.Action == "restore" {
+		p.text("Operation ID")
+	}
 	p.raw(x.ID)
 	if x.Status != "applied" {
 		p.componentResults(x.Components)
@@ -543,25 +504,48 @@ func (p printer) success(x control.Receipt, o options) {
 		p.bootstrapReceipt(x, o)
 	case x.Action == "update" && x.Target == "cli":
 		p.title(x.Host + p.sep() + "Installed Stacksmith " + x.Tag)
-		p.text("Services and timers were left alone. Other saved changes need new plans.")
+		p.text("Previous executable")
+		p.raw(x.Previous)
 		p.text("Check which version your shell runs")
 		p.raw("stacksmith --version")
+		p.text("If the CLI cannot start")
+		p.raw("sudo stacksmith-recover")
 	case x.Action == "uninstall" && x.Target == "cli":
 		p.title(x.Host + p.sep() + "Removed the CLI only.")
 		p.text("Services, settings and backups remain.")
+		p.text("Removal ID")
+		p.raw(x.ID)
 		p.next("Check for other copies", "type", "-a", "stacksmith")
 	case x.Action == "upgrade" && maintenance.ValidResults(x.Components) &&
 		!slices.ContainsFunc(x.Components, func(c maintenance.Result) bool { return c.Status != "current" }):
 		p.title(x.Host + p.sep() + "Managed services are current")
-		p.followReceipt(x, o)
+		p.componentResults(x.Components)
+	case x.Action == "upgrade":
+		p.title(x.Host + p.sep() + "Service upgrade complete")
+		p.componentResults(x.Components)
+		if slices.ContainsFunc(x.Components, func(c maintenance.Result) bool { return c.Component == "agent" && c.Status != "current" }) {
+			p.text("Confirm the Agent connection in Portainer.")
+		}
 	case x.Action == "maintenance" && x.Target == "disable":
 		p.title(x.Host + p.sep() + "Scheduled maintenance is paused")
 		p.text("No next run. The timer stays off at boot. Active work can still finish.")
 		p.text("A missed run may start immediately when you resume.")
 		p.next("Check jobs and recovery first", "sudo", installedCLI, "status")
+	case x.Action == "maintenance" && x.Target == "install":
+		p.title(x.Host + p.sep() + "Updater installed. Scheduling is off.")
+		p.next("Review the schedule", "stacksmith", "maintenance")
+	case x.Action == "maintenance" && x.Target == "enable":
+		p.title(x.Host + p.sep() + "Scheduled maintenance enabled")
+		p.next("Check active work and the next run", "stacksmith", "status")
+	case (x.Action == "update" || x.Action == "maintenance") && (x.Target == "server" || x.Target == "update-server"):
+		p.title(x.Host + p.sep() + "Portainer Server update check finished")
+		p.next("Check management access", "stacksmith", "doctor")
+	case x.Action == "maintenance" && x.Target == "update" || x.Action == "update" && x.Target == "":
+		p.title(x.Host + p.sep() + "Routine maintenance finished")
+		p.next("Check service health", "stacksmith", "doctor")
 	case x.Action == "adopt":
-		p.title(x.Host + p.sep() + taskName(x.Action, x.Target) + " verified")
-		p.next("Check health and access", o.command("doctor")...)
+		p.title(x.Host + p.sep() + "Saved and verified " + taskName(x.Action, x.Target))
+		p.next("Check health and access", "sudo", installedCLI, "doctor")
 	default:
 		p.title(x.Host + p.sep() + taskName(x.Action, x.Target) + " " + x.Status)
 		p.followReceipt(x, o)
@@ -576,8 +560,8 @@ func (p printer) followReceipt(x control.Receipt, o options) {
 		p.componentResults(x.Components)
 		p.text("Other hosts, apps and maintenance schedules are unchanged.")
 		p.next("Check health and access", o.command("doctor")...)
-	case x.Action == "backup":
-		p.text("Backup verified. Keep the recovery credentials and receipt safe.")
+	case x.Action == "backup" || x.Action == "restore" || x.Action == "recover" || x.Action == "egress":
+		p.protectionReceipt(x)
 	case x.Action == "uninstall":
 		p.text("Removed the CLI only. No services stopped. Retained state and backups are still on this host.")
 		if p.guided {
@@ -606,12 +590,7 @@ func (p printer) followReceipt(x control.Receipt, o options) {
 			p.next("Check the service and private journals", o.command("status")...)
 		}
 	case x.Action == "prepare":
-		p.text("Preparation complete. Deployment and runtime health are still unchecked.")
-		if len(x.Catalogs) == 0 {
-			p.text("Use the reviewed catalogue to check any managed files on that host.")
-		} else {
-			p.next("Check any managed files", withRoots([]string{"sudo", installedCLI, "verify", x.Target}, x.Catalogs)...)
-		}
+		p.prepared(x, o)
 	default:
 		p.next("Check health and access", o.command("doctor")...)
 	}
@@ -649,24 +628,33 @@ func (p printer) rollout(x rollout.Progress, o options) {
 	if action == "" {
 		p.warn(advice)
 	}
-	p.text("Server " + x.Version + p.sep() + "canary " + x.Canary)
+	p.text("Server " + x.Version + p.sep() + "first Agent " + x.Canary)
 	p.text(fmt.Sprintf("%d verified, %d in batch", len(x.Verified), len(x.Batch)))
 	p.text(x.Impact)
 	for _, b := range x.Batch {
 		p.title(fmt.Sprintf("%s, endpoint %d", b.Host, b.Endpoint))
 		p.text(b.PreviousImage + " to " + x.Version)
-		p.text("Plan expires " + b.Expires.Format(time.RFC3339))
-		p.raw(b.PlanID)
+		p.text("Expires " + b.Expires.UTC().Format("2 Jan, 15:04:05 UTC"))
+		if o.verbose || action == "" || x.Pending != "" {
+			p.text("Host plan ID for " + b.Host)
+			p.raw(b.PlanID)
+		}
 	}
-	for _, v := range x.Verified {
-		p.text("Verified " + v.Host)
-		if o.verbose {
+	if o.verbose {
+		for _, v := range x.Verified {
+			p.text("Verified " + v.Host + p.sep() + "container ID")
 			p.raw(v.ContainerID)
+			p.text("Host plan ID")
 			p.raw(v.PlanID)
 		}
+	} else if len(x.Batch)+len(x.Verified) > 0 {
+		p.text("Use --verbose for host IDs and verified Agents.")
 	}
 	if action == "status" {
 		p.text(advice)
+	} else if strings.HasPrefix(action, "approve:") {
+		p.warn("This command starts Agent replacements immediately. Use only after reviewing the whole batch.")
+		p.next("Approve with the batch ID", o.command("rollout", action)...)
 	} else if action != "" {
 		p.next(advice, o.command("rollout", action)...)
 	}

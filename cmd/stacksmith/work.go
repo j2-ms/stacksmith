@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -12,12 +14,16 @@ import (
 	"github.com/j2-ms/stacksmith/internal/base"
 	"github.com/j2-ms/stacksmith/internal/control"
 	"github.com/j2-ms/stacksmith/internal/plan"
+	"github.com/j2-ms/stacksmith/internal/progress"
 )
 
 // Keep private history local even when the caller supplies fleet options.
 func work(ctx context.Context, o options) (any, int, error) {
 	if len(o.args) > 2 || o.all || o.host != "" || o.config != "" || len(o.roots) != 0 || o.preview {
 		return nil, 1, errors.New("use work [ID | removal] on the local Linux host")
+	}
+	if runtime.GOOS != "linux" {
+		return nil, 1, errors.New("Read the private history on the original Linux host with sudo stacksmith work.")
 	}
 	selection := ""
 	if len(o.args) == 2 {
@@ -62,8 +68,11 @@ func (p printer) workReport(x control.WorkReport, detail, verbose bool) {
 		p.title(x.Host + p.sep() + "Saved record (read only)")
 	} else if p.guided {
 		p.title(x.Host + p.sep() + "Saved work")
-		if len(x.Items) > 0 && !x.Incomplete() {
-			p.text("You can recheck an eligible plan.")
+		if !x.Incomplete() && slices.ContainsFunc(x.Items, func(item control.WorkItem) bool {
+			return item.Status == "unused" && item.Host == x.Host && time.Now().Before(item.Expires) &&
+				!(item.Action == "maintenance" && strings.HasPrefix(item.Target, "agent-v"))
+		}) {
+			p.text("Select an unused change to review it.")
 		}
 	} else {
 		p.title(x.Host + p.sep() + "Saved work (read only)")
@@ -175,12 +184,12 @@ func (p printer) missingState() {
 func (p printer) removal(x control.RemovalReport) {
 	p.title(x.Host + p.sep() + "CLI removal checks")
 	p.text("Removal stops calls to this CLI. Services keep running. Settings, credentials, volumes and journals stay here.")
-	p.text("Read only. No plan saved.")
+	p.text("Read only. Nothing saved or removed.")
 	if x.State == "absent" {
 		p.missingState()
 	}
 	if x.LocalChecksPassed && x.Clear() {
-		p.text("No local blockers found. Preview and apply check again.")
+		p.text("No local blockers found. Stacksmith will check again before removal.")
 	} else {
 		p.warn("Resolve blockers before removal.")
 	}
@@ -293,14 +302,14 @@ func (g *guide) offerRecheck(view *bytes.Buffer, item control.WorkItem) error {
 		case item.Action == "uninstall":
 			p.text("I'll check local dependencies and saved work again.")
 		default:
-			p.text("Checking the plan can contact services.")
+			p.text("Rechecking can contact services.")
 		}
 		p.text("You decide separately about the change.")
 		if item.Impact != nil {
-			p.text("Type details for the saved plan.")
+			p.text("Type details for the saved review.")
 		}
 		p.text(timeLeft(item.Expires) + ". Enter or n stops here.")
-		p.title("Recheck this plan on " + item.Host + "? [y/N]")
+		p.title("Recheck on " + item.Host + "? [y/N]")
 		s, err := g.readDecision(view)
 		if err != nil {
 			return err
@@ -329,6 +338,9 @@ func (g *guide) recheckPlan(item control.WorkItem) error {
 	if now := time.Now(); now.Before(item.Created) || !now.Before(item.Expires) {
 		g.diag.warn("This plan is outside its approval window. Review a new plan.")
 		return g.recheckProblem(item)
+	}
+	if !g.defaults.verbose {
+		progress.Step(g.ctx, "Rechecking "+savedTaskName(item))
 	}
 	x, err := g.recheck(g.ctx, item.ID, version)
 	if canReselect(x.Request) && x.Matches(item.ID) && x.Host == item.Host &&
@@ -360,7 +372,7 @@ func (g *guide) recheckPlan(item control.WorkItem) error {
 	}
 	if item.Action == "init" && (item.Target == "server" || item.Target == "combined") {
 		g.p.text("Settings saved. Installation hasn't started.")
-	} else {
+	} else if g.defaults.verbose {
 		g.p.text("Host, CLI and inputs match the saved plan.")
 	}
 	return g.review(x)
@@ -370,8 +382,15 @@ func (g *guide) recheckProblem(item control.WorkItem) error {
 	if item.Action == "join" || item.Action == "init" && (item.Target == "server" || item.Target == "combined") {
 		g.diag.text("Keep the settings. Check the saved work before trying again.")
 		g.diag.raw(sudoCLI + "work")
-		g.diag.text("Once an unused plan expires, review a new one with")
-		g.diag.shell("stacksmith setup")
+		if item.Config != "" {
+			g.diag.text("After expiry, check the original settings and review again")
+			if validArgument(item.Config) && validArgument(item.Target) {
+				g.diag.command("stacksmith", item.Action, item.Target, "--config", item.Config, "--plan")
+			}
+		} else {
+			g.diag.text("After expiry, return to setup")
+			g.diag.shell("stacksmith setup")
+		}
 	} else {
 		g.diag.text("Check saved work on " + item.Host + " before trying again.")
 		g.diag.raw(sudoCLI + "work")
@@ -390,16 +409,19 @@ func (g *guide) checkRemoval(x control.RemovalReport) error {
 	p := g.p
 	p.out = &view
 	p.removal(x)
-	p.text("Hand off external jobs first. An unused plan can block removal for 15 minutes.")
+	p.text("Yes saves a review. This can block a new removal for 15 minutes. Enter cancels.")
 	for {
-		p.title("Type plan to save a removal for review. Press Enter to cancel.")
+		p.title("Are external callers ready for removal? [y/N]")
 		s, err := g.readDecision(&view)
-		if err != nil || s == "" {
+		if err != nil {
 			return err
 		}
-		if s == "plan" {
+		switch strings.ToLower(s) {
+		case "", "n", "no":
+			return nil
+		case "y", "yes":
 			return g.task([]string{"uninstall", "cli"})
 		}
-		g.diag.warn("Type plan or press Enter to cancel.")
+		g.diag.warn("Answer y to save a review or press Enter to cancel.")
 	}
 }

@@ -98,6 +98,26 @@ func (o options) scope(total int) string {
 	return fmt.Sprintf("all %d hosts", total)
 }
 
+// The proposal itself stays reusable on stdout. Human guidance belongs on
+// stderr and must never introduce a destination from an untrusted reply.
+func (p printer) exportAdvice(inv fleet.Inventory, o options, code int) {
+	if o.host != "" {
+		p.warn("This proposal includes only the selected host. Keep the other entries in your inventory.")
+	}
+	if code == 2 {
+		p.warn("Partial export (exit 2). Keep the existing inventory. Check coverage before using these project names.")
+	}
+	if inv.Validate() != nil {
+		for _, h := range inv.Hosts {
+			if h.Role == "unknown" {
+				p.warn("Role unknown. Check Docker access and confirm the Portainer role on Linux before using this proposal. A fleet entry needs server, agent or combined.")
+				return
+			}
+		}
+		p.warn("This proposal cannot be used as a fleet inventory yet. Check the hostnames, addresses, roles and project names.")
+	}
+}
+
 // Only a destination selected for a single direct inspection can be reused
 // for its follow-up. Other second arguments include local app IDs.
 func (o options) destination() string {
@@ -123,7 +143,7 @@ func inspectFleet(ctx context.Context, inv fleet.Inventory, only string, observe
 	rows := []fleet.Result{}
 	for i, n := range names {
 		if ctx.Err() != nil {
-			return rows, 1, ctx.Err()
+			return append(rows, inv.Unchecked(names[i:])...), 1, ctx.Err()
 		}
 		progress.Report(ctx, fmt.Sprintf("Host %d of %d: %s", i+1, len(names), n))
 		h := inv.Hosts[n]

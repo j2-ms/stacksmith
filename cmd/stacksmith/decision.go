@@ -9,6 +9,7 @@ import (
 	"github.com/j2-ms/stacksmith/internal/base"
 	"github.com/j2-ms/stacksmith/internal/control"
 	"github.com/j2-ms/stacksmith/internal/plan"
+	"github.com/j2-ms/stacksmith/internal/progress"
 )
 
 // A direct, explicit preview always stops after saving the plan. A guided task
@@ -131,6 +132,10 @@ func (g *guide) review(x plan.Plan) error {
 			return applyFailed
 		}
 	}
+	if lines := x.Impact.Result(); len(lines) != 0 {
+		g.p.unchanged(x, lines, g.defaults.verbose)
+		return nil
+	}
 	if step := g.backup; step != nil && !step.verified {
 		if x.Request.Action != "backup" || x.Request.Target != "portainer" || x.Host == "" {
 			g.diag.warn("Cannot confirm the Portainer backup plan. The upgrade has not started.")
@@ -161,7 +166,7 @@ func (g *guide) review(x plan.Plan) error {
 		if full {
 			p.raw("")
 		} else {
-			p.text("Type details for the full plan.")
+			p.text("Type details for the full review.")
 			p.text(timeLeft(x.Expires) + ".")
 		}
 		if install {
@@ -181,9 +186,18 @@ func (g *guide) review(x plan.Plan) error {
 		s, err := g.readDecision(&buf)
 		answer := strings.ToLower(s)
 		if err != nil || answer == "" || answer == "n" || answer == "no" {
-			g.p.text("Plan saved. The change has not started.")
-			g.p.text(x.Host + g.p.sep() + taskName(x.Request.Action, x.Request.Target))
-			if g.p.expiry(x.Expires) > 0 {
+			if install {
+				g.p.text("No services started on " + x.Host + ".")
+			} else {
+				g.p.text("No change on " + x.Host + ".")
+			}
+			if !time.Now().Before(x.Expires) {
+				g.p.text("The review expired. Run the original command to start again.")
+			} else if len(x.Request.Reconciled) > 0 {
+				g.p.text("Review the new removal record separately with the owner")
+				g.p.raw(sudoCLI + "work " + x.ID)
+			} else {
+				g.p.text("Saved until " + x.Expires.UTC().Format("15:04:05 UTC") + ".")
 				g.continueLater(x.Request)
 			}
 			if err == nil || errors.Is(err, back) {
@@ -231,13 +245,24 @@ func (g *guide) continueLater(r plan.Request) {
 		g.p.shell("stacksmith setup")
 		return
 	}
-	g.p.text("To review this plan later on the same host")
 	g.p.shell("stacksmith resume")
 }
 
 func (g *guide) applyReviewed(x plan.Plan) error {
 	args := []string{"apply", "--plan", x.ID}
 	if !g.local || x.Request.Action != "init" || x.Request.Target != "server" && x.Request.Target != "combined" {
+		if !g.defaults.verbose {
+			phase := "Starting " + taskName(x.Request.Action, x.Request.Target)
+			switch {
+			case x.Request.Action == "upgrade":
+				phase = "Rechecking images and backups before upgrading"
+			case x.Request.Action == "update" && x.Request.Target == "cli":
+				phase = "Verifying the release and preparing offline recovery"
+			case x.Request.Action == "backup":
+				phase = "Creating and verifying the encrypted backup"
+			}
+			progress.Step(g.ctx, phase)
+		}
 		return g.task(args)
 	}
 	g.p.raw("")

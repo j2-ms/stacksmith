@@ -1,0 +1,152 @@
+package main
+
+import (
+	"errors"
+	"path"
+	"slices"
+	"strings"
+
+	"github.com/j2-ms/stacksmith/internal/adopt"
+	"github.com/j2-ms/stacksmith/internal/base"
+	"github.com/j2-ms/stacksmith/internal/catalog"
+	"github.com/j2-ms/stacksmith/internal/fleet"
+	"github.com/j2-ms/stacksmith/internal/plan"
+)
+
+func terminalRequired(command string) error {
+	if command == "resume" {
+		return errors.New("Use stacksmith resume in a terminal on the original Linux host. For scripts, read saved work there with sudo stacksmith work --json.")
+	}
+	return errors.New("Use catalog in a terminal. For scripts, use catalog list or catalog search TERM.")
+}
+
+// Reject mistakes here, before selecting an inventory, connecting to a
+// host or requesting private access. In particular, an extra destination
+// must never silently broaden a request to the whole fleet.
+func (o *options) validateScope(args []string) error {
+	if len(args) == 0 {
+		return nil
+	}
+	cmd, target := o.localCommand()
+	if cmd == "help" {
+		return nil
+	}
+	if o.args[0] == "plan" && (!isChange(cmd) || cmd == "plan") {
+		return errors.New("Only host changes can be previewed. See stacksmith plan --help.")
+	}
+	if err := validateProtectionTarget(cmd, target, false); err != nil {
+		return err
+	}
+	if len(args) > 2 && cmd != "catalog" && cmd != "secrets" && cmd != "update" {
+		return errors.New("Unexpected extra arguments. Check the command and target.")
+	}
+	if len(o.roots) != 0 {
+		switch cmd {
+		case "verify":
+			if target == "" {
+				return errors.New("Name the app to check with verify APP --catalog PATH. Omit --catalog for a host health check.")
+			}
+		case "prepare", "catalog", "secrets":
+		default:
+			return errors.New("Use --catalog only with catalog, secrets list, prepare or verify APP.")
+		}
+	}
+	if o.config != "" && cmd != "init" && cmd != "join" {
+		return errors.New("Use --config only with init or join.")
+	}
+	switch cmd {
+	case "status", "discover", "export", "brief":
+		if target != "" {
+			return errors.New("Choose a destination with --host NAME or omit it to check this host.")
+		}
+	case "version":
+		if target != "" || o.host != "" || o.all {
+			return errors.New("Version shows this copy of Stacksmith. Use stacksmith --version without a target.")
+		}
+	case "rollout":
+		if err := rolloutAction(target); err != nil {
+			return err
+		}
+	case "init":
+		if target == "" && (o.preview || o.args[0] == "plan") ||
+			target != "" && target != "server" && target != "combined" && target != "filter" {
+			return errors.New("Choose server, combined or filter. For help choosing, use stacksmith setup on the Linux host.")
+		}
+		if target == "filter" && o.config != "" {
+			return errors.New("The Docker socket filter takes no bootstrap settings. Omit --config.")
+		}
+	case "adopt":
+		if !adopt.ValidComponent(target) {
+			return errors.New("Choose portainer, agent, traefik, maintenance, applications or all.")
+		}
+	case "join":
+		if target == "" && (o.preview || o.args[0] == "plan" || o.host != "" || o.all) || target != "" && !base.ValidServer(target) {
+			return errors.New("Use the configured Server's lowercase hostname without a scheme or port. Use join in a local Linux terminal for help.")
+		}
+	case "prepare", "verify":
+		if (target != "" || cmd == "prepare") && !appID.MatchString(target) {
+			return catalog.ErrInvalidID
+		}
+	case "catalog", "secrets":
+		if o.all {
+			return errors.New("Read one catalogue at a time. Choose --host NAME or use a local checkout.")
+		}
+		if cmd == "secrets" {
+			if len(args) != 3 || target != "list" {
+				return errors.New("Use secrets list APP to see the required inputs.")
+			}
+			if !appID.MatchString(args[2]) {
+				return catalog.ErrInvalidID
+			}
+		} else if !(len(args) == 1 && o.host == "" || slices.Equal(args, []string{"catalog", "list"}) ||
+			len(args) == 3 && target == "search" && strings.TrimSpace(args[2]) != "") {
+			return errors.New("Use catalog list or catalog search TERM.")
+		}
+	}
+	if o.host == "" && !o.all {
+		return nil
+	}
+	if cmd == "prepare" && !o.preview && o.args[0] != "plan" {
+		return errors.New("Preview remote file preparation with prepare APP --host NAME --catalog PATH --plan. Use the catalogue path on that Linux host.")
+	}
+	for _, root := range o.roots {
+		if !path.IsAbs(root) || path.Clean(root) != root || !fleet.ValidArgument(root) {
+			return errors.New("Use a clean absolute Linux path without spaces for --catalog on the remote host.")
+		}
+	}
+	// The SSH transport recognizes the command by its first word. Keep
+	// option/value pairs and the relative order of catalogue roots intact.
+	i := 0
+	for i < len(o.remote) && strings.HasPrefix(o.remote[i], "--") {
+		if o.remote[i] == "--plan" {
+			i++
+		} else {
+			i += 2
+		}
+	}
+	if i > 0 && i < len(o.remote) {
+		o.remote = slices.Concat(o.remote[i:], o.remote[:i])
+	}
+	return nil
+}
+
+func rolloutAction(target string) error {
+	switch target {
+	case "status", "resume", "next":
+		return nil
+	}
+	op, arg, ok := strings.Cut(target, ":")
+	switch op {
+	case "approve":
+		if ok && plan.ValidID.MatchString(arg) {
+			return nil
+		}
+		return errors.New("Use approve:ID with the full 64-character batch approval ID from rollout status. Approval starts Agent replacements.")
+	case "start":
+		if ok && fleet.ValidName(arg) {
+			return nil
+		}
+		return errors.New("Use start:HOST with the inventory name of the first Agent to upgrade.")
+	}
+	return errors.New("Choose rollout status, start:HOST, next, approve:ID or resume on the coordinator.")
+}
