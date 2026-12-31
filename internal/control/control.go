@@ -296,7 +296,7 @@ func Stage(ctx context.Context, r plan.Request, version string) (plan.Plan, erro
 	// Keep a second, independently exportable copy of the exact review
 	// before showing the decision. Never derive it from a later journal.
 	if r.Action == "update" && r.Target == "cli" {
-		const reviews = state.Home + "/recovery"
+		const reviews = state.Home + "/cli-recovery"
 		if e = state.PrivateDir(reviews); e != nil {
 			return p, errors.New("Cannot prepare offline recovery. Check the private recovery directory before updating.")
 		}

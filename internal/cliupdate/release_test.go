@@ -82,7 +82,7 @@ func TestTrialBindsInstallationAndInventoryAndKeepsOfflineEvidence(t *testing.T)
 	summary := strings.Join(review.Changes, " ") + " " + review.Recovery + " " + strings.Join(review.Verification, " ")
 	for _, expected := range []string{"One-time prerelease", c.Current, c.Tag, c.Commit, c.Before, c.After, c.Trial.Inventory,
 		"Docker filter, observer and other jobs", "next CLI call", "after rollback",
-		"Release 42", "offline rollback", "sudo stacksmith-recover export", "stable", "refuse a downgrade", c.Trial.StableCommit + "/docs/release.md#interruption-and-rollback"} {
+		"Release 42", "offline rollback", "sudo stacksmith-recover", "stable", "refuse a downgrade", c.Trial.StableCommit + "/docs/release.md#interruption-and-rollback"} {
 		if !strings.Contains(summary, expected) {
 			t.Error("missing", expected)
 		}

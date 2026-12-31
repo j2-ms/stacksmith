@@ -428,6 +428,10 @@ func (p printer) help(args []string, verbose bool) error {
 	}
 	p.raw("")
 	p.text(t.effect)
+	if name == "recover" {
+		p.text("To check a CLI update offline, use the separate command on that Linux host")
+		p.raw("sudo stacksmith-recover")
+	}
 	if name == "update cli" || name == "update" && !preview {
 		p.text("Stacksmith prepares offline recovery before replacement. After a disconnect, check this host without starting the CLI.")
 		p.raw("sudo stacksmith-recover")

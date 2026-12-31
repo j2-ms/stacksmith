@@ -13,7 +13,7 @@ fixture = Path("/fixture")
 live = Path("/usr/local/bin/stacksmith")
 helper = live.with_name("stacksmith-recover")
 state = Path("/var/lib/stacksmith")
-reviews = state / "recovery"
+reviews = state / "cli-recovery"
 journal = state / "operations.jsonl"
 requests = Path("/api/requests")
 
@@ -119,7 +119,10 @@ def first_update(case, tag, existing=False):
     key = plan.stem
     row = verify_review(case, key)
     case.assertEqual(row["current"], tag)
-    case.assertIn("no start recorded", run(case, code=2))
+    prepared = run(case, code=2)
+    case.assertIn("no start recorded", prepared)
+    case.assertIn("stacksmith resume", prepared)
+    case.assertNotIn("replay", prepared)
     with case.terminal([live, "resume"], width=80) as term:
         case.assertIn(key, term.expect("> "))
         term.send("1\n")
@@ -152,7 +155,7 @@ def first_failures(case, tag):
         term.finish(1)
     case.assertEqual(identity(live), previous)
     case.assertEqual(case.prev.read_text(), "fixture-private")
-    case.assertFalse(list(state.glob("plans/*.used")) or journal.exists())
+    case.assertFalse(list(state.glob("plans/*")) or journal.exists() or helper.exists())
 
 
 def subsequent(case, old, new, successor):
@@ -161,7 +164,23 @@ def subsequent(case, old, new, successor):
     case.assertEqual(digest(helper), digest(fixture / "recover"))
     case.assertEqual(helper.stat().st_mode & 0o777, 0o755)
     case.assertIn("No update review", run(case, code=2))
+    for arg in ("--help", "-h", "help"):
+        case.assertIn("sudo stacksmith-recover restore", run(case, arg))
+    case.assertIn("stacksmith-recover --help", run(case, "resotre", code=2))
+    help_text = subprocess.run([helper, "--help"], user=65534, group=65534, text=True, capture_output=True)
+    case.assertEqual(help_text.returncode, 0, help_text)
+    case.assertIn("application archives", help_text.stdout)
     case.assertFalse(state.exists())
+    state.mkdir(mode=0o700)
+    snapshots = state / "recovery"
+    snapshots.mkdir(mode=0o700)
+    app = snapshots / "current"
+    app.mkdir(mode=0o700)
+    record = app / ("f" * 64 + ".json")
+    record.write_text("fixture-private")
+    record.chmod(0o600)
+    original = identity(record)
+    case.assertIn("No update review", run(case, code=2))
     first = case.cli("update", "cli", "--plan")["id"]
     preview = verify_review(case, first)
     case.assertEqual(preview["current"], old)
@@ -183,6 +202,7 @@ def subsequent(case, old, new, successor):
     broken_cli(case, row)
     case.assertEqual(first_copy, identity(case.prev))
     case.assertEqual(first_evidence, identity(reviews / (first + ".json")))
+    case.assertEqual(identity(record), original)
 
 
 def trial(case, old, new):
@@ -245,6 +265,11 @@ def conflicts(case, old, new):
     review = reviews / (key + ".json")
     lock = state / "lock"
     machine = Path("/etc/machine-id")
+    unjournalled = marker.with_name("a" * 64 + ".used")
+    unjournalled.write_bytes(marker.read_bytes())
+    case.assertIn("other operations changed", run(case, "restore", code=1))
+    case.assertEqual(identity(live), before)
+    unjournalled.unlink()
     with lock.open("rb") as held:
         fcntl.flock(held, fcntl.LOCK_EX)
         case.assertIn("active", run(case, code=1))
