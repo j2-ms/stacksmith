@@ -274,7 +274,7 @@ def receipts(pointer, info):
     marker = read(path) if protected(path, optional=True) else None
     expected = dict(schemaVersion=1, id=key, host=info["host"], action="update", target="cli",
                     tag=info["tag"], commit=info["commit"], previous=info["previous"])
-    if marker:
+    if marker is not None:
         check(schema(marker) and marker == dict(expected, status="started", time=marker["time"]))
         check(instant(info["created"]) <= instant(marker["time"]) < instant(info["expires"]))
     size, sha = 0, hashlib.sha256()
@@ -441,6 +441,14 @@ def prepare(args):
     check(digest(live, True) == before)
     result = subprocess.run([live, "--json", "update", "cli", "--plan", *args], cwd="/", capture_output=True,
                             stdin=subprocess.DEVNULL, timeout=440, env={"PATH": "/usr/local/bin:/usr/bin:/bin"})
+    # These two released clients report an ordinary no-op as an error.
+    # Recognize only their exact, version-bound stable result.
+    if not args and result.returncode == 1 and result.stdout:
+        message = f"Published stable matches the running version {old}. No newer version selected."
+        if document(result.stdout) == dict(schemaVersion=1, error=dict(code="operation.failed", message=message)):
+            print(f"Stacksmith {old} is up to date. No update saved.")
+            print("The recovery tool is installed. Next time, run\n" + command + " prepare")
+            return
     check(result.returncode == 0, "No update prepared. Check the available version and sudo stacksmith work.")
     plan = document(result.stdout)
     info = review(plan)
@@ -473,6 +481,7 @@ def usage():
     print("\nCheck only\n" + command)
     print("\nSave private update evidence (JSON lines)\n" + command + " export")
     print("\nReview restoring the previous CLI. Requires separate approval.\n" + command + " restore")
+    print("\nBefore the first update from v0.5.0 or v0.6.0 only\n" + command + " prepare")
 
 
 def main(args):
@@ -526,8 +535,12 @@ def main(args):
             if not any(reviews.glob("*.json")):
                 print("No update review retained here. Check the original approval and operation journal.")
                 sys.exit(2)
-            print("Update review saved. No replacement recorded by this tool.")
-            print("Check saved work\nsudo stacksmith work")
+            for path in reviews.glob("*.json"):
+                verified_review(path.stem)
+                check(not protected(plans / (path.stem + ".used"), optional=True),
+                      "An update was started but its recovery record is missing.")
+            print("A review is saved. No update selected for recovery.")
+            print("If you expected a replacement, check the installed file and journal before using the CLI.")
             sys.exit(2)
         result = inspect()
         check_lock(lock)

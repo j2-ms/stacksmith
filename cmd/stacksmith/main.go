@@ -323,6 +323,10 @@ func execute(ctx context.Context, args []string, out, errOut io.Writer) int {
 			if receipt, ok := result.(control.Receipt); ok && len(receipt.Components) > 0 {
 				return displayUpgradeFailure(o, receipt, e, diag, out)
 			}
+			if receipt, ok := result.(control.Receipt); ok && !o.asJSON {
+				diag.applyFailure(o, receipt, e)
+				return 1
+			}
 		}
 	}
 	if o.asJSON {

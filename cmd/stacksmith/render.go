@@ -92,6 +92,17 @@ func explanation(s string) string {
 	return s
 }
 
+func (p printer) applyFailure(o options, r control.Receipt, err error) {
+	p.componentResults(r.Components)
+	p.failure(o, err)
+	// Only a local CLI receipt establishes that the helper was prepared.
+	// The new CLI might not start, even when the final journal write fails.
+	if r.Action == "update" && r.Target == "cli" {
+		p.text("Check this host offline before running Stacksmith again")
+		p.raw("sudo stacksmith-recover")
+	}
+}
+
 func (p printer) failure(o options, err error) {
 	topic := helpTopic(o.args)
 	title := "Stacksmith"

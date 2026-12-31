@@ -69,7 +69,9 @@ and finish registration in Portainer.
 
 ## Already running containers?
 
-After a disconnect or [CLI reinstall](docs/release.md#verify-removal-and-reinstall),
+Disconnected while updating the CLI? [Check the installed file offline](docs/release.md#interruption-and-rollback) first with `sudo stacksmith-recover`.
+
+After a setup disconnect or [CLI reinstall](docs/release.md#verify-removal-and-reinstall),
 run `stacksmith setup` on the same host. It looks for saved settings and
 unfinished work, then asks before resuming management of existing services.
 

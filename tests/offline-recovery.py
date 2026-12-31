@@ -123,6 +123,16 @@ def first_update(case, tag, existing=False):
     case.assertIn("no start recorded", prepared)
     case.assertIn("stacksmith resume", prepared)
     case.assertNotIn("replay", prepared)
+    # An unreadable start is never evidence that the update is unused.
+    marker = plan.with_suffix(".used")
+    marker.write_text("{}\n")
+    marker.chmod(0o600)
+    try:
+        refused = run(case, code=1)
+        case.assertNotIn("Recovery ready", refused)
+        case.assertNotIn("stacksmith resume", refused)
+    finally:
+        marker.unlink()
     with case.terminal([live, "resume"], width=80) as term:
         case.assertIn(key, term.expect("> "))
         term.send("1\n")
@@ -134,6 +144,21 @@ def first_update(case, tag, existing=False):
         term.finish()
     broken_cli(case, row)
     case.assertEqual({p: identity(p) for p in copies}, copies)
+
+
+def already_current(case, tag):
+    case.install_previous(tag)
+    original = identity(live)
+    case.publish(tag)
+    with case.terminal(["/bin/bash", "-p", "-c", bridge()]) as term:
+        term.expect("> ")
+        term.send("prepare\n")
+        term.expect(f"Stacksmith {tag} is up to date. No update saved.")
+        term.expect("sudo stacksmith-recover prepare")
+        term.finish()
+    case.assertEqual(identity(live), original)
+    case.assertEqual(digest(helper), digest(fixture / "recover"))
+    case.assertFalse(any(state.glob("plans/*.json")) or journal.exists() or case.prev.exists())
 
 
 def first_failures(case, tag):
@@ -196,9 +221,16 @@ def subsequent(case, old, new, successor):
     case.assertIn("No update review", run(case, code=2))
     first = case.cli("update", "cli", "--plan")["id"]
     preview = verify_review(case, first)
+    case.assertIn("No update selected", run(case, code=2))
     case.assertEqual(preview["current"], old)
     case.cli("apply", "--plan", first)
     case.check_live(new)
+    pointer = reviews / "current"
+    pointer.rename(reviews / "held")
+    try:
+        case.assertIn("recovery record is missing", run(case, code=1))
+    finally:
+        (reviews / "held").rename(pointer)
     first_copy = identity(case.prev)
     first_evidence = identity(reviews / (first + ".json"))
     case.publish(successor, release_id=77)

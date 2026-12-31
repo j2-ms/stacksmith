@@ -385,6 +385,12 @@ class Release(unittest.TestCase):
     def test_offline_first_update_with_saved_installer(self):
         self.offline_case("first_update", candidate, True)
 
+    def test_offline_current_v050(self):
+        self.offline_case("already_current", v050)
+
+    def test_offline_current_v060(self):
+        self.offline_case("already_current", candidate)
+
     def test_offline_first_update_cancelled_and_failed(self):
         self.offline_case("first_failures", v050)
 
