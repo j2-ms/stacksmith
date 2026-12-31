@@ -97,23 +97,30 @@ func explanation(s string) string {
 
 func (p printer) applyFailure(o options, r control.Receipt, err error) {
 	p.componentResults(r.Components)
-	p.failure(o, err)
 	// Only a local CLI receipt establishes that the helper was prepared.
 	// The new CLI might not start, even when the final journal write fails.
 	if r.Action == "update" && r.Target == "cli" {
+		o.id = "" // Don't suggest starting the possibly broken CLI first.
+		p.failure(o, err)
 		p.text("Check this host offline before running Stacksmith again")
 		p.raw("sudo stacksmith-recover")
+		return
 	}
+	p.failure(o, err)
 }
 
 func (p printer) failure(o options, err error) {
-	topic := helpTopic(o.args)
+	args := o.args
+	if len(args) > 1 && args[0] == "help" {
+		args = args[1:]
+	}
+	topic := helpTopic(args)
 	if o.firstHost {
 		topic = "setup"
 	}
 	usage := topic
-	if len(o.args) > 1 && o.args[0] == "plan" {
-		if o.args[1] != "plan" && isChange(o.args[1]) {
+	if len(args) > 1 && args[0] == "plan" {
+		if args[1] != "plan" && isChange(args[1]) {
 			usage = "plan " + topic
 		} else {
 			usage = "plan"
@@ -174,6 +181,9 @@ func (p printer) failure(o options, err error) {
 		if safeInventoryPath(failure.path) {
 			p.text(failure.problem + ". Check this inventory file")
 			p.raw(failure.path)
+			if failure.problem == "Unknown inventory host" {
+				p.text("For --host, use a name under hosts, such as compute. The SSH login belongs in address.")
+			}
 		} else {
 			p.text(failure.Error())
 		}
@@ -224,7 +234,7 @@ func (p printer) failure(o options, err error) {
 	case len(o.args) > 0 && topics[topic].usage != "":
 		p.next("Review usage", append([]string{"stacksmith"}, append(strings.Fields(usage), "--help")...)...)
 	default:
-		p.next("See available commands", "stacksmith", "--help")
+		p.next("See all commands", "stacksmith", "--help", "--verbose")
 	}
 }
 
@@ -352,9 +362,12 @@ func taskName(action, target string) string {
 		}
 	case "backup":
 		return "backup of " + target
-	case "restore", "recover":
+	case "restore":
 		app, _, _ := strings.Cut(target, "@")
-		return "recovery staging for " + app
+		return "restore rehearsal for " + app
+	case "recover":
+		app, _, _ := strings.Cut(target, "@")
+		return "recovery on a replacement host for " + app
 	case "egress":
 		if target == "verify" {
 			return "Iron Proxy connection test"

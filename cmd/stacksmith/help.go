@@ -327,7 +327,7 @@ func (p printer) commandIndex(verbose bool) {
 	entry("verify", "Check prepared files or host health.")
 
 	section("Maintain services")
-	entry("upgrade", "Upgrade managed services on this host once.")
+	entry("upgrade", "Check managed services on the Linux host for updates.")
 	entry("maintenance", "Check, pause or resume scheduled maintenance.")
 	entry("maintenance update", "Run routine Traefik or Agent maintenance once.")
 	entry("update server", "Update Portainer Server alone.")
@@ -346,7 +346,7 @@ func (p printer) commandIndex(verbose bool) {
 	entry("apply", "Start a reviewed change without another prompt.")
 
 	section("Manage the CLI")
-	entry("update", "Check for a signed Stacksmith update on this host.")
+	entry("update", "Check the installed Linux CLI for a signed update.")
 	entry("update cli", "Review a CLI update or select a specific release.")
 	entry("stacksmith-recover", "Separate Linux command to check CLI updates offline.")
 	entry("uninstall cli", "Check dependencies before removing the CLI.")
@@ -370,7 +370,19 @@ func (p printer) commandHelp(o options) error {
 		p.commandIndex(o.verbose)
 		return nil
 	}
-	return p.help(o.args[1:], o.verbose)
+	args := o.args[1:]
+	if o.preview && args[0] != "plan" && isChange(args[0]) {
+		if len(args) == 1 && args[0] == "update" && o.host == "" {
+			p.title("Choose what to preview on the Linux host")
+			p.text("Stacksmith itself")
+			p.raw(sudoCLI + "update cli --plan")
+			p.text("Routine service maintenance")
+			p.raw(sudoCLI + "plan update")
+			return nil
+		}
+		args = append([]string{"plan"}, args...)
+	}
+	return p.help(args, o.verbose)
 }
 
 func (p printer) help(args []string, verbose bool) error {
@@ -396,7 +408,7 @@ func (p printer) help(args []string, verbose bool) error {
 		case "init":
 			return errors.New("Choose init server, init combined or init filter. For help choosing, use stacksmith setup on the Linux host.")
 		case "catalog", "egress", "maintenance", "update", "rollout":
-			return errors.New("Unknown action. See stacksmith " + name + " --help.")
+			return errors.New("Unknown action for " + name + ".")
 		}
 	}
 	preview := args[0] == "plan" && command != "plan" && isChange(command)

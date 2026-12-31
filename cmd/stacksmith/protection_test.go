@@ -46,6 +46,42 @@ func TestProtectionSelectionBeforeAccess(t *testing.T) {
 	}
 }
 
+func TestTerminalRecoveryAlwaysRequiresAnExplicitSnapshot(t *testing.T) {
+	for _, line := range []string{"recover demo", "recover demo --plan", "plan recover demo"} {
+		o, err := parse(strings.Fields(line))
+		if err != nil {
+			t.Fatal("script compatibility", err)
+		}
+		var out bytes.Buffer
+		g := simulatedTask(t, &out, "")
+		g.direct = true
+		if err = g.perform(o); err != applyFailed || !strings.Contains(out.String(), "APP@SNAPSHOT") {
+			t.Fatal(line, err, out.String())
+		}
+	}
+}
+
+func TestSavedStagingSelectionsRemainDistinct(t *testing.T) {
+	a, b := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	work := savedList(control.WorkItem{Action: "restore", Target: "demo", Status: "unused"},
+		control.WorkItem{Action: "recover", Target: "demo@" + a, Status: "unused"},
+		control.WorkItem{Action: "recover", Target: "demo@" + b, Status: "unused"})
+	for _, verbose := range []bool{false, true} {
+		var out bytes.Buffer
+		p := printer{out: &out, width: 44, ascii: true}
+		p.workReport(work, false, verbose)
+		plain := strings.Join(strings.Fields(out.String()), " ")
+		for _, want := range []string{"restore rehearsal for demo", "latest local receipt", "recovery on a replacement host", a[:12], b[:12]} {
+			if !strings.Contains(plain, want) {
+				t.Fatal(want, out.String())
+			}
+		}
+		if strings.Contains(out.String(), "\n"+a+"\n") != verbose || strings.Contains(out.String(), "\n"+b+"\n") != verbose {
+			t.Fatal(verbose, out.String())
+		}
+	}
+}
+
 func TestProtectionReviewPathsAndExistingProxy(t *testing.T) {
 	const path = "/srv/a private  export/backup.tar.gz"
 	for _, width := range []int{20, 44, 80} {

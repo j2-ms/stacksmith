@@ -128,7 +128,6 @@ func (g *guide) backupForUpgrade(o options, cause error) error {
 	if err := g.task([]string{"backup", "portainer"}); err != nil || !g.backup.verified {
 		return err
 	}
-	g.p.title("Checking the upgrade again after backup")
 	return g.perform(o)
 }
 

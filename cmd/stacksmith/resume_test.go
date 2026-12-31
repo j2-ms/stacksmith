@@ -32,6 +32,62 @@ func withChangedInputs(x plan.Plan) plan.Plan {
 	return plan.New(x.Created, x.Request, discovery.Snapshot{Host: x.Host}, "changed inputs", x.Impact)
 }
 
+func TestSetupWithSeveralSavedRolesAlwaysNumbersItsChoices(t *testing.T) {
+	var choices []control.WorkItem
+	for _, role := range []string{"server", "combined"} {
+		choices = append(choices, savedItem(plan.New(time.Now(), plan.Request{Action: "init", Target: role},
+			discovery.Snapshot{Host: "cedar"}, nil, plan.Impact{})))
+	}
+	for _, guided := range []bool{false, true} {
+		var out bytes.Buffer
+		g := simulatedTask(t, &out, "2\n", freshAnswer{"Recheck on cedar?", "\n"})
+		g.direct, g.p.guided = !guided, guided
+		g.run = func(_ context.Context, o options) (any, int, error) {
+			if !slices.Equal(o.args, []string{"work", choices[1].ID}) {
+				t.Fatal(o.args)
+			}
+			return savedList(choices[1]), 0, nil
+		}
+		if err := g.chooseWork(savedList(choices...)); err != nil {
+			t.Fatal(err)
+		}
+		before, _, ok := strings.Cut(out.String(), "Enter a record number")
+		if !ok || !strings.Contains(before, "\n1. ") || !strings.Contains(before, "\n2. ") ||
+			!strings.Contains(before, "Server and Traefik") || !strings.Contains(before, "Server, Agent and Traefik") ||
+			strings.Contains(before, "read only") || strings.Contains(before, "sudo ") || g.p.guided != guided {
+			t.Fatal(out.String())
+		}
+	}
+}
+
+func TestResumeRechecksCurrentServicesWithoutConsumingPreview(t *testing.T) {
+	x := plan.New(time.Now(), plan.Request{Action: "upgrade"}, discovery.Snapshot{Host: "cedar"}, nil,
+		plan.Impact{}.WithResult("Traefik 3.5.1"))
+	saved := savedItem(x)
+	saved.Impact = &plan.Impact{} // Disk evidence alone cannot finish the check.
+	var out bytes.Buffer
+	g := simulatedTask(t, &out, "1\ny\n", freshAnswer{"Recheck on cedar?", "yes\ny\n"})
+	g.run = func(_ context.Context, o options) (any, int, error) {
+		if !slices.Equal(o.args, []string{"work", x.ID}) {
+			t.Fatal("unexpected change", o)
+		}
+		return savedList(saved), 0, nil
+	}
+	rechecked := false
+	g.recheck = func(_ context.Context, id, _ string) (plan.Plan, error) {
+		if rechecked || id != x.ID {
+			t.Fatal("unexpected recheck", id)
+		}
+		rechecked = true
+		return x, nil
+	}
+	if err := g.chooseWork(savedList(saved)); err != nil || !rechecked ||
+		!strings.Contains(out.String(), "All managed services are up to date.") ||
+		!strings.Contains(out.String(), "preview stays unused") || strings.Contains(out.String(), "Type details for the full review") {
+		t.Fatal(err, out.String())
+	}
+}
+
 func TestDeferredRemovalCanBeResumedByNumber(t *testing.T) {
 	x := plan.New(time.Now(), plan.Request{Action: "uninstall", Target: "cli"}, discovery.Snapshot{Host: "compute"}, nil,
 		plan.Impact{Changes: []string{"Remove only the local executable"}, Preserves: []string{"All services"}})

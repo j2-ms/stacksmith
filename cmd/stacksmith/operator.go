@@ -321,7 +321,7 @@ func (g *guide) requestAccess(o options) error {
 	case cmd == "update" && target == "cli":
 		reason = "verify the signed update"
 	case cmd == "upgrade":
-		reason = "check services and backups"
+		reason = "check for service updates"
 	}
 	var notice bytes.Buffer
 	p := g.p

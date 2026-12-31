@@ -122,6 +122,7 @@ func (u Upgrade) prepare(ctx context.Context, lock *os.File) error {
 	}
 	// Downloads can take minutes. Re-resolve every tag and read the
 	// encrypted snapshot again while holding both locks, before any restart.
+	progress.Step(ctx, "Checking downloaded images before restarting services")
 	s, err = lockedSnapshot(ctx, lock)
 	if err != nil {
 		return stopped

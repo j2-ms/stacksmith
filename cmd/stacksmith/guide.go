@@ -190,7 +190,7 @@ func (g *guide) perform(o options) error {
 	if !o.verbose && (o.localChange() || len(o.args) != 0 && o.args[0] == "work") {
 		g.ctx = progress.StepsOnly(g.ctx)
 	}
-	if o.offerDecision() {
+	if o.localChange() {
 		cmd, target := o.localCommand()
 		if err := validateProtectionTarget(cmd, target, true); err != nil {
 			return g.taskError(o, err)
@@ -245,6 +245,8 @@ func (g *guide) perform(o options) error {
 		cmd, target := o.localCommand()
 		phase := "Checking " + taskName(cmd, target)
 		switch {
+		case cmd == "upgrade" && g.backup != nil && g.backup.verified:
+			phase = "Checking for service updates after the backup"
 		case cmd == "upgrade":
 			phase = "Checking managed services for updates"
 		case cmd == "update" && target == "cli":

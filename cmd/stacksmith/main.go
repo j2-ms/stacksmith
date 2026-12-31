@@ -153,6 +153,11 @@ func parse(args []string) (options, error) {
 			o.remote = append(o.remote, a)
 		}
 	}
+	// "help COMMAND" and "COMMAND --help" both describe the request.
+	// Neither needs a usable inventory, setup files or private access.
+	if len(o.args) > 0 && o.args[0] == "help" {
+		return o, nil
+	}
 	if len(o.args) > 0 && (o.args[0] == "resume" || o.args[0] == "catalog" && len(o.args) == 1) {
 		if len(o.args) != 1 || o.all || o.host != "" || o.asJSON || o.config != "" || len(o.roots) > 0 && o.args[0] != "catalog" {
 			return o, terminalRequired(o.args[0])
@@ -172,6 +177,9 @@ func parse(args []string) (options, error) {
 	if o.setup && (!slices.Equal(command, []string{"init", "server"}) && !slices.Equal(command, []string{"init", "combined"}) || o.preview || o.check || o.asJSON ||
 		o.host != "" || o.all || o.config != "" || len(o.roots) != 0) {
 		return o, errors.New("Use init server --setup or init combined --setup in a local terminal. For automation supply private inputs and use --plan.")
+	}
+	if o.check && slices.Equal(command, []string{"upgrade"}) {
+		return o, errors.New("Use upgrade --plan on the Linux host to check for service updates and stop after the preview.")
 	}
 	if o.check && (!slices.Equal(command, []string{"init", "server"}) || o.preview || o.host != "" ||
 		o.all || o.config != "" || len(o.roots) != 0) {

@@ -167,7 +167,7 @@ func (g *guide) review(x plan.Plan) error {
 			p.raw("")
 		} else {
 			p.text("Type details for the full review.")
-			p.text(timeLeft(x.Expires) + ".")
+			p.text("Time to decide" + p.sep() + timeLeft(x.Expires))
 		}
 		if install {
 			if x.Request.Action == "init" && g.local {
@@ -255,7 +255,7 @@ func (g *guide) applyReviewed(x plan.Plan) error {
 			phase := "Starting " + taskName(x.Request.Action, x.Request.Target)
 			switch {
 			case x.Request.Action == "upgrade":
-				phase = "Rechecking images and backups before upgrading"
+				phase = "Rechecking the selected service images"
 			case x.Request.Action == "update" && x.Request.Target == "cli":
 				phase = "Verifying the release and preparing offline recovery"
 			case x.Request.Action == "backup":

@@ -120,7 +120,7 @@ func VerifyForUpgrade(ctx context.Context, s discovery.Snapshot, endpoint Server
 		return VerifiedBackup{}, err
 	}
 	proof, err := checkBackup(r, s, admin, imageID, time.Now, func() (string, error) {
-		progress.Report(ctx, "Reading back the exact encrypted Portainer snapshot and checking its contents")
+		progress.Step(ctx, "Reading and verifying the encrypted Portainer backup")
 		return (repository{root: cfg.Repository, target: server}).verify(ctx, r.Snapshot, io.Discard)
 	})
 	if ctx.Err() != nil {

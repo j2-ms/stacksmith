@@ -18,6 +18,7 @@ import (
 	"github.com/j2-ms/stacksmith/internal/discovery"
 	"github.com/j2-ms/stacksmith/internal/maintenance"
 	"github.com/j2-ms/stacksmith/internal/plan"
+	"github.com/j2-ms/stacksmith/internal/progress"
 	"github.com/j2-ms/stacksmith/internal/recovery"
 )
 
@@ -249,6 +250,7 @@ func TestUpgradeBackupNeedsSeparateFreshApprovals(t *testing.T) {
 		{"defer upgrade", []freshAnswer{offer, approve, {upgrade.ID, "\n\n"}}, 4, nil},
 		{"cancel upgrade", []freshAnswer{offer, approve, {upgrade.ID, "upgrade"}}, 4, io.EOF},
 		{"upgrade", []freshAnswer{offer, approve, {upgrade.ID, "y\nupgrade\n"}, {"Type upgrade", "upgrade\n\n"}}, 5, nil},
+		{"details before upgrade", []freshAnswer{offer, approve, {"Verified until noon", "details\nupgrade\n"}, {upgrade.ID, "upgrade\n"}}, 5, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var out bytes.Buffer
@@ -282,6 +284,11 @@ func TestUpgradeBackupNeedsSeparateFreshApprovals(t *testing.T) {
 					if tc.name == "missing after backup" {
 						return nil, 1, recovery.ErrBackupRequired
 					}
+					if tc.name == "details before upgrade" {
+						short := upgrade
+						short.Impact = upgrade.Impact.WithReview("Verified until noon")
+						return short, 0, nil
+					}
 					return upgrade, 0, nil
 				default:
 					r := appliedReceipt(upgrade)
@@ -305,6 +312,11 @@ func TestLocalAgentUpgradeNeedsNoServerBackup(t *testing.T) {
 		plan.Impact{Changes: []string{"Replace Portainer Agent"}, Restarts: []string{"Portainer Agent"}})
 	var out bytes.Buffer
 	g := simulatedTask(t, &out, "upgrade\n", freshAnswer{"Upgrade the reviewed services on worker? [y/N]", "yes\n\n"})
+	g.ctx = progress.With(g.ctx, func(phase string) {
+		if strings.Contains(phase, "backup") {
+			t.Fatal("Agent upgrade never checks a Server backup", phase)
+		}
+	})
 	plans, applies := 0, 0
 	g.run = func(_ context.Context, o options) (any, int, error) {
 		if slices.Equal(o.args, []string{"upgrade"}) {

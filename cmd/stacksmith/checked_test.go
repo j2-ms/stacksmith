@@ -102,3 +102,46 @@ func TestRejectInvalidScopeBeforeAccess(t *testing.T) {
 		}
 	}
 }
+
+func TestHelpFollowsTheTaskAndKeepsPreviews(t *testing.T) {
+	read := func(line string, want int) string {
+		t.Helper()
+		var out, diag bytes.Buffer
+		code := execute(t.Context(), strings.Fields(line), &out, &diag)
+		if code != want || (want == 0) != (diag.Len() == 0) || (want == 0) != (out.Len() != 0) {
+			t.Fatalf("%s: exit %d, stdout %s, stderr %s", line, code, out.String(), diag.String())
+		}
+		return out.String() + diag.String()
+	}
+	for _, line := range []string{"upgrade", "update cli", "init combined", "join", "maintenance disable"} {
+		want := read("plan "+line+" --help", 0)
+		for _, variant := range []string{line + " --plan -h", "help " + line + " --plan"} {
+			got := read(variant, 0)
+			if got != want || !strings.Contains(got, "plan "+line) || strings.Contains(got, "\nstacksmith "+line+"\n") {
+				t.Errorf("%s changed the scope: %s", variant, got)
+			}
+		}
+	}
+	if got := read("update --plan --help", 0); !strings.Contains(got, "update cli --plan") ||
+		!strings.Contains(got, "plan update") || strings.Contains(got, "\nstacksmith update\n") {
+		t.Fatal(got)
+	}
+	for _, tc := range []struct{ line, same string }{
+		{"--help setup", "setup -h"}, {"help join --help", "join -h"}, {"help upgrade --check", "upgrade -h"},
+		{"help status --host cedar --inventory missing.yml", "status -h"},
+	} {
+		if read(tc.line, 0) != read(tc.same, 0) {
+			t.Error(tc)
+		}
+	}
+	for _, tc := range []struct{ line, want string }{
+		{"init typo --help", "init --help"}, {"maintenance pause -h", "maintenance --help"},
+		{"help check", "--help --verbose"}, {"plan apply --help", "plan --help"},
+		{"plan rollout --help", "plan --help"}, {"upgrade --check", "upgrade --plan"},
+		{"update server --tag v1.0.0", "update server --plan"},
+	} {
+		if got := read(tc.line, 1); !strings.Contains(got, tc.want) {
+			t.Errorf("%s: %s", tc.line, got)
+		}
+	}
+}

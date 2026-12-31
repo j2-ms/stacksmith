@@ -187,8 +187,8 @@ func TestVerboseHelpShowsEffectsAndRecognizedCommands(t *testing.T) {
 		text := strings.Join(strings.Fields(out.String()), " ")
 		for _, fact := range []string{
 			"setup Run Portainer", "adopt Record a baseline",
-			"upgrade Upgrade managed services", "maintenance Check, pause or resume",
-			"update Check for a signed Stacksmith update", "apply Start a reviewed change without another prompt",
+			"upgrade Check managed services on the Linux host for updates", "maintenance Check, pause or resume",
+			"update Check the installed Linux CLI for a signed update", "apply Start a reviewed change without another prompt",
 			"--inventory FILE Use this inventory instead of " + defaultInventory, "--verbose Show full details",
 		} {
 			if !strings.Contains(text, fact) {

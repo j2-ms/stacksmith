@@ -125,7 +125,11 @@ func (o *options) validateScope(args []string) error {
 		}
 	}
 	if i > 0 && i < len(o.remote) {
-		o.remote = slices.Concat(o.remote[i:], o.remote[:i])
+		end := i + 1
+		for end < len(o.remote) && !strings.HasPrefix(o.remote[end], "--") {
+			end++
+		}
+		o.remote = slices.Concat(o.remote[i:end], o.remote[:i], o.remote[end:])
 	}
 	return nil
 }

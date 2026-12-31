@@ -208,7 +208,7 @@ func (u Upgrade) impact() plan.Impact {
 			review = append(review, "A migrated database may need a backup restore. Never downgrade it.")
 		}
 		if len(rollback) != 0 {
-			review = append(review, "On failure, Stacksmith stops and attempts rollback for "+strings.Join(rollback, " or ")+".")
+			review = append(review, "Stacksmith stops on failure. It attempts rollback only for a failed "+strings.Join(rollback, " or ")+" replacement.")
 		} else {
 			review = append(review, "Stacksmith stops on failure.")
 		}

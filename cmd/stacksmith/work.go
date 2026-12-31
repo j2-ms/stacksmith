@@ -60,7 +60,17 @@ func savedTaskName(item control.WorkItem) string {
 			return "pinned CLI update " + item.Tag
 		}
 	}
-	return taskName(item.Action, item.Target)
+	name := taskName(item.Action, item.Target)
+	if item.Action == "restore" || item.Action == "recover" {
+		_, snapshot, specified := strings.Cut(item.Target, "@")
+		if !specified {
+			return name + " (latest local receipt at review)"
+		}
+		if plan.ValidID.MatchString(snapshot) {
+			return name + " (snapshot starting " + snapshot[:12] + ")"
+		}
+	}
+	return name
 }
 
 func (p printer) workReport(x control.WorkReport, detail, verbose bool) {
@@ -122,6 +132,12 @@ func (p printer) workReport(x control.WorkReport, detail, verbose bool) {
 		// expired records remain available by number or with --verbose.
 		if verbose || item.Status != "applied" && item.Status != "expired" {
 			p.raw(item.ID)
+		}
+		if (verbose || detail) && (item.Action == "restore" || item.Action == "recover") {
+			if _, snapshot, _ := strings.Cut(item.Target, "@"); plan.ValidID.MatchString(snapshot) {
+				p.text("Snapshot ID")
+				p.raw(snapshot)
+			}
 		}
 		if verbose && !item.Created.IsZero() {
 			p.text("Saved " + item.Created.Format(time.RFC3339))
@@ -219,7 +235,11 @@ func (p printer) removal(x control.RemovalReport) {
 // Keep the original list even if another operator changes the order.
 // A number only opens a record. All later steps use its full saved ID.
 func (g *guide) chooseWork(x control.WorkReport) error {
-	g.p.workReport(x, false, g.defaults.verbose)
+	// Direct setup can return to several saved choices. A picker always
+	// needs numbered rows, even when the calling command was not a menu.
+	p := g.p
+	p.guided = true
+	p.workReport(x, false, g.defaults.verbose)
 	if len(x.Items) == 0 {
 		return nil
 	}
@@ -308,7 +328,7 @@ func (g *guide) offerRecheck(view *bytes.Buffer, item control.WorkItem) error {
 		if item.Impact != nil {
 			p.text("Type details for the saved review.")
 		}
-		p.text(timeLeft(item.Expires) + ". Enter or n stops here.")
+		p.text("Time to decide" + p.sep() + timeLeft(item.Expires) + ". Enter or n stops here.")
 		p.title("Recheck on " + item.Host + "? [y/N]")
 		s, err := g.readDecision(view)
 		if err != nil {
@@ -375,7 +395,13 @@ func (g *guide) recheckPlan(item control.WorkItem) error {
 	} else if g.defaults.verbose {
 		g.p.text("Host, CLI and inputs match the saved plan.")
 	}
-	return g.review(x)
+	if err := g.review(x); err != nil {
+		return err
+	}
+	if len(x.Impact.Result()) != 0 {
+		g.p.text("Nothing needed approval. The saved preview stays unused until it expires.")
+	}
+	return nil
 }
 
 func (g *guide) recheckProblem(item control.WorkItem) error {
