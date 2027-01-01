@@ -103,6 +103,22 @@ bash "$verify" --download "$tag" "$sha" "$work/new release"
 bash "$verify" --download-all "$tag" "$sha" "$work/entire release"
 bash "$verify" --verify-all "$tag" "$sha" "$work/entire release"
 [[ $(find "$work/entire release" -type f | wc -l) == 12 ]]
+# The signed child also serves operators who only want the release files.
+# A redirected check names its scope and revision, with no install advice.
+bash scripts/build-installer > "$work/install.sh"
+check_summary() {
+  local summary=$1
+  shift
+  bash "$work/install.sh" "$@" > "$work/out" 2> "$work/err"
+  [[ ! -s "$work/err" ]]
+  printf '%s\nSource commit\n%s\n' "$summary" "$sha" | cmp - "$work/out"
+}
+binaries="Verified Stacksmith $tag for Linux amd64 and arm64."
+entire="Verified all signed assets for Stacksmith $tag."
+check_summary "$binaries" --download "$tag" "$sha" "$work/binaries"
+check_summary "$binaries" "$tag" "$sha" "$work/binaries"
+check_summary "$entire" --download-all "$tag" "$sha" "$work/signed release"
+check_summary "$entire" --verify-all "$tag" "$sha" "$work/signed release"
 reject --download "$tag" "$sha" "$work/new release"
 reject --download "$tag" "$sha" "$target"
 reject --download 'v1.2.3/../other' "$sha" "$work/not-created"

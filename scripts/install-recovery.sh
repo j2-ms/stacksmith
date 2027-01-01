@@ -3,7 +3,10 @@
 # work directory, then publishes the binary from its reserved staging path.
 # It predates a separate callback for installing recovery. Match BOTH paths
 # and the command, never an ordinary verification or updater download.
-if [[ $mode == install ]] ||
+# A signed installer can itself run --start. It keeps a private $work
+# directory while launching the selected installer, then sets mode=install.
+# Only that child decides whether its release includes a recovery tool.
+if [[ $mode == install && -z $work ]] ||
    [[ $mode == download && $all == false && $EUID == 0 && $0 == ./install.sh &&
       $directory =~ ^/usr/local/bin/\.stacksmith-install\.[a-zA-Z0-9]{8}/assets$ &&
       ${OLDPWD:-} =~ ^/root/stacksmith\.[a-zA-Z0-9]{8}$ ]]; then
@@ -20,7 +23,9 @@ if [[ $mode == install ]] ||
 STACKSMITH_RECOVERY
     /bin/bash -p ./stacksmith-recover --install
   )
-  printf 'Check an interrupted update offline\nsudo stacksmith-recover\n'
+  # The helper passed its self-test. The CLI has yet to be published and
+  # a fresh installation has no update record to check.
+  printf 'Offline recovery tool verified\n/usr/local/bin/stacksmith-recover\n'
 elif [[ $mode == verify || $mode == download ]]; then
   if $all; then
     printf 'Verified all signed assets for Stacksmith %s.\n' "$tag"

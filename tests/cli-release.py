@@ -579,7 +579,8 @@ class Release(unittest.TestCase):
                 self.assertIn("\nhash -r\ntype -a stacksmith\n", out)
                 self.check_live(tag)
                 if tag == new:
-                    self.assertIn("\nsudo stacksmith-recover\n", out)
+                    self.assertEqual(out.count("Offline recovery tool verified\n" + str(helper) + "\n"), 1)
+                    self.assertNotIn("\nsudo stacksmith-recover\n", out)
                     self.assertEqual(digest(helper), digest(fixtures / "recover"))
                 else:
                     self.assertFalse(helper.exists())
@@ -593,6 +594,29 @@ class Release(unittest.TestCase):
                     self.assertRegex(help_text, r"stacksmith setup\s")
                     self.assertIn("stacksmith --help --verbose\n", help_text)
                 self.assertFalse(state.exists())
+                live.unlink()
+
+    def test_signed_installer_as_launcher_keeps_the_selected_release_in_charge(self):
+        # The signed installer also understands --start. Its child may be
+        # a release from before the recovery tool, or ship a different one.
+        helper = live.with_name("stacksmith-recover")
+        for tag in (v050, new):
+            with self.subTest(tag=tag):
+                self.publish(tag)
+                with self.terminal(["/bin/bash", "-p", fixtures / new / "install.sh", "--start"]) as term:
+                    self.assertIn(commits[tag], term.expect("Type install to continue. Enter cancels."))
+                    self.assertFalse(live.exists() or helper.exists())
+                    term.send("install\n")
+                    term.finish()
+                    output = term.transcript[term.stdout].decode().replace("\r", "")
+                    self.assertEqual(output.count(f"Installed Stacksmith {tag}\n{live}\n"), 1)
+                    self.assertEqual(output.count("Offline recovery tool verified"), int(tag == new))
+                    term.record("signed launcher selecting " + tag)
+                self.check_live(tag)
+                if tag == new:
+                    self.assertEqual(digest(helper), digest(fixtures / "recover"))
+                else:
+                    self.assertFalse(helper.exists())
                 live.unlink()
 
     def test_readme_install_update_and_offline_recovery_without_system_cosign(self):

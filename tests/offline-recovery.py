@@ -13,6 +13,7 @@ import subprocess
 fixture = Path("/fixture")
 live = Path("/usr/local/bin/stacksmith")
 helper = live.with_name("stacksmith-recover")
+verified_tool = f"Offline recovery tool verified\n{helper}\n"
 state = Path("/var/lib/stacksmith")
 reviews = state / "cli-recovery"
 journal = state / "operations.jsonl"
@@ -65,6 +66,20 @@ def verify_review(case, key):
 def broken_cli(case, row):
     # The response disappeared after replacement. Start without a session,
     # internet, history or permission to launch the replacement.
+    modern = digest(helper) == digest(new_tool)
+    if modern:
+        # The startup suggestion must name the exact file that was checked,
+        # even when another executable could come first on the user's PATH.
+        with case.terminal([helper], width=44) as term:
+            term.finish()
+            executable = term.transcript[term.stdout].decode().replace("\r", "")
+            case.assertEqual(term.transcript[term.stderr], b"")
+            case.assertLess(executable.index("sudo stacksmith-recover export"), executable.index("After a match"))
+            case.assertIn(f"After a match, check startup as your usual user\n{live} -v\n", executable)
+            case.assertLess(executable.index(f"{live} -v"), executable.index("sudo stacksmith-recover restore"))
+            case.assertNotIn("\nstacksmith -v\n", executable)
+            case.assertNotIn("check permissions", executable)
+            term.record("offline check with executable replacement")
     live.chmod(0o644)
     case.assertFalse(os.access(live, os.X_OK))
     paths = (live, helper, Path(row["previous"]), journal, state / "lock", *reviews.iterdir(),
@@ -72,7 +87,6 @@ def broken_cli(case, row):
     original = {path: identity(path) for path in paths}
     traffic = requests.read_bytes() if requests.exists() else None
     output = run(case)
-    modern = digest(helper) == digest(new_tool)
     for expected in (row["host"], row["current"], row["tag"], row["id"], "Applied receipt",
                      "sudo stacksmith-recover restore", "Signatures unavailable"):
         case.assertIn(expected, output)
@@ -80,20 +94,23 @@ def broken_cli(case, row):
         for expected in ("Installed file matches " + row["tag"], "Recovery copy matches " + row["current"],
                          "Metadata unchanged", "No later operation recorded", "Contents and data unchecked",
                          "service health unchecked", "settings and data before restoring",
-                         "Match this host and full ID to the automatically saved review", "private paths and hashes", "sudo stacksmith-recover export"):
+                         'Match "host" and the full "id" in the automatically saved review',
+                         'Export privately for hashes and the "previous" path', "sudo stacksmith-recover export",
+                         "Installed file is not executable", "Ask the administrator to check permissions"):
             case.assertIn(expected, output)
         # Multiple previews can name the same pair of versions. Keep the
         # selected ID on screen and the exact file evidence in its export.
         case.assertEqual(output.count(row["id"]), 1)
-        case.assertLess(output.index("sudo stacksmith-recover export"), output.index("\nstacksmith -v\n"))
-        case.assertLess(output.index("\nstacksmith -v\n"), output.index("sudo stacksmith-recover restore"))
-        case.assertNotIn("stacksmith --version", output)
+        case.assertLess(output.index("sudo stacksmith-recover export"), output.index("check permissions"))
+        for instruction in ("stacksmith -v", "stacksmith --version", "check startup as your usual user"):
+            case.assertNotIn(instruction, output)
         for private in (row["before"], row["after"], row["previous"], row["commit"]):
             case.assertNotIn(private, output)
         exported = [json.loads(line) for line in run(case, "export").splitlines()]
         case.assertEqual([entry for entry in exported if entry["id"] == row["id"]], [row])
         with case.terminal([helper], width=80) as term:
             term.finish()
+            case.assertEqual(term.transcript[term.stderr], b"")
             case.assertEqual(term.transcript[term.stdout].decode().replace("\r", ""), output)
             case.assertIn(row["id"], term.last_rows(output, 80))
             term.record("offline check after an update with an unusable CLI")
@@ -143,7 +160,12 @@ def broken_cli(case, row):
     case.assertEqual(identity(journal), original[journal])
     case.assertEqual(digest(live), row["before"])
     case.assertTrue(live.samefile(row["previous"]))
-    case.assertIn("Previous CLI restored", run(case))
+    restored = run(case)
+    case.assertIn("Previous CLI restored", restored)
+    if modern:
+        case.assertIn("Installed file and recovery copy match " + row["current"], restored)
+        for irrelevant in (row["previous"], "Live file: old", "sudo stacksmith-recover restore", "check permissions"):
+            case.assertNotIn(irrelevant, restored)
     case.assertIn("cannot be replayed", run(case, "restore"))
     case.check_live(row["current"])
     case.cli("apply", "--plan", row["id"], ok=False)
@@ -161,6 +183,18 @@ def current_prepare(case, tag):
     invalid = run(case, "prepare", "--candidate", "fixture-private", code=1)
     case.assertIn("--candidate TAG", invalid)
     case.assertNotIn("Never replay", invalid)
+    for args, selected in (
+            (["--candidate", "v1.2.3"], "Candidate v1.2.3"),
+            (["--tag", "v1.2.3", "--commit", "a" * 40], "Version v1.2.3\nSource commit\n" + "a" * 40)):
+        with case.terminal([helper, "prepare", *args], width=44) as term:
+            prompt = term.expect("> ")
+            case.assertIn(selected, prompt)
+            case.assertLess(prompt.index(selected), prompt.index("Type prepare"))
+            case.assertEqual("Source commit" in prompt, args[0] == "--tag")
+            term.send("\n")
+            term.finish()
+            case.assertEqual(term.transcript[term.stderr], b"")
+            term.record("cancel first update preparation with " + args[0])
     with case.terminal([helper, "prepare"], width=20) as term:
         prompt = term.question()
         for item in (tag, "separate approval", "Type prepare", "Enter cancels"):
@@ -534,12 +568,16 @@ def migrate_reinstall(case, published, target):
             term.send(answer)
             if answer != "replace\n":
                 term.finish(1)
+                case.assertNotIn("Offline recovery tool verified", term.transcript[term.stdout].decode())
                 case.assertEqual(identity(helper), before)
                 case.assertFalse(earlier.exists() or live.exists())
                 if answer == "\n":
                     term.record("reinstall, inspect and decline recovery tool replacement")
             else:
                 term.finish()
+                output = term.transcript[term.stdout].decode().replace("\r", "")
+                case.assertEqual(output.count(verified_tool), 1)
+                case.assertNotIn("sudo stacksmith-recover", output)
                 term.record("reinstall, accept recovery tool replacement")
     case.check_live(target)
     case.assertEqual(digest(earlier), digest(original_tool))
@@ -678,7 +716,9 @@ def missing_selection(case, first, second):
 
 def subsequent(case, old, new, successor):
     result = case.install()
-    case.assertIn("sudo stacksmith-recover", result.stdout)
+    case.assertEqual(result.stdout.count(verified_tool), 1)
+    case.assertNotIn("sudo stacksmith-recover", result.stdout)
+    case.assertEqual(result.stderr, "")
     case.assertEqual(digest(helper), digest(fixture / "recover"))
     case.assertEqual(helper.stat().st_mode & 0o777, 0o755)
     case.assertIn("No update review", run(case, code=2))
@@ -700,7 +740,10 @@ def subsequent(case, old, new, successor):
         case.assertNotIn("a" * 40, denied.stderr)
         case.assertNotIn("v1.2.3", denied.stderr)
     for arg in ("--help", "-h", "help"):
-        case.assertIn("sudo stacksmith-recover restore", run(case, arg))
+        help_output = run(case, arg)
+        for suggestion in ("sudo stacksmith-recover restore", "sudo stacksmith-recover prepare",
+                           "--tag TAG --commit SHA", "on v0.6.0 add --candidate TAG instead"):
+            case.assertIn(suggestion, help_output)
     case.assertIn("stacksmith-recover --help", run(case, "resotre", code=2))
     help_text = subprocess.run([helper, "--help"], user=65534, group=65534, text=True, capture_output=True)
     case.assertEqual(help_text.returncode, 0, help_text)
@@ -777,7 +820,8 @@ def failures(case, old):
     helper.write_text("#!/bin/sh\ntouch /executed\n")
     helper.chmod(0o755)
     bad = identity(helper)
-    case.install(ok=False)
+    refused = case.install(ok=False)
+    case.assertNotIn("Offline recovery tool verified", refused.stdout)
     case.assertFalse(live.exists())
     case.assertEqual(bad, identity(helper))
     helper.unlink()

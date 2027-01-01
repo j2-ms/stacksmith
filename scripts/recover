@@ -540,7 +540,7 @@ def inspect(*, proving=False, history=None):
     label = {before: "old", after: "new", None: "absent"}.get(active, "unknown")
     if status == "applied" and label == "new" and backup == before:
         print("Installed file matches", info["tag"] + ". Recovery copy matches", info["current"] + ".")
-    elif not marker and label == "old" and backup == before:
+    elif (not marker or status == "applied") and label == "old" and backup == before:
         print("Installed file and recovery copy match", info["current"] + ".")
     else:
         print("Live file:", label)
@@ -699,7 +699,7 @@ def prepare(args):
     if args:
         print("Candidate" if args[0] == "--candidate" else "Version", args[1])
         if args[0] == "--tag":
-            print(args[3])
+            print("Source commit\n" + args[3])
     print("Save a recovery copy and check for a signed update?")
     print("Services keep running. Installing the update needs separate approval.")
     ask("prepare")
@@ -753,6 +753,8 @@ def usage():
     print("\nExport private update records with paths and hashes (JSON lines)\n" + command + " export")
     print("\nCheck an earlier update by full ID from export\n" + command + " history ID")
     print("\nPrepare the first update from v0.5.0 or v0.6.0 only\n" + command + " prepare")
+    print("For an approved revision add --tag TAG --commit SHA.")
+    print("For a trial on v0.6.0 add --candidate TAG instead.")
     print("\nFor application archives\nstacksmith recover --help")
 
 
@@ -843,10 +845,15 @@ def main(args):
         if result and args == ["restore"]:
             restore(lock, *result)
         elif result:
-            print("\nMatch this host and full ID to the automatically saved review. For private paths and hashes")
+            print('\nMatch "host" and the full "id" in the automatically saved review.')
+            print('Export privately for hashes and the "previous" path')
             print(command + " export")
-            print("After a match, check startup as your usual user")
-            print("stacksmith --version" if re.fullmatch(r"v0\.[0-4]\.[0-9]+", result[1]["tag"]) else "stacksmith -v")
+            # A PATH lookup can silently skip the very file we checked.
+            if protected(live, private=False).st_mode & 0o111:
+                print("After a match, check startup as your usual user")
+                print(live, "--version" if re.fullmatch(r"v0\.[0-4]\.[0-9]+", result[1]["tag"]) else "-v")
+            else:
+                print("Installed file is not executable. Ask the administrator to check permissions.")
             print("If startup fails, check", result[1]["current"], "can read your settings and data before restoring")
             print(command + " restore")
 
