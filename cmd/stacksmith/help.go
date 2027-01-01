@@ -325,7 +325,7 @@ func (p printer) topicHelp(args []string, o options) error {
 		}
 		if o.purge {
 			t.usage = "uninstall all --purge"
-			t.effect = "Permanently erase the reviewed local data and remove services and the CLI. Save a verified independent backup and the full review off this host. Check any retained application data and separate backups with their owners."
+			t.effect = "Review permanent loss of local data and removal of services and the CLI. Save a verified independent backup and the full review off this host. Check any retained application data and separate backups with their owners."
 			t.example = "stacksmith uninstall all --purge --plan"
 		}
 	}
@@ -448,7 +448,11 @@ func (p printer) topicHelp(args []string, o options) error {
 			p.text("For interrupted work, check the host, saved record and journal. Only after independent reconciliation, repeat --reconciled once per unresolved full ID.")
 		}
 		if o.purge {
-			p.text("Erasure needs a separate decision tied to the reviewed host. In a terminal, type erase followed by the exact hostname only when ready. A generic yes cannot approve erasure.")
+			if preview {
+				p.text("This preview removes nothing. A separate apply requires the full erasure review ID and --erase HOST with the exact hostname.")
+			} else {
+				p.text("Erasure needs a separate decision tied to the reviewed host. In a terminal, type erase followed by the exact hostname only when ready. A generic yes cannot approve erasure.")
+			}
 		}
 		p.text("For dependencies, interruption and checks after removal")
 		p.raw(removalGuide)

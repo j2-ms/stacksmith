@@ -153,7 +153,8 @@ func TestRemovalHelpNamesOnlyEligibleDecisions(t *testing.T) {
 			text := strings.Join(strings.Fields(out.String()), " ")
 			if !strings.Contains(text, tc.want) || !strings.Contains(text, removalGuide) ||
 				strings.Contains(text, "--reconciled") != strings.Contains(tc.args, "uninstall cli") ||
-				o.purge && (!strings.Contains(text, "exact hostname") || strings.Contains(text, "apply --plan")) {
+				o.purge && (!strings.Contains(text, "exact hostname") || strings.Contains(text, "apply --plan")) ||
+				o.purge && o.preview && !strings.Contains(text, "preview removes nothing") {
 				t.Errorf("%s at %d: %s", tc.args, width, out.String())
 			}
 		}
