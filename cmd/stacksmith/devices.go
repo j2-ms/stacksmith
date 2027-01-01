@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -9,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/j2-ms/cli"
 	"github.com/j2-ms/stacksmith/internal/base"
 	"github.com/j2-ms/stacksmith/internal/discovery"
 )
@@ -147,28 +147,20 @@ func chooseDevices(s *base.Setup, peers []discovery.Device, answer string) error
 }
 
 func (g *guide) backupAccess(s *base.Setup) error {
-	for {
-		var view bytes.Buffer
-		p := g.p
-		p.out = &view
-		p.text("Local backups and Server upgrades need access to the Portainer API.")
-		p.title("Also let local processes reach sign-in and the API? [y/N]")
-		choice, err := g.readDecision(&view)
-		if err != nil {
-			return err
-		}
-		ips := slices.DeleteFunc(slices.Clone(s.Config.AdminIPs), func(ip string) bool { return ip == s.Address })
-		switch strings.ToLower(choice) {
-		case "y", "yes":
-			s.Config.AdminIPs = append(ips, s.Address)
-		case "", "n", "no":
-			s.Config.AdminIPs = ips
-		default:
-			g.diag.warn("Type y for yes or press Enter for no.")
-			continue
-		}
-		return nil
+	yes, err := g.confirm(cli.Question{
+		Review:  cli.Section{Text: []string{"Local backups and Server upgrades need access to the Portainer API."}},
+		Prompt:  "Also let local processes reach sign-in and the API?",
+		OnEnter: "keep local access to status only",
+	})
+	if err != nil {
+		return err
 	}
+	ips := slices.DeleteFunc(slices.Clone(s.Config.AdminIPs), func(ip string) bool { return ip == s.Address })
+	if yes {
+		ips = append(ips, s.Address)
+	}
+	s.Config.AdminIPs = ips
+	return nil
 }
 
 // Keep each name with its number or address. Long lists run left to

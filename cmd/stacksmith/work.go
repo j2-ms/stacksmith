@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/j2-ms/cli"
 	"github.com/j2-ms/stacksmith/internal/base"
 	"github.com/j2-ms/stacksmith/internal/control"
 	"github.com/j2-ms/stacksmith/internal/plan"
@@ -395,14 +396,14 @@ func (g *guide) inspectChoice(list control.WorkReport, item control.WorkItem, re
 			p.title("Selected" + p.sep() + savedTaskName(current))
 			p.workSources(current)
 		}
-		return g.offerRecheck(&view, current)
+		return g.offerRecheck(&view, current, len(list.Items) > 1)
 	}
 	g.p.workReport(detail, true, g.defaults.verbose)
 	_, err = view.WriteTo(g.p.out)
 	return err
 }
 
-func (g *guide) offerRecheck(view *bytes.Buffer, item control.WorkItem) error {
+func (g *guide) offerRecheck(view *bytes.Buffer, item control.WorkItem, canReturn bool) error {
 	p := g.p
 	p.out = view
 	for {
@@ -424,7 +425,11 @@ func (g *guide) offerRecheck(view *bytes.Buffer, item control.WorkItem) error {
 		if item.Impact != nil {
 			p.text("Type details for the saved review.")
 		}
-		p.text("Enter or n stops here. Type back for the list.")
+		if canReturn {
+			p.text("Enter or n stops here. Type back for the list.")
+		} else {
+			p.text("Enter or n stops here.")
+		}
 		p.title("Recheck on " + item.Host + "? [y/N]")
 		s, err := g.readDecision(view)
 		if err != nil {
@@ -534,19 +539,16 @@ func (g *guide) checkRemoval(x control.RemovalReport) error {
 	p := g.p
 	p.out = &view
 	p.removal(x)
-	p.text("Yes saves a review. Enter cancels without removing anything.")
-	for {
-		p.title("Are external callers ready for removal? [y/N]")
-		s, err := g.readDecision(&view)
-		if err != nil {
-			return err
-		}
-		switch strings.ToLower(s) {
-		case "", "n", "no":
-			return nil
-		case "y", "yes":
-			return g.task([]string{"uninstall", "cli"})
-		}
-		g.diag.warn("Answer y to save a review or press Enter to cancel.")
+	if _, err := view.WriteTo(g.p.out); err != nil {
+		return err
 	}
+	yes, err := g.confirm(cli.Question{
+		Review:  cli.Section{Text: []string{"Yes saves a review for removing the CLI on " + x.Host + ". No files will be removed yet."}},
+		Prompt:  "Are external callers ready for removal?",
+		OnEnter: "cancel without saving a review",
+	})
+	if err != nil || !yes {
+		return err
+	}
+	return g.task([]string{"uninstall", "cli"})
 }

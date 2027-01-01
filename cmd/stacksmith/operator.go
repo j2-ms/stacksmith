@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -197,7 +196,7 @@ const (
 
 func protectedTask(ctx context.Context, args []string, out, errOut io.Writer) int {
 	refuse := func() int {
-		fmt.Fprintln(errOut, "Cannot confirm the original task, terminal or installed copy. Check this host before continuing.")
+		(printer{out: errOut, width: 80, ascii: true}).warn("Cannot confirm the original task, terminal or installed copy. Check this host before continuing.")
 		return taskFailed
 	}
 	if runtime.GOOS != "linux" || os.Geteuid() != 0 || len(args) < 4 {

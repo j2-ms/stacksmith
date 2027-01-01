@@ -179,6 +179,13 @@ func TestReturnPreservesTheOriginalPlanAndAsksBeforeCheckingAnAgent(t *testing.T
 			strings.Count(out.String(), "Settings saved. Installation hasn't started.") != wantSummary {
 			t.Fatal(err, rechecks, out.String())
 		}
+		got := strings.Join(strings.Fields(out.String()), " ")
+		if !strings.Contains(got, "Review saved on cedar: "+item.Created.UTC().Format("2 Jan 2006 15:04:05 UTC")) ||
+			strings.Contains(got, "Type back for the list") ||
+			request.Target == "combined" && !strings.Contains(got, "local Agent Docker access") ||
+			request.Target == "server" && !strings.Contains(got, "Portainer direct Docker access") {
+			t.Fatal(got)
+		}
 	}
 }
 

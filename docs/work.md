@@ -18,6 +18,10 @@ On the **original Linux host**, choose the task you were doing.
 | Preparing application files | Open the completed task. When the original catalogue still matches, use the displayed `verify APP` command with the same paths. Check deployment and runtime health in Portainer separately. |
 | Backing up or staging an archive | Open that attempt on the host where it ran. Compare the [exact files and independent backup receipt](../internal/recovery/README.md) before an isolated restore rehearsal. |
 
+If you saved more than one review for the same role and destination with
+the default settings, `setup` offers the latest one. Run `stacksmith resume`
+to compare earlier choices or open a different review.
+
 In `resume`, select a number to open a task. Type `view 2` to inspect the
 second record and return to the list. Your numbers stay bound to the
 original entries. Enter stops. Your system may ask for sudo access to

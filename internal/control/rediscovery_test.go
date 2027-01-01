@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/j2-ms/stacksmith/internal/base"
 	"github.com/j2-ms/stacksmith/internal/maintenance"
@@ -181,8 +182,15 @@ func TestReconnectRequiresTheSameReviewedInstallation(t *testing.T) {
 func TestSetupHistoryDistinguishesDeferredAndInterruptedWork(t *testing.T) {
 	join := WorkItem{Action: "join", Target: "admin.mydomain.test", Host: "cedar", Status: "unused", ID: "joining"}
 	server := WorkItem{Action: "init", Target: "server", Host: "cedar", Status: "unused", ID: "starting"}
+	server.Created = time.Now().UTC()
+	join.Created = server.Created
 	older, custom := server, server
 	older.ID = "obsolete"
+	older.Created = server.Created.Add(-time.Minute)
+	previousJoin, anotherJoin, simultaneous := join, join, server
+	previousJoin.ID, previousJoin.Created = "prior", older.Created
+	anotherJoin.ID, anotherJoin.Target = "elsewhere", "second.mydomain.test"
+	simultaneous.ID = "same-time"
 	custom.ID, custom.customConfig = "custom", true
 	applied := join
 	applied.Status = "applied"
@@ -201,6 +209,9 @@ func TestSetupHistoryDistinguishesDeferredAndInterruptedWork(t *testing.T) {
 		{"unrelated", []WorkItem{other, filter}, nil, "", ""},
 		{"single plan", []WorkItem{other, join}, []string{join.ID}, "", ""},
 		{"revised list", []WorkItem{server, older}, []string{server.ID}, "", ""},
+		{"same instant", []WorkItem{server, simultaneous}, []string{server.ID, simultaneous.ID}, "", ""},
+		{"same destination", []WorkItem{join, previousJoin}, []string{join.ID}, "", ""},
+		{"different destination", []WorkItem{join, anotherJoin, previousJoin}, []string{join.ID, anotherJoin.ID}, "", ""},
 		{"different inputs", []WorkItem{custom, server, older}, []string{custom.ID, server.ID}, "", ""},
 		{"several", []WorkItem{server, join}, []string{server.ID, join.ID}, "", ""},
 		{"completed before reinstall", []WorkItem{other, applied, server}, nil, join.ID, ""},

@@ -35,6 +35,7 @@ type SetupState struct {
 	Installed                    maintenance.Retained
 	Pending                      []WorkItem
 	EarlierCustom                []WorkItem
+	OlderReviews                 bool
 	receipt, machine             string
 	hasSetupRecord               bool
 }
@@ -114,10 +115,13 @@ func setupHistory(work WorkReport) (SetupState, WorkItem, error) {
 		case "unused":
 			// Correcting a device list leaves the original plan on disk for
 			// audit. Recheck only the latest plan for the same default setup.
-			// Different roles and custom paths still require a choice.
-			if item.Action == "init" && !item.UsesCustomConfig() && slices.ContainsFunc(x.Pending, func(newer WorkItem) bool {
-				return newer.Action == "init" && newer.Target == item.Target && !newer.UsesCustomConfig()
+			// Different roles, destinations, explicit files or tied dates
+			// still require a choice. An ID cannot break a tie in intent.
+			if !item.UsesCustomConfig() && slices.ContainsFunc(x.Pending, func(newer WorkItem) bool {
+				return newer.Action == item.Action && newer.Target == item.Target &&
+					!newer.UsesCustomConfig() && newer.Created.After(item.Created)
 			}) {
+				x.OlderReviews = true
 				continue
 			}
 			x.Pending = append(x.Pending, item)

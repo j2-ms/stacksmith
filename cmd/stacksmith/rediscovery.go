@@ -63,11 +63,21 @@ func (g *guide) rediscover(o options) (bool, error) {
 			return true, g.savedResult(err)
 		}
 	}
+	if x.OlderReviews && len(x.Pending) > 0 {
+		g.p.text("For the same role and default settings, I'm showing the latest review. To see earlier reviews, run")
+		g.p.raw("stacksmith resume")
+	}
 	switch {
 	case x.Installed.Target.Host() != "":
 		return true, g.resumeManagement(x.Host, x.Role, x.Installed.Target.Host(), x.Installed.LoginURL, x.Reconnect)
 	case len(x.Pending) > 1:
 		g.p.text("I found several setup choices. Open the one you want to check.")
+		for _, item := range x.Pending {
+			if item.Action == "init" {
+				g.p.text("Server gives Portainer direct Docker access. Combined gives access to a local Agent.")
+				break
+			}
+		}
 		return true, g.savedResult(g.chooseWork(control.WorkReport{Host: x.Host, Items: x.Pending}))
 	case len(x.Pending) == 1:
 		return true, g.savedResult(g.resumeSetup(x.Pending[0]))
@@ -207,6 +217,16 @@ func (g *guide) confirmReturn(lines []string, question string) (bool, error) {
 }
 
 func (g *guide) resumeSetup(item control.WorkItem) error {
+	if !item.Created.IsZero() {
+		g.p.field("Review saved on "+item.Host, item.Created.UTC().Format("2 Jan 2006 15:04:05 UTC"))
+	}
+	if item.Action == "init" {
+		if item.Target == "combined" {
+			g.p.text("Combined setup gives a local Agent Docker access.")
+		} else {
+			g.p.text("Server setup gives Portainer direct Docker access.")
+		}
+	}
 	if item.UsesCustomConfig() {
 		return g.openWork(control.WorkReport{Host: item.Host, Items: []control.WorkItem{item}}, item)
 	}
@@ -216,7 +236,7 @@ func (g *guide) resumeSetup(item control.WorkItem) error {
 		p.out = &view
 		p.title("Saved Agent setup on " + item.Host)
 		p.text("The Agent would let " + item.Target + " manage Docker on this host.")
-		return g.offerRecheck(&view, item)
+		return g.offerRecheck(&view, item, false)
 	}
 	// A saved Server plan checks local readiness and management DNS only.
 	// It still requires a fresh, separate decision before installation.
