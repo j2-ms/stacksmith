@@ -675,5 +675,8 @@ func (p printer) rollout(x rollout.Progress, o options) {
 		p.next("To withdraw this batch on the coordinator without replacing Agents", o.command("rollout", "discard:"+x.Approval)...)
 	} else if action != "" {
 		p.next(advice, o.command("rollout", action)...)
+		if discard, ok := strings.CutPrefix(x.Discard, "rollout discard:"); ok && plan.ValidID.MatchString(discard) {
+			p.next("Or withdraw the unused batch without contacting any Agents", o.command("rollout", "discard:"+discard)...)
+		}
 	}
 }

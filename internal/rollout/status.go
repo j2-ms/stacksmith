@@ -10,7 +10,10 @@ import (
 // ValidSaved recognizes the persisted v1 format. A status projection may
 // suppress an approval ID and must never stand in for the saved record.
 func (p Progress) ValidSaved() bool {
-	return p.SchemaVersion == 1 && p.Scope == "" && !p.Expired && !p.ReviewChanged && p.Advice == "" &&
+	if (p.Status == "complete" || p.Status == "discarded") && (p.Pending != "" || len(p.Batch) > 0 || p.Approval != "") {
+		return false
+	}
+	return p.SchemaVersion == 1 && p.Scope == "" && !p.Expired && !p.ReviewChanged && p.Advice == "" && p.Discard == "" &&
 		slices.Contains([]string{"approval-required", "verification-required", "verified", "complete", "discarded"}, p.Status)
 }
 
@@ -36,6 +39,11 @@ func (c coordinator) savedStatus(p Progress) Progress {
 	p.Next = ""
 	if action != "" {
 		p.Next = "rollout " + action
+	}
+	// A stale review can still be withdrawn after a disconnect. Never
+	// republish the old approval as a way to do that.
+	if action == "next" && p.Status == "approval-required" && len(p.Batch) > 0 && p.Approval == p.approvalID() {
+		p.Discard = "rollout discard:" + p.discardID()
 	}
 	if action != "approve:"+p.Approval {
 		p.Approval = ""
@@ -90,6 +98,11 @@ func (p Progress) Guidance(now time.Time) (action, advice string) {
 }
 
 func (p Progress) approvalID() string {
+	p.Discard = ""
 	p.Approval, p.Next, p.Scope, p.Advice, p.Expired, p.ReviewChanged = "", "", "", "", false, false
 	return plan.Digest(p)
+}
+
+func (p Progress) discardID() string {
+	return plan.Digest("discard:" + p.Approval)
 }

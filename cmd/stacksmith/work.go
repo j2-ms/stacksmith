@@ -233,6 +233,9 @@ func (p printer) workReport(x control.WorkReport, detail, verbose bool) {
 			}
 			if item.Status == "unused" && !blocked {
 				p.text("Review the task before deciding. Reading it starts nothing.")
+				if item.Action == "maintenance" && strings.HasPrefix(item.Target, "agent-v") {
+					p.warn("Check the Agent rollout on its coordinator first. Finish or withdraw the batch there before discarding a host review.")
+				}
 				p.text("To discard only this unused review and keep its settings")
 				p.command("sudo", installedCLI, "work", "discard", item.ID)
 			}

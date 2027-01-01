@@ -13,6 +13,7 @@ import (
 	"github.com/j2-ms/stacksmith/internal/discovery"
 	"github.com/j2-ms/stacksmith/internal/plan"
 	"github.com/j2-ms/stacksmith/internal/progress"
+	"github.com/j2-ms/stacksmith/internal/state"
 )
 
 func savedWork() (plan.Plan, Receipt) {
@@ -159,10 +160,85 @@ func TestRemovalChecksKeepEveryBlocker(t *testing.T) {
 	if len(checks.Blockers) != 1 || len(checks.Unavailable) != 2 || checks.Err() == nil {
 		t.Fatal(checks)
 	}
-	// Unused previews never block removal. An interrupted operation still needs reconciliation.
+	// Ordinary unused previews never block removal. An interruption still needs reconciliation.
 	checks = h.blockers(h.interrupted)
 	if len(checks.Blockers) != 0 || len(checks.Unavailable) != 2 {
 		t.Fatal(checks)
+	}
+}
+
+func TestRolloutsGuardUpdatesAndRetirement(t *testing.T) {
+	agent := WorkItem{Action: "maintenance", Target: "agent-v2.99.2", Status: "unused"}
+	for _, tc := range []struct {
+		name, progress, want string
+		items                []WorkItem
+	}{
+		{"ordinary previews", "", "", []WorkItem{{Action: "maintenance", Target: "update", Status: "unused"}, {Action: "update", Target: "cli", Status: "unused"}}},
+		{"unused Agent review", "", "work discard ID", []WorkItem{agent}},
+		{"withdrawn batch still has an Agent review", `{"schemaVersion":1,"status":"discarded"}`, "work discard ID", []WorkItem{agent}},
+		{"approval", `{"schemaVersion":1,"status":"approval-required"}`, "rollout discard:ID", nil},
+		{"lost reply", `{"schemaVersion":1,"status":"verification-required","pending":"cedar"}`, "pending verification", nil},
+		{"between batches", `{"schemaVersion":1,"status":"verified"}`, "unfinished rollout", nil},
+		{"damaged", "{", "cannot read rollout", nil},
+		{"pending after discard", `{"schemaVersion":1,"status":"discarded","pending":"cedar"}`, "cannot read rollout progress", nil},
+		{"finished", `{"schemaVersion":1,"status":"complete"}`, "", nil},
+		{"withdrawn", `{"schemaVersion":1,"status":"discarded"}`, "", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := history{WorkReport: WorkReport{State: "present", Items: tc.items}}
+			read := func(path string) ([]byte, error) {
+				if path != state.Home+"/rollout.json" {
+					t.Fatal("unexpected read", path)
+				}
+				if tc.progress == "" {
+					return nil, os.ErrNotExist
+				}
+				return []byte(tc.progress), nil
+			}
+			check := func(err error) {
+				t.Helper()
+				if (err == nil) != (tc.want == "") || err != nil && !strings.Contains(err.Error(), tc.want) {
+					t.Fatalf("want %q, got %v", tc.want, err)
+				}
+			}
+			// CLI-only, service retirement and erasure share these checks.
+			removal := h.blockers(nil)
+			checkRollout(&removal, read)
+			check(removal.Err())
+			for _, r := range []plan.Request{
+				{Action: "update", Target: "cli", PublishedStable: true},
+				{Action: "update", Target: "cli", Candidate: true},
+				{Action: "update", Target: "cli", Tag: "v1.2.3"},
+				{Action: "upgrade"},
+				{Action: "update"},
+				{Action: "update", Target: "server"},
+				{Action: "maintenance", Target: "update"},
+				{Action: "maintenance", Target: "update-server"},
+				{Action: "maintenance", Target: "enable"},
+			} {
+				check(h.checkUpdate(r, read))
+			}
+		})
+	}
+}
+
+func TestRolloutGuardDistinguishesAnInterruptedCLIUpdate(t *testing.T) {
+	absent := func(string) ([]byte, error) { return nil, os.ErrNotExist }
+	stable := plan.Request{Action: "update", Target: "cli", PublishedStable: true}
+	trial := plan.Request{Action: "update", Target: "cli", Candidate: true}
+	h := history{WorkReport: WorkReport{State: "present", Items: []WorkItem{{Action: "update", Target: "cli", Status: "uncertain"}}}}
+	if h.checkUpdate(stable, absent) != nil || h.checkUpdate(trial, absent) == nil || h.checkUpdate(plan.Request{Action: "upgrade"}, absent) == nil {
+		t.Fatal("lost the distinction between recovering the CLI and starting a trial or service upgrade")
+	}
+	h.Items[0] = WorkItem{Action: "maintenance", Target: "agent-v2.99.2", Status: "uncertain"}
+	if h.checkUpdate(stable, absent) == nil || h.blockers(nil).Clear() {
+		t.Fatal("interrupted Agent change did not block replacement and removal")
+	}
+	for _, status := range []string{"discarded", "superseded", "expired", "applied"} {
+		h.Items[0].Status = status
+		if h.checkUpdate(stable, absent) != nil || !h.blockers(nil).Clear() {
+			t.Fatal("inactive Agent review stranded the CLI", status)
+		}
 	}
 }
 

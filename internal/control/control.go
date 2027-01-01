@@ -76,7 +76,7 @@ func prepare(ctx context.Context, s discovery.Snapshot, r plan.Request, current 
 		if r.Target != "" || r.Config != "" || len(r.Catalogs) != 0 {
 			return operation{}, errors.New("Use upgrade on the local host without a target or settings.")
 		}
-		if err := upgradeReady(ctx, s.Host); err != nil {
+		if err := updateReady(ctx, s.Host, r); err != nil {
 			return operation{}, err
 		}
 		c, err := maintenance.PlanUpgrade(ctx, s)
@@ -90,6 +90,14 @@ func prepare(ctx context.Context, s discovery.Snapshot, r plan.Request, current 
 				target = "update"
 			} else {
 				return operation{}, errors.New("use update or update server")
+			}
+		}
+		// A manual update or newly enabled timer can change the Agent
+		// or its Server. Keep timer pauses and the coordinator's own
+		// version-specific Agent operation available.
+		if target == "update" || target == "update-server" || target == "enable" {
+			if err := updateReady(ctx, s.Host, r); err != nil {
+				return operation{}, err
 			}
 		}
 		c, e := maintenance.Plan(ctx, s, target)
@@ -160,15 +168,8 @@ func build(ctx context.Context, now time.Time, r plan.Request, current, version 
 			} else if err := cliupdate.Validate(r.Tag, r.Commit); err != nil {
 				return p, op, err
 			}
-			if r.Candidate {
-				// The stable CLI will need a complete journal to establish
-				// what happened if the candidate cannot start.
-				h := inspectHistory(ctx, host, "")
-				checks := h.blockers(nil)
-				checkRollout(&checks)
-				if h.State != "present" || !checks.Clear() {
-					return p, op, errors.New("Resolve unfinished work before a CLI trial. Check stacksmith work and rollout status. Use stacksmith resume to revisit an existing plan.")
-				}
+			if err := updateReady(ctx, host, r); err != nil {
+				return p, op, err
 			}
 			c, err := cliupdate.Plan(ctx, r, version)
 			if err != nil {
@@ -229,24 +230,33 @@ func authorized() error {
 	return nil
 }
 
-// A coordinator may already own the Agent version. Do not let a local
-// upgrade supersede its batch or uncertain operation on a managed host.
-func upgradeReady(ctx context.Context, host string) error {
-	checks := cliupdate.RemovalChecks{}
-	checkRollout(&checks)
-	if !checks.Clear() {
-		return errors.New("Cannot confirm the Agent rollout is complete. Check rollout status and resolve pending work on the coordinator before upgrading.")
-	}
+// Check both ends of a rollout at preview and again under the apply lock.
+// Replacing a coordinator could strand its batch or revive it on rollback.
+func updateReady(ctx context.Context, host string, r plan.Request) error {
 	h := inspectHistory(ctx, host, "")
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if h.Incomplete() {
+	return h.checkUpdate(r, state.Read)
+}
+
+func (h history) checkUpdate(r plan.Request, read func(string) ([]byte, error)) error {
+	checks := h.rolloutChecks()
+	checkRollout(&checks, read)
+	if err := checks.Err(); err != nil {
+		return err
+	}
+	// A trial needs a complete journal for recovery. A stable update can
+	// still recover from an earlier interrupted CLI replacement.
+	if r.Candidate && (h.State != "present" || h.Incomplete()) {
+		return errors.New("Resolve unfinished work before a CLI trial. Check stacksmith work and rollout status. Use stacksmith resume to revisit an existing plan.")
+	}
+	if r.Action == "upgrade" && h.Incomplete() {
 		return errors.New("Cannot confirm earlier work. Check saved plans and the operation journal before upgrading.")
 	}
 	for _, item := range h.Items {
-		if item.Status == "unused" && item.Action == "maintenance" && strings.HasPrefix(item.Target, "agent-v") {
-			return errors.New("An Agent rollout plan is still open. Check the coordinator before upgrading this host.")
+		if item.Status == "uncertain" && (item.Action == "" || item.agentRollout()) {
+			return errors.New("Cannot rule out an interrupted Agent rollout. Check the host journal and coordinator before continuing.")
 		}
 	}
 	return nil

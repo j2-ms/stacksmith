@@ -60,6 +60,7 @@ type Progress struct {
 	ReviewChanged bool   `json:"reviewChanged,omitempty"`
 	Expired       bool   `json:"expired,omitempty"`
 	Advice        string `json:"advice,omitempty"`
+	Discard       string `json:"discard,omitempty"`
 }
 
 type coordinator struct {
@@ -282,11 +283,16 @@ func (c coordinator) approve(ctx context.Context, p *Progress, id string) error 
 	if p.Status != "approval-required" || p.Pending != "" || len(p.Batch) == 0 || !plan.ValidID.MatchString(id) || id != p.Approval {
 		return errors.New("expected the full current batch approval ID")
 	}
-	p.Approval = ""
-	p.Next = ""
 	if id != p.approvalID() {
 		return errors.New("batch identity mismatch")
 	}
+	// A later host can still have a legacy deadline. Check the entire
+	// batch before contacting any host and again before first dispatch.
+	if p.batchExpired(c.now()) {
+		return errors.New("Batch expired. Review a fresh batch with rollout next.")
+	}
+	p.Approval = ""
+	p.Next = ""
 	for len(p.Batch) > 0 {
 		x := p.Batch[0]
 		if err := c.confirm(ctx, *p); err != nil {
@@ -296,7 +302,11 @@ func (c coordinator) approve(ctx context.Context, p *Progress, id string) error 
 		if err != nil {
 			return err
 		}
-		if a.ID != x.PreviousID || a.Image != x.PreviousImage || !x.Expires.IsZero() && !c.now().Before(x.Expires) {
+		now := c.now()
+		if p.batchExpired(now) {
+			return errors.New("Batch expired. Review a fresh batch with rollout next.")
+		}
+		if a.ID != x.PreviousID || a.Image != x.PreviousImage || !x.Expires.IsZero() && !now.Before(x.Expires) {
 			return fmt.Errorf("%s changed or approval expired; review and run rollout next", x.Host)
 		}
 		p.Pending = x.Host
@@ -357,7 +367,8 @@ func (c coordinator) run(ctx context.Context, p Progress, target string) (Progre
 	case op == "discard" && hasArg:
 		// This only withdraws the coordinator's batch, never remote host
 		// evidence. A pending dispatch must be verified, never discarded.
-		if p.Status != "approval-required" || p.Pending != "" || len(p.Batch) == 0 || !plan.ValidID.MatchString(arg) || arg != p.Approval || arg != p.approvalID() {
+		if p.Status != "approval-required" || p.Pending != "" || len(p.Batch) == 0 || p.Approval != p.approvalID() ||
+			(arg != p.Approval && arg != p.discardID()) {
 			return p, errors.New("Use the full unused batch ID. Check rollout status and resolve any pending verification.")
 		}
 		p.Batch, p.Approval, p.Status, p.Next = nil, "", "discarded", "rollout status"

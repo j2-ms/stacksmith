@@ -1,11 +1,47 @@
 package rollout
 
 import (
+	"context"
 	"testing"
 	"time"
 
+	"github.com/j2-ms/stacksmith/internal/fleet"
 	"github.com/j2-ms/stacksmith/internal/plan"
 )
+
+func TestMixedBatchExpiryStopsBeforeFirstDispatch(t *testing.T) {
+	for _, when := range []string{"overnight", "during recheck"} {
+		t.Run(when, func(t *testing.T) {
+			h := newHarness(t)
+			h.must(t, "start:alpha")
+			h.must(t, "approve:"+h.stored.Approval)
+			remote := h.remote
+			h.remote = func(ctx context.Context, inv fleet.Inventory, name string, args []string) ([]fleet.Result, error) {
+				h.legacy = name == "charlie"
+				return remote(ctx, inv, name, args)
+			}
+			h.must(t, "next")
+			if len(h.stored.Batch) != 2 || !h.stored.Batch[0].Expires.IsZero() || h.stored.Batch[1].Expires.IsZero() {
+				t.Fatal("expected a current Agent followed by a legacy Agent", h.stored)
+			}
+			before, calls := plan.Digest(h.stored), h.calls
+			if when == "overnight" {
+				h.clock = h.clock.Add(24 * time.Hour)
+			} else {
+				h.remote = func(ctx context.Context, inv fleet.Inventory, name string, args []string) ([]fleet.Result, error) {
+					if name == "bravo" && args[0] == "discover" {
+						h.clock = h.stored.Batch[1].Expires
+					}
+					return remote(ctx, inv, name, args)
+				}
+			}
+			if h.step("approve:"+h.stored.Approval) == nil || len(h.applied) != 1 || before != plan.Digest(h.stored) ||
+				when == "overnight" && h.calls != calls || h.savedStatus(h.stored).Next != "rollout next" {
+				t.Fatal("stale batch changed a host or consumed approval", h.stored)
+			}
+		})
+	}
+}
 
 func TestReturnToRolloutTomorrow(t *testing.T) {
 	h := newHarness(t)

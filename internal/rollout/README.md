@@ -115,6 +115,9 @@ If the coordinator changed, `reviewChanged: true` directs you to a fresh
 batch. To stop before any pending dispatch, record the separate host IDs
 with `rollout status --verbose` and withdraw the batch on the trusted
 coordinator. Use the same protected inventory and the full batch ID.
+If a legacy review expired or the coordinator changed, use the separate
+withdrawal command from `rollout status` (the optional `discard` field in
+JSON). Its ID can only withdraw that batch. It cannot approve an update.
 
 ```bash
 read -r -p 'Unused batch ID ' batch &&
