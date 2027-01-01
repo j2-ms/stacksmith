@@ -19,6 +19,15 @@ func syntheticUnit(name, trigger string) string {
 	return out.String()
 }
 
+func TestUnitRefusalIdentifiesTheCheckWithoutItsValue(t *testing.T) {
+	original := syntheticUnit(observerTimer, observerTimer)
+	data := strings.Replace(original, "DropInPaths=", "DropInPaths=/private/settings.conf", 1)
+	_, _, err := parseUnit(data, observerTimer, observerTimer)
+	if err == nil || !strings.Contains(err.Error(), "DropInPaths for "+observerTimer) || strings.Contains(err.Error(), "private") {
+		t.Fatal(err)
+	}
+}
+
 func TestEffectiveUnitAndReverseDependencies(t *testing.T) {
 	for _, trigger := range []string{timer, observerTimer, socket} {
 		for _, name := range []string{trigger, partner(trigger)} {

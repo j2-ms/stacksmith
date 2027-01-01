@@ -42,7 +42,13 @@ ss=/usr/local/bin/stacksmith
 if [[ ! -f /observer-boot ]]; then
   observer=stacksmith-observer
   echo "Retiring only the observer units"
-  trap 'echo "Observer check stopped at line $LINENO" >&2; systemctl show --all -p Id,Names,LoadState,FragmentPath,DropInPaths,NeedDaemonReload,UnitFileState,ActiveState,Job,RequiredBy,RequisiteOf,BoundBy,ConsistsOf,PropagatesStopTo,UpheldBy,WantedBy,TriggeredBy,Triggers "$observer.timer" "$observer.service" >&2' ERR
+  observer_diagnostics() {
+    echo "Observer check stopped at line $1" >&2
+    for unit in "$observer".{timer,service}; do
+      systemctl show --all --no-pager -p Id,Names,LoadState,FragmentPath,DropInPaths,NeedDaemonReload,UnitFileState,ActiveState,Job,RequiredBy,RequisiteOf,BoundBy,ConsistsOf,PropagatesStopTo,UpheldBy,WantedBy,TriggeredBy,Triggers "$unit" >&2
+    done
+  }
+  trap 'observer_diagnostics "$LINENO"' ERR
   report=/run/stacksmith-observer/health.json
   mkdir -m 0750 /run/stacksmith-observer
   "$ss" brief --json >"$report" || test "$?" = 2

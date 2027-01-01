@@ -2,6 +2,7 @@ package retire
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 )
@@ -33,27 +34,32 @@ func bootLink(name string) string { return unitDir + target(name) + ".wants/" + 
 // Refuse incomplete evidence rather than treating a missing property as
 // empty. No outside unit may be stopped, restarted or activated indirectly.
 func parseUnit(out, name, trigger string) (active, enabled bool, err error) {
+	// Only return fixed property names and known units. A unit or drop-in
+	// may contain private paths and commands that must not appear in logs.
+	refuse := func(field string) (bool, bool, error) {
+		return false, false, fmt.Errorf("Check %s for %s. %w", field, name, errUnit)
+	}
 	props := make(map[string]string)
 	for _, line := range strings.Split(strings.TrimSuffix(out, "\n"), "\n") {
 		k, v, ok := strings.Cut(line, "=")
 		if _, seen := props[k]; !ok || seen {
-			return false, false, errUnit
+			return refuse("systemctl output")
 		}
 		props[k] = v
 	}
 	for _, key := range strings.Split(serviceProps, ",") {
 		if _, ok := props[key]; !ok {
-			return false, false, errUnit
+			return refuse(key)
 		}
 	}
 	if props["Id"] != name || props["Names"] != name || props["LoadState"] != "loaded" ||
 		props["FragmentPath"] != unitDir+name || props["NeedDaemonReload"] != "no" ||
 		!slices.Contains([]string{"active", "inactive"}, props["ActiveState"]) {
-		return false, false, errUnit
+		return refuse("unit identity and state")
 	}
 	for _, key := range []string{"DropInPaths", "Job", "RequiredBy", "RequisiteOf", "BoundBy", "ConsistsOf", "PropagatesStopTo", "UpheldBy"} {
 		if props[key] != "" {
-			return false, false, errUnit
+			return refuse(key)
 		}
 	}
 	active = props["ActiveState"] == "active"
@@ -61,11 +67,11 @@ func parseUnit(out, name, trigger string) (active, enabled bool, err error) {
 		enabled = props["UnitFileState"] == "enabled"
 		if !enabled && props["UnitFileState"] != "disabled" || enabled && props["WantedBy"] != target(trigger) ||
 			!enabled && props["WantedBy"] != "" || props["TriggeredBy"] != "" || props["Triggers"] != partner(trigger) {
-			return false, false, errUnit
+			return refuse("activation and dependencies")
 		}
 	} else if name != partner(trigger) || props["UnitFileState"] != "static" || props["WantedBy"] != "" ||
 		props["TriggeredBy"] != trigger || props["Triggers"] != "" || active && trigger != socket {
-		return false, false, errUnit
+		return refuse("service state and triggers")
 	}
 	return active, enabled, nil
 }
