@@ -175,6 +175,8 @@ func TestRolloutFreshBatchKeepsPlanIDsInVerboseOutput(t *testing.T) {
 					checkRolloutPlanID(t, got, x.Verified[0].PlanID, verbose)
 				}
 				if strings.Contains(text, "Save the remaining") || strings.Contains(got, stale) || strings.Contains(got, "approve:") ||
+					strings.Contains(text, "Earlier review for spark") != (x.Status == "verified") ||
+					strings.Contains(text, "Verified Agents stay in place") != (len(x.Verified) > 0 && x.Discard != "") ||
 					strings.Contains(got, x.Batch[0].PreviousID) != verbose || plan.Digest(x) != before {
 					t.Fatal(state, width, got)
 				}
@@ -285,7 +287,8 @@ func TestRolloutFinishedAndChangedCoordinator(t *testing.T) {
 			if strings.Contains(got, "interrupt management") || strings.Contains(got, "rollout next") ||
 				strings.Contains(got, "approve:") || strings.Contains(got, "discard:") || !strings.Contains(got, "spark") ||
 				strings.Contains(got, x.Verified[0].ContainerID) != verbose ||
-				strings.Contains(got, "04:05:06 UTC") != verbose || strings.Contains(got, "work --verbose") != (status == "discarded") {
+				strings.Contains(got, "04:05:06 UTC") != verbose || strings.Contains(got, "work --verbose") != (status == "discarded") ||
+				strings.Contains(got, "Verified Agents stay in place") != (status == "discarded") {
 				t.Fatal(got)
 			}
 		}
@@ -299,12 +302,13 @@ func TestRolloutStoppedGuidesHostReviewChecks(t *testing.T) {
 			for _, verbose := range []bool{false, true} {
 				o := options{inventory: "fleet.yml", verbose: verbose}
 				got := inspectionScreen(t, width, o, x, 0)
-				if strings.Contains(got, "work discard") || strings.Contains(got, "sudo stacksmith rollout") {
+				if strings.Contains(got, "work discard") || strings.Contains(got, "sudo stacksmith rollout") ||
+					strings.Contains(got, "Verified Agents") {
 					t.Fatal(got)
 				}
 				text := strings.Join(strings.Fields(got), " ")
-				for _, part := range []string{"rollout stopped", "Verified Agents stay in place", "unused reviews on each Agent host",
-					"sudo stacksmith work --verbose", "host and full plan ID", "coordinator journal",
+				for _, part := range []string{"rollout stopped", "unused reviews on each Agent host",
+					"sudo stacksmith work --verbose", "host and full plan ID", "earlier batch", "coordinator journal",
 					"/var/lib/stacksmith/operations.jsonl", "Leave unmatched reviews alone"} {
 					var ok bool
 					if _, text, ok = strings.Cut(text, part); !ok {

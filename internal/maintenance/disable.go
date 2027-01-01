@@ -104,7 +104,11 @@ func disableImpact(s discovery.Snapshot, owner installation) plan.Impact {
 		}
 		return i.WithResult(review...)
 	}
-	review := []string{i.Changes[0], "The service keeps running if active. No other schedules change."}
+	scope := "No other schedules change."
+	if !m.ServiceRunning() {
+		scope = "The service keeps running if active. " + scope
+	}
+	review := []string{i.Changes[0], scope}
 	review = append(review, i.Preserves[warnings:]...)
 	if owner == legacyJob {
 		review = append(review, "Only the legacy owner should resume this timer.")

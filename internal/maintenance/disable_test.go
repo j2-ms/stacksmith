@@ -147,7 +147,8 @@ func TestDisableOnlyTheTimer(t *testing.T) {
 					t.Fatalf("missing %q: %+v", want, i)
 				}
 			}
-			if !strings.Contains(brief, "missed run") || strings.Contains(brief, "legacy owner") != (owner == legacyJob) ||
+			if strings.Contains(brief, "if active") || strings.Contains(brief, "No other schedules change.") == m.Disabled() ||
+				!strings.Contains(brief, "missed run") || strings.Contains(brief, "legacy owner") != (owner == legacyJob) ||
 				!m.Disabled() && !strings.Contains(brief, string(owner)+" "+discovery.TimerName) ||
 				(len(i.Result()) != 0) != m.Disabled() {
 				t.Fatal("incorrect pause review", brief)

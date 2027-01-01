@@ -58,23 +58,29 @@ func (g *guide) scheduleTask() ([]string, error) {
 	if action == "enable" {
 		verb = "resume"
 	}
+	prompt := "Type " + verb + " to review. Enter keeps the schedule."
 	for {
-		choice, err := g.read("Type " + verb + " to review. Enter keeps the schedule.")
+		choice, err := g.read(prompt)
 		if err != nil || choice == "" {
 			return nil, backOr(err)
 		}
 		if choice == verb {
 			return []string{"maintenance", action}, nil
 		}
-		g.diag.warn("Choose " + verb + " or press Enter.")
+		g.diag.warn("Choose " + verb + " to review or press Enter to keep the schedule.")
+		prompt = ""
 	}
 }
 
 func (p printer) scheduleAdvice(s discovery.Snapshot) {
-	if !s.Maintenance.Installed && len(s.Maintenance.Pending) == 0 &&
-		!slices.ContainsFunc(s.Issues, func(issue string) bool {
+	if !s.Maintenance.Installed {
+		// Status already identifies missing coverage and pending work.
+		// An unreadable timer is not evidence of an absent installation.
+		if len(s.Maintenance.Pending) > 0 || slices.ContainsFunc(s.Issues, func(issue string) bool {
 			return strings.HasPrefix(issue, "maintenance.") && strings.HasSuffix(issue, "-unreadable")
 		}) {
+			p.scheduleNext(s, "")
+		}
 		return
 	}
 	action, reason := maintenance.ScheduleChoice(s)
@@ -116,8 +122,8 @@ func (g *guide) backupForUpgrade(o options, cause error) error {
 	var view bytes.Buffer
 	p := g.p
 	p.out = &view
+	p.title("Type backup to review an encrypted backup. Enter stops here.")
 	for {
-		p.title("Type backup to review an encrypted backup. Enter stops here.")
 		s, err := g.readDecision(&view)
 		if err != nil {
 			return err
@@ -160,7 +166,6 @@ func (g *guide) chooseBaseline() ([]string, error) {
 		return nil, errors.New("Cannot read the local inventory.")
 	}
 	g.p.title(s.Host + g.p.sep() + "Record the current setup")
-	g.p.text("A baseline saves a reference for comparison. Existing owners keep control.")
 	if !s.Docker {
 		const incomplete = "Docker inventory incomplete. The number of containers is unknown."
 		if os.Geteuid() == 0 {
@@ -200,16 +205,16 @@ func (g *guide) chooseBaseline() ([]string, error) {
 		return []string{"plan", "adopt", "all"}, nil
 	}
 	g.p.text("Found" + g.p.sep() + strings.Join(detected, ", "))
-	g.p.text("Existing baselines cannot be overwritten.")
+	g.p.text("Choose what to save for comparison. Existing baselines cannot be overwritten.")
 	label, initial := "Component", "all"
 	if unchecked {
-		label, initial = "Choose one listed component. Enter cancels.", ""
+		label, initial = "Component. Enter cancels.", ""
 	}
 	target, err := g.ask(question{label, initial, func(s string) error {
 		if s == initial || slices.Contains(detected, s) {
 			return nil
 		}
-		return errors.New("Choose " + strings.Join(detected, ", ") + " or press Enter.")
+		return errors.New("Choose a listed component.")
 	}})
 	if err != nil || target == "" {
 		return nil, backOr(err)

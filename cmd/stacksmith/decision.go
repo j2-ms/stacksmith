@@ -122,7 +122,7 @@ func decisionPrompt(x plan.Plan) (question, word string) {
 			return "Check the saved baselines on " + host + "?", ""
 		}
 		if r.Target == "" || r.Target == "all" {
-			return "Record baselines for all recognized components on " + host + "?", ""
+			return "Save the new baselines on " + host + "?", ""
 		}
 		return "Record a baseline for " + r.Target + " on " + host + "?", ""
 	case "prepare":

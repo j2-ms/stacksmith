@@ -82,7 +82,7 @@ func TestAdoptionOffersOnlyObservedComponents(t *testing.T) {
 		{"verify before maintenance", unverified, "maintenance\n", "", "stacksmith adopt --component maintenance --plan", "> ", applyFailed},
 		{"verified maintenance", verified, "", "all", "Found only maintenance", "> ", nil},
 		{"complete", known, "\n", "all", "portainer, applications", "applications, applications", nil},
-		{"absent component", known, "agent\napplications\n", "applications", "Choose portainer, applications or press Enter.", "Try again", nil},
+		{"absent component", known, "agent\napplications\n", "applications", "Choose a listed component.", "or press Enter", nil},
 		{"partial", incomplete, "all\nmaintenance\nportainer\n", "portainer", "Maintenance checks are incomplete", "Enter for all", nil},
 		{"partial cancelled", incomplete, "\n", "", "Enter cancels.", "Enter for all", back},
 		{"change of mind", known, "b\n", "", "portainer, applications", "Checking all", back},
@@ -305,6 +305,7 @@ func TestUpgradeBackupNeedsSeparateFreshApprovals(t *testing.T) {
 		err     error
 	}{
 		{"refuse backup", []freshAnswer{{"Type backup", "\n\n"}}, 1, nil},
+		{"correct backup choice", []freshAnswer{{"Type backup", "typo\nbackup\n"}, {"Type backup or press Enter", "\n"}}, 1, nil},
 		{"quit", []freshAnswer{{"Type backup", "q\n"}}, 1, quit},
 		{"defer backup", []freshAnswer{offer, {backup.ID, "n\n\n"}}, 2, nil},
 		{"lost terminal", []freshAnswer{offer, {backup.ID, "yes"}}, 2, io.EOF},
@@ -363,6 +364,9 @@ func TestUpgradeBackupNeedsSeparateFreshApprovals(t *testing.T) {
 				}
 			}
 			err := g.task([]string{"upgrade"})
+			if tc.name == "correct backup choice" && strings.Count(out.String(), "Type backup to review") != 1 {
+				t.Fatal("repeated the entire question after the correction", out.String())
+			}
 			if !errors.Is(err, tc.err) || !slices.Equal(calls, want[:tc.calls]) ||
 				strings.Contains(out.String(), "Backup verified") != (tc.calls >= 4) ||
 				strings.Contains(out.String(), "Portainer Server: changed") != (tc.calls == 5) ||
@@ -434,23 +438,35 @@ func TestUpgradeStopsWithTheReportedComponentOutcomes(t *testing.T) {
 }
 
 func TestUpgradeNeverOffersToReplaceUncertainEvidence(t *testing.T) {
-	for _, args := range []string{"upgrade", "upgrade --plan", "plan upgrade", "update server --plan", "plan update server"} {
-		for _, missing := range []bool{false, true} {
-			if missing && args == "upgrade" {
-				continue // The interactive offer has separate fresh-decision tests.
-			}
-			var out bytes.Buffer
-			g := simulatedTask(t, &out, "backup\nupgrade\n")
-			g.direct, g.p.guided, g.diag.guided = true, false, false
-			g.run = func(_ context.Context, o options) (any, int, error) {
-				if missing {
-					return nil, 1, recovery.ErrBackupRequired
+	for _, args := range []string{"upgrade", "upgrade --plan", "plan upgrade",
+		"update server", "update server --plan", "plan update server",
+		"maintenance update-server", "maintenance update-server --plan", "plan maintenance update-server"} {
+		for _, verbose := range []bool{false, true} {
+			for _, missing := range []bool{false, true} {
+				if missing && args == "upgrade" {
+					continue // The interactive offer has separate fresh-decision tests.
 				}
-				return nil, 1, errors.New("Backup identity mismatch. Preserve the evidence.")
-			}
-			if err := g.task(strings.Fields(args)); !errors.Is(err, applyFailed) || strings.Contains(out.String(), "Type backup") ||
-				strings.Contains(out.String(), "\nsudo stacksmith backup portainer --plan\n") != missing {
-				t.Fatal(args, err, out.String())
+				var out, diag bytes.Buffer
+				g := simulatedTask(t, &out, "backup\nupgrade\n")
+				g.direct, g.p.guided, g.diag.guided = true, false, false
+				g.diag.out, g.diag.width = &diag, 20
+				o, err := parse(strings.Fields(args))
+				if err != nil {
+					t.Fatal(err)
+				}
+				o.verbose, g.defaults.verbose = verbose, verbose
+				g.run = func(_ context.Context, o options) (any, int, error) {
+					if missing {
+						return nil, 1, fmt.Errorf("Missing receipt. %w", recovery.ErrBackupRequired)
+					}
+					return nil, 1, errors.New("Backup identity mismatch. Preserve the evidence.")
+				}
+				if code := directExit(g.perform(o), g.diag); code != 1 || out.Len() != 0 ||
+					strings.Contains(diag.String(), "Type backup") || strings.Contains(diag.String(), "apply --plan") ||
+					strings.Contains(diag.String(), "\nsudo stacksmith backup portainer --plan\n") != missing ||
+					strings.Contains(diag.String(), "Preserve") == missing {
+					t.Fatal(args, verbose, code, out.String(), diag.String())
+				}
 			}
 		}
 	}

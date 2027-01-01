@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -171,7 +172,7 @@ func TestMaintenanceKeepsVisibleRisksAndAnExplicitChoice(t *testing.T) {
 			args, err := g.scheduleTask()
 			plain := strings.Join(strings.Fields(out.String()), " ")
 			if err != nil || !slices.Equal(args, []string{"maintenance", "disable"}) ||
-				strings.Contains(plain, "Type resume") || !strings.Contains(plain, "Choose pause") ||
+				strings.Contains(plain, "Type resume") || strings.Count(plain, "Type pause") != 1 || strings.Count(plain, "Choose pause") != 1 ||
 				strings.Contains(plain, "Automatic Server updates are off.") != verbose {
 				t.Fatal(args, err, out.String())
 			}
@@ -179,6 +180,44 @@ func TestMaintenanceKeepsVisibleRisksAndAnExplicitChoice(t *testing.T) {
 				"Last maintenance service result: exit-code", "A running update can continue"} {
 				if strings.Count(plain, part) != 1 {
 					t.Fatal(part, out.String())
+				}
+			}
+		}
+	}
+}
+
+func TestUnknownMaintenanceUnitsDoNotSuggestAnAbsentTimer(t *testing.T) {
+	s := discovery.Snapshot{Host: "cedar", OS: "linux", Issues: []string{
+		"docker.unavailable", "maintenance.service-unknown", "maintenance.timer-unknown", "maintenance.journal-unreadable",
+	}}
+	for _, width := range []int{20, 44, 80} {
+		for _, verbose := range []bool{false, true} {
+			for _, cmd := range []string{"status", "maintenance"} {
+				var out bytes.Buffer
+				o := options{args: []string{cmd}, verbose: verbose}
+				g := simulatedTask(t, &out, "pause\nyes\n")
+				g.p.width, g.p.guided = width, false
+				want := "Maintenance service and timer unknown."
+				if cmd == "status" {
+					g.p.render(s, o, 2)
+				} else {
+					want = "Cannot confirm the schedule."
+					g.run = func(_ context.Context, o options) (any, int, error) {
+						if !slices.Equal(o.args, []string{"status"}) {
+							t.Fatal("unexpected action", o)
+						}
+						return s, 2, nil
+					}
+					if code := g.startTask(o, false); code != 0 {
+						t.Fatal(code, out.String())
+					}
+				}
+				plain := strings.Join(strings.Fields(out.String()), " ")
+				if strings.Count(plain, want) != 1 || strings.Count(plain, "Recovery status unknown") != 1 ||
+					strings.Contains(plain, "No installed") || strings.Contains(plain, "No timer") ||
+					strings.Contains(plain, "--plan") || strings.Contains(out.String(), "> ") ||
+					strings.Contains(out.String(), "\nsudo stacksmith status\n") != (os.Geteuid() != 0) {
+					t.Fatal(cmd, width, verbose, out.String())
 				}
 			}
 		}

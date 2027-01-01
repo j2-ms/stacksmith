@@ -57,18 +57,25 @@ func (p printer) recoveryEvidence(item control.WorkItem) {
 		p.raw(e.Archive)
 	}
 	if e.Receipt != "" {
-		if e.Archive != "" {
-			p.text("Verification file for this attempt")
-		} else {
+		switch {
+		case e.State == recovery.CompleteArchive:
+			p.text("Verification file")
+		case e.Archive != "":
+			p.text("Expected verification file")
+		case e.State == recovery.SavedReceipt:
 			p.text("Receipt path for this attempt")
+		default:
+			p.text("Expected backup receipt")
 		}
 		p.raw(e.Receipt)
 	}
 	if item.Status != "applied" {
-		p.warn("The operation remains unresolved. Compare the journal and private files with the independent backup receipt. Do not replay it.")
-		if item.Action != "backup" {
-			p.warn("Do not import or delete files from this attempt.")
+		if item.Action == "backup" {
+			p.warn("The operation remains unresolved. Check the journal and preserve the backup records. Do not replay it.")
+			return
 		}
+		p.warn("The operation remains unresolved. Compare the journal and private files with the independent backup receipt. Do not replay it.")
+		p.warn("Do not import or delete files from this attempt.")
 		return
 	}
 	switch e.State {
@@ -78,7 +85,11 @@ func (p printer) recoveryEvidence(item control.WorkItem) {
 		p.text("Compare the app, snapshot and checksum with the independent backup receipt. Stop on any mismatch.")
 		p.text("Import only in isolation. Check the restored data and permissions before removing the private plaintext copy.")
 	default:
-		p.warn("Preserve the evidence. Do not import or delete files from this attempt.")
+		if item.Action == "backup" {
+			p.warn("Do not rely on this backup until you verify its receipt.")
+		} else {
+			p.warn("Preserve the evidence. Do not import or delete files from this attempt.")
+		}
 	}
 }
 
@@ -131,7 +142,7 @@ func (p printer) protectionReceipt(x control.Receipt, verbose bool) {
 		p.text("Live data is unchanged.")
 		if f.Archive != "" {
 			p.raw(f.Archive)
-			p.text("Compare this file with your independent backup receipt")
+			p.text("Compare VERIFIED.json with your independent backup receipt")
 			p.raw(f.Receipt)
 			p.text("Snapshot ID")
 			p.raw(f.Snapshot)
@@ -147,8 +158,8 @@ func (p printer) protectionReceipt(x control.Receipt, verbose bool) {
 	case "egress":
 		if x.Target == "init" {
 			if len(x.Egress.Deployment) == 0 {
-				p.title(x.Host + p.sep() + "Check the Iron Proxy files")
-				p.text("Deployment and client trust are separate.")
+				p.title(x.Host + p.sep() + "Iron Proxy files verified")
+				p.text("Check the container user and group on that host before deploying. Configure client trust separately.")
 				return
 			}
 			p.title(x.Host + p.sep() + x.Egress.Deployment[0])

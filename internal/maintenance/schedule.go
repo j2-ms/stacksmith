@@ -60,6 +60,9 @@ func ScheduleChoice(s discovery.Snapshot) (action, reason string) {
 	if slices.Contains(s.Issues, "maintenance.config-unreadable") || slices.Contains(s.Issues, "maintenance.script-unreadable") {
 		return "", "An administrator needs to check the private updater files."
 	}
+	if !m.Installed {
+		return "", "Cannot confirm the schedule. Check systemd and the private updater files on this host."
+	}
 	if err := pauseState(s); err != nil {
 		return "", err.Error()
 	}

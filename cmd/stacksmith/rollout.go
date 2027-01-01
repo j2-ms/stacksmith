@@ -40,6 +40,11 @@ func rolloutTitle(x rollout.Progress, action string) string {
 func (p printer) rolloutHosts(x rollout.Progress, verbose, showPlanIDs bool) {
 	for i, b := range x.Batch {
 		label := b.Host
+		if x.Status == "verified" {
+			// A resumed verification can leave other host reviews from
+			// the previous batch. They need a fresh batch to proceed.
+			label = "Earlier review for " + label
+		}
 		if b.Host == x.Canary {
 			label += " (first Agent)"
 		}
@@ -88,9 +93,12 @@ func (p printer) rolloutHosts(x rollout.Progress, verbose, showPlanIDs bool) {
 func (p printer) rolloutAction(x rollout.Progress, o options, action string) {
 	if action == "status" {
 		if x.Status == "discarded" {
-			p.text("Verified Agents stay in place. Check for unused reviews on each Agent host.")
+			if len(x.Verified) > 0 {
+				p.text("Verified Agents stay in place.")
+			}
+			p.text("Check for unused reviews on each Agent host.")
 			p.raw(sudoCLI + "work --verbose")
-			p.text("Match the host and full plan ID to this rollout in the coordinator journal.")
+			p.text("Match the host and full plan ID to an earlier batch of this rollout in the coordinator journal.")
 			p.raw("/var/lib/stacksmith/operations.jsonl")
 			p.text("Leave unmatched reviews alone.")
 		} else {
@@ -118,7 +126,11 @@ func (p printer) rolloutAction(x rollout.Progress, o options, action string) {
 		}
 		p.next(label, o.command("rollout", action)...)
 		if id, ok := strings.CutPrefix(x.Discard, "rollout discard:"); ok && plan.ValidID.MatchString(id) {
-			p.next("Or stop this rollout without contacting Agents. Verified Agents stay in place", o.command("rollout", "discard:"+id)...)
+			stop := "Or stop this rollout without contacting Agents."
+			if len(x.Verified) > 0 {
+				stop += " Verified Agents stay in place."
+			}
+			p.next(stop, o.command("rollout", "discard:"+id)...)
 		} else if x.Scope == "" {
 			p.next("To stop here, check the saved rollout", o.command("rollout", "status")...)
 		}
