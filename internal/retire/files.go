@@ -29,6 +29,12 @@ var (
 	restoreDir = regexp.MustCompile(`^restore-[a-f0-9]{12}-[0-9]+$`)
 )
 
+// Keep the evidence and recovery tools through the CLI removal. These
+// entries are checked again and erased only by Finish.
+func (f file) eraseBeforeCLI() bool {
+	return f.Class != history && f.Class != reviews && f.Class != executable
+}
+
 // Classify only the next entry in an already checked directory. An empty
 // class rejects unknown state. Never descend from a common service parent
 // into an application's data directory, even if it looks empty.

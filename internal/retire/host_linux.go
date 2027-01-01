@@ -97,7 +97,13 @@ func Plan(ctx context.Context, e Evidence, target, current string) (Change, erro
 	if !ValidTarget(target) {
 		return Change{}, errOwnership
 	}
-	progress.Step(ctx, "Checking service ownership and dependencies on "+e.Host)
+	phase := "Checking service ownership and dependencies on " + e.Host
+	if current == "" {
+		progress.Report(ctx, phase)
+		defer progress.Wait(ctx, phase)()
+	} else {
+		progress.Step(ctx, phase)
+	}
 	s, err := discovery.Collect(ctx)
 	if err != nil {
 		return Change{}, err
@@ -239,7 +245,7 @@ func (c Change) Apply(ctx context.Context, id string) error {
 		if c.Target == "purge" {
 			for i := len(fresh.Maintenance) - 1; i >= 0; i-- {
 				if err := fresh.Maintenance[i].remove(ctx); err != nil {
-					return progress.Failure("Check the protected maintenance directory and lock before continuing.")
+					return c.afterDataErasure("Check the maintenance directory and lock. CLI removal was not attempted")
 				}
 			}
 		}
@@ -256,9 +262,18 @@ func (c Change) Apply(ctx context.Context, id string) error {
 	}
 	progress.Report(ctx, "Checking remaining CLI dependencies")
 	if err := cliupdate.Removal(c.Installation).Apply(ctx); err != nil {
-		// Only this path confirms both ordinary service retirement and
-		// a stop before unlink. Never infer retained data after erasure.
-		if c.Target == "all" && errors.Is(err, cliupdate.ErrBeforeChange) {
+		if c.Target == "purge" {
+			reason := "CLI removal is unconfirmed"
+			if errors.Is(err, cliupdate.ErrBeforeChange) {
+				reason = "CLI removal was not attempted"
+			}
+			if detail, ok := errors.AsType[progress.Failure](err); ok {
+				reason += ". " + detail.Error()
+			}
+			return c.afterDataErasure(reason)
+		}
+		// Only ordinary service retirement can prove data was retained.
+		if errors.Is(err, cliupdate.ErrBeforeChange) {
 			return err
 		}
 		return progress.Failure("The reviewed services were retired. Check the installed CLI path and journal before further action.")

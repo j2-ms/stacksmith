@@ -510,7 +510,7 @@ func (e *ApplyError) Detail() string {
 	}
 	if reason := stopExplanation(e.StoppedBefore); reason != "" {
 		if e.StoppedBefore == "dispatch" {
-			return reason
+			return strings.TrimSpace(reason + " " + e.detail)
 		}
 		if detail == "" || detail == "The host may have changed" && e.StoppedBefore == "rename" {
 			return reason
@@ -531,7 +531,7 @@ func applyFailure(r Receipt, err error) *ApplyError {
 	detail := "The host may have changed"
 	switch {
 	case r.StoppedBefore == "dispatch":
-		step = "Interrupted before dispatch"
+		step, detail = "Interrupted before dispatch", ""
 	case errors.Is(err, context.Canceled):
 		step = "Interrupted during " + r.Action
 		detail = "Interrupted. The host may have changed"

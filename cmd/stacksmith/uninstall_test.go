@@ -74,7 +74,8 @@ func TestRemovalRequiresASeparateFreshDecision(t *testing.T) {
 				t.Fatal(code, calls, out.String())
 			}
 			text := out.String()
-			if strings.Contains(text, "apply --plan") || strings.Contains(text, "stacksmith-recover") ||
+			if strings.Contains(text, "/var/lib/stacksmith/operations.jsonl") != (tc.target == "all") ||
+				strings.Contains(text, "apply --plan") || strings.Contains(text, "stacksmith-recover") ||
 				strings.Contains(text, x.ID) || strings.Contains(text, "sudo grep") || strings.Contains(text, "ls -ld") ||
 				strings.Count(text, "Type "+tc.answer+" to continue.") != 3 ||
 				strings.Contains(text, control.ErasureDirectory(x.ID)+"/receipt.json") != (tc.target == "purge") {
@@ -112,6 +113,28 @@ func TestErasurePreviewShowsOnlyTheBoundDecision(t *testing.T) {
 	text := out.String()
 	if strings.Count(text, "apply --plan") != 1 || !strings.Contains(text, "apply --plan "+x.ID+" --erase cedar") || strings.Contains(text, "stacksmith resume") {
 		t.Fatal(text)
+	}
+}
+
+func TestMissingHistoryBeforeChoosingRemoval(t *testing.T) {
+	for _, blocked := range []bool{false, true} {
+		var out bytes.Buffer
+		var answers []freshAnswer
+		if !blocked {
+			answers = append(answers, freshAnswer{"Type a choice", "\n"})
+		}
+		g := simulatedTask(t, &out, "", answers...)
+		report := control.RemovalReport{Host: "cedar", State: "absent", LocalChecksPassed: !blocked}
+		report.ServicesBlocked = blocked
+		if blocked {
+			report.Blockers = []string{"Check the caller first"}
+		}
+		err := g.chooseRemoval(report)
+		text := strings.Join(strings.Fields(out.String()), " ")
+		if (err != nil) != blocked || strings.Count(text, "No private state at this path") != 1 ||
+			!strings.Contains(text, "locate the original state") || strings.Contains(text, "Type a choice") == blocked {
+			t.Fatal(err, text)
+		}
 	}
 }
 

@@ -573,6 +573,36 @@ class Uninstall(ServerFixture):
         self.assertEqual((Path(data["Source"]) / "portainer.db").read_text(), PRIVATE)
         self.assertTrue(CLI.exists() and JOURNAL.exists() and (CORE / ".env").exists())
 
+    def test_late_caller_after_erasure_preserves_confirmed_losses(self):
+        self.installed_server()
+        job = Path("/etc/cron.d/fixture-purge")
+        job.parent.mkdir(exist_ok=True)
+        self.assertFalse(job.exists() or job.is_symlink())
+        self.addCleanup(job.unlink, missing_ok=True)
+        self.respond("systemctl", {
+            "daemon-reload": f"echo '@daily root /usr/local/bin/stacksmith doctor' > {job}; echo reload >> actions",
+        })
+        review = self.command(*PURGE)
+        args = ("apply", "--plan", review["id"], "--erase", review["host"])
+        failure = self.run_cli(*args, code=1)
+        self.assertFalse(failure.stdout)
+        receipt = self.removal_record(review["id"], "receipt")
+        self.assertEqual(receipt["status"], "failed")
+        for text in (receipt["detail"], " ".join(failure.stderr.split())):
+            for fact in ("Erased the reviewed volumes and private files", "CLI removal was not attempted",
+                         "cron", "Stopped before clearing local history"):
+                self.assertIn(fact, text)
+            self.assertNotIn("data retained", text)
+        self.assertEqual((MOCK / "volumes").read_text(), "")
+        self.assertFalse((CORE / ".env").exists())
+        self.assertTrue(CLI.exists() and JOURNAL.exists())
+        self.assertEqual(json.loads(JOURNAL.read_text().splitlines()[-1])["status"], "failed")
+        record_session("purge stopped before CLI removal after data loss", "pipe", failure.returncode,
+                       failure.stdout, failure.stderr, PRIVATE)
+        actions = (MOCK / "actions").read_bytes()
+        self.command(*args, code=1)
+        self.assertEqual((MOCK / "actions").read_bytes(), actions)
+
     def test_unconfirmed_second_volume_erasure_preserves_settings_and_evidence(self):
         _, _, data = self.installed_server()
         review = self.command(*PURGE)
@@ -789,6 +819,9 @@ class Uninstall(ServerFixture):
         for title in ("Stops and removes", "Permanent loss", "Keeps", "Hand off first", "Save first", "Warning:"):
             self.assertIn("\n\n" + title, before)
         compact = " ".join(before.split())
+        self.assertEqual(compact.count("Preview only."), 1)
+        self.assertIn("Erasure is permanent.", compact)
+        self.assertEqual(compact.count("credentials"), 1)
         for visible in ("Portainer Server", "Traefik routing", "accounts, settings and database",
                         "certificates and private keys", "local work history", "independent backups",
                         "password separately", "off-host", "receipt.json in the same folder", "without another question"):

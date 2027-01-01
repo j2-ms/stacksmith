@@ -433,6 +433,20 @@ func TestMissingErasureReceiptKeepsOriginalFailure(t *testing.T) {
 	}
 }
 
+func TestMissingErasureReceiptBeforeDispatch(t *testing.T) {
+	err := applyFailure(Receipt{Action: "uninstall", Target: "purge", StoppedBefore: "dispatch"}, context.Canceled)
+	if err.Detail() != "No host action started." {
+		t.Fatal(err.Detail())
+	}
+	err.withRecordError(errors.New("private path"))
+	for _, text := range []string{err.Error(), err.Detail()} {
+		if strings.Contains(text, "private path") || !strings.Contains(text, "No host action started.") ||
+			strings.Count(text, "independent removal receipt is unconfirmed") != 1 {
+			t.Fatal(text)
+		}
+	}
+}
+
 func TestAfterRecoverySetupNeverPromisesAnUntouchedHost(t *testing.T) {
 	cause := errors.New("sensitive path")
 	for _, failure := range []*ApplyError{

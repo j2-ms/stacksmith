@@ -251,7 +251,21 @@ Never choose by modification time or the short suffix. Compare the
 matching `receipt.json` with the host. A missing receipt leaves the result
 unconfirmed even if the CLI and the journal are gone.
 
-**For all other removals**, look up the full removal ID in the journal.
+**For all other removals**, use the private journal. If you have no ID
+after a guided removal or a lost session, list removal entries privately
+on the original host.
+
+```sh
+sudo grep -F '"action":"uninstall"' /var/lib/stacksmith/operations.jsonl
+```
+
+Match the host, target (`cli`, `services` or `all`), start time and
+reviewed resources with the owner. Compare the corresponding review in
+`/var/lib/stacksmith/plans/` before relying on the full ID. If the match
+is ambiguous or no entry was written, stop and inspect the host and
+remaining evidence. Never assume the last line belongs to your request.
+
+With a known ID, check the path and all entries for that review.
 
 ```bash
 ls -ld /usr/local/bin/stacksmith

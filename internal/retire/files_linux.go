@@ -385,7 +385,7 @@ func (c *Change) executables(ctx context.Context) error {
 
 func (c Change) removeFiles(ctx context.Context) error {
 	for _, f := range c.Files {
-		if f.Class == history || f.Class == reviews || f.Class == executable {
+		if !f.eraseBeforeCLI() {
 			continue
 		}
 		if err := f.remove(ctx); err != nil {
@@ -430,9 +430,7 @@ func (c Change) Finish(ctx context.Context, id string, prior, start []byte) erro
 	if err := remaining.inventory(ctx, id); err != nil {
 		return err
 	}
-	expected := slices.DeleteFunc(slices.Clone(c.Files), func(f file) bool {
-		return f.Class != history && f.Class != reviews && f.Class != executable
-	})
+	expected := slices.DeleteFunc(slices.Clone(c.Files), file.eraseBeforeCLI)
 	if !slices.Equal(remaining.Files, expected) || !slices.Equal(remaining.Coordinator, c.Coordinator) || len(remaining.Maintenance) != 0 {
 		return errDrift
 	}

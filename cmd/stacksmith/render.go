@@ -590,7 +590,9 @@ func (p printer) proposal(x plan.Plan, o options) (full bool) {
 }
 
 func (p printer) review(x plan.Plan, o options) {
-	if !p.guided && o.host == "" {
+	// The erasure preview identifies itself beside the permanent warning.
+	erasure := x.Request.Action == "uninstall" && x.Request.Target == "purge"
+	if !p.guided && o.host == "" && !(erasure && len(x.Impact.Review()) != 0) {
 		p.text("Preview only. Nothing started.")
 		if x.Request.Action != "join" && x.Request.Action != "init" {
 			p.raw("")
@@ -604,7 +606,7 @@ func (p printer) review(x plan.Plan, o options) {
 		p.warn("This review is invalid or expired. Run the original command again.")
 		return
 	}
-	if x.Request.Action == "uninstall" && x.Request.Target == "purge" {
+	if erasure {
 		p.erasureDecision(x, o)
 		return
 	}

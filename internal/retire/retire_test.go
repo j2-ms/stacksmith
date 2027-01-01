@@ -23,6 +23,27 @@ func encoded(t *testing.T, x any) []byte {
 	return data
 }
 
+func TestPurgeReportsOnlyConfirmedEffectsBeforeFinalRemoval(t *testing.T) {
+	c := Change{Target: "purge", Files: []file{{Class: history}, {Class: reviews}, {Class: executable}}}
+	stop := "CLI removal is unconfirmed"
+	if got := c.afterDataErasure(stop).Error(); got != stop+". Stopped before clearing local history" {
+		t.Fatal(got)
+	}
+	c.Files = append(c.Files, file{Class: private}, file{Class: project})
+	c.Record.Reviewed = []string{"portainer"}
+	c.Record.Volumes = []resource{{Name: dataVolume}}
+	stop = "Check the maintenance directory and lock. CLI removal was not attempted"
+	got := c.afterDataErasure(stop).Error()
+	for _, want := range []string{"Removed the reviewed services", "Erased the reviewed volumes and private files", stop, "before clearing local history"} {
+		if !strings.Contains(got, want) {
+			t.Error(got, want)
+		}
+	}
+	if got := strings.Join(c.summary(), " "); strings.Count(got, "credentials") != 1 || !strings.Contains(got, "Compose files") {
+		t.Fatal(got)
+	}
+}
+
 func TestOnlyKnownLocalVolumesAndExclusiveNetworks(t *testing.T) {
 	for _, name := range []string{dataVolume, certVolume} {
 		v := volumeInspect{Name: name, CreatedAt: "2026-12-16T00:00:00Z", Mountpoint: "/var/lib/docker/volumes/" + name + "/_data",

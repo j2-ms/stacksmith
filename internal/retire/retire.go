@@ -275,7 +275,7 @@ func (c Change) summary() []string {
 			}
 		}
 		labels := map[string]string{
-			private: "setup settings and credentials", project: "Compose files and credentials",
+			private: "setup settings", project: "Compose files",
 			handoff: "app secrets", scheduler: "updater settings and history",
 			archive: "backup receipts and staged copies", backup: "backup credentials and settings",
 			reviews: "rollback records", executable: "recovery tools and saved CLIs",
@@ -284,10 +284,12 @@ func (c Change) summary() []string {
 		if slices.ContainsFunc(c.Services.Schedules, func(u unit) bool { return u.Name == timer }) {
 			lost = append(lost, labels[scheduler])
 		}
+		credentials := false
 		for _, f := range c.Files {
 			if f.Directory || f.Class == history {
 				continue
 			}
+			credentials = credentials || f.Class == private || f.Class == project
 			name := labels[f.Class]
 			if name == "" {
 				name = f.Class
@@ -295,6 +297,9 @@ func (c Change) summary() []string {
 			if !slices.Contains(lost, name) {
 				lost = append(lost, name)
 			}
+		}
+		if credentials {
+			lost = append(lost, "credentials")
 		}
 		lost = append(lost, "local work history")
 		if len(c.Coordinator) > 0 {
@@ -304,7 +309,7 @@ func (c Change) summary() []string {
 	} else {
 		kept = append(kept, "settings, credentials, volumes and history")
 	}
-	kept = append(kept, "other apps, Docker images and independent backups", "DNS and external registrations")
+	kept = append(kept, "other apps, Docker images, independent backups", "DNS and external registrations")
 	var lines []string
 	for _, group := range []struct {
 		title string
@@ -318,6 +323,27 @@ func (c Change) summary() []string {
 	}
 	lines = append(lines, c.Retained...)
 	return lines
+}
+
+// Use only after the service and data steps have all been verified. A
+// failure at this point must never imply that the deleted data survived.
+func (c Change) afterDataErasure(reason string) error {
+	var result []string
+	if len(c.Record.Reviewed) != 0 {
+		result = append(result, "Removed the reviewed services.")
+	}
+	var erased []string
+	if len(c.Record.Volumes) != 0 {
+		erased = append(erased, "volumes")
+	}
+	if slices.ContainsFunc(c.Files, func(f file) bool { return !f.Directory && f.eraseBeforeCLI() }) {
+		erased = append(erased, "private files")
+	}
+	if len(erased) != 0 {
+		result = append(result, "Erased the reviewed "+strings.Join(erased, " and ")+".")
+	}
+	result = append(result, strings.TrimSuffix(reason, ".")+".", "Stopped before clearing local history")
+	return progress.Failure(strings.Join(result, " "))
 }
 
 // Each step runs once and verifies its effect. An interrupted process can

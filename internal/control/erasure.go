@@ -126,7 +126,9 @@ func (e *ApplyError) withRecordError(err error) {
 	}
 	const missing = "The independent removal receipt is unconfirmed"
 	e.step += ". " + missing
-	if e.detail != "" {
+	if e.StoppedBefore == "dispatch" {
+		e.detail = missing
+	} else if e.detail != "" {
 		e.detail += ". " + missing
 	}
 	e.cause = errors.Join(e.cause, err)

@@ -1631,6 +1631,7 @@ exec /usr/bin/sync "$@"
             self.assertNotIn(hidden, prompt)
         if removal:
             self.assertIn("Hand off SSH and fleet callers", prompt)
+            self.assertIn("\n/var/lib/stacksmith/operations.jsonl\n", summary)
         else:
             self.assertIn("\nsudo stacksmith-recover\n", summary)
             self.assertIn("Services stay up.", prompt)
@@ -2107,6 +2108,7 @@ exec /usr/bin/sync "$@"
             term.send("\n")
             term.expect("stacksmith resume")
             term.finish()
+            term.record("defer CLI removal after details")
         with self.terminal([live, "resume"], width=80) as term:
             self.assertNotIn(saved, term.expect("> "))
             term.send("1\n")
@@ -2115,8 +2117,13 @@ exec /usr/bin/sync "$@"
             term.send("remove\n")
             term.expect("Removed the CLI only.")
             term.finish()
+            term.record("resume CLI removal and check details")
         self.assertFalse(live.exists())
         self.assertEqual([p.stem for p in state.glob("plans/*.json")], [saved])
+        # The journal search from the guide works without a CLI or a retained ID.
+        lines = subprocess.check_output(["grep", "-F", '"action":"uninstall"', state / "operations.jsonl"])
+        self.assertEqual([(r["id"], r["status"]) for r in map(json.loads, lines.splitlines())],
+                         [(saved, "started"), (saved, "applied")])
 
     def test_commands_exit_after_changing_their_own_executable(self):
         self.install()

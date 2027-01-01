@@ -85,6 +85,9 @@ func (p printer) filterProblem(err error) bool {
 func (g *guide) chooseRemoval(x control.RemovalReport) error {
 	if x.ServicesBlocked {
 		g.diag.title("Removal blocked on " + x.Host)
+		if x.State == "absent" {
+			g.diag.missingState()
+		}
 		for _, reason := range slices.Concat(x.Blockers, x.Unavailable) {
 			g.diag.detail(explanation(reason))
 		}
@@ -93,6 +96,10 @@ func (g *guide) chooseRemoval(x control.RemovalReport) error {
 	var view bytes.Buffer
 	p := g.p
 	p.out = &view
+	if x.State == "absent" {
+		p.missingState()
+		p.raw("")
+	}
 	if !x.LocalChecksPassed || !x.Clear() {
 		p.title("CLI-only removal is blocked")
 		for _, reason := range slices.Concat(x.Blockers, x.Unavailable) {
@@ -133,7 +140,9 @@ func (g *guide) chooseRemoval(x control.RemovalReport) error {
 
 func (p printer) removalReview(x plan.Plan, lines []string) {
 	target := x.Request.Target
-	if target == "purge" {
+	if target == "purge" && !p.guided {
+		p.title(x.Host + p.sep() + "Preview only. Erasure is permanent.")
+	} else if target == "purge" {
 		p.title(x.Host + p.sep() + "Permanent removal. No undo.")
 	} else {
 		p.title(x.Host + p.sep() + "Review " + removalName(target))
@@ -151,6 +160,9 @@ func (p printer) removalReview(x plan.Plan, lines []string) {
 		p.text("Test the backup and store its password separately. Secure the journal, recovery receipts and this inventory off-host.")
 		p.text("Private inventory. Removal writes receipt.json in the same folder.")
 		p.raw(control.ErasureDirectory(x.ID) + "/review.json")
+	} else if p.guided && (target == "cli" || target == "all") {
+		p.heading("After a disconnect, check removal in the private journal")
+		p.raw("/var/lib/stacksmith/operations.jsonl")
 	}
 }
 
@@ -194,7 +206,7 @@ func (p printer) erasureDecision(x plan.Plan, o options) {
 		return
 	}
 	p.raw("")
-	p.warn("This command erases the reviewed data immediately without another question.")
+	p.warn("This command erases data immediately without another question.")
 	p.command(o.command("apply", "--plan", x.ID, "--erase", x.Host)...)
 }
 
