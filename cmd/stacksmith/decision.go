@@ -281,7 +281,7 @@ func (g *guide) applyReviewed(x plan.Plan) error {
 	}
 	g.p.raw("")
 	g.p.title("First sign-in as admin")
-	g.p.text("Generate a temporary password in your password manager. Use 20 to 64 printable ASCII characters without spaces.")
+	g.p.text("Generate a temporary password in your password manager. Use 20 to 64 printable ASCII characters without spaces. Include at least eight distinct characters.")
 	g.p.text("Portainer reads it from a private file at startup. Change it after signing in.")
 	g.p.text("Enter cancels installation and keeps the settings.")
 	for {

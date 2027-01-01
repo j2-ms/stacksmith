@@ -50,12 +50,16 @@ func (p printer) readiness(r base.Readiness, verbose bool) {
 	if clear {
 		p.text("Local checks passed. Reserved Docker names are available. Traefik can bind TCP 80, 443 and 8082 on the required addresses.")
 		p.text("No resources reserved. Point the Portainer hostname at " + r.Address + ".")
+	} else if canSetUpServer(r) {
+		p.text("Some resources are unchecked. Setup can check again with sudo before asking for private settings.")
 	} else {
 		p.text("Preserve existing resources. Resolve the findings before setup.")
 	}
 	p.text("No plan saved. No services started.")
 	if clear {
-		p.next("Once DNS resolves here, review missing inputs", installedCLI, "init", "server", "--setup")
+		p.next("Once DNS resolves here, choose to run Portainer on this host", installedCLI, "setup")
+	} else if canSetUpServer(r) {
+		p.next("To recheck, choose to run Portainer on this host", installedCLI, "setup")
 	}
 }
 
