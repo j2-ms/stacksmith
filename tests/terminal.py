@@ -712,8 +712,12 @@ sys.exit(2)
                 self.assertLess(time.monotonic(), deadline)
                 time.sleep(0.02)
             term.process.send_signal(signal.SIGINT)
-            term.expect("Interrupted", error=True, timeout=4)
+            # Installed SSH reports each host's outcome on stdout, including
+            # interrupted rows. Progress stays on stderr.
+            term.expect("Interrupted during SSH.", timeout=4)
             term.finish(1)
+            self.assertIn(b"1 failed, 0 partial, 0 succeeded", term.transcript[term.stdout])
+            self.assertNotIn(b"Interrupted", term.transcript[term.stderr])
         self.assertEqual(len(self.log.read_text().splitlines()), 1)
 
     def test_wrong_host_does_not_count_as_success(self):

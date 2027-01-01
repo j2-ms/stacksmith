@@ -542,7 +542,7 @@ func dispatch(ctx context.Context, o options) (any, int, error) {
 			p, e := catalog.Check(o.roots, target, control.ServiceBase)
 			return p, 0, e
 		}
-		s, e := discovery.Collect(ctx)
+		s, e := discovery.Collect(observationContext(ctx, cmd))
 		if e != nil {
 			return nil, 1, e
 		}

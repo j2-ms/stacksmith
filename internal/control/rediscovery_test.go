@@ -20,6 +20,7 @@ func TestEarlierCustomSetupDoesNotChooseADefaultRole(t *testing.T) {
 	duplicate.ID = "older"
 	secondRole.ID, secondRole.Target = "server", "server"
 	secondFile.ID, secondFile.Source.Config = "other", "/private/other.yml"
+	secondFile.Status = "superseded" // v2 review saved before replacing the CLI
 	work := WorkReport{Host: "cedar", Items: []WorkItem{custom, duplicate, secondRole, secondFile}}
 	read := func(files base.SetupFiles) SetupState {
 		x, err := readSetup(t.Context(), work, func() (base.SetupFiles, error) { return files, nil })
@@ -35,7 +36,7 @@ func TestEarlierCustomSetupDoesNotChooseADefaultRole(t *testing.T) {
 			choices = append(choices, item.ID)
 		}
 		if !slices.Equal(choices, []string{"latest", "server", "other"}) || x.Role != "" || len(x.Pending) != 0 {
-			t.Fatal("expired custom choices selected a default role or lost distinct sources", x)
+			t.Fatal("earlier custom choices selected a default role or lost distinct sources", x)
 		}
 	}
 	if x := read(base.SetupFiles{Role: "server"}); len(x.EarlierCustom) != 0 || !x.ChooseServerRole {
@@ -101,6 +102,8 @@ func TestReturningSetupNeverGuessesWhoGetsDockerAccess(t *testing.T) {
 	combined := WorkItem{Host: host, Action: "init", Target: "combined", Status: "expired"}
 	direct := combined
 	direct.Target = "server"
+	replacedServer, replacedCombined := direct, combined
+	replacedServer.Status, replacedCombined.Status = "superseded", "superseded"
 	failed := combined
 	failed.Status, failed.StoppedBefore = "failed", "dispatch"
 	custom := combined
@@ -119,6 +122,8 @@ func TestReturningSetupNeverGuessesWhoGetsDockerAccess(t *testing.T) {
 		{"settings before first plan", server, nil, "", true, nil},
 		{"preserve direct Docker access", server, []WorkItem{direct}, "server", false, nil},
 		{"preserve combined before dispatch", server, []WorkItem{failed}, "combined", false, nil},
+		{"two roles after CLI replacement", server, []WorkItem{replacedServer, replacedCombined}, "", true, nil},
+		{"newest cannot decide Docker access", server, []WorkItem{replacedCombined, replacedServer}, "", true, nil},
 		{"do not reuse custom role", server, []WorkItem{custom}, "", true, nil},
 		{"prior Agent cannot choose a Server role", server, []WorkItem{agent}, "", true, nil},
 		{"Agent file still identifies Agent", base.SetupFiles{Role: "agent"}, []WorkItem{combined}, "agent", false, nil},

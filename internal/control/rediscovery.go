@@ -65,6 +65,7 @@ func setupHistory(work WorkReport) (SetupState, WorkItem, error) {
 	}
 	// inspectHistory returns newest first, including old completed plans.
 	// A CLI reinstall or many subsequent updates must not hide the setup.
+	var direct, combined bool
 	for _, item := range work.Items {
 		role := setupRole(item)
 		if role == "" {
@@ -97,10 +98,14 @@ func setupHistory(work WorkReport) (SetupState, WorkItem, error) {
 			}
 			// A plan that never reached dispatch can identify the role
 			// chosen for the default files. It never supplies approval.
-			if x.Role == "" && !item.UsesCustomConfig() {
-				x.Role = role
+			if !item.UsesCustomConfig() {
+				direct = direct || role == "server"
+				combined = combined || role == "combined"
+				if x.Role == "" {
+					x.Role = role
+				}
 			}
-			if item.UsesCustomConfig() && (item.Status == "expired" || item.Status == "superseded" && !item.Expires.IsZero()) &&
+			if item.UsesCustomConfig() && (item.Status == "expired" || item.Status == "superseded") &&
 				item.Marker == "absent" && item.Journal == "absent" && !slices.ContainsFunc(x.EarlierCustom, func(prior WorkItem) bool {
 				return prior.Action == item.Action && prior.Target == item.Target && prior.Source.Config == item.Source.Config
 			}) {
@@ -117,6 +122,11 @@ func setupHistory(work WorkReport) (SetupState, WorkItem, error) {
 			}
 			x.Pending = append(x.Pending, item)
 		}
+	}
+	// Server and combined share their settings file. Review order alone
+	// cannot decide which component the operator wants to control Docker.
+	if direct && combined {
+		x.Role = ""
 	}
 	return x, applied, nil
 }

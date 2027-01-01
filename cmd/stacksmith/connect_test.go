@@ -212,7 +212,8 @@ func TestRemoteBootstrapReceiptDoesNotGuessAccess(t *testing.T) {
 			strings.Contains(text, "Check forwarding on compute") != (tc.role == "join") ||
 			strings.Contains(text, "port 9001") != (tc.role == "join") ||
 			strings.Contains(text, "local Agent address in the approved plan") != (tc.role == "combined") ||
-			strings.Contains(text, "Docker Standalone, Start Wizard, More options, then Agent") != register ||
+			strings.Contains(text, "Check Home first. If an expected environment is missing, stop") != register ||
+			strings.Contains(text, "Add Environments > Docker Standalone > Start Wizard > More options > Agent") != register ||
 			strings.Contains(text, "Hostname must match compute") != (register || serverSetup) ||
 			strings.Contains(text, "/run/stacksmith/docker.sock") != (tc.role == "filter") ||
 			!strings.Contains(text, "new SSH connection") ||
