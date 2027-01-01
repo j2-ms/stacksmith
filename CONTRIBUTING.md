@@ -140,6 +140,13 @@ Server and authorization for a restricted private connection. Give the
 two setup goals to different newcomers. Stop at a missing prerequisite
 or uncertain result. Pause observation during private input.
 
+After sign-in, ask which host and workloads they can see. Record whether
+Portainer opened on Home or the Environment Wizard and whether they could
+return using the existing account. Check access from an [allowed and a
+denied or revoked test device](docs/bootstrap.md#check-access-from-another-device).
+Record only the access role and the outcome. A successful HTTPS check
+does not demonstrate a browser sign-in.
+
 Keep the goal, first hesitation, counts of lookups, repeated decisions
 and interruptions, and whether the person finished, stopped safely or
 needed help. Exclude names, commands containing private data, IDs and
@@ -149,6 +156,15 @@ Record returning operators separately. After a disconnect or an eligible
 CLI reinstall, can they recognize their saved work, decline management
 and confirm the same services and settings remain? Keep scripted
 checks separate from both kinds of operator experience.
+
+For an [authorized candidate trial](docs/release.md#try-one-cli-candidate),
+use a disposable installation with running services and a compatible stable
+reader. Have a returning operator check an ordinary task, its data and
+history before the trial. From a fresh session, ask them to locate the
+previous executable, explain what the offline check established and decide
+whether it is safe to return. Repeat the checks on the candidate and after
+returning to stable. Record where help was needed or why the trial stopped.
+Leave this exercise open when a compatible candidate or permission is missing.
 
 ## Submit a pull request
 
