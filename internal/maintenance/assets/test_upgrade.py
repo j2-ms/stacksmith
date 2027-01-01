@@ -27,6 +27,8 @@ TOKEN = "private-fixture-token"
 ADMIN = "100.64.0.2"
 CLIENTS = "100.64.0.2,100.64.0.9"
 ADMIN_LABEL = "traefik.http.middlewares.admin-access.ipallowlist.sourcerange"
+STARTED = "2026-01-02T12:34:56.123456789Z"
+RESTARTED = "2026-01-02T12:34:57Z"
 
 
 def bind(source, dest, writable=False):
@@ -48,6 +50,7 @@ class Docker(FakeDocker):
         self.pull(payload["Image"])
         ident = super().create(name, payload)
         self.containers[name]["Image"] = self.expected
+        self.containers[name]["State"]["StartedAt"] = RESTARTED
         self.containers[name]["Mounts"] = self.inspect(p.BACKUP)["Mounts"]
         self.containers[name]["NetworkSettings"]["Ports"] = self.inspect(p.BACKUP)["NetworkSettings"]["Ports"]
         if self.damage:
@@ -151,7 +154,8 @@ class LocalUpgradeTests(unittest.TestCase):
                     ]
                 self.docker.images[current["Image"]] = {"Id": current["Image"]}
                 self.docker.images[repository + ":latest"] = self.docker.images[current["Image"]]
-            row = {"Name": name, "ImageID": current["Image"], "Reference": current["Config"]["Image"],
+            self.docker.containers[p.AGENT if name == "agent" else "stacksmith_" + name]["State"]["StartedAt"] = STARTED
+            row = {"Name": name, "ImageID": current["Image"], "Reference": current["Config"]["Image"], "StartedAt": STARTED,
                    "ContainerID": current["Id"], "ConfigHash": name + "-hash", "Current": OLD,
                    "Target": NEW, "Proposed": {"Manifest": "sha256:manifest-" + name,
                                               "Config": "sha256:new-" + name}}
@@ -204,6 +208,7 @@ class LocalUpgradeTests(unittest.TestCase):
         current = self.docker.containers["stacksmith_" + name]
         self.events.append(("up", name))
         current["Id"] = "replacement-" + name
+        current["State"]["StartedAt"] = RESTARTED
         current["Image"] = self.docker.image(current["Config"]["Image"])["Id"]
         if "Definition" in self.rows[name]:
             settings = self.rows[name]["Definition"]
@@ -255,7 +260,7 @@ class LocalUpgradeTests(unittest.TestCase):
             current = self.docker.inspect(p.AGENT if name == "agent" else "stacksmith_" + name)
             self.assertEqual(current["Image"], self.rows[name]["Proposed"]["Config"])
             self.rows[name].update(ContainerID=current["Id"], ImageID=current["Image"],
-                                   Reference=current["Config"]["Image"], Current=NEW)
+                                   Reference=current["Config"]["Image"], Current=NEW, StartedAt=RESTARTED)
         self.assertFalse(any(c[0] in ("pull", "remove_image") for c in self.docker.events))
         if "agent" in self.rows:
             self.assertIsNone(self.docker.inspect(p.BACKUP, missing=True))
@@ -456,6 +461,19 @@ class LocalUpgradeTests(unittest.TestCase):
         self.fault = "old-router"
         self.assertEqual(self.invoke("check"), "traefik")
         self.assertFalse(self.docker.events)
+        self.assertFalse(list(self.root.iterdir()))
+
+    def test_same_container_restart_or_missing_start_time_stops_before_replacement(self):
+        self.setup_role("server")
+        state = self.docker.containers["stacksmith_portainer"]["State"]
+        for stamp in (RESTARTED, None):
+            if stamp:
+                state["StartedAt"] = stamp
+            else:
+                del state["StartedAt"]
+            self.assertEqual(self.invoke("prepared"), "portainer")
+            self.assertEqual(self.invoke("portainer"), "unconfirmed")
+        self.assertFalse(any(e[0] in ("up", "tag") for e in self.events))
         self.assertFalse(list(self.root.iterdir()))
 
     def test_volume_mount_and_access_drift_block_review(self):

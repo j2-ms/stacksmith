@@ -21,7 +21,7 @@ func WithResults(ctx context.Context, receive func([]Result)) context.Context {
 
 func ValidResults(results []Result) bool {
 	var names []string
-	stopped := false
+	var stopped, uncertain, lostUptime bool
 	for _, r := range results {
 		if !r.validDetails() {
 			return false
@@ -31,17 +31,26 @@ func ValidResults(results []Result) bool {
 			if stopped {
 				return false
 			}
+			// A service that was already current can lose its uptime
+			// evidence only if a later replacement could not be verified.
+			if r.Status == "current" && r.Restart != "" && r.Restart != "no" {
+				lostUptime = true
+			}
 		case "restored", "unconfirmed":
 			if stopped || r.Status == "restored" && r.Component == "portainer" {
 				return false
 			}
 			stopped = true
+			uncertain = r.Status == "unconfirmed"
 		case "skipped":
 			stopped = true
 		default:
 			return false
 		}
 		names = append(names, r.Component)
+	}
+	if lostUptime && !uncertain {
+		return false
 	}
 	return slices.Equal(names, []string{"portainer", "traefik"}) ||
 		slices.Equal(names, []string{"portainer", "agent", "traefik"}) ||
@@ -50,7 +59,7 @@ func ValidResults(results []Result) bool {
 
 type upgradeService struct {
 	Name, Reference, ContainerID, ImageID, Manifest, ConfigHash string
-	Current, Target                                             string
+	Current, Target, StartedAt                                  string
 	Proposed                                                    candidate
 	FileHash                                                    string
 	Definition                                                  *definitionChange `json:",omitempty"`
@@ -135,16 +144,44 @@ func (u *Upgrade) review(ctx context.Context, s discovery.Snapshot, r registry, 
 		if c.Name == "portainer" && !c.current() {
 			proof, err := verify(ctx, s, u.Server, c.ImageID)
 			if err != nil {
-				return err
+				return u.backupProblem(err)
 			}
 			if !plan.ValidID.MatchString(proof.Digest) || !plan.ValidID.MatchString(proof.Snapshot) || !time.Now().Before(proof.Expires) {
-				return errors.New("The backup evidence is missing or expired. Check the private receipts before upgrading.")
+				return u.backupProblem(errors.New("The backup evidence is missing or expired. Check the private receipts before upgrading."))
 			}
 			u.Backup = proof
 		}
 	}
 	u.Impact = u.impact()
 	return nil
+}
+
+// The operator can decide whether a backup is worthwhile before creating
+// one. Show only resolved targets and reviewed descriptions. An incomplete
+// backup check must never produce an approvable impact or a saved plan.
+func (u Upgrade) backupProblem(cause error) error {
+	if errors.Is(cause, context.Canceled) || errors.Is(cause, context.DeadlineExceeded) {
+		return cause
+	}
+	var lines []string
+	for _, c := range u.Services {
+		if c.current() {
+			continue
+		}
+		if c.Definition != nil {
+			lines = append(lines, c.definitionSummary())
+		}
+		image := "its current image"
+		if !c.imageCurrent() {
+			image = "a new image at " + c.Target
+		}
+		lines = append(lines, c.label()+" "+c.Current+" would restart with "+image+".")
+	}
+	return fmt.Errorf("%s Services and scheduling are unchanged. %w", strings.Join(lines, " "), cause)
+}
+
+func (c upgradeService) definitionSummary() string {
+	return "In " + c.label() + " Compose settings from " + c.Definition.From + ", " + c.Definition.Summary + "."
 }
 
 func (u Upgrade) impact() plan.Impact {
@@ -169,9 +206,9 @@ func (u Upgrade) impact() plan.Impact {
 			current = append(current, line)
 		} else {
 			i.Restarts = append(i.Restarts, c.label())
-			if d := c.Definition; d != nil {
+			if c.Definition != nil {
 				definitions = true
-				line := "In " + c.label() + " Compose settings from " + d.From + ", " + d.Summary + "."
+				line := c.definitionSummary()
 				review = append(review, line)
 				i.Changes = append(i.Changes, line, "Save the previous file privately at", c.archive())
 				i.Verification = append(i.Verification, "Verify the new Compose definition, container, mounts, private settings and access rules for "+c.label()+".")

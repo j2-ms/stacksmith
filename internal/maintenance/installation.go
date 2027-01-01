@@ -158,9 +158,24 @@ func (c *upgradeService) runningImage(raw, meta, arch string) error {
 	var record struct {
 		ID, Image               string
 		ImageManifestDescriptor *imageDescriptor
+		State                   struct {
+			Running   bool
+			StartedAt string
+		}
 	}
 	if len(raw) > discovery.MaxProbeBytes || json.Unmarshal([]byte(raw), &record) != nil || record.ID != c.ContainerID || record.Image != c.ImageID {
 		return errors.New("The local container changed or is unavailable. Check status and review the upgrade again.")
+	}
+	// A Docker restart can leave both the container and image IDs intact.
+	// Keep the exact start time for the locked comparison and worker check.
+	// Inert registry fixtures can identify an image without running it.
+	c.StartedAt = ""
+	if record.State.Running {
+		started, err := time.Parse(time.RFC3339Nano, record.State.StartedAt)
+		if err != nil || started.IsZero() {
+			return errors.New("Cannot confirm when " + c.label() + " started. Check the running container before upgrading.")
+		}
+		c.StartedAt = record.State.StartedAt
 	}
 	var image localImage
 	if len(meta) > discovery.MaxProbeBytes || json.Unmarshal([]byte(meta), &image) != nil ||
@@ -366,6 +381,9 @@ func readInstallation(ctx context.Context, s discovery.Snapshot) (Upgrade, error
 		}
 		if err := inspectRunning(ctx, c, s.Arch); err != nil {
 			return u, err
+		}
+		if c.StartedAt == "" {
+			return u, errors.New("Cannot confirm " + c.label() + " is running. Check its status before upgrading.")
 		}
 		if !numericVersion.MatchString(c.Current) {
 			return u, errors.New("Check the running service versions. A stable numeric version is required.")

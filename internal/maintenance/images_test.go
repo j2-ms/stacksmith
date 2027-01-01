@@ -184,11 +184,12 @@ func TestRunningDockerImageEvidence(t *testing.T) {
 				{"direct", manifestID, `{"digest":"` + manifestID + `"}`, manifestID},
 			} {
 				t.Run(store.name, func(t *testing.T) {
-					raw := fmt.Sprintf(`{"Id":%q,"Image":%q,"ImageManifestDescriptor":%s}`, containerID, store.id, store.descriptor)
+					const started = "2026-01-02T12:34:56.123456789Z"
+					raw := fmt.Sprintf(`{"Id":%q,"Image":%q,"ImageManifestDescriptor":%s,"State":{"Running":true,"StartedAt":%q}}`, containerID, store.id, store.descriptor, started)
 					local := fmt.Sprintf(`{"Id":%q,"RepoDigests":[%q],"Os":"linux","Architecture":"amd64","Config":{"Labels":{"org.opencontainers.image.version":"v3.5.0"}}}`, store.id, tc.repo+"@"+indexID)
 					c := upgradeService{Name: tc.name, Reference: tc.repo + ":" + tc.tag, ContainerID: containerID, ImageID: store.id}
 					for _, data := range []string{local, strings.Replace(local, tc.repo+"@", tc.full+"@", 1)} {
-						if err := c.runningImage(raw, data, "amd64"); err != nil || c.Manifest != store.expected ||
+						if err := c.runningImage(raw, data, "amd64"); err != nil || c.Manifest != store.expected || c.StartedAt != started ||
 							tc.name == "traefik" && c.Current != "3.5.0" {
 							t.Fatal("could not identify running managed image", err)
 						}
@@ -196,6 +197,9 @@ func TestRunningDockerImageEvidence(t *testing.T) {
 					for _, pair := range [][2]string{
 						{strings.Replace(raw, containerID, "different", 1), local},
 						{strings.Replace(raw, store.id, shaID("5"), 1), local},
+						{strings.Replace(raw, started, "", 1), local},
+						{strings.Replace(raw, started, "0001-01-01T00:00:00Z", 1), local},
+						{strings.Replace(raw, started, "unknown", 1), local},
 						{raw, strings.Replace(local, store.id, shaID("9"), 1)},
 						{raw, strings.Replace(local, tc.repo+"@", "other/image@", 1)},
 						{raw, strings.Replace(local, "amd64", "arm64", 1)},

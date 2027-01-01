@@ -22,11 +22,28 @@ type Result struct {
 	DefinitionChanged bool   `json:"definitionChanged,omitempty"`
 }
 
+func (c upgradeService) restartSinceCheck(after Upgrade, index int) string {
+	if index >= len(after.Services) || c.StartedAt == "" {
+		return "unknown"
+	}
+	got := after.Services[index]
+	if got.Name != c.Name || got.StartedAt == "" || got.ImageID != c.ImageID {
+		return "unknown"
+	}
+	if got.ContainerID != c.ContainerID || got.StartedAt != c.StartedAt {
+		return "yes"
+	}
+	return "no"
+}
+
 func (c upgradeService) result(outcome string) Result {
 	r := Result{Component: c.Name, Status: outcome, PreviousVersion: c.Current}
 	switch outcome {
 	case "current":
-		r.Restart, r.Version = "no", c.Current
+		r.Restart, r.Version = "unknown", c.Current
+		if c.StartedAt != "" {
+			r.Restart = "no"
+		}
 	case "changed":
 		r.Restart, r.Version = "yes", c.Target
 		r.ImageChanged, r.DefinitionChanged = !c.imageCurrent(), c.Definition != nil
@@ -60,12 +77,10 @@ func (r Result) validDetails() bool {
 		return false
 	}
 	switch r.Status {
-	case "current":
-		return r.Restart == "no"
+	case "current", "restored":
+		return r.Restart == "yes" || r.Restart == "no" || r.Restart == "unknown"
 	case "failed":
 		return r.Restart == "yes" || r.Restart == "no"
-	case "restored":
-		return r.Restart == "unknown"
 	}
 	return false
 }
@@ -93,13 +108,21 @@ func (r Result) Summary() string {
 	}
 	switch r.Restart {
 	case "yes":
-		line += ". Restarted."
+		if r.Status == "current" {
+			line += ". A restart was observed during a later step."
+		} else {
+			line += ". Restarted."
+		}
 	case "no":
 		line += ". No restart."
 	case "unknown":
 		line += ". Restart unknown."
 	}
 	return line
+}
+
+func (r Result) validUpdateDetails() bool {
+	return r.validDetails() && !r.DefinitionChanged && (r.Status != "current" || r.Restart == "no")
 }
 
 // Validate the order and scope of manual updates separately from upgrade.
@@ -111,7 +134,7 @@ func ValidUpdateResults(action, target, status string, rows []Result) bool {
 	var names []string
 	previous := ""
 	for _, r := range rows {
-		if !r.validDetails() || r.DefinitionChanged {
+		if !r.validUpdateDetails() {
 			return false
 		}
 		switch r.Status {
@@ -151,7 +174,7 @@ func readResult(line, name string) (Result, bool) {
 	ok := len(data) < 512 && json.Valid(data) && configFields(data, map[string]any{
 		"component": &r.Component, "status": &r.Status, "restart": &r.Restart,
 		"previousVersion": &r.PreviousVersion, "version": &r.Version, "imageChanged": &r.ImageChanged,
-	}) && r.Component == name && r.validDetails() && r.Restart != "" &&
+	}) && r.Component == name && r.validUpdateDetails() && r.Restart != "" &&
 		slices.Contains([]string{"current", "changed", "unconfirmed", "failed"}, r.Status)
 	return r, ok
 }

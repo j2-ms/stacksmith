@@ -182,14 +182,18 @@ func compareDefinition(installed, candidate []byte, service upgradeService, role
 type templates func(string, string, bool, bool) ([]byte, error)
 type hashService func(context.Context, *coreConfig, upgradeService, []byte) (string, error)
 
-// CheckManagedDefinitions verifies only local project evidence. Retirement
-// can use it without contacting the registry or the Portainer API.
-func CheckManagedDefinitions(ctx context.Context, s discovery.Snapshot) error {
+// CheckManagedDefinitions returns whether the verified installed Server
+// mounts a logo. Check the running definition, not a proposed upgrade.
+// Retirement never needs to contact the registry or the Portainer API.
+func CheckManagedDefinitions(ctx context.Context, s discovery.Snapshot) (logo bool, err error) {
 	p, err := readProject(ctx, s)
 	if err != nil {
-		return err
+		return false, err
 	}
-	return p.compareDefinitions(ctx, base.ManagedDefinition, composeHash)
+	if err := p.compareDefinitions(ctx, base.ManagedDefinition, composeHash); err != nil {
+		return false, err
+	}
+	return p.Logo, nil
 }
 
 func (p *localProject) compareDefinitions(ctx context.Context, source templates, hash hashService) error {

@@ -236,6 +236,7 @@ class LocalUpgrade(Updater):
     def identity(self, row, c):
         if (c["Id"] != row["ContainerID"] or c["Image"] != row["ImageID"]
                 or c["Config"]["Image"] != row["Reference"] or not c["State"]["Running"]
+                or c["State"]["StartedAt"] != row["StartedAt"]
                 or c["Config"]["Labels"].get("io.stacksmith.managed") != "true"):
             raise Error("The running service changed")
         self.check_secret(row["Name"], c)

@@ -78,6 +78,12 @@ func verified(before, after Upgrade, index int, c upgradeService, outcome string
 	want := before.installed()
 	expected := &want.Services[index]
 	got := after.Services[index]
+	if expected.StartedAt == "" || got.StartedAt == "" {
+		return false
+	}
+	// A replacement or rollback can start the affected service again.
+	// All other services must retain their original start times.
+	expected.StartedAt = got.StartedAt
 	switch outcome {
 	case "changed":
 		if got.ContainerID == expected.ContainerID || !plan.ValidID.MatchString(got.ContainerID) {
@@ -260,6 +266,13 @@ func (u Upgrade) run(ctx context.Context, results []Result, change func(Upgrade,
 			return expiredBackup
 		}
 		if err != nil || !verified(before, after, i, c, outcome) {
+			// An earlier service may have restarted during this step. Keep
+			// its verified image result without promising continued uptime.
+			for j := range i {
+				if results[j].Status == "current" {
+					results[j].Restart = before.Services[j].restartSinceCheck(after, j)
+				}
+			}
 			results[i] = c.result("unconfirmed")
 			message := "Could not confirm " + c.label() + ". Later steps stopped. Preserve the maintenance journal and previous images."
 			if c.Definition != nil {
@@ -272,6 +285,7 @@ func (u Upgrade) run(ctx context.Context, results []Result, change func(Upgrade,
 		}
 		results[i] = c.result(outcome)
 		if outcome == "restored" {
+			results[i].Restart = c.restartSinceCheck(after, i)
 			return progress.Failure(c.label() + " returned to the original image. Later steps stopped. Review the earlier changes and service health")
 		}
 		before = after

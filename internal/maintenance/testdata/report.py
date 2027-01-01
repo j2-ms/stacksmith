@@ -49,8 +49,8 @@ def run(changes):
             raise p.Error("not for display")
         if change == "unchanged":
             return
-        if change == "restart":
-            c["State"]["StartedAt"] = "external"
+        if change in ("restart", "lost-start"):
+            c["State"]["StartedAt"] = "external" if change == "restart" else ""
             return
         if change == "private":
             c["Config"]["Labels"]["org.opencontainers.image.version"] = "hidden"
@@ -71,6 +71,8 @@ def run(changes):
 
     if changes.get(service) == "drift":
         records[service]["Id"] = "foreign"
+    if changes.get(service) == "missing-start":
+        records[service]["State"]["StartedAt"] = ""
     if changes.get(service) == "pending-before":
         journal[service] = {"pending": {"private": "hidden"}}
     u.config = {"status_url": "https://admin.example.test/api/status", "core": {}}
@@ -110,10 +112,10 @@ rows, _ = run({})
 assert all(r["version"] == "1.2.4" for r in rows)
 rows, _ = run({service: "error"})
 assert len(rows) == 1 and rows[0]["status"] == "failed" and rows[0]["restart"] == "no"
-for change in ("drift", "restart", "pending", "lost"):
+for change in ("drift", "missing-start", "restart", "lost-start", "pending", "lost"):
     rows, calls = run({service: change})
     assert len(rows) == 1 and rows[0]["status"] == "unconfirmed" and rows[0]["restart"] == "unknown"
-    assert calls == ([] if change == "drift" else [service])
+    assert calls == ([] if change in ("drift", "missing-start") else [service])
 for change in ("settings", "pending-before"):
     rows, calls = run({service: change})
     assert not rows and not calls

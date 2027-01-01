@@ -63,6 +63,7 @@ func TestManualResultStream(t *testing.T) {
 		{"unexpected field", strings.Replace(current, "}", `,"private":"secret"}`, 1), missing, nil, false},
 		{"unsafe version", strings.ReplaceAll(current, "3.6.0", "secret"), missing, nil, false},
 		{"contradictory", strings.Replace(current, "current", "changed", 1), missing, nil, false},
+		{"restart during a current check", strings.Replace(current, `"no"`, `"yes"`, 1), missing, nil, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, cfg := example(t, "combined", true)

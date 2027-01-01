@@ -21,6 +21,8 @@ If services need changes, review the host, versions, settings, restarts and
 recovery. Use `--verbose` for image identities, saved file paths and backup
 evidence. For a saved preview without file replacements, image pulls or restarts, run
 `sudo stacksmith upgrade --plan`. This always stops before approval.
+If a Server backup check blocks the preview, you can still see which
+services would restart and why. No upgrade plan is saved in that case.
 `--host` and `--fleet` cannot select this task. `stacksmith update` checks the CLI.
 
 | Installation | Services checked in order |
@@ -116,7 +118,10 @@ Check authenticated Agent connectivity separately in Portainer.
 For `stacksmith maintenance update`, `stacksmith update server` and
 `stacksmith upgrade`, read each service result. A different image can
 restart a service even when the version stays the same. **Current** means
-no replacement was needed. **Failed** means the updater stopped and the
+no replacement was needed at the time of the check. A later step can
+reveal a restart even when the container ID is unchanged. Stacksmith
+compares Docker start times and stops the upgrade if another service
+restarted unexpectedly. **Failed** means the updater stopped and the
 original image was observed again. Check the restart information even on
 failure. **Unconfirmed** means the available evidence cannot establish
 the outcome. Do not infer a restart from a successful process exit.

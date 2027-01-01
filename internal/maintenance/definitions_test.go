@@ -240,6 +240,48 @@ func TestCurrentDefinitionsKeepInstalledText(t *testing.T) {
 	}
 }
 
+func TestBackupProblemExplainsRestartsWithoutAnUpgradePlan(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		settingsOnly bool
+		cause        error
+	}{
+		{"missing receipt", true, recovery.ErrBackupRequired},
+		{"missing settings", false, errors.New("Check backup settings.")},
+		{"invalid proof", true, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, p := projectFixture(t, "combined", "v0.1")
+			if err := p.compareDefinitions(t.Context(), base.ManagedDefinition, fixtureHash); err != nil {
+				t.Fatal(err)
+			}
+			err := p.review(t.Context(), s, fixtureRegistry(t, p.Upgrade, tc.settingsOnly), func(context.Context, discovery.Snapshot, recovery.Server, string) (recovery.VerifiedBackup, error) {
+				return recovery.VerifiedBackup{}, tc.cause
+			})
+			if err == nil || tc.cause != nil && !errors.Is(err, tc.cause) ||
+				errors.Is(err, recovery.ErrBackupRequired) != (tc.cause == recovery.ErrBackupRequired) ||
+				p.Backup != (recovery.VerifiedBackup{}) || len(p.Impact.Changes)+len(p.Impact.Restarts) != 0 {
+				t.Fatal("backup gate or decision changed", err)
+			}
+			msg := err.Error()
+			if !strings.Contains(msg, "read-only sign-in logo") || !strings.Contains(msg, "Services and scheduling are unchanged") ||
+				strings.Contains(msg, "current image") != tc.settingsOnly || strings.Contains(msg, "new image at 2.99.2") == tc.settingsOnly {
+				t.Fatal(msg)
+			}
+			for _, c := range p.Services {
+				if strings.Contains(msg, c.label()+" "+c.Current+" would restart") == c.current() {
+					t.Fatal("wrong affected services", msg)
+				}
+			}
+			for _, private := range []string{"Backup verified", "sha256:", "synthetic-", "100.64.0.", p.Services[0].FileHash, coreDir} {
+				if strings.Contains(msg, private) {
+					t.Fatal("unverified or private evidence in backup error")
+				}
+			}
+		})
+	}
+}
+
 func TestReleasedComposeUpgrade(t *testing.T) {
 	for _, role := range []string{"server", "combined"} {
 		for _, kind := range []string{"settings", "settings and images"} {
