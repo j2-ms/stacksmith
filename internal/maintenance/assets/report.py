@@ -1,5 +1,6 @@
 # Applied only to a manual invocation. The installed timer remains unchanged.
 # Emit one small, validated result per service while the updater lock is held.
+from contextlib import suppress
 import hashlib
 
 
@@ -34,6 +35,13 @@ class ReportingUpdater(Updater):
             version = ""
         return c["Id"], c["Image"], c["State"]["StartedAt"], version, ref
 
+    def settled_service(self, name):
+        new = self.observe(name)
+        if (not new[2] or "pending" in self.state(name)
+                or (self.root / (name + ".new")).exists()):
+            raise Error("service outcome not confirmed")
+        return new
+
     def record(self, name, update):
         row = {"component": name, "status": "unconfirmed", "restart": "unknown"}
         try:
@@ -41,27 +49,24 @@ class ReportingUpdater(Updater):
             if (not old[2] or [old[0], old[1]] != EXPECTED_SERVICES.get(name)):
                 raise Error("service changed since review")
             row["previousVersion"] = old[3]
-            done = False
             try:
                 update()
-                done = True
-            finally:
-                # The command may fail after an earlier service changed. Verify
-                # the affected identity and journal independently, even then.
-                new = self.observe(name)
-                if (new[2] and "pending" not in self.state(name)
-                        and not (self.root / (name + ".new")).exists()):
-                    same_container = old[0] == new[0]
-                    same_image = old[1] == new[1]
-                    if done and self.docker.image(new[4])["Id"] == new[1]:
-                        if same_container and same_image and old[2:] == new[2:]:
-                            row.update(status="current", restart="no", version=new[3])
-                        elif not same_container and not same_image:
-                            row.update(status="changed", restart="yes", imageChanged=True, version=new[3])
-                    elif not done and same_image and old[3:] == new[3:]:
+            except BaseException:
+                # Try to confirm a failed update without masking its cause,
+                # including the dedicated backup-expiry exit.
+                with suppress(Exception):
+                    new = self.settled_service(name)
+                    if old[1] == new[1] and old[3:] == new[3:]:
                         row.update(status="failed", restart="no" if old == new else "yes", version=new[3])
-                if done and row["status"] == "unconfirmed":
-                    raise Error("service outcome not confirmed")
+                raise
+            new = self.settled_service(name)
+            if self.docker.image(new[4])["Id"] == new[1]:
+                if old == new:
+                    row.update(status="current", restart="no", version=new[3])
+                elif old[0] != new[0] and old[1] != new[1]:
+                    row.update(status="changed", restart="yes", imageChanged=True, version=new[3])
+            if row["status"] == "unconfirmed":
+                raise Error("service outcome not confirmed")
         finally:
             print(json.dumps(row, separators=(",", ":")), flush=True)
 

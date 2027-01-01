@@ -17,7 +17,7 @@ names = ["portainer"] if p.BACKED_UP_IMAGE else ["traefik", "agent"]
 assert set(p.EXPECTED_SERVICES) == set(names)
 
 
-def run(changes):
+def run(changes, *, expected_error=None):
     docker = Mock()
     records = {}
     journal = {}
@@ -47,6 +47,14 @@ def run(changes):
         c = records[name]
         if change == "error":
             raise p.Error("not for display")
+        if change in ("expired-offline", "error-offline", "offline"):
+            u.server_version = Mock(side_effect=OSError("not for display"))
+            if change == "expired-offline":
+                with patch.object(p.time, "time_ns", return_value=2**63):
+                    u.require_backup()
+            if change == "error-offline":
+                raise p.Error("not for display")
+            return
         if change == "unchanged":
             return
         if change in ("restart", "lost-start"):
@@ -81,6 +89,7 @@ def run(changes):
     if changes.get(service) == "settings":
         raw += b" "
     result = io.StringIO()
+    failure = None
     with (patch.object(p.CoreUpdater, "core_update", side_effect=execute),
           patch.object(p.CoreUpdater, "agent", side_effect=lambda **kw: execute("agent")),
           patch.object(p, "SETTINGS_DIGEST", digest),
@@ -88,8 +97,15 @@ def run(changes):
           contextlib.redirect_stdout(result)):
         try:
             u.run()
-        except p.Error:
-            pass
+        except (p.Error, SystemExit, OSError) as exc:
+            failure = exc
+    if expected_error:
+        u.server_version.assert_called_once_with()
+        assert isinstance(failure, expected_error), failure
+        if expected_error is SystemExit:
+            assert failure.code == 79
+    else:
+        assert failure is None or isinstance(failure, p.Error), failure
     text = result.getvalue()
     assert "hidden" not in text and "not for display" not in text
     assert all(c[0] not in text and c[1] not in text for c in p.EXPECTED_SERVICES.values())
@@ -99,6 +115,12 @@ def run(changes):
 rows, calls = run({service: "unchanged"})
 assert calls == names and rows[0]["status"] == "current" and rows[0]["restart"] == "no"
 assert all(r["previousVersion"] == "1.2.3" for r in rows)
+if service == "portainer":
+    for change, error in (("expired-offline", SystemExit), ("error-offline", p.Error), ("offline", OSError)):
+        rows, calls = run({service: change}, expected_error=error)
+        assert calls == [service]
+        assert rows == [{"component": service, "status": "unconfirmed", "restart": "unknown",
+                         "previousVersion": "1.2.3"}]
 if "agent" in names:
     assert rows[1]["status"] == "changed" and rows[1]["version"] == "1.2.4"
     rows, _ = run({"agent": "lost"})
