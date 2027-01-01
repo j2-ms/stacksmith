@@ -1994,7 +1994,7 @@ printf 'LoadState=not-found\\nActiveState=inactive\\n'
         with journal.open("a") as f:
             f.write('{"action":"rollout","progress":{"schemaVersion":1,"status":"complete"}}\n')
         error = self.cli("apply", "--plan", removal, ok=False)["error"]["message"]
-        self.assertIn("approval does not match", error)
+        self.assertIn("Review the change again before continuing.", error)
         self.assertFalse((state / "plans" / (removal + ".used")).exists())
         self.check_live(old)
 
