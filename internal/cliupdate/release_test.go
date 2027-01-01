@@ -4,10 +4,12 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/j2-ms/stacksmith/internal/discovery"
 	"github.com/j2-ms/stacksmith/internal/plan"
 	"github.com/j2-ms/stacksmith/scripts"
 )
@@ -19,11 +21,32 @@ func TestTrialVerificationLimitsNetworkTime(t *testing.T) {
 	}
 }
 
+// Passing main CI is required before publication. The actual v0.6.0
+// updater can trial and return with its own v1 records. That alone cannot
+// justify a declaration covering the v2 work written by this revision.
+func TestTrialDeclarationCoversSavedReviewFormat(t *testing.T) {
+	check := func(tag string, schema int) bool {
+		return ValidateTag(tag) == nil && (schema == 1 || compareVersions(tag, "v0.6.0") > 0)
+	}
+	if !check("v0.6.0", 1) || check("v0.6.0", 2) || !check("v1.2.3", 2) {
+		t.Fatal("a trial must account for the saved work left after rollback")
+	}
+	base, err := os.ReadFile("../../.github/trial-base")
+	if os.IsNotExist(err) {
+		return // direct stable release or development without a proposed trial
+	}
+	tag, newline := strings.CutSuffix(string(base), "\n")
+	review := plan.New(time.Now(), plan.Request{Action: "update", Target: "cli"}, discovery.Snapshot{}, nil, plan.Impact{})
+	if err != nil || !newline || !check(tag, review.SchemaVersion) {
+		t.Fatal("do not declare rollback to a CLI that cannot read this release's saved reviews. Test deferred and discarded work with a compatible stable reader first")
+	}
+}
+
 func TestInstalledRecoveryHelperCompatibility(t *testing.T) {
 	current := fmt.Sprintf("%x", sha256.Sum256(scripts.Recovery))
 	// A release can leave either tool installed indefinitely. The next
 	// migration must exercise this revision too, not only the first bridge.
-	const reviewed = "9bec818732de93686e28a76910a39df0fbfe151033127f04e06a4fa2829e4380"
+	const reviewed = "efa2c2672685dac4e2aec2c24de21659e075531e6b063cb2572b1c01e29226fd"
 	if current != reviewed {
 		t.Fatal("review the changed tool and test migration from every shipped revision in the native fixtures")
 	}

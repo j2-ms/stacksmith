@@ -2,7 +2,7 @@
 
 | Task | Instructions |
 | --- | --- |
-| Inspect from a workstation | [Windows, macOS or Linux](../README.md#inspect-from-your-workstation) · [What remote checks miss](operators.md#first-look-before-installation) |
+| Manage a Linux host | [Windows, macOS or Linux](../README.md#manage-a-linux-host-from-your-workstation) · [Migrate older commands](operators.md#first-look-before-installation) |
 | Install a Linux build | [First install](#first-install) · [Find the active copy](#find-the-active-copy) · [First check](#first-check) |
 | Replace an installed CLI | [Before upgrading](#before-upgrading) · [Update the CLI](#update-the-cli) · [Try one candidate](#try-one-cli-candidate) |
 | Connection lost or new CLI broken | [Check offline and recover](#interruption-and-rollback) · [Check the files manually](#check-the-installed-file) |
@@ -29,7 +29,8 @@ sudo /bin/bash -pec 'PATH=/usr/bin:/bin; f=$(mktemp /root/ss.XXXXXXXX); trap "rm
 2. Check the version, Linux architecture, commit and destination. Type `install` once to continue. Enter or EOF cancels. A change to the stable selection at recheck stops this run.
 3. The launcher checks for a suitable, protected system [Cosign](https://docs.sigstore.dev/cosign/system_config/installation/). Otherwise it downloads the official Linux binary for this architecture (about 150 MB) into a private temporary directory under `/root`. It checks a SHA-256 pin from the launcher before making the file executable. No system tool or package changes. The temporary binary is removed on completion, a handled interruption or failure.
 4. Cosign verifies `install.sh` and its bundle against GitHub's OIDC issuer, Stacksmith's release workflow, the manual trigger, selected tag and exact commit **before the installer executes**. The signed installer verifies both Linux binaries and `SHA256SUMS` against that revision. It recomputes and compares the entire list before the launcher runs the native version probe. Failed verification stops the installation.
-5. Expect the selected version, installed path and a [first check](#first-check). Look for `sudo stacksmith-recover`. The installer tests this helper before publishing the CLI. A failure can leave the verified helper in place. An identical protected copy is reusable. A different file needs investigation. Releases through v0.6.0 lack this step. If directory sync fails after installation, the path may already exist. [Compare it without running it](#check-the-installed-file) before continuing.
+5. The installer tests the offline recovery tool before installing the CLI. Releases through v0.6.0 lack this step. On reinstall it reuses an identical protected tool. If it recognizes an [earlier tool](#keep-an-independent-review), check the proposed replacement and retained path. Type `replace` to approve that change or press Enter to stop installation. An unknown or unsafe file stops the installer.
+6. Expect the selected version, installed path and a [first check](#first-check). A failure can leave the verified recovery tool in place. If directory sync fails, the CLI may also be present. [Compare it without running it](#check-the-installed-file) before continuing.
 
 ## Save the recovery tool
 
@@ -57,7 +58,7 @@ Enter the tag and commit, review the exact target and type `install`. This path 
 
 **Start here if the installed CLI is v0.5.0 or v0.6.0.** That version controls replacement. A broken new CLI could never finish preparing recovery. Finish pending work and read the [compatibility notes](#before-upgrading) first. Use the original Linux host and a private terminal. Keep any installer you already saved.
 
-Run this once from a trusted copy of the instructions. The command downloads the recovery tool from a fixed commit and checks its SHA-256 before running it. If verification fails, stop and [report the problem privately](../SECURITY.md). Never bypass the check.
+If you already have a verified `stacksmith-recover` from a previous installation, use `sudo stacksmith-recover prepare` instead of downloading it again. Otherwise run the following once from a trusted copy of the instructions. The command downloads the original recovery tool from a fixed commit and checks its SHA-256 before running it. If verification fails, stop and [report the problem privately](../SECURITY.md). Never bypass the check or replace a newer tool with an older download.
 
 The tool checks the installed executable against the published Linux digests. It uses the **installed** updater to check the release, signatures and checksums. It saves the review and tests a protected copy of the previous CLI. Existing backups, services and setup stay in place.
 
@@ -69,13 +70,15 @@ sudo /bin/bash -pec 'PATH=/usr/bin:/bin; f=$(mktemp /root/ss.XXXXXXXX); trap "rm
 2. [Save the review independently](#keep-an-independent-review). Run **`stacksmith resume`** and choose the matching saved update. Don't start another update with a different ID. Allow the recheck, then decide separately whether to replace the CLI. Enter defers. If the review expires, prepare again.
 3. After a disconnect, start with **`sudo stacksmith-recover`**. [Check the result](#interruption-and-rollback) even if the new version cannot start.
 
-For strict selection append `--tag TAG --commit SHA` after `prepare` inside the last quote. For an approved trial from v0.6.0 use `--candidate TAG` there instead. Use only an independently approved stable revision or a specific eligible trial. Earlier versions need [manual recovery](#save-the-recovery-tool) and their [original update instructions](#update-the-cli).
+For strict selection append `--tag TAG --commit SHA` after `prepare` inside the last quote. For an approved trial from v0.6.0 use `--candidate TAG` there instead. For an installed recovery tool, append the same arguments to `sudo stacksmith-recover prepare`. Use only an independently approved stable revision or a specific eligible trial. Earlier versions need [manual recovery](#save-the-recovery-tool) and their [original update instructions](#update-the-cli).
 
 ## Keep an independent review
 
-If the installed CLI finds no recovery command, the full review explains that approval will install it before replacement. Keep the displayed evidence privately off-host. An unexpected helper or a changed installation stops the update. Verify the installation before starting a new review.
+**If the full review adds or replaces the recovery tool**, save that review privately off-host. Include the new tool's SHA-256. Only the exact protected [original download](#prepare-the-first-update) is eligible for replacement. Stacksmith saves its bytes under the displayed `stacksmith-recover.previous-` path, tests the new tool and switches the command before replacing the CLI. The new tool reads both generations of evidence. The old one can still check earlier updates until the switch. It cannot export this new review. An unexpected file, conflicting saved copy or changed installation stops the update.
 
-Before approving, save the evidence privately outside this host. In another terminal, `sudo stacksmith-recover export` prints one JSON line per saved update review with the host, versions, source commit, full ID, both SHA-256 values and previous path. Use a trusted private destination. For example, from a workstation with authorized noninteractive sudo on the target, replace the fictional SSH destination.
+**If you lose the connection during this step**, check which files exist and compare their digests with the independent review. The recovery tool may already have changed while the old CLI is still active. Use [the offline check](#interruption-and-rollback) to identify the last selected update and its full ID. If that ID belongs to an earlier update, check the new ID separately in the private journal and [saved installer](#check-the-installed-file). Never infer success from the tool's presence or run a retained tool in place of the installed one.
+
+**When the current tool is already installed**, save the evidence privately outside this host before approving. In another terminal, `sudo stacksmith-recover export` prints one JSON line per saved update review with the host, versions, source commit, full ID, both SHA-256 values and previous path. Use a trusted private destination. For example, from a workstation with authorized noninteractive sudo on the target, replace the fictional SSH destination.
 
 ```sh
 (
@@ -117,14 +120,10 @@ stacksmith status
 
 Look for the hostname and inventory coverage. **Exit 2** can mean your account could not read Docker or private journals. Ask the host operator to check locally. Avoid granting Docker access just to complete the report.
 
-From a workstation that already has Tailscale SSH access, try the following with your own destination.
-
-```sh
-stacksmith inspect operator@compute
-stacksmith doctor operator@compute
-```
-
-Both commands use the target's existing Python 3, install nothing there and leave credentials and journals unchecked. A useful result still exits 2. [Interpret the evidence](operators.md#first-look-before-installation) before choosing any changes.
+From a workstation, sign in to the target Linux host as usual and run
+`stacksmith doctor` there. To check several installed hosts, use an
+[SSH inventory](operators.md#inspect-a-fleet). See the [migration guide](operators.md#first-look-before-installation)
+for retired commands and their exit codes.
 
 ## System Cosign for v0.3.0
 
@@ -191,6 +190,8 @@ Use [one-time preparation](#prepare-the-first-update) on v0.5.0 and v0.6.0, [man
 
 **Before rolling back from v0.6.0.** Guided setup can save `browserDevices` and `accessHost` in `bootstrap.yml`. Earlier CLIs cannot read a file containing these fields. Preserve the file and use a compatible CLI. Never discard device checks to make an older version read the file. Replacing the executable leaves installed access rules in place.
 
+**Before returning to v0.6.0 or earlier.** These versions cannot read v2 reviews or discard records. Even an unused or discarded preview saved by another operator can make `work` report uncertainty and stop first-update preparation. Check for newer reviews before deciding. An executable-only restore keeps the records. If you need to manage that work, use a compatible CLI. Never remove evidence to make an older reader proceed.
+
 ### Migrate service commands from v0.4.0
 
 Running `stacksmith` by itself now prints the version and common tasks, even when you redirect its output. If a script relied on the old implicit host check, name it explicitly with `stacksmith status`. For structured results, use `stacksmith status --json`. Existing `stacksmith --json` calls still return status.
@@ -214,9 +215,13 @@ Start from an existing installation of the **latest signed stable CLI** with tri
 
 [Finish pending work](#before-upgrading). Keep this guide available offline. Check that the proposed release explicitly preserves compatibility with your stable version, including settings, plans and journals. If that is uncertain, skip the trial.
 
-**On a slow connection**, a trusted [system Cosign](#system-cosign-for-v030) saves two large downloads per check. Otherwise the updater can download temporary Cosign once for stable and once for the candidate, then repeat both at apply. Each trial check allows up to seven minutes. The 15-minute plan lifetime includes the initial check, your review and the final check. If time runs out, start a fresh review.
+**On a slow connection**, a trusted [system Cosign](#system-cosign-for-v030) saves two large downloads per check. Otherwise the updater can download temporary Cosign once for stable and once for the candidate, then repeat both at apply. Each trial check allows up to seven minutes. New reviews have no decision deadline. A v0.6.0 review still expires after 15 minutes including checks. Prepare again if it expires.
 
-**From v0.6.0**, use the [one-time preparation](#prepare-the-first-update) with `--candidate TAG` and resume the saved review. On later versions, replace this fictional version with the exact prerelease tag in your usual local terminal.
+**From v0.6.0**, use the [one-time preparation](#prepare-the-first-update) with `--candidate TAG`. Check for **Recovery ready**, export the matching review and keep it privately with this guide. Run `stacksmith resume`, select the exact saved update and allow its recheck. The older CLI tells you to save the recovery tool and an offline guide. Keep any installer you saved. The separate preparation already tested your protected copy of v0.6.0. Before approving, compare the candidate inventory, both hashes and previous path with your records. Stop if they differ.
+
+Choose only a candidate whose saved work remains readable on your stable CLI. The old client can run the trial procedure and still be unable to read a newer review saved during the trial. A release that writes v2 reviews cannot make that compatibility promise to v0.6.0.
+
+**With automatic recovery**, replace this fictional version with the exact prerelease tag in your usual local terminal.
 
 ```sh
 stacksmith update cli --candidate v0.7.0
@@ -254,7 +259,7 @@ Stacksmith retains a private [review you can export](#keep-an-independent-review
 
 If a newer stable version exists, review the host and versions. System sudo can ask you to sign in before private verification. Type `details` at the decision to see the full ID, commit, hashes and recovery path. Use `--verbose` for each check. Strict and candidate updates always show the full evidence. Keep an [independent copy](#keep-an-independent-review) before approval.
 
-Answer `y` at `[y/N]` only if authorized and ready. This starts the update immediately. Enter alone or `n` leaves it for later. Use [`stacksmith resume`](work.md) to recheck that selection before expiry. Confirmation replaces only the installed executable and keeps the previous file. Existing services keep running. The command exits after replacement.
+Answer `y` at `[y/N]` only if authorized and ready. This starts the update immediately. Enter alone or `n` leaves it for later. Use [`stacksmith resume`](work.md) to recheck that selection. Approval covers the CLI and any recovery tool change in the review. Existing services keep running. The command exits after replacement.
 
 **On v0.4.0**, run `sudo stacksmith` and choose **11**. Enter selects stable. Choose `strict` to supply an independently approved tag and commit. The menu asks for `apply`, a space and the full plan ID. A direct `sudo stacksmith update cli` stops after the preview. The installed version determines which verifier and approval prompt you use.
 
@@ -282,7 +287,7 @@ Compare host, current and proposed versions, architecture, source commit, hashes
 
 **Upgrading from v0.1.0?** The version check prints JSON. The plan ends with `stacksmith apply --plan <id>`. Copy just the **full 64-character ID** from that line. If v0.1.0 reports `apply requires a plan ID`, check for missing characters or extra text against the approved plan. Newer versions also show the ID under `Single-use plan ID`.
 
-**If you stopped at a preview**, review the plan and follow your team's approval process. Stacksmith does not check external approvals. Running the command below starts the change immediately, without a second prompt. Use the same [verified installation](#find-the-active-copy) on the same Linux host. The plan is single-use and expires after 15 minutes. A changed input requires new review.
+**If you stopped at a preview**, review the plan and follow your team's approval process. Stacksmith does not check external approvals. Running the command below starts the change immediately, without a second prompt. Use the same [verified installation](#find-the-active-copy) on the same Linux host. Approvals are single-use. Older v1 plans retain their 15-minute limit. A changed input requires new review.
 
 ```bash
 (
@@ -305,7 +310,7 @@ Plans bind the executable. Discard outstanding approvals made with another binar
 
 Stop competing work. Use the [saved, verified installer](#save-the-recovery-tool) from its protected directory in a trusted root Bash session. Neither check starts the installed or downloaded Stacksmith binaries. The online check can download and run pinned Cosign. These checks grant no approval.
 
-**Online** · Enter the independently approved tag and commit for the version you believe is live.
+**Online**. Enter the independently approved tag and commit for the version you believe is live.
 
 ```bash
 (
@@ -318,13 +323,13 @@ Stop competing work. Use the [saved, verified installer](#save-the-recovery-tool
 
 This verifies both signed binaries and the exact signed checksum list, then compares the native file with `/usr/local/bin/stacksmith` byte for byte. A version string alone cannot establish identity. A match leaves startup and filesystem durability unchecked. Check [all six release assets](#operator-verification) separately if needed.
 
-**Offline** · With trusted system Python 3.10 or newer, use the full reviewed plan ID, original digest and replacement digest (or `-` for removal).
+**Offline**. With trusted system Python 3.10 or newer, use the full reviewed plan ID, original digest and replacement digest (or `-` for CLI-only removal).
 
 ```bash
 /bin/bash -p ./install.sh --offline
 ```
 
-The offline check takes a shared, nonblocking host lock and compares the live file, recovery copy for an update, saved plan, consumed marker and operation journal. It understands v0.1.0 and v0.2.0 update plans and v0.2.0 or newer removals. It cannot check signatures. Keep the output private.
+The offline check takes a shared, nonblocking host lock and compares the live file, recovery copy for an update, saved plan, consumed marker and operation journal. Use a signed installer that supports the review's format. Installers through v0.6.0 can only check earlier v1 reviews. The current signed installer supports v1 and v2 CLI updates and CLI-only removals. It cannot check signatures. Keep the output private.
 
 | Result | Next step |
 | --- | --- |
@@ -341,7 +346,9 @@ The offline check takes a shared, nonblocking host lock and compares the live fi
 sudo stacksmith-recover
 ```
 
-This works offline even if neither CLI starts. Check that sudo finds `/usr/local/bin/stacksmith-recover`. It reads the review selected for replacement, the private plan, marker, journal, live executable and recovery copy. It checks host identity and whether settings changed. It never runs either CLI or verifies signatures online. Compare the result with your [independent review](#keep-an-independent-review).
+This works offline even if neither CLI starts. Check that sudo finds `/usr/local/bin/stacksmith-recover`. Compare the host, versions and full ID with your [independent review](#keep-an-independent-review). The tool checks the live file against the reviewed hashes without running either CLI. It cannot verify signatures offline.
+
+**Find the previous executable.** When the copy matches, the check prints its exact path and SHA-256. The original tool may show only `Recovery copy: old`. In that case run `sudo stacksmith-recover export` privately and find the row whose `id` matches the check. Its `previous` field gives the path, and `before` gives the expected digest. A review alone cannot prove the file exists. Never choose by date or a short hash.
 
 | What you see | What to do |
 | --- | --- |
@@ -351,13 +358,21 @@ This works offline even if neither CLI starts. Check that sudo finds `/usr/local
 | Marker only, started, failed or sync uncertain | Stop. A changed path does not establish a completed update. Inspect the host and journal privately. Never replay the ID. |
 | Missing or conflicting evidence, changed settings, later work or unknown bytes | Preserve the files and [get help](#report-a-problem). Confirm data compatibility independently. |
 
-**To go back**, first confirm that the previous CLI can read all current settings and stored data. The tool checks selected configuration metadata and journal history. It cannot prove compatibility with every external change or undo a migration. If uncertain, stop. With a confirmed applied update and separate permission to restore this host, run
+**What the tool checked.** It compares the host identity, saved plan and independent local review. It checks the earlier journal prefix, start markers, matching receipts and later operations. The settings check compares filesystem metadata for bootstrap, status, rollout and maintenance settings. New reviews also cover the Agent secret and Cloudflare token files and immediate entries in `/etc/stacksmith/core` and `/etc/stacksmith/recovery`. The original tool has no evidence for these nested files.
+
+The newer tool warns when it finds v2 reviews or discard records before a return to v0.6.0 or earlier. The original pinned tool cannot detect those drafts. Check [reader compatibility](#before-upgrading) independently, even after a clean result. A discarded review alone starts nothing. A discard and a start or receipt for the same ID conflict. Stop and reconcile those records before any restore.
+
+**What you still need to confirm.** No metadata check establishes compatibility. Check deeper folders, custom settings, newer saved work, service data, volumes, databases and external backup repositories separately. The tool never reads credential contents or checks service health. A newer CLI may have written data the previous one cannot read. Restoring the executable leaves that data in place. If uncertain, stop.
+
+**To go back**, confirm the applied update and get separate permission to restore this host. Then run
 
 ```sh
 sudo stacksmith-recover restore
 ```
 
-Expect the host and previous version. Type `restore` to replace only the CLI, or press Enter to cancel. The tool rechecks the evidence under the host lock. It keeps the prior link, services, credentials, data, settings and journal. Check `stacksmith --version` and `stacksmith status` afterward. Confirm Portainer access from the intended devices and check any Docker filter, observer and scheduled jobs that use the CLI. After an interruption during restore, repeat the read-only check and investigate any uncertain outcome before acting again.
+Expect the host and previous version. Type `restore` to replace only the CLI, or press Enter to cancel. The tool rechecks the evidence under the host lock. It keeps the recovery tool, prior link, services, credentials, data, settings and journal. Check `stacksmith --version` and `stacksmith status` afterward. Confirm Portainer access from the intended devices and check any Docker filter, observer and scheduled jobs that use the CLI. After an interruption during restore, repeat the read-only check and investigate any uncertain outcome before acting again.
+
+**Check an earlier update.** After another update, use `sudo stacksmith-recover history ID` with the full ID from the private export. This read-only check compares a retained selection with its saved plan, recovery copy and receipts. It cannot select that version for restore. The original tool can export its reviews but lacks the history command. If a selection predates retained history, use a [compatible saved installer](#check-the-installed-file) and your independent record.
 
 ### Manual recovery for earlier updates
 
@@ -407,7 +422,8 @@ After explicit rollback approval for this host and a confirmed applied update, r
   protected "$saved"
   protected stacksmith
   PATH=/usr/bin:/bin:/usr/local/bin python3 -ISB - "$state" "$id" "$old" "$new" <<'PY'
-import hashlib, json, os, sys
+from datetime import datetime, timedelta
+import hashlib, json, os, re, sys
 state, plan_id, old, new = sys.argv[1:]
 with open(state + "/plans/" + plan_id + ".json") as f:
     plan = json.load(f)
@@ -419,7 +435,8 @@ for c in "<>&\u2028\u2029":
 if hashlib.sha256(encoded.encode()).hexdigest() != plan_id:
     sys.exit("Stop. Saved plan differs from the reviewed ID.")
 changes = plan["impact"]["changes"]
-if (plan["id"] != plan_id or plan["schemaVersion"] != 1 or plan["host"] != os.uname().nodename
+if (plan["id"] != plan_id or type(plan["schemaVersion"]) is not int or plan["schemaVersion"] not in (1, 2)
+        or plan["host"] != os.uname().nodename
         or plan["request"]["action"] != "update" or plan["request"]["target"] != "cli"
         or (changes[-4:] != ["Current SHA-256", old, "Proposed SHA-256", new]
             and changes[-1] != "SHA256 " + old + " -> " + new)):
@@ -441,6 +458,20 @@ with open(state + "/operations.jsonl") as journal:
 if ([r["status"] for r in records] != ["started", "applied"]
         or type(marker.get("schemaVersion")) is not int or marker != records[0]):
     sys.exit("Stop. Cannot confirm the applied update.")
+def instant(text):
+    match = re.fullmatch(r"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(?:\.([0-9]{1,9}))?Z", text)
+    if not match:
+        sys.exit("Stop. Invalid timestamp.")
+    return datetime.fromisoformat(match[1]), (match[2] or "").ljust(9, "0")
+created, started = instant(plan["created"]), instant(marker["time"])
+if not created <= started <= instant(records[-1]["time"]):
+    sys.exit("Stop. Check the order of the review and receipts.")
+if plan["schemaVersion"] == 1:
+    expires = instant(plan["expires"])
+    if expires != (created[0] + timedelta(minutes=15), created[1]) or started >= expires:
+        sys.exit("Stop. Check the original approval window.")
+elif plan["expires"] != "0001-01-01T00:00:00Z":
+    sys.exit("Stop. Check the review format.")
 PY
   printf '%s  %s\n' "$old" "$saved" "$new" stacksmith | sha256sum -c -
   work=$(mktemp -d /usr/local/bin/.stacksmith-restore.XXXXXXXX)
@@ -457,6 +488,9 @@ Expect the old version. Back as your ordinary user, repeat [the read-only check]
 
 ## Uninstall the CLI
 
+To retire managed services or remove both, start with [`stacksmith uninstall`](uninstall.md).
+It keeps data by default. Review any irreversible erasure separately.
+
 Removing the CLI leaves your services, settings, access rules, data and
 offline recovery tool in place. If Traefik still uses Stacksmith’s Docker filter, **keep the CLI**.
 The filter runs this executable. For a replacement version, use
@@ -464,7 +498,7 @@ The filter runs this executable. For a replacement version, use
 
 First [save the recovery tool](#save-the-recovery-tool). On v0.3.0 and newer, `sudo stacksmith work removal` lists [blockers and unknowns](work.md) without staging a plan. Hand off external callers separately.
 
-In a Linux terminal, run `stacksmith uninstall cli`. It checks dependencies first. Resolve blockers and move external callers first. Answer **y** at the handoff question to save a removal review. Enter cancels before saving. On v0.5.0 and v0.6.0, type `plan` at that question instead. An unused plan can block another removal for 15 minutes. On v0.2.0 through v0.4.0, administrator menu **12** goes directly to a preview. Press Enter at the decision to leave it for later. If you are authorized and ready to remove the CLI now, type `remove` when prompted. Menus through v0.4.0 ask for `apply` followed by a space and the full plan ID.
+In a Linux terminal, run `stacksmith uninstall cli`. It checks dependencies first. Resolve blockers and move external callers first. Answer **y** at the handoff question to save a removal review. Enter cancels before saving. On v0.5.0 and v0.6.0, type `plan` at that question instead. Those earlier releases can block another removal for 15 minutes. Newer reviews do not require a wait. On v0.2.0 through v0.4.0, administrator menu **12** goes directly to a preview. Press Enter at the decision to leave it for later. If you are authorized and ready to remove the CLI now, type `remove` when prompted. Menus through v0.4.0 ask for `apply` followed by a space and the full plan ID.
 
 For a separate preview, use the active, trusted installation. For an older version without `uninstall cli`, first review a [compatible update](#update-the-cli). If the executable is broken, use [rollback](#interruption-and-rollback) or ask for help. Workstation builds are separate files. Check their callers before retiring only the copy you built.
 
@@ -479,9 +513,9 @@ Before approval, resolve any blocker and review callers that this machine cannot
 - **Filter service or socket** — keep the CLI while Traefik uses the filtered endpoint. Arrange another least-privilege discovery path, verify routing and access controls and hand off the socket and service under separate authorization. Avoid exposing the raw Docker socket.
 - **Observer timer or service** — move consumers to a verified replacement health feed. Separately retire the schedule and service after any running job finishes. Both installed and active units can block removal, even when a timer is currently idle. Have the service owner retire the old unit files and reload the manager after handoff.
 - **Fleet and external jobs** — review coordinator inventories, SSH commands, cron, custom units, scripts and monitoring with their owners. Move or retire every caller and verify the replacement. Local checks cannot establish this. Approval confirms you completed this review.
-- **Pending work** — inspect active locks, saved plans, rollout status, updater journals and operation receipts. Finish approved work or let unused plans expire. [Reconcile interrupted operations](#reconcile-interrupted-work-before-removal) with the responsible operator. Keep the evidence. A blocked preview or changed dependency requires another check, never a force flag.
+- **Pending work** — inspect active locks, saved plans, rollout status, updater journals and operation receipts. Finish approved work. Unused reviews do not block removal. A successful removal requires fresh reviews if you reinstall. [Reconcile interrupted operations](#reconcile-interrupted-work-before-removal) with the responsible operator. Keep the evidence. A blocked preview or changed dependency requires another check, never a force flag.
 
-Compare the host, digest, removal path and retained resources. Only after independent approval use the displayed apply command and its full ID within 15 minutes. Apply rechecks the installation and dependencies. Save the receipt off-host.
+Compare the host, digest, removal path and retained resources. Only after independent approval use the displayed apply command and its full single-use ID. Apply rechecks the installation and dependencies. Save the receipt off-host.
 
 ## Reconcile interrupted work before removal
 
@@ -553,7 +587,7 @@ on the saved records and the state of this host.
   missing inputs. An unused Server plan can take you straight back to
   the installation decision. Check the Server name before allowing an
   Agent plan to contact it. Choose a plan if more than one is available.
-  After expiry, review a new plan using the retained settings.
+  For an older expired review, check the retained settings and review again.
 - **Maintenance only.** Stacksmith may have a `status-url` file for
   maintenance without a setup record. Keep the file and inspect the
   existing deployment with `stacksmith status`.
