@@ -242,6 +242,11 @@ func (c Change) Apply(ctx context.Context, id string) error {
 	}
 	progress.Step(ctx, "Checking remaining CLI dependencies before removing the executable")
 	if err := cliupdate.Removal(c.Installation).Apply(ctx); err != nil {
+		// Only this path confirms both ordinary service retirement and
+		// a stop before unlink. Never infer retained data after erasure.
+		if c.Target == "all" && errors.Is(err, cliupdate.ErrBeforeChange) {
+			return err
+		}
 		return progress.Failure("The reviewed services were retired. Check the installed CLI path and journal before further action.")
 	}
 	return nil

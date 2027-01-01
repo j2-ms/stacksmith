@@ -5,9 +5,11 @@ import (
 	"errors"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/j2-ms/stacksmith/internal/cliupdate"
 	"github.com/j2-ms/stacksmith/internal/discovery"
 	"github.com/j2-ms/stacksmith/internal/plan"
 	"github.com/j2-ms/stacksmith/internal/retire"
@@ -92,6 +94,60 @@ func TestRetirementUsesCompletedInstallationProvenance(t *testing.T) {
 	}
 }
 
+func TestRetirementProofAfterCLIRefusal(t *testing.T) {
+	const host = "cedar"
+	proof := retire.Record{Machine: plan.Digest("machine"), Host: host, Settings: plan.Digest("settings")}
+	for _, tc := range []struct {
+		target, point, status string
+		retired               bool
+	}{
+		{"all", "unlink", "failed", true},
+		{"all", "", "failed", false},
+		{"all", "dispatch", "failed", false},
+		{"all", "rename", "uncertain", false},
+		{"purge", "unlink", "uncertain", false},
+		{"services", "unlink", "uncertain", false},
+	} {
+		change := retire.Change{Target: tc.target, Record: proof}
+		when := time.Now().UTC().Add(-time.Minute)
+		p := plan.New(when, plan.Request{Action: "uninstall", Target: tc.target}, discovery.Snapshot{Host: host}, nil, change.Impact())
+		start := Receipt{SchemaVersion: 1, ID: p.ID, Host: host, Action: "uninstall", Target: tc.target, Status: "started", Time: when, Retirement: &proof}
+		end := start
+		end.Status, end.StoppedBefore = "failed", tc.point
+		if tc.retired {
+			err := end.dispatch(t.Context(), func() error { return cliupdate.ErrBeforeChange })
+			if end.StoppedBefore != "unlink" || !strings.Contains(applyFailure(end, err).Error(), retainedAfterRetirement) {
+				t.Fatal("lost confirmed service result", end)
+			}
+		}
+		records, err := scanJournal(t.Context(), strings.NewReader(line(t, start)+line(t, end)), p.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		read := func(path string) ([]byte, error) {
+			switch path {
+			case plans + "/" + p.ID + ".json":
+				return []byte(line(t, p)), nil
+			case plans + "/" + p.ID + ".used":
+				return []byte(line(t, start)), nil
+			}
+			return nil, os.ErrNotExist
+		}
+		item, _ := inspectItem(p.ID, records[p.ID], true, time.Now(), false, read)
+		if item.Status != tc.status || strings.Contains(item.Explanation, retainedAfterRetirement) != tc.retired {
+			t.Fatalf("%+v: %+v", tc, item)
+		}
+		work := WorkReport{Host: host, Items: []WorkItem{item}}
+		e, err := ownership(work, "", proof.Machine, read)
+		if (err != nil) != (tc.status == "uncertain") || (e.Retired != nil) != tc.retired {
+			t.Fatal(tc, e, err)
+		}
+		if tc.retired && e.Retired.Settings != proof.Settings {
+			t.Fatal("lost the retained settings identity", e)
+		}
+	}
+}
+
 func TestIntentionalRetirementAndUncertainRemovalDuringReinstall(t *testing.T) {
 	setup := WorkItem{ID: "setup", Host: "cedar", Action: "init", Target: "server", Status: "applied", Finished: time.Now()}
 	for _, tc := range []struct {
@@ -106,5 +162,9 @@ func TestIntentionalRetirementAndUncertainRemovalDuringReinstall(t *testing.T) {
 		if !errors.Is(err, tc.want) || tc.want == nil && selected.ID != setup.ID {
 			t.Fatal(tc, selected, err)
 		}
+	}
+	later := WorkItem{Host: setup.Host, Action: "uninstall", Target: "all", Status: "failed", StoppedBefore: "unlink", Finished: setup.Finished.Add(time.Minute)}
+	if _, _, err := setupHistory(WorkReport{Host: setup.Host, Items: []WorkItem{later, setup}}); !errors.Is(err, ErrRetiredSetup) {
+		t.Fatal("a CLI refusal hid completed service retirement", err)
 	}
 }

@@ -374,6 +374,43 @@ class Uninstall(ServerFixture):
         self.assertEqual((MOCK / "volumes").read_text(), "")
         self.assertFalse(CLI.exists() or JOURNAL.exists() or any(p.exists() for p in files))
 
+    def test_cli_caller_after_retirement_keeps_proof_for_a_fresh_review(self):
+        _, units, data = self.installed_server()
+        job = Path("/etc/cron.d/fixture-late")
+        job.parent.mkdir(exist_ok=True)
+        self.assertFalse(job.exists() or job.is_symlink())
+        self.addCleanup(job.unlink, missing_ok=True)
+        # A new caller appears after preflight, during filter retirement.
+        self.respond("systemctl", {
+            "daemon-reload": f"echo '@daily root /usr/local/bin/stacksmith doctor' > {job}; echo reload >> actions",
+        })
+        review = self.command("uninstall", "all", "--plan")
+        args = ("apply", "--plan", review["id"])
+        failure = self.command(*args, code=1)["error"]
+        self.assertEqual(failure["stoppedBefore"], "unlink")
+        self.assertIn("cron", failure["message"])
+        self.assertFalse(any(p.exists() or p.is_symlink() for p in units))
+        entry = self.command("work", review["id"])["items"][0]
+        self.assertEqual((entry["status"], entry["stoppedBefore"]), ("failed", "unlink"))
+        self.assertIn("retired the reviewed services", entry["explanation"])
+        actions = (MOCK / "actions").read_bytes()
+        self.command(*PURGE, code=1)
+        job.unlink()
+        self.command(*args, code=1)
+        self.command("uninstall", "cli", "--plan")
+        volume = MOCK / (data["Name"] + ".json")
+        original = volume.read_bytes()
+        volume.write_text(json.dumps(dict(json.loads(original), CreatedAt="2026-05-01T00:00:00Z")))
+        self.command(*PURGE, code=1)
+        volume.write_bytes(original)
+        fresh = self.command(*PURGE)
+        for name in VOLUMES:
+            self.assertIn(name, " ".join(fresh["impact"]["changes"]))
+        self.command("apply", "--plan", fresh["id"], code=1)
+        self.assertEqual((MOCK / "actions").read_bytes(), actions)
+        self.assertEqual((Path(data["Source"]) / "portainer.db").read_text(), PRIVATE)
+        self.assertTrue(CLI.exists() and JOURNAL.exists() and (CORE / ".env").exists())
+
     def test_unconfirmed_second_volume_erasure_preserves_settings_and_evidence(self):
         _, _, data = self.installed_server()
         review = self.command(*PURGE)

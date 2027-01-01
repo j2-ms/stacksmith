@@ -82,7 +82,7 @@ func setupHistory(work WorkReport) (SetupState, WorkItem, error) {
 				if later.Host != x.Host || later.Action != "uninstall" || later.Target == "cli" || !later.Finished.After(item.Finished) {
 					continue
 				}
-				if later.Status == "applied" && (later.Target == "services" || later.Target == "all") {
+				if later.retiredServices() {
 					return x, applied, ErrRetiredSetup
 				}
 				if later.Status == "failed" && later.StoppedBefore != "dispatch" {

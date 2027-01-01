@@ -31,6 +31,16 @@ func (p printer) taskOutcome(item control.WorkItem, host string, complete bool) 
 			}
 		}
 		p.warn("Preserve the receipt and journal. Check the host with its owner. Do not replay this change.")
+		if item.Action == "uninstall" {
+			p.offlineRemoval(item.Target, item.ID)
+			if complete && item.Status == "failed" && item.StoppedBefore == "unlink" {
+				p.text("Compare the protected executable with the SHA-256 from your saved review.")
+				p.raw("sha256sum /usr/local/bin/stacksmith")
+				p.text("If it matches, check remaining CLI dependencies and hand off the callers.")
+				p.raw(sudoCLI + "work removal")
+			}
+			return
+		}
 		p.raw(sudoCLI + "doctor")
 		if plan.ValidID.MatchString(item.ID) {
 			p.command("sudo", installedCLI, "work", item.ID)

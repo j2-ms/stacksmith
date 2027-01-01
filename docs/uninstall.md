@@ -80,6 +80,31 @@ checks its result. Ordinary removal keeps the named data volumes. Before
 unlinking `/usr/local/bin/stacksmith`, the CLI checks its own identity and
 remaining dependencies again.
 
+## If the CLI stays after service retirement
+
+A new scheduled job can block the final CLI removal. First
+[check the host and installed path](#check-a-disconnect-without-stacksmith).
+If the protected executable is still there, compare
+`sha256sum /usr/local/bin/stacksmith` with the saved review. Stop on a mismatch.
+With the verified CLI, run `sudo stacksmith work ID --verbose` using the
+full ID of the `uninstall all` review.
+
+If the report confirms service retirement and a stop before deleting the
+CLI, Stacksmith left the settings, volumes and journal in place. Compare
+the resources with your review. Run `sudo stacksmith work removal` to
+identify remaining dependencies. Hand off the new caller and check again.
+Never replay the failed removal ID.
+
+To keep the data and remove only the CLI, request a fresh preview with
+`sudo stacksmith uninstall cli --plan`. If you also intend to erase the
+data, [save an independent record](#save-an-independent-record) and
+[review erasure separately](#erase-reviewed-local-data). Stacksmith checks
+the original retirement record and retained resources again.
+
+If the result is missing or does not confirm retirement, preserve the
+evidence and check the remaining resources with their owner. A failed
+operation alone cannot establish what changed.
+
 ## Save an independent record
 
 Before approving a removal, keep the host, full removal ID, reviewed scope,
@@ -159,9 +184,10 @@ fi
 
 An absent file means the installed path is gone. A different file or a
 shell alias might still run. A `started` record without a final result,
-a failed step or a missing journal leaves the outcome unconfirmed. After
-erasure the local journal itself should be gone. Its absence alone cannot
-prove erasure. Compare against the privately saved inventory.
+a missing journal or an unverified step leaves the overall outcome
+unconfirmed. After erasure the local journal itself should be gone.
+Its absence alone cannot prove erasure. Compare against the privately
+saved inventory.
 
 If services were included, inspect only the relevant systems on this host.
 Check that the reviewed units and network are gone. Compare the listed

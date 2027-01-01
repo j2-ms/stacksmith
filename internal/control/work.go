@@ -318,6 +318,9 @@ func inspectItem(id string, entry journalRecord, journalKnown bool, now time.Tim
 		if entry.final.StoppedBefore != "" {
 			item.StoppedBefore = entry.final.StoppedBefore
 			item.Explanation = stopExplanation(item.StoppedBefore) + " Plan consumed. Do not replay."
+			if item.retiredServices() {
+				item.Explanation = retainedAfterRetirement + " " + item.Explanation
+			}
 		} else if item.Status == "failed" {
 			item.Explanation = "A failed operation may have changed the host. Check the result before further action."
 		}

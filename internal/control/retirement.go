@@ -40,7 +40,21 @@ func planRetirement(ctx context.Context, current, host, target string) (operatio
 	return operation{c.Impact(), &retirement{Change: c, History: h}, func() error { return c.Apply(ctx, current) }}, nil
 }
 
-// Completed work establishes provenance only. Require an intact saved
+const retainedAfterRetirement = "Stacksmith retired the reviewed services and kept the data."
+
+// A failed removal establishes service retirement only when verification
+// finished and the final receipt rules out even attempting the CLI unlink.
+func (item WorkItem) retiredServices() bool {
+	if item.Action != "uninstall" {
+		return false
+	}
+	if item.Status == "applied" {
+		return item.Target == "services" || item.Target == "all"
+	}
+	return item.Status == "failed" && item.Target == "all" && item.StoppedBefore == "unlink"
+}
+
+// Completed steps establish provenance only. Require an intact saved
 // review and matching consumed marker, then check the actual installation
 // separately. Service discovery and baseline adoption confer no authority.
 func ownership(work WorkReport, current, machine string, read func(string) ([]byte, error)) (retire.Evidence, error) {
@@ -60,7 +74,10 @@ func ownership(work WorkReport, current, machine string, read func(string) ([]by
 			return e, invalid
 		}
 		e.Plans = append(e.Plans, item.ID)
-		if item.Status != "applied" || !slices.Contains([]string{"init", "join", "maintenance", "prepare", "update", "uninstall", "backup", "restore", "recover"}, item.Action) {
+		if item.Status != "applied" && !item.retiredServices() {
+			continue
+		}
+		if !slices.Contains([]string{"init", "join", "maintenance", "prepare", "update", "uninstall", "backup", "restore", "recover"}, item.Action) {
 			continue
 		}
 		var p plan.Plan

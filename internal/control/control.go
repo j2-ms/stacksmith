@@ -337,13 +337,11 @@ type Receipt struct {
 }
 
 func (r Receipt) cliStep() string {
-	if r.Target == "cli" {
-		switch r.Action {
-		case "update":
-			return "rename"
-		case "uninstall":
-			return "unlink"
-		}
+	switch {
+	case r.Action == "update" && r.Target == "cli":
+		return "rename"
+	case r.Action == "uninstall" && (r.Target == "cli" || r.Target == "all" && r.Retirement != nil):
+		return "unlink"
 	}
 	return ""
 }
@@ -422,6 +420,9 @@ func applyFailure(r Receipt, err error) *ApplyError {
 		} else if r.Action == "prepare" {
 			step += ". Preserve existing credentials, volumes and any private files"
 		}
+	}
+	if r.Target == "all" && r.StoppedBefore == "unlink" {
+		step = retainedAfterRetirement + " " + step
 	}
 	return &ApplyError{Host: r.Host, Dispatched: r.StoppedBefore != "dispatch", StoppedBefore: r.StoppedBefore, step: step, cause: err}
 }

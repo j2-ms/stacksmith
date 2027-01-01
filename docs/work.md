@@ -72,7 +72,7 @@ Stacksmith compares the saved plan, its `.used` marker and the operation journal
 | `superseded` | The journal shows a new operation on these resources, a CLI update or a removal. An earlier review format can also require a fresh review. Check the latest outcome and review the task again. |
 | `discarded` | This review was withdrawn without starting it. The original settings remain available. |
 | `applied` | The marker and both receipts agree. Verify the actual result on the host. |
-| `failed` | The plan is consumed. If the report says no action started or no replacement or removal was attempted, resolve the cause before reviewing a fresh plan. Otherwise **the host may have changed**. Inspect the affected files or services. |
+| `failed` | The plan is consumed. **The host may have changed.** Check which steps finished. If `uninstall all` stopped before deleting the CLI, [check the retired services and retained data](uninstall.md#if-the-cli-stays-after-service-retirement). Resolve the cause before reviewing a fresh plan. |
 | `uncertain` | A record is missing, damaged or inconsistent, or a consumed plan has no final receipt. Stop, preserve the evidence and check the host and journal. Never replay the ID. |
 
 An absent state directory can mean a fresh installation or moved or lost records. If you expected work here, locate that state before continuing. If an operation holds the lock, check who is working on this host. For an interrupted CLI replacement or removal, [check the installed file without running it](release.md#check-the-installed-file).
@@ -108,7 +108,7 @@ before requesting a fresh decision. **Never auto-retry.**
 
 For `work`, add `--json` for one private v1 document. The optional `items[].expires` is absent for v2 previews. Exit 1 means the request failed or was refused. Exit 2 means incomplete evidence or a removal blocker. Exit 0 reports a completed check. Inspect `items[].status` even on exit 0, since a confirmed `failed` receipt is a known outcome. The `state` field distinguishes `present`, `absent` and `unavailable` at the expected location.
 
-On a failed receipt, `items[].stoppedBefore` can identify a step Stacksmith never attempted. `dispatch` means no host action started. `rename` means the CLI replacement stopped before swapping files. A recovery copy may exist. `unlink` means removal stopped before deleting the CLI. If the field is absent, including on older failures, check the outcome on the host. Never replay a consumed ID.
+On a failed receipt, `items[].stoppedBefore` can identify a step Stacksmith never attempted. `dispatch` means no host action started. `rename` means the CLI replacement stopped before swapping files. A recovery copy may exist. `unlink` means removal stopped before deleting the CLI. For `uninstall all`, that stop confirms service retirement with data retained. If the field is absent, including on older failures, check the outcome on the host. Never replay a consumed ID.
 
 On a detailed `upgrade` record, `items[].components` lists each verified outcome in execution order. An earlier service can have changed even if a later one failed. Keep the originals and backup, check the service health and [follow the recovery guidance](../internal/maintenance/README.md#upgrade-this-host). Never infer that an absent component list means all services are current.
 

@@ -114,5 +114,17 @@ func TestReturnProvidesOnlyTheOriginalSafeNextStep(t *testing.T) {
 			!strings.Contains(got, "sudo stacksmith work "+item.ID) || !strings.Contains(strings.Join(strings.Fields(got), " "), "journal confirms a start") {
 			t.Fatal(got)
 		}
+		item.Action, item.Target = "uninstall", "all"
+		item.Status, item.Journal, item.StoppedBefore = "failed", "failed", "unlink"
+		if got := render(true); !strings.Contains(got, "\nsudo stacksmith work removal\n") ||
+			!strings.Contains(got, "\nsha256sum /usr/local/bin/stacksmith\n") || strings.Contains(got, "apply --plan") ||
+			strings.Contains(got, "work "+item.ID) || strings.Contains(render(false), "work removal") {
+			t.Fatal(got)
+		}
+		item.Status, item.Journal, item.StoppedBefore = "uncertain", "started", ""
+		if got := render(false); !strings.Contains(got, "sudo grep -F "+item.ID) ||
+			!strings.Contains(got, "\nls -ld /usr/local/bin/stacksmith\n") || strings.Contains(got, "sudo stacksmith") {
+			t.Fatal(got)
+		}
 	}
 }
