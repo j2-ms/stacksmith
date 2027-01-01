@@ -809,7 +809,9 @@ def main(args):
         if result and args == ["restore"]:
             restore(lock, *result)
         elif result:
-            print("\nPaths and hashes (keep private)\n" + command + " export")
+            print("\nAfter matching the host and full ID to your review, check startup as your usual user")
+            print("stacksmith -v")
+            print("Paths and hashes (keep private)\n" + command + " export")
             print("If startup fails, check", result[1]["current"], "can read your settings and data before restoring")
             print(command + " restore")
 

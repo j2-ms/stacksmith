@@ -1765,6 +1765,7 @@ exec /usr/bin/sync "$@"
             for noise in ("SHA-256", "plan ID", "off-host", "apply --plan", "export", str(self.prev),
                           "Changes\n", "Restarts", digest(fixtures / old / native), "--version"):
                 self.assertNotIn(noise, output)
+            self.assertEqual("Offline recovery ready." in " ".join(output.split()), accept)
             term.record("update, missing helper " + ("accepted" if accept else "deferred"))
         self.assertEqual(helper.exists(), accept)
         self.check_live(new if accept else old)
@@ -1823,6 +1824,7 @@ exec /usr/bin/sync "$@"
                 self.assertEqual(digest(tool), digest(fixtures / "recover-v2"))
                 term.send("yes\n" if accept else "\n")
                 term.finish()
+                self.assertEqual("Offline recovery ready." in " ".join(term.transcript[term.stdout].decode().split()), accept)
                 term.record("update, earlier trusted helper" + (" accepted" if accept else " deferred"))
             self.check_live(new if accept else old)
         self.assertEqual(digest(tool), digest(fixtures / "recover"))
@@ -1864,6 +1866,25 @@ exec /usr/bin/sync "$@"
         self.assertEqual([p.stem for p in state.glob("plans/*.used")], [plan])
         records = [json.loads(line) for line in (state / "operations.jsonl").read_bytes().splitlines()]
         self.assertEqual([(r["id"], r["status"]) for r in records], [(plan, "started"), (plan, "applied")])
+
+    def test_new_work_during_a_decision_protects_both_previews(self):
+        self.install()
+        self.publish("v0.7.1", release_id=40)
+        self.publish(new)
+        helper = live.with_name("stacksmith-recover")
+        helper.unlink()
+        with self.terminal([live, "update"], width=44) as term:
+            self.assertIn("Also install stacksmith-recover", term.question())
+            first, = state.glob("plans/*.json")
+            other = self.cli("update", "cli", "--tag", "v0.7.1", "--commit", commits["v0.7.1"])["id"]
+            term.send("y\n")
+            term.finish(1)
+            self.assertIn("effects or recovery requirements changed", " ".join(term.transcript[term.stderr].decode().split()))
+            term.record("different saved release during a decision")
+        self.assertFalse(helper.exists() or self.prev.exists())
+        self.assertFalse(list(state.glob("plans/*.used")))
+        self.assertEqual({p.stem for p in state.glob("plans/*.json")}, {first.stem, other})
+        self.check_live(old)
 
     def test_direct_terminal_refuses_changed_release_without_replanning(self):
         self.install()

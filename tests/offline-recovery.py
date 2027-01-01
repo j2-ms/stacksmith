@@ -85,6 +85,8 @@ def broken_cli(case, row):
         # Multiple previews can name the same pair of versions. Keep the
         # selected ID on screen and the exact file evidence in its export.
         case.assertEqual(output.count(row["id"]), 1)
+        case.assertLess(output.index("\nstacksmith -v\n"), output.index("sudo stacksmith-recover restore"))
+        case.assertNotIn("stacksmith --version", output)
         for private in (row["before"], row["after"], row["previous"], row["commit"]):
             case.assertNotIn(private, output)
         exported = [json.loads(line) for line in run(case, "export").splitlines()]

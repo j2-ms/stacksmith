@@ -256,27 +256,75 @@ func (h history) checkUpdate(r plan.Request, read func(string) ([]byte, error)) 
 	return nil
 }
 
-// Keep the fresh local observation separate from the saved proposal. Replacing
-// the CLI invalidates unused reviews, even when the services are untouched.
-// Recompute the decision at apply time, excluding only this exact review.
+// Replacing the CLI retires unused reviews even though services stay up.
+// Bind the affected work to the selection. Another preview of exactly the
+// same release is an alternative, never a reason to switch IDs. It still
+// rules out acting without a question.
 type replacement struct {
 	*cliupdate.Change
+	Affected  map[string]string `json:",omitempty"`
 	otherWork bool
 }
 
 func (h history) replacement(c cliupdate.Change, current string, ctx context.Context) operation {
 	impact := c.Impact()
-	warning := ""
-	switch {
-	case h.State != "present" || h.Incomplete():
-		warning = "An earlier change is unconfirmed. Check its outcome before updating."
-	case slices.ContainsFunc(h.Items, func(w WorkItem) bool { return w.ID != current && w.Status == "unused" }):
-		warning = "Other saved changes will need a new review after this update."
+	lines := impact.Review()
+	affected := make(map[string]string)
+	if h.State != "present" || len(h.Unavailable) > 0 {
+		affected["history"] = plan.Digest([]any{h.State, h.Unavailable})
 	}
-	if lines := impact.Review(); warning != "" && len(lines) != 0 {
-		impact = impact.WithReview(append([]string{warning}, lines...)...)
+	// A later successful attempt at this task resolves a recorded failure.
+	// Use the order of final receipts, never the time the review was saved.
+	completed := map[scope]int{}
+	for _, w := range h.Items {
+		if w.Status == "applied" {
+			task := scope{w.Action, w.Target}
+			completed[task] = max(completed[task], w.finalOrder)
+		}
 	}
-	return operation{impact, &replacement{&c, warning != ""}, func() error { return c.Apply(ctx) }}
+	unknown, pending, alternative := len(affected) != 0, false, false
+	for _, w := range h.Items {
+		switch w.Status {
+		case "unused":
+			if w.ID == current {
+				continue
+			}
+			if w.Action == "update" && w.Target == "cli" && w.Tag == c.Tag && w.Source.Commit == c.Commit && w.Candidate == (c.Trial != nil) {
+				alternative = true
+				continue
+			}
+			pending = true
+		case "failed":
+			if w.StoppedBefore != "" && !w.retiredServices() || completed[scope{w.Action, w.Target}] > w.finalOrder {
+				continue
+			}
+			unknown = true
+		case "uncertain":
+			unknown = true
+		default:
+			continue
+		}
+		affected[w.ID] = w.Status
+	}
+	var warnings []string
+	if unknown {
+		warnings = append(warnings, "Earlier work may be incomplete. Check stacksmith work before updating.")
+	}
+	const repeat = "Other saved changes will need a new review after this update."
+	if pending {
+		warnings = append(warnings, repeat)
+	}
+	if len(warnings) != 0 {
+		impact.Recovery = strings.Join(warnings, "\n") + "\n" + impact.Recovery
+	}
+	if alternative && !pending {
+		warnings = append(warnings, repeat)
+	}
+	if len(lines) != 0 && len(warnings) != 0 {
+		impact = impact.WithReview(append(warnings, lines...)...)
+	}
+	in := &replacement{Change: &c, Affected: affected, otherWork: len(warnings) != 0}
+	return operation{impact, in, func() error { return c.Apply(ctx) }}
 }
 
 func (op operation) routineUpdate(ctx context.Context, p plan.Plan) bool {
@@ -360,13 +408,14 @@ type Receipt struct {
 	// Older readers still see a terminal failure and a consumed plan.
 	StoppedBefore string `json:"stoppedBefore,omitempty"`
 	// Local follow-up instructions only. Keep paths out of receipts and audit.
-	Catalogs    []string             `json:"-"`
-	Application *catalog.Preparation `json:"-"`
-	Bootstrap   base.FollowUp        `json:"-"`
-	Recovery    recovery.FollowUp    `json:"-"`
-	Egress      egress.FollowUp      `json:"-"`
-	Components  []maintenance.Result `json:"components,omitempty"`
-	Retirement  *retire.Record       `json:"retirement,omitempty"`
+	RecoveryToolChanged bool                 `json:"-"`
+	Catalogs            []string             `json:"-"`
+	Application         *catalog.Preparation `json:"-"`
+	Bootstrap           base.FollowUp        `json:"-"`
+	Recovery            recovery.FollowUp    `json:"-"`
+	Egress              egress.FollowUp      `json:"-"`
+	Components          []maintenance.Result `json:"components,omitempty"`
+	Retirement          *retire.Record       `json:"retirement,omitempty"`
 }
 
 func (r Receipt) cliStep() string {
@@ -641,6 +690,7 @@ func Apply(ctx context.Context, id, version string, requestedUpdate bool) (Recei
 	}
 	if replacing {
 		rec.Tag, rec.Commit, rec.Previous = change.Tag, change.Commit, change.Previous()
+		rec.RecoveryToolChanged = change.InstallsRecoveryTool()
 	}
 	removing, _ := op.inputs.(*retirement)
 	if removing != nil {

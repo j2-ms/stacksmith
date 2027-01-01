@@ -469,3 +469,51 @@ func TestReturningToInterruptedCLIPreparation(t *testing.T) {
 		t.Fatal(item)
 	}
 }
+
+func TestUpdateBindsOtherWorkWithoutReinterpretingEquivalentPreviews(t *testing.T) {
+	c := cliupdate.Change{Current: "v1.2.3", Tag: "v1.2.4", Commit: strings.Repeat("a", 40), ReleaseID: "42",
+		Before: strings.Repeat("b", 64), After: strings.Repeat("c", 64)}
+	choice := WorkItem{ID: "selected", Status: "unused", Action: "update", Target: "cli", Tag: c.Tag, Source: plan.Request{Commit: c.Commit}}
+	observe := func(items ...WorkItem) operation {
+		h := history{WorkReport: WorkReport{State: "present", Items: append(items, choice)}}
+		return h.replacement(c, choice.ID, t.Context())
+	}
+	fresh := observe()
+	if fresh.inputs.(*replacement).otherWork || plan.Digest(fresh.impact) != plan.Digest(c.Impact()) {
+		t.Fatal("counted the selection itself")
+	}
+	other := choice
+	other.ID = "same-release"
+	equivalent := observe(other)
+	if !equivalent.inputs.(*replacement).otherWork || plan.Digest(equivalent.inputs) != plan.Digest(fresh.inputs) ||
+		plan.Digest(equivalent.impact) != plan.Digest(fresh.impact) {
+		t.Fatal("an equivalent preview needs a decision but cannot repoint or invalidate the selected ID")
+	}
+	other.Source.Commit = strings.Repeat("d", 40)
+	app := WorkItem{ID: "unreportedId", Status: "unused", Action: "prepare", Target: "scanner"}
+	uncertain := WorkItem{ID: "interrupted", Status: "uncertain", Action: "backup", Target: "portainer"}
+	failed := WorkItem{ID: "unconfirmed", Status: "failed", Action: "uninstall", Target: "purge", finalOrder: 3}
+	for _, w := range []WorkItem{other, app, uncertain, failed} {
+		op := observe(w)
+		lines := strings.Join(op.impact.Review(), " ")
+		if !op.inputs.(*replacement).otherWork || plan.Digest(op.inputs) == plan.Digest(fresh.inputs) ||
+			plan.Digest(op.impact) == plan.Digest(fresh.impact) || !strings.HasSuffix(op.impact.Recovery, c.Previous()) ||
+			!strings.Contains(lines, "Services stay up") || strings.Contains(lines, w.ID) ||
+			!strings.Contains(op.impact.Recovery, op.impact.Review()[0]) {
+			t.Fatal(w, op.impact)
+		}
+	}
+	both := observe(uncertain, app)
+	if plan.Digest(both.inputs) != plan.Digest(observe(app, uncertain).inputs) || plan.Digest(both.inputs) == plan.Digest(observe(uncertain).inputs) {
+		t.Fatal("bind the exact set of risks, independent of display order")
+	}
+	resolved := failed
+	resolved.ID, resolved.Status, resolved.finalOrder = "resolved", "applied", 4
+	if observe(failed, resolved).inputs.(*replacement).otherWork {
+		t.Fatal("a later success already resolved the failed attempt")
+	}
+	resolved.finalOrder = 2
+	if !observe(failed, resolved).inputs.(*replacement).otherWork {
+		t.Fatal("an older success cannot resolve a later failure")
+	}
+}

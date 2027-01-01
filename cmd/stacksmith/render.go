@@ -637,7 +637,11 @@ func (p printer) success(x control.Receipt, o options) {
 	case x.Action == "join" || x.Action == "init":
 		p.bootstrapReceipt(x, o)
 	case x.Action == "update" && x.Target == "cli":
-		p.title("Stacksmith " + x.Tag + " installed.")
+		result := "Stacksmith " + x.Tag + " installed."
+		if x.RecoveryToolChanged {
+			result += " Offline recovery ready."
+		}
+		p.title(result)
 		if o.verbose {
 			p.text("Version and file verified on " + x.Host)
 			p.raw(cliupdate.InstalledPath)

@@ -16,8 +16,9 @@ import (
 const missingAppFiles = "Missing files can mean the app was deployed another way. Keep its credentials and volumes."
 
 func (p printer) appReturnHelp() {
-	p.text("For earlier work, use view NUMBER on the original host")
+	p.text("For earlier work on the original host")
 	p.raw("stacksmith resume")
+	p.text("At its prompt, type view NUMBER to inspect a record.")
 }
 
 func (p printer) appHelp(name string) {
@@ -195,9 +196,9 @@ func (p printer) catalogue(entries []catalog.Entry, o options, query string) {
 		p.text("Use secrets list APP with the same host and catalogue to see the inputs.")
 	} else {
 		e := entries[0]
-		label := "See the required inputs"
+		label := "See the input names without values"
 		if len(entries) > 1 {
-			label = "Use a listed ID to see its inputs. For example"
+			label = "Use an app ID to see input names without values. For example"
 		}
 		p.next(label, "stacksmith", "secrets", "list", e.ID, "--catalog", e.Root)
 	}
@@ -316,7 +317,7 @@ func (p printer) preparation(x catalog.Preparation, o options) {
 		default:
 			p.heading("On the Linux Docker host")
 			p.appReturnHelp()
-			p.text("Compare inputs from the same catalogue revision")
+			p.text("From the same checkout revision on Linux, compare inputs")
 			p.linuxExample(false, "secrets", "list", x.Entry.ID)
 			p.text("Check existing files")
 			p.linuxExample(true, "verify", x.Entry.ID)

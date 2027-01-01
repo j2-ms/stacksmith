@@ -197,6 +197,9 @@ func (c *Change) selectStable(result []byte) error {
 	return nil
 }
 
+// InstallsRecoveryTool includes a verified replacement of an older tool.
+func (c Change) InstallsRecoveryTool() bool { return c.needsRecoveryTool }
+
 func (c Change) Previous() string { return binary + ".previous-" + c.Before }
 
 func (c Change) Impact() plan.Impact {
@@ -254,7 +257,7 @@ func (c Change) Impact() plan.Impact {
 		Restarts:     []string{},
 		Downtime:     "None. Running processes keep their original executable.",
 		Recovery:     "Check offline after a disconnect\nsudo stacksmith-recover\nA separate decision can restore " + c.Current + " from " + c.Previous(),
-		Verification: []string{"Re-verify both binaries and the exact signed checksum list", "Check offline recovery and the previous CLI before replacement", "Confirm " + c.Tag + " at the installed path and review fresh plans for pending work"},
+		Verification: []string{"Re-verify both binaries and the exact signed checksum list", "Check offline recovery and the previous CLI before replacement", "Check the installed file and version " + c.Tag + ". Starting this update retires earlier CLI previews."},
 	}
 	if c.Trial != nil {
 		impact.Downtime = "Running processes keep their version. If the candidate cannot start, new CLI calls fail."

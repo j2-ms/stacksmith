@@ -148,7 +148,14 @@ Expect `/usr/local/bin/stacksmith`. Use `sudo stacksmith` only if sudo searches 
 
 ## First check
 
-Run `stacksmith` to see the installed version and common tasks. For a new host, use [`stacksmith setup`](bootstrap.md#guided-server-setup). After a disconnect or [CLI reinstall](#verify-removal-and-reinstall), use the same command to find earlier work. For a read-only inspection, start as your usual user.
+**Disconnected during an update?** [Check the installed file offline](#interruption-and-rollback)
+before starting Stacksmith. For an interrupted removal, [check the removal
+record](uninstall.md#check-a-disconnect-without-stacksmith).
+
+Run `stacksmith` to see the installed version and common tasks. On a new
+host or to continue setup, use [`stacksmith setup`](bootstrap.md#guided-server-setup).
+After a [CLI reinstall](#verify-removal-and-reinstall), use `stacksmith resume`
+to find earlier work. For a read-only inspection, start as your usual user.
 
 ```sh
 stacksmith status
@@ -328,6 +335,11 @@ trying a candidate need a separate decision. Type `details` to inspect the
 full evidence. Use `--verbose` for progress and troubleshooting. Answer
 `y` at `[y/N]` only if ready. Enter or `n` leaves the review for
 [`stacksmith resume`](work.md). Never reuse a consumed ID.
+
+Starting the update retires earlier previews. Finish other work first.
+If someone saves a different change during your review, this updater
+stops before preparing recovery. A second preview of the same release
+cannot redirect an explicit choice to a different ID.
 
 **On v0.4.0**, run `sudo stacksmith` and choose **11**. Enter selects stable. Choose `strict` to supply an independently approved tag and commit. The menu asks for `apply`, a space and the full plan ID. A direct `sudo stacksmith update cli` stops after the preview. The installed version determines which verifier and approval prompt you use.
 

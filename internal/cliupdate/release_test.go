@@ -46,7 +46,7 @@ func TestInstalledRecoveryHelperCompatibility(t *testing.T) {
 	current := fmt.Sprintf("%x", sha256.Sum256(scripts.Recovery))
 	// Any shipped tool can remain installed indefinitely after an update
 	// or rollback. Exercise every migration against the native fixtures.
-	const reviewed = "417990997a05098279c2ff6e21131d20ae505208900dc52555caa38ceade29e8"
+	const reviewed = "c57560a81fc3a9a60914af7561f9d2cfaadba30284764068cd6830a01ec78c1b"
 	if current != reviewed {
 		t.Fatal("review the changed tool and test migration from every shipped revision in the native fixtures")
 	}

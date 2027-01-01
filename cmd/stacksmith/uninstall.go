@@ -142,7 +142,7 @@ func (p printer) removalReview(x plan.Plan, lines []string) {
 	if target == "purge" {
 		p.heading("Save first")
 		p.text("Test the backup and store its password separately. Secure the journal, recovery receipts and this inventory off-host.")
-		p.text("Private inventory and receipt stay here")
+		p.text("Private inventory now, receipt after removal")
 		p.raw(control.ErasureDirectory(x.ID))
 	}
 }
