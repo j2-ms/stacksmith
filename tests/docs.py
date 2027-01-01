@@ -134,9 +134,18 @@ class Docs(unittest.TestCase):
         helper = (ROOT / "scripts/recover").read_bytes()
         self.assertLessEqual(len(helper), 65536)
         section = guide.split("## Prepare the first update\n")[1].split("\n## ", 1)[0]
-        pin = hashlib.sha256(helper).hexdigest()
+        # This download predates automatic recovery. Keep the original
+        # reviewed bytes available while newer installers migrate the tool.
+        pin = "4e9b766893f7e73aa8f0e04e9d0124f636c4eb03b85f7fc6015d57971c75a520"
+        revision = "08ab1d0d0c6b9709478d680a5a5edbefd9f06b90"
+        self.assertNotEqual(hashlib.sha256(helper).hexdigest(), pin)
+        self.assertIn(pin.encode(), helper)
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        self.assertIn("ref: " + revision, workflow)
+        self.assertIn(pin + "  .recovery-v1/scripts/recover", workflow)
         command = BLOCK.findall(section)[0][1]
         self.assertRegex(command, r' -o "\$f" https://raw\.githubusercontent\.com/j2-ms/stacksmith/[0-9a-f]{40}/scripts/recover ')
+        self.assertIn("/" + revision + "/scripts/recover ", command)
         self.assertIn(pin, command)
         self.assertLess(command.index("sha256sum -c"), command.index('/bin/bash -p "$f" prepare'))
         for tag in ("v0.5.0", "v0.6.0"):
@@ -215,9 +224,10 @@ class Docs(unittest.TestCase):
             self.assertTrue(notes.startswith("Set up Portainer over HTTPS"))
         else:
             self.assertIn("first.\n\nSet up Portainer over HTTPS", notes)
-        for example in ("`stacksmith inspect operator@compute`", "`status --fleet`", "`discover --fleet`",
+        for example in ("`stacksmith doctor`", "`status --fleet`", "`discover --fleet`",
                         "exit 1", "exit 2", "unknown role", "Other hosts' results"):
             self.assertIn(example, notes)
+        self.assertNotIn("stacksmith inspect", notes)
         for link in LINK.findall(notes):
             self.assertTrue(link.startswith(f"https://github.com/j2-ms/stacksmith/blob/{commit}/"), link)
             self.check_link(ROOT / "README.md", link.split(f"/blob/{commit}/", 1)[1])

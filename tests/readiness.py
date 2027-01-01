@@ -123,7 +123,12 @@ esac
             self.assertEqual(result.stderr, "")
         if "--json" in args:
             self.assertEqual(result.stdout.count("\n"), 1)
-            self.assertEqual(json.loads(result.stdout)["schemaVersion"], 1)
+            output = json.loads(result.stdout)
+            if "request" in output and "impact" in output:
+                self.assertEqual(output["schemaVersion"], 2)
+                self.assertEqual(output["expires"], "0001-01-01T00:00:00Z")
+            else:
+                self.assertEqual(output["schemaVersion"], 1)
         return result
 
     def write_inputs(self):

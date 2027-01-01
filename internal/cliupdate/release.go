@@ -5,6 +5,7 @@ package cliupdate
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"regexp"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/j2-ms/stacksmith/internal/plan"
+	"github.com/j2-ms/stacksmith/scripts"
 )
 
 const binary = "/usr/local/bin/stacksmith"
@@ -21,7 +23,7 @@ const binary = "/usr/local/bin/stacksmith"
 const InstalledPath = binary
 
 // A trial verifies two releases and may fetch temporary Cosign twice.
-// Both the preview and the apply must fit in the original plan lifetime.
+// These limits bound each network operation, never the operator's decision.
 func verificationLimit(candidate bool) time.Duration {
 	if candidate {
 		return 7 * time.Minute
@@ -53,6 +55,10 @@ func (c Change) checkSelection(ctx context.Context) error {
 }
 
 var (
+	// ErrInstallation names only the expected path, never the path of an
+	// unexpected executable or a private filesystem diagnostic.
+	ErrInstallation = errors.New("Cannot confirm the protected installation at " + binary + ". Check which copy runs. The file and its parent directories must be owned by root and writable only by root.")
+
 	// ErrBeforeChange means Apply stopped before attempting rename or unlink.
 	// Staging and a recovery copy may already exist.
 	ErrBeforeChange = errors.New("stopped before changing the installed CLI path")
@@ -123,6 +129,18 @@ type Change struct {
 	payload                 []byte
 	reviewID                string
 	needsRecoveryTool       bool
+	previousTool            string
+}
+
+// The original first-update instructions pin the helper from 08ab1d0d.
+// Trust only the bytes reviewed with that guide and the running updater's
+// own embedded copy. Never accept a name, version or proposed release alone.
+const originalTool = "4e9b766893f7e73aa8f0e04e9d0124f636c4eb03b85f7fc6015d57971c75a520"
+
+func embeddedTool() string { return fmt.Sprintf("%x", sha256.Sum256(scripts.Recovery)) }
+
+func KnownRecoveryTool(digest string) bool {
+	return digest == originalTool || digest == embeddedTool()
 }
 
 // Bind a trial to one installation, even across a byte-identical reinstall.
@@ -166,16 +184,43 @@ func (c Change) Impact() plan.Impact {
 	} else if ValidateTag(c.Current) == nil && ValidateTag(c.Tag) == nil && compareVersions(c.Tag, c.Current) < 0 {
 		policy = "Strict downgrade. Confirm compatibility and independent approval for this older version."
 	}
+	changes := []string{fmt.Sprintf("Replace %s with %s for Linux %s", c.Current, c.Tag, runtime.GOARCH),
+		binary, policy}
+	if c.Trial != nil || c.ReleaseID == "" {
+		release := "this version"
+		if c.Trial != nil {
+			release = "the candidate"
+		}
+		changes = append(changes, "The Docker filter, observer and other jobs use "+release+" on their next CLI call.")
+		if c.Trial == nil && ValidateTag(c.Tag) == nil && compareVersions(c.Tag, "v0.6.0") <= 0 {
+			// This preview alone writes v2, even on an otherwise empty host.
+			changes = append(changes, c.Tag+" cannot read the v2 review saved for this change.")
+			if c.Tag == "v0.5.0" || c.Tag == "v0.6.0" {
+				changes = append(changes, "Saved work will report uncertainty and block first-update preparation.")
+			}
+			changes = append(changes, "Keep the records. Use a compatible CLI to manage saved work.")
+		}
+		changes = append(changes,
+			"Confirm that the previous CLI can still read your settings and data. A rollback only restores the executable.",
+			"After a disconnect, check this host offline", "sudo stacksmith-recover")
+	}
 	if c.needsRecoveryTool {
-		// Bind the addition of another executable to this exact review.
-		policy += " Also install the offline recovery tool at " + binary + "-recover."
+		// The full plan binds the old and new helper bytes. A different
+		// helper at apply time always requires a new decision.
+		if c.previousTool == "" {
+			changes = append(changes, "Also install the offline recovery tool at", binary+"-recover")
+		} else {
+			changes = append(changes,
+				"Replace the earlier offline recovery tool before the CLI", binary+"-recover",
+				"Keep the verified earlier tool at", binary+"-recover.previous-"+c.previousTool,
+				"The new tool can check earlier updates even if the CLI cannot start.")
+		}
+		changes = append(changes, "Recovery tool SHA-256", embeddedTool())
 	}
 	impact := plan.Impact{
-		Changes: []string{
-			fmt.Sprintf("Replace %s with %s for Linux %s", c.Current, c.Tag, runtime.GOARCH),
-			binary, policy, "Source commit", c.Commit,
+		Changes: append(changes, "Source commit", c.Commit,
 			"Current SHA-256", c.Before, "Proposed SHA-256", c.After,
-		},
+		),
 		Preserves:    []string{"All services, containers, configuration, data and timers"},
 		Restarts:     []string{},
 		Downtime:     "None. Running processes keep their original executable.",
@@ -195,7 +240,7 @@ func (c Change) Impact() plan.Impact {
 		}
 	}
 	if c.needsRecoveryTool {
-		impact.Recovery = "Keep this full review privately off-host. The recovery command becomes available after approval.\n" + impact.Recovery
+		impact.Recovery = "Keep this full review privately off-host. The recovery tool can check this update after approval.\n" + impact.Recovery
 		return impact
 	}
 	impact.Recovery = "For a private off-host copy before approval\nsudo stacksmith-recover export\n" + impact.Recovery

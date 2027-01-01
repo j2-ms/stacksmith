@@ -12,6 +12,7 @@ import (
 var unsupported = errors.New("CLI replacement requires Linux amd64 or arm64")
 
 func InstalledIdentity() (Installation, error)            { return Installation{}, unsupported }
+func InspectRecoveryTool() (string, error)                { return "", unsupported }
 func CheckStable(context.Context, string) (Change, error) { return Change{}, unsupported }
 
 func Plan(context.Context, plan.Request, string) (Change, error) { return Change{}, unsupported }

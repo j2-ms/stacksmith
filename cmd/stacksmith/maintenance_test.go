@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"slices"
 	"strings"
@@ -11,7 +12,49 @@ import (
 
 	"github.com/j2-ms/stacksmith/internal/control"
 	"github.com/j2-ms/stacksmith/internal/discovery"
+	"github.com/j2-ms/stacksmith/internal/maintenance"
 )
+
+func TestManualServiceEvidenceAcrossViews(t *testing.T) {
+	for _, tc := range []struct {
+		action, target string
+		rows           []maintenance.Result
+		want           []string
+	}{
+		{"maintenance", "update", []maintenance.Result{
+			{Component: "traefik", Status: "current", Version: "3.5.1", PreviousVersion: "3.5.1", Restart: "no"},
+			{Component: "agent", Status: "changed", Version: "2.45.1", PreviousVersion: "2.45.0", Restart: "yes", ImageChanged: true},
+		}, []string{"Traefik: current at 3.5.1. No restart during this check.", "Portainer Agent: changed image from 2.45.0 to 2.45.1. Restarted."}},
+		{"update", "server", []maintenance.Result{
+			{Component: "portainer", Status: "changed", Version: "2.45.1", PreviousVersion: "2.45.1", Restart: "yes", ImageChanged: true},
+		}, []string{"Portainer Server: changed image at 2.45.1. Restarted."}},
+		{"upgrade", "", []maintenance.Result{
+			{Component: "portainer", Status: "changed", Version: "2.45.1", PreviousVersion: "2.45.1", Restart: "yes", DefinitionChanged: true},
+			{Component: "traefik", Status: "current", Version: "3.5.1", PreviousVersion: "3.5.1", Restart: "no"},
+		}, []string{"Portainer Server: changed Compose settings at 2.45.1. Restarted.", "Traefik: current at 3.5.1. No restart during this check."}},
+	} {
+		r := control.Receipt{SchemaVersion: 1, Host: "compute", Action: tc.action, Target: tc.target, Status: "applied", Components: tc.rows}
+		for _, width := range []int{20, 44, 80} {
+			var out bytes.Buffer
+			p := printer{out: &out, ascii: true, width: width}
+			for _, render := range []func(control.Receipt, options){p.success, p.receipt} {
+				out.Reset()
+				render(r, options{})
+				output := strings.Join(strings.Fields(out.String()), " ")
+				for _, want := range tc.want {
+					if strings.Count(output, want) != 1 {
+						t.Fatalf("expected %q once in %s", want, out.String())
+					}
+				}
+			}
+		}
+		raw, err := json.Marshal(r)
+		var result control.Receipt
+		if err != nil || json.Unmarshal(raw, &result) != nil || !slices.Equal(result.Components, tc.rows) {
+			t.Fatalf("script result missing component evidence: %s", raw)
+		}
+	}
+}
 
 func TestStatusSeparatesTimerServiceAndRecovery(t *testing.T) {
 	s := discovery.Snapshot{Host: "compute", OS: "linux", Docker: true, Maintenance: discovery.Maintenance{
@@ -33,10 +76,10 @@ func TestStatusSeparatesTimerServiceAndRecovery(t *testing.T) {
 			}
 		}
 	}
-	const failure = "Last maintenance service result - exit-code"
-	const calendar = "Configured schedule - *-*-* 04:00:00 UTC"
+	const failure = "Last maintenance service result: exit-code"
+	const calendar = "Configured schedule: *-*-* 04:00:00 UTC"
 	output := render()
-	check(output, failure, "timer at boot - enabled", "Timer now - active", "Next run - 2026-12-30 04:07:36 UTC", calendar, "Random delay up to 15min")
+	check(output, failure, "timer at boot: enabled", "Timer now: active", "Next run: 2026-12-30 04:07:36 UTC", calendar, "Random delay up to 15min")
 	if !strings.Contains(output, "\n"+sudoCLI+"maintenance disable --plan\n") {
 		t.Fatal(output)
 	}
@@ -44,7 +87,7 @@ func TestStatusSeparatesTimerServiceAndRecovery(t *testing.T) {
 	m.TimerState, m.TimerFileState, m.NextRun = "inactive", "disabled", ""
 	m.Active, m.Enabled = false, false
 	output = render()
-	check(output, failure, "timer at boot - disabled", "Timer now - inactive", "No next run scheduled", calendar, "stays installed")
+	check(output, failure, "timer at boot: disabled", "Timer now: inactive", "No next run scheduled", calendar, "stays installed")
 	if strings.Contains(output, "maintenance disable --plan") {
 		t.Fatal("offered a pause for an already disabled timer")
 	}
@@ -52,14 +95,14 @@ func TestStatusSeparatesTimerServiceAndRecovery(t *testing.T) {
 	m.Pending = []string{"agent"}
 	s.Issues = []string{"maintenance.journal-unreadable"}
 	output = render()
-	check(output, "service now - activating", "Next run - unknown", "service result - unknown", "Pending maintenance on agent", "Recovery status unknown")
+	check(output, "service now: activating", "Next run: unknown", "service result: unknown", "Pending maintenance on agent", "Recovery status unknown")
 	if strings.Contains(output, "No next run") || strings.Contains(output, "success") {
 		t.Fatal(output)
 	}
 	s.Issues = nil
 	s.Maintenance = discovery.Maintenance{TimerKnown: true, TimerState: "absent", ServiceState: "absent", History: []string{"agent"}}
 	output = render()
-	check(output, "Maintenance history only - agent", "Retain the records for recovery")
+	check(output, "Maintenance history only: agent", "Retain the records for recovery")
 	if strings.Contains(output, "adopt") {
 		t.Fatal(output)
 	}
@@ -82,7 +125,7 @@ func TestPauseTaskAndReceipt(t *testing.T) {
 				m.TimerState = "inactive"
 				m.TimerFileState = "disabled"
 			}
-			return discovery.Snapshot{Host: "compute", Maintenance: m}, 0, nil
+			return discovery.Snapshot{Host: "compute", Role: "server", Docker: true, Maintenance: m}, 0, nil
 		}
 		args, err := g.scheduleTask()
 		if err != nil || !slices.Equal(args, strings.Fields(tc.want)) {

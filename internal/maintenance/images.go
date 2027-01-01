@@ -221,7 +221,7 @@ func (r registry) resolve(ctx context.Context, arch string, component *upgradeSe
 	}
 	component.Proposed = image
 	component.Target = component.Current
-	if component.current() {
+	if component.imageCurrent() {
 		if component.Name == "agent" && component.Current != serverVersion {
 			return errors.New("The proposed Agent image does not match the running version. Check the Server and registry.")
 		}

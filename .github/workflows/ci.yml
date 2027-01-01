@@ -62,6 +62,15 @@ jobs:
           ref: 161292abc812f1aff7195236452bce876136d31a
           path: .v0.6.0
           persist-credentials: false
+      - name: Check out the first independently pinned recovery helper
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: j2-ms/stacksmith
+          ref: 08ab1d0d0c6b9709478d680a5a5edbefd9f06b90
+          path: .recovery-v1
+          sparse-checkout: scripts/recover
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
         with:
           go-version: '1.27.5'
@@ -76,6 +85,8 @@ jobs:
           set -euo pipefail
           python3 tests/verify-licenses.py
           fixture=$(mktemp -d "$RUNNER_TEMP/stacksmith.XXXXXXXX")
+          echo "4e9b766893f7e73aa8f0e04e9d0124f636c4eb03b85f7fc6015d57971c75a520  .recovery-v1/scripts/recover" | sha256sum -c -
+          cp .recovery-v1/scripts/recover "$fixture/recover-v1"
           sha256sum LICENSE NOTICE > "$fixture/licenses.sha256"
           # Rebuild published versions with the installers they shipped.
           # Only the synthetic stable, candidate and successor use this checkout.
@@ -118,9 +129,10 @@ jobs:
           set -euo pipefail
           fixture=$(mktemp -d "$RUNNER_TEMP/server.XXXXXXXX")
           cp "$CANDIDATE" "$fixture/stacksmith"
-          cp tests/{readiness,setup,terminal}.py "$fixture/"
+          cp tests/{readiness,setup,terminal,uninstall}.py "$fixture/"
+          cp -R internal/base/assets "$fixture/assets"
           # Only this network namespace may bind the simulated Tailscale address.
-          for script in readiness setup; do
+          for script in readiness setup uninstall; do
             docker run --rm --network none --security-opt no-new-privileges \
               --sysctl net.ipv4.ip_nonlocal_bind=1 \
               --mount "type=bind,src=$fixture,dst=/fixture,readonly" \
@@ -167,7 +179,7 @@ jobs:
         run: |
           set -euo pipefail
           shellcheck scripts/start scripts/build-installer scripts/recover tests/verify-release.sh tests/live-adoption.sh \
-            tests/live-maintenance.sh tests/boot-maintenance.sh tests/live-filter.sh
+            tests/live-maintenance.sh tests/boot-maintenance.sh tests/live-filter.sh tests/observer.sh
           bash scripts/build-installer | shellcheck -
           tools=$(mktemp -d "$RUNNER_TEMP/actionlint.XXXXXXXX")
           curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 \
@@ -192,7 +204,6 @@ jobs:
           python3 tests/terminal.py
           STACKSMITH_TEST_SYSTEMD=1 go test -race -count=1 -v ./...
           python3 -m unittest discover -s internal/maintenance/assets -v
-          python3 -m unittest discover -s internal/discovery -v
       - name: Verify catalogue directory ownership and permissions
         run: |
           go test -c -o "$RUNNER_TEMP/catalog.test" ./internal/catalog
@@ -214,6 +225,6 @@ jobs:
         run: bash tests/live-maintenance.sh
       - name: Confirm observer access without Docker permissions
         run: bash tests/observer.sh
-      - name: Check the paused timer across two isolated systemd boots
+      - name: Retire the observer and check the paused timer across isolated systemd boots
         if: ${{ !cancelled() && steps.binaries.outcome == 'success' }}
         run: bash tests/boot-maintenance.sh

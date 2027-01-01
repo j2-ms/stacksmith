@@ -74,10 +74,10 @@ func pendingMaintenance(name string) string {
 }
 
 func failedMaintenance(result string) string {
-	return "Last maintenance service result - " + result + ". Review the service journal."
+	return "Last maintenance service result: " + result + ". Review the service journal."
 }
 
-func workloadProblem(c discovery.Container) string {
+func workloadState(c discovery.Container) string {
 	problem := c.State
 	if problem != "dead" && problem != "restarting" {
 		if c.Health != "unhealthy" {
@@ -85,7 +85,7 @@ func workloadProblem(c discovery.Container) string {
 		}
 		problem = c.Health
 	}
-	return c.Name + " - " + problem + ". Check its logs."
+	return problem
 }
 
 // These observations have no dedicated v1 finding. Keep the evidence in
@@ -125,8 +125,8 @@ func hostWarnings(s discovery.Snapshot) []string {
 		warnings = append(warnings, failedMaintenance(m.ServiceResult))
 	}
 	for _, c := range s.Containers {
-		if problem := workloadProblem(c); problem != "" {
-			warnings = append(warnings, problem)
+		if problem := workloadState(c); problem != "" {
+			warnings = append(warnings, c.Name+": "+problem+". Check its logs.")
 		}
 	}
 	// Use the same diagnosis as doctor for failures without a dedicated
@@ -139,7 +139,7 @@ func hostWarnings(s discovery.Snapshot) []string {
 		case "network.agent.funnel", "maintenance.pending", "maintenance.service-result", "container.health", "tailscale.connected":
 			continue
 		}
-		warnings = append(warnings, f.Resource+" - "+f.Message)
+		warnings = append(warnings, f.Resource+": "+f.Message)
 	}
 	return warnings
 }
@@ -190,7 +190,7 @@ func coverageGap(id string) string {
 
 func (p printer) dockerAdvice(o options) {
 	switch {
-	case o.destination() != "" || o.host != "" || o.all:
+	case o.host != "" || o.all:
 		p.text("Check the Docker service and account access on the selected host.")
 	case os.Geteuid() != 0:
 		p.text("Ask a host administrator to check Docker locally.")
@@ -203,12 +203,6 @@ func (p printer) dockerAdvice(o options) {
 // operator's selection as the place to check private evidence in that case.
 func (p printer) observationHeading(o options, reported, label string) string {
 	selected := o.host
-	if destination := o.destination(); destination != "" {
-		selected = destination
-		if _, name, ok := strings.Cut(selected, "@"); ok && name == reported {
-			selected = name
-		}
-	}
 	if selected != "" && selected != reported {
 		p.title(selected + p.sep() + label)
 		p.text("Reported hostname " + reported)
@@ -221,7 +215,7 @@ func (p printer) observationHeading(o options, reported, label string) string {
 func (p printer) snapshot(s discovery.Snapshot, o options, code int) {
 	if s.OS != "" && s.OS != "linux" {
 		p.observationHeading(o, s.Host, "Operator workstation")
-		p.warn("Local host checks require Linux. Choose a Linux host to inspect.")
+		p.warn("Local host checks require Linux.")
 		return
 	}
 	warnings := hostWarnings(s)
@@ -235,7 +229,7 @@ func (p printer) snapshot(s discovery.Snapshot, o options, code int) {
 	} else if len(warnings) > 0 || s.Tailscale.Known && tailscaleGap(s.Tailscale) != "" {
 		label = "Needs attention"
 	}
-	host := p.observationHeading(o, s.Host, label)
+	p.observationHeading(o, s.Host, label)
 	m := s.Maintenance
 	for _, warning := range warnings {
 		p.warn(warning)
@@ -250,16 +244,7 @@ func (p printer) snapshot(s discovery.Snapshot, o options, code int) {
 		p.owners(s)
 	}
 	p.tailscaleStatus(tailscaleGap(s.Tailscale))
-	remote := len(o.args) > 0 && o.args[0] == "inspect"
-	narrow := remote && !o.verbose && p.width < 44
-	if remote {
-		p.warn("Credentials and journals unchecked")
-		if narrow {
-			p.text("Check journals on " + host)
-		} else {
-			p.text("Check journals directly on " + host)
-		}
-	}
+	narrow := !o.verbose && p.width < 44
 	for _, msg := range p.coverageGaps(s, narrow) {
 		p.warn(msg)
 	}
@@ -285,11 +270,9 @@ func (p printer) snapshot(s discovery.Snapshot, o options, code int) {
 				}
 			}
 		}
-		if !remote {
-			// Inspections include these IDs in the health checks below.
-			for _, issue := range s.Issues {
-				p.text("Unchecked" + p.sep() + issue)
-			}
+		for _, issue := range s.Issues {
+			p.text("Unchecked")
+			p.raw(issue)
 		}
 		for _, c := range s.Containers {
 			p.text(c.Name + p.sep() + c.State + " " + c.Health)
@@ -310,10 +293,7 @@ func (p printer) snapshot(s discovery.Snapshot, o options, code int) {
 				p.raw(c.ImageID)
 			}
 		}
-		if remote {
-			p.raw("")
-			p.findings(observedReport(s, false), o)
-		}
+
 	}
 }
 
@@ -375,6 +355,9 @@ func (p printer) coverageGaps(s discovery.Snapshot, narrow bool) []string {
 }
 
 func (p printer) maintenance(s discovery.Snapshot, o options) {
+	if len(o.args) != 0 && o.args[0] == "status" && o.host == "" && !o.all {
+		defer p.scheduleAdvice(s)
+	}
 	m := s.Maintenance
 	if !m.Installed && len(m.History) > 0 && s.MaintenanceBlocker() == nil {
 		p.text("Maintenance history only" + p.sep() + strings.Join(m.History, ", "))
@@ -427,9 +410,7 @@ func (p printer) maintenance(s discovery.Snapshot, o options) {
 	if m.Disabled() && !slices.Contains(s.Issues, "maintenance.partial") {
 		p.text("The updater stays installed. Retire it separately before a fresh bootstrap.")
 	}
-	if m.TimerKnown && (m.Enabled || m.Active) && len(o.args) > 0 && o.args[0] == "status" && o.host == "" && !o.all {
-		p.next("Preview pausing the timer only", "sudo", installedCLI, "maintenance", "disable", "--plan")
-	}
+
 }
 
 var checkOrder = []string{"failed", "unverified", "recommendation", "passed"}
@@ -464,7 +445,7 @@ func (r report) possibleNewServer() bool {
 func (p printer) health(r report, o options) {
 	more := p.findings(r, o)
 	if r.workstation() {
-		p.next("See how to inspect a Linux host", "stacksmith", "inspect", "--help")
+		p.workstationAdvice()
 		return
 	}
 	if len(o.args) == 1 && o.args[0] == "verify" {
@@ -482,7 +463,7 @@ func checkPriority(f discovery.Finding) int {
 	switch {
 	case f.Status == "failed" && f.Severity == "critical":
 		return 0
-	case f.ID == "maintenance.pending" || f.ID == "maintenance.journal-unreadable" || f.ID == "maintenance.lock-unavailable":
+	case f.Status == "failed" && f.ID == "maintenance.pending":
 		return 1
 	case f.ID == "maintenance.service-result":
 		return 2
@@ -490,10 +471,12 @@ func checkPriority(f discovery.Finding) int {
 		return 3
 	case f.Status == "failed":
 		return 4
-	case f.Status == "unverified" && f.ID == "inventory.docker":
+	case f.Status == "unverified" && (f.ID == "maintenance.journal-unreadable" || f.ID == "maintenance.lock-unavailable"):
 		return 5
+	case f.Status == "unverified" && f.ID == "inventory.docker":
+		return 6
 	}
-	return 6 + slices.Index(checkOrder, f.Status)
+	return 7 + slices.Index(checkOrder, f.Status)
 }
 
 // Prefer the specific observed failure over a list of possible symptoms.
@@ -507,11 +490,9 @@ func (r report) problem(f discovery.Finding) string {
 		return pendingMaintenance(f.Resource)
 	case "maintenance.service-result":
 		return failedMaintenance(r.snapshot.Maintenance.ServiceResult)
-	case "container.health":
-		for _, c := range r.snapshot.Containers {
-			if c.Name == f.Resource {
-				return workloadProblem(c)
-			}
+	case "tailscale.connected":
+		if gap := tailscaleGap(r.snapshot.Tailscale); gap != "" {
+			return gap + ". Check the Tailscale service and address on this host."
 		}
 	}
 	return ""
@@ -528,171 +509,16 @@ func (p printer) reportInventory(r report, o options) {
 		if s.Docker {
 			return
 		}
+	} else if slices.ContainsFunc(r.Findings, func(f discovery.Finding) bool {
+		return f.ID == "docker.inspect-incomplete" || f.ID == "docker.metadata-incomplete" || f.ID == "docker.inventory-changed"
+	}) {
+		// The installed host read a list but could not confirm every
+		// entry. Its doctor response carries no trustworthy count.
+		p.warn("Docker inventory incomplete. The number of containers is unknown.")
 	} else {
 		p.inventory(false, 0)
 	}
 	p.dockerAdvice(o)
-}
-
-// Human summaries can group related gaps. Details retain the check IDs,
-// severity and affected resources. JSON retains the original check order.
-func (p printer) findings(r report, o options) bool {
-	// A verbose inspection has just printed the host, recovery warnings,
-	// inventory and role from this observation. Include every check once.
-	afterInventory := len(o.args) != 0 && o.args[0] == "inspect"
-	host := r.Host
-	if afterInventory {
-		p.title("Health and access")
-	} else {
-		host = p.observationHeading(o, r.Host, "Health and access")
-	}
-	if r.workstation() {
-		p.warn("This is a workstation. Choose a Linux host to inspect.")
-		if !o.verbose {
-			return len(r.Findings) != 0
-		}
-	}
-	if len(r.Findings) == 0 {
-		p.warn("No checks reported. Verify the host directly.")
-		return false
-	}
-	if !afterInventory && r.snapshot != nil {
-		for _, warning := range recoveryWarnings(*r.snapshot) {
-			p.warn(warning)
-		}
-	}
-	counts := make(map[string]int)
-	showInventory := r.snapshot != nil
-	for _, f := range r.Findings {
-		counts[f.Status]++
-		if f.ID == "inventory.docker" && f.Status == "unverified" {
-			showInventory = true
-		}
-	}
-	findings := slices.Clone(r.Findings)
-	priority := map[string]int{"critical": 4, "high": 3, "medium": 2, "low": 1}
-	slices.SortStableFunc(findings, func(a, b discovery.Finding) int {
-		if diff := checkPriority(a) - checkPriority(b); diff != 0 {
-			return diff
-		}
-		return priority[b.Severity] - priority[a.Severity]
-	})
-	const limit = 3
-	shown, omitted := 0, 0
-	credentials, journals := false, false
-	inventoryShown, details := false, false
-	for _, f := range findings {
-		if !o.verbose {
-			switch f.ID {
-			case "remote.journals-unverified", "remote.credentials-unverified":
-				if f.Status == "unverified" {
-					credentials = credentials || f.ID == "remote.credentials-unverified"
-					journals = journals || f.ID == "remote.journals-unverified"
-					continue
-				}
-			case "docker.unavailable", "docker.list-incomplete":
-				if showInventory && f.Status == "unverified" {
-					continue // inventory.docker describes the missing count.
-				}
-			}
-			if f.Status == "passed" {
-				continue
-			}
-			// A long list must never hide a failed check or a recovery
-			// blocker. Passed checks are already counted in the summary.
-			if shown >= limit && f.Status != "failed" && checkPriority(f) > 1 && f.ID != "inventory.docker" {
-				omitted++
-				continue
-			}
-		}
-		details = details || f.Message != ""
-		shown++
-		if !o.verbose {
-			if problem := r.problem(f); problem != "" {
-				p.warn(problem)
-				continue
-			}
-		}
-		if f.ID == "inventory.docker" && showInventory {
-			inventoryShown = true
-			if o.verbose {
-				p.text(checkTitle(f.Status) + p.sep() + f.ID)
-			}
-			if !afterInventory {
-				p.reportInventory(r, o)
-			}
-			continue
-		}
-		if gap := coverageGap(f.ID); gap != "" && f.Status == "unverified" {
-			if o.verbose {
-				p.text("Unverified" + p.sep() + f.ID)
-			}
-			if !afterInventory {
-				p.warn(gap)
-			}
-			continue
-		}
-		if o.verbose {
-			p.title(checkTitle(f.Status) + " " + f.Severity + p.sep() + f.Resource)
-			p.text(f.ID)
-		} else if f.Resource != "" && f.Resource != host && f.Resource != r.Host {
-			p.title(checkTitle(f.Status) + p.sep() + f.Resource)
-		}
-		if problem := r.problem(f); problem != "" {
-			p.text(problem)
-		} else if f.Message != "" {
-			p.text(f.Message)
-		} else if !o.verbose {
-			p.text(f.ID)
-		}
-	}
-	if credentials || journals {
-		gap := "Credentials and journals unchecked."
-		if !journals {
-			gap = coverageGap("remote.credentials-unverified")
-		} else if !credentials {
-			gap = coverageGap("remote.journals-unverified")
-		}
-		p.warn(gap + " Check directly on " + host + ".")
-		details = true
-	}
-	if !afterInventory && showInventory && !inventoryShown {
-		p.reportInventory(r, o)
-	}
-	if !afterInventory && r.snapshot != nil {
-		switch {
-		case r.snapshot.Role != "" && r.snapshot.Role != "unknown":
-			p.text("Observed role" + p.sep() + r.snapshot.Role)
-		case r.snapshot.Maintenance.Installed:
-			p.text("Maintenance files or services were found.")
-		case len(r.snapshot.Maintenance.History) > 0:
-			p.text("Keep the maintenance records for recovery.")
-		}
-	}
-	p.counts(counts)
-	if omitted > 0 {
-		if omitted == 1 {
-			p.text("1 more check. Use --verbose for details.")
-		} else {
-			p.text(fmt.Sprintf("%d more checks. Use --verbose for details.", omitted))
-		}
-		details = true
-	}
-	return !o.verbose && details
-}
-
-func checkTitle(status string) string {
-	switch status {
-	case "failed":
-		return "Failed"
-	case "unverified":
-		return "Unverified"
-	case "recommendation":
-		return "Recommendation"
-	case "passed":
-		return "Passed"
-	}
-	return "Unknown result"
 }
 
 func (p printer) brief(b brief, verbose bool) {
@@ -705,7 +531,7 @@ func (p printer) brief(b brief, verbose bool) {
 	p.title("Health summary" + p.sep() + b.Role)
 	p.counts(briefCounts(b))
 	p.inventory(b.CompleteDockerInventory, b.Containers)
-	p.text("Observed " + b.ObservedAt.Format(time.RFC3339))
+	p.text("Observed " + b.ObservedAt.UTC().Format("2 Jan 2006, 15:04:05 UTC"))
 	if verbose {
 		for _, status := range checkOrder {
 			var ids []string
@@ -714,7 +540,7 @@ func (p printer) brief(b brief, verbose bool) {
 			}
 			slices.Sort(ids)
 			for _, id := range ids {
-				p.text(fmt.Sprintf("%s %d %s", status, b.Checks[status][id], id))
+				p.raw(fmt.Sprintf("%s %d %s", status, b.Checks[status][id], id))
 			}
 		}
 	}
@@ -732,26 +558,17 @@ func briefCounts(b brief) map[string]int {
 
 func (p printer) followUp(o options) {
 	remote := o.host != "" || o.all
-	if remote && !safeInventoryPath(o.inventory) {
+	if remote && o.args[0] != "brief" && !safeInventoryPath(o.inventory) {
 		return
 	}
 	usingSSH := ""
-	if remote || o.destination() != "" {
+	if remote {
 		usingSSH = " over a new SSH connection"
 		if o.all {
 			usingSSH = " with new SSH connections to the fleet"
 		}
 	}
 	switch o.args[0] {
-	case "inspect":
-		if o.verbose {
-			return
-		}
-		if destination := o.destination(); destination != "" {
-			p.next("Check findings"+usingSSH, "stacksmith", "doctor", destination)
-		} else if remote {
-			p.next("Inspect again for details"+usingSSH, o.command("inspect", "--verbose")...)
-		}
 	case "discover", "status":
 		p.next("Check health and access"+usingSSH, o.command("doctor")...)
 	case "doctor", "verify":
@@ -760,9 +577,7 @@ func (p printer) followUp(o options) {
 			p.next("Run all checks again with details"+usingSSH, withRoots(args, o.roots)...)
 		}
 	case "brief":
-		if !o.verbose {
-			p.next("Check counts again"+usingSSH, o.command("brief", "--verbose")...)
-		}
+		p.investigateBrief(o, usingSSH)
 	}
 }
 

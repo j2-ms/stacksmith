@@ -57,7 +57,18 @@ func decisionPrompt(x plan.Plan) (question, word string) {
 			return "Update Portainer Agent to " + v + " on " + host + "?", ""
 		}
 	case "uninstall":
-		return "Remove the Stacksmith CLI from " + host + "?", "remove"
+		switch r.Target {
+		case "cli":
+			return "Remove the Stacksmith CLI from " + host + "?", "remove"
+		case "services":
+			return "Retire the reviewed services on " + host + " and keep the CLI?", "remove services"
+		case "all":
+			return "Retire the reviewed services and remove the CLI from " + host + "?", "remove all"
+		case "purge":
+			if eraseHost.MatchString(host) {
+				return "Permanently erase the reviewed data and remove Stacksmith from " + host + "?", "erase " + host
+			}
+		}
 	case "join":
 		server := r.Target
 		if server == "" {
@@ -121,7 +132,7 @@ func (g *guide) readDecision(view *bytes.Buffer) (string, error) {
 }
 
 func (g *guide) review(x plan.Plan) error {
-	if now := time.Now(); !x.Matches(x.ID) || now.Before(x.Created) || !now.Before(x.Expires) {
+	if now := time.Now(); !x.Matches(x.ID) || !x.Current(now) {
 		g.diag.warn("This plan is invalid or expired. Review a new plan before continuing.")
 		return applyFailed
 	}
@@ -170,7 +181,6 @@ func (g *guide) review(x plan.Plan) error {
 			p.raw("")
 		} else {
 			p.text("Type details for the full review.")
-			p.text(timeLeft(x.Expires))
 		}
 		if install {
 			if x.Request.Action == "init" && g.local {
@@ -190,17 +200,15 @@ func (g *guide) review(x plan.Plan) error {
 		answer := strings.ToLower(s)
 		if err != nil || answer == "" || answer == "n" || answer == "no" {
 			if install {
-				g.p.text("No services started on " + x.Host + ".")
+				g.p.text("Settings saved on " + x.Host + ". No services started.")
 			} else {
-				g.p.text("No change on " + x.Host + ".")
+				g.p.text("Saved the review for " + taskName(x.Request.Action, x.Request.Target) + " on " + x.Host + ". No change started.")
 			}
-			if !time.Now().Before(x.Expires) {
+			if !x.Current(time.Now()) {
 				g.p.text("The review expired. Run the original command to start again.")
 			} else if len(x.Request.Reconciled) > 0 {
-				g.p.text("Review the new removal record separately with the owner")
-				g.p.raw(sudoCLI + "work " + x.ID)
+				g.p.deferredRemoval(x)
 			} else {
-				g.p.text("Saved until " + x.Expires.UTC().Format("15:04:05 UTC") + ".")
 				g.continueLater(x.Request)
 			}
 			if err == nil || errors.Is(err, back) {
@@ -209,8 +217,8 @@ func (g *guide) review(x plan.Plan) error {
 			return err
 		}
 		// Reading details, correcting an answer and approving all use
-		// the same plan. Never renew its lifetime or carry input forward.
-		if now := time.Now(); !x.Matches(x.ID) || now.Before(x.Created) || !now.Before(x.Expires) {
+		// the same review. Never carry an answer forward.
+		if now := time.Now(); !x.Matches(x.ID) || !x.Current(now) {
 			g.diag.warn("This plan changed or expired. The change has not started. Review a new plan.")
 			return applyFailed
 		}
@@ -253,6 +261,9 @@ func (g *guide) continueLater(r plan.Request) {
 
 func (g *guide) applyReviewed(x plan.Plan) error {
 	args := []string{"apply", "--plan", x.ID}
+	if x.Request.Action == "uninstall" && x.Request.Target == "purge" {
+		args = append(args, "--erase", x.Host)
+	}
 	if !g.local || x.Request.Action != "init" || x.Request.Target != "server" && x.Request.Target != "combined" {
 		if !g.defaults.verbose {
 			phase := "Starting " + taskName(x.Request.Action, x.Request.Target)
@@ -270,7 +281,7 @@ func (g *guide) applyReviewed(x plan.Plan) error {
 	}
 	g.p.raw("")
 	g.p.title("First sign-in as admin")
-	g.p.text("Generate a temporary password in your password manager. Use 20 to 64 printable ASCII characters without spaces.")
+	g.p.text("Generate a temporary password in your password manager. Use 20 to 64 printable ASCII characters without spaces. Include at least eight distinct characters.")
 	g.p.text("Portainer reads it from a private file at startup. Change it after signing in.")
 	g.p.text("Enter cancels installation and keeps the settings.")
 	for {

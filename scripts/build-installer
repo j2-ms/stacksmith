@@ -5,6 +5,38 @@
 set -euo pipefail
 cd -- "$(dirname -- "$0")"
 awk '
+  # Only the signed installer reads new review formats. Preserve the exact
+  # expiry and receipt checks for old reviews, including fractional seconds.
+  # These edits are anchored to exact lines in the immutable launcher.
+  $0 == "    check(plan[\"id\"] == plan_id and version_one(plan) and plan[\"host\"] == os.uname().nodename)" {
+    if (++schemas != 1) exit 1
+    print "    check(plan[\"id\"] == plan_id and plan[\"host\"] == os.uname().nodename)"
+    print "    check(type(plan[\"schemaVersion\"]) is int and plan[\"schemaVersion\"] in (1, 2))"
+    next
+  }
+  $0 == "    check(expires == (created[0] + timedelta(minutes=15), created[1]))" {
+    if (++windows != 1) exit 1
+    print "    if version_one(plan):"
+    print "    " $0
+    print "    else:"
+    print "        check(plan[\"expires\"] == \"0001-01-01T00:00:00Z\")"
+    next
+  }
+  $0 == "    if records:" {
+    if (++discards != 1) exit 1
+    print "    discard = path.with_suffix(\".discarded\")"
+    print "    if protected(discard, optional=True):"
+    print "        check(not version_one(plan) and marker is None and not records and"
+    print "              discard.stat().st_size == 65 and discard.read_bytes() == (plan_id + \"\\n\").encode(),"
+    print "              \"Invalid discard or conflict with the start marker or journal.\")"
+  }
+  $0 == "        check(created <= instant(marker[\"time\"]) < expires, \"Start outside the approval window.\")" {
+    if (++starts != 1) exit 1
+    print "        started = instant(marker[\"time\"])"
+    print "        check(created <= started and (not version_one(plan) or started < expires),"
+    print "              \"Start outside the approval window.\")"
+    next
+  }
   $0 == "if [[ $mode == install ]]; then" {
     if (++hooks != 1) exit 1
     while ((getline line < "install-recovery.sh") > 0) {
@@ -14,5 +46,5 @@ awk '
     }
   }
   { print }
-  END { if (hooks != 1 || !size) exit 1 }
+  END { if (hooks != 1 || !size || schemas != 1 || windows != 1 || starts != 1 || discards != 1) exit 1 }
 ' start

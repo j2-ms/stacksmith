@@ -19,6 +19,7 @@ import (
 
 type harness struct {
 	coordinator
+	legacy    bool
 	clock     time.Time
 	stored    Progress
 	snapshots map[string]discovery.Snapshot
@@ -72,6 +73,10 @@ func newHarness(t *testing.T) *harness {
 				t.Fatalf("unbound plan %v", args)
 			}
 			p := plan.New(h.clock, plan.Request{Action: "maintenance", Target: args[2]}, h.snapshots[n], "test", plan.Impact{Restarts: []string{"portainer_agent"}})
+			if h.legacy {
+				p.SchemaVersion, p.Expires, p.ID = 1, p.Created.Add(plan.Lifetime), ""
+				p.ID = plan.Digest(p)
+			}
 			h.plans[n] = p.ID
 			reply = p
 		case "apply":
@@ -147,6 +152,7 @@ func TestHaltOnUncertainApply(t *testing.T) {
 
 func TestEarlierPlanExpiresDuringStaging(t *testing.T) {
 	h := newHarness(t)
+	h.legacy = true
 	h.must(t, "start:bravo")
 	h.must(t, "approve:"+h.stored.Approval)
 	before := plan.Digest(h.stored)
@@ -187,6 +193,7 @@ func TestRolloutDrift(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := newHarness(t)
+			h.legacy = name == "expiry"
 			h.must(t, "start:alpha")
 			change(h)
 			if h.step("approve:"+h.stored.Approval) == nil || len(h.applied) > 0 {

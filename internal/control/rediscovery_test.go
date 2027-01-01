@@ -6,11 +6,49 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/j2-ms/stacksmith/internal/base"
 	"github.com/j2-ms/stacksmith/internal/maintenance"
+	"github.com/j2-ms/stacksmith/internal/plan"
 	"github.com/j2-ms/stacksmith/internal/recovery"
 )
+
+func TestEarlierCustomSetupDoesNotChooseADefaultRole(t *testing.T) {
+	custom := WorkItem{Host: "cedar", ID: "latest", Action: "init", Target: "combined", Status: "expired",
+		Marker: "absent", Journal: "absent", customConfig: true, Source: plan.Request{Config: "/private/previous.yml"}}
+	duplicate, secondRole, secondFile := custom, custom, custom
+	duplicate.ID = "older"
+	secondRole.ID, secondRole.Target = "server", "server"
+	secondFile.ID, secondFile.Source.Config = "other", "/private/other.yml"
+	secondFile.Status = "superseded" // v2 review saved before replacing the CLI
+	work := WorkReport{Host: "cedar", Items: []WorkItem{custom, duplicate, secondRole, secondFile}}
+	read := func(files base.SetupFiles) SetupState {
+		x, err := readSetup(t.Context(), work, func() (base.SetupFiles, error) { return files, nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		return x
+	}
+	for _, files := range []base.SetupFiles{{}, {Role: "server", SecretOnly: true}} {
+		x := read(files)
+		var choices []string
+		for _, item := range x.EarlierCustom {
+			choices = append(choices, item.ID)
+		}
+		if !slices.Equal(choices, []string{"latest", "server", "other"}) || x.Role != "" || len(x.Pending) != 0 {
+			t.Fatal("earlier custom choices selected a default role or lost distinct sources", x)
+		}
+	}
+	if x := read(base.SetupFiles{Role: "server"}); len(x.EarlierCustom) != 0 || !x.ChooseServerRole {
+		t.Fatal("custom choices hid a default settings file", x)
+	}
+	custom.Status, custom.ID = "unused", "fresh"
+	work.Items = append([]WorkItem{custom}, work.Items...)
+	if x := read(base.SetupFiles{}); len(x.EarlierCustom) != 0 || len(x.Pending) != 1 || x.Pending[0].ID != "fresh" {
+		t.Fatal("older settings hid a new review", x)
+	}
+}
 
 func TestReadSetupMatchesFilesToSetupHistory(t *testing.T) {
 	status := base.SetupFiles{StatusOnly: true}
@@ -65,6 +103,8 @@ func TestReturningSetupNeverGuessesWhoGetsDockerAccess(t *testing.T) {
 	combined := WorkItem{Host: host, Action: "init", Target: "combined", Status: "expired"}
 	direct := combined
 	direct.Target = "server"
+	replacedServer, replacedCombined := direct, combined
+	replacedServer.Status, replacedCombined.Status = "superseded", "superseded"
 	failed := combined
 	failed.Status, failed.StoppedBefore = "failed", "dispatch"
 	custom := combined
@@ -83,6 +123,8 @@ func TestReturningSetupNeverGuessesWhoGetsDockerAccess(t *testing.T) {
 		{"settings before first plan", server, nil, "", true, nil},
 		{"preserve direct Docker access", server, []WorkItem{direct}, "server", false, nil},
 		{"preserve combined before dispatch", server, []WorkItem{failed}, "combined", false, nil},
+		{"two roles after CLI replacement", server, []WorkItem{replacedServer, replacedCombined}, "", true, nil},
+		{"newest cannot decide Docker access", server, []WorkItem{replacedCombined, replacedServer}, "", true, nil},
 		{"do not reuse custom role", server, []WorkItem{custom}, "", true, nil},
 		{"prior Agent cannot choose a Server role", server, []WorkItem{agent}, "", true, nil},
 		{"Agent file still identifies Agent", base.SetupFiles{Role: "agent"}, []WorkItem{combined}, "agent", false, nil},
@@ -140,8 +182,15 @@ func TestReconnectRequiresTheSameReviewedInstallation(t *testing.T) {
 func TestSetupHistoryDistinguishesDeferredAndInterruptedWork(t *testing.T) {
 	join := WorkItem{Action: "join", Target: "admin.mydomain.test", Host: "cedar", Status: "unused", ID: "joining"}
 	server := WorkItem{Action: "init", Target: "server", Host: "cedar", Status: "unused", ID: "starting"}
+	server.Created = time.Now().UTC()
+	join.Created = server.Created
 	older, custom := server, server
 	older.ID = "obsolete"
+	older.Created = server.Created.Add(-time.Minute)
+	previousJoin, anotherJoin, simultaneous := join, join, server
+	previousJoin.ID, previousJoin.Created = "prior", older.Created
+	anotherJoin.ID, anotherJoin.Target = "elsewhere", "second.mydomain.test"
+	simultaneous.ID = "same-time"
 	custom.ID, custom.customConfig = "custom", true
 	applied := join
 	applied.Status = "applied"
@@ -160,6 +209,9 @@ func TestSetupHistoryDistinguishesDeferredAndInterruptedWork(t *testing.T) {
 		{"unrelated", []WorkItem{other, filter}, nil, "", ""},
 		{"single plan", []WorkItem{other, join}, []string{join.ID}, "", ""},
 		{"revised list", []WorkItem{server, older}, []string{server.ID}, "", ""},
+		{"same instant", []WorkItem{server, simultaneous}, []string{server.ID, simultaneous.ID}, "", ""},
+		{"same destination", []WorkItem{join, previousJoin}, []string{join.ID}, "", ""},
+		{"different destination", []WorkItem{join, anotherJoin, previousJoin}, []string{join.ID, anotherJoin.ID}, "", ""},
 		{"different inputs", []WorkItem{custom, server, older}, []string{custom.ID, server.ID}, "", ""},
 		{"several", []WorkItem{server, join}, []string{server.ID, join.ID}, "", ""},
 		{"completed before reinstall", []WorkItem{other, applied, server}, nil, join.ID, ""},

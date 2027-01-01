@@ -1,10 +1,22 @@
 package main
 
 import (
+	"context"
 	"time"
 
 	"github.com/j2-ms/stacksmith/internal/discovery"
+	"github.com/j2-ms/stacksmith/internal/progress"
 )
+
+// A copied brief should not include the local hostname, even when the
+// terminal combines progress and results.
+func observationContext(ctx context.Context, task string) context.Context {
+	if task == "brief" {
+		progress.Report(ctx, "Checking this host")
+		return progress.StepsOnly(ctx)
+	}
+	return ctx
+}
 
 type brief = discovery.Brief
 

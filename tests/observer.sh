@@ -1,8 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
-[[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_ENVIRONMENT:-}" == github-hosted ]]
+[[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_ENVIRONMENT:-}" == github-hosted &&
+   "${RUNNER_OS:-}" == Linux && "${CI:-}" == true && $EUID != 0 ]]
 sudo test ! -e /usr/local/bin/stacksmith
+sudo test ! -L /usr/local/bin/stacksmith
 sudo test ! -e /run/stacksmith-observer
+for unit in stacksmith-observer.{service,timer}; do
+  [[ $(systemctl show -p LoadState --value "$unit") == not-found ]]
+  [[ ! -e /etc/systemd/system/$unit && ! -L /etc/systemd/system/$unit ]]
+done
 sudo groupadd --system stacksmith-observers
 sudo install -m 0755 stacksmith /usr/local/bin/stacksmith
 sudo install -m 0644 contrib/observer/stacksmith-observer.{service,timer} /etc/systemd/system/

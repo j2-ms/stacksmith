@@ -1,0 +1,676 @@
+"""Removal in readiness.py's empty, network-disabled container. No real services."""
+
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import socket
+from socketserver import UnixStreamServer
+import subprocess
+import sys
+import threading
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, "/fixture")
+from readiness import CLI, HOST, IP, MOCK, NETWORK, PRIVATE, ROOT, STATE, VOLUMES, Inventory, ServerFixture
+from terminal import Terminal
+
+
+JOURNAL = STATE / "operations.jsonl"
+PLANS = STATE / "plans"
+PURGE = ("uninstall", "all", "--purge", "--plan")
+AGENT_ID = "a" * 64
+ROUTER_ID = "b" * 64
+SERVER_ID = "c" * 64
+NETWORK_ID = "d" * 64
+ASSETS = Path("/fixture/assets")
+CORE = ROOT / "core"
+UNITS = Path("/etc/systemd/system")
+FILTER = Path("/run/stacksmith/docker.sock")
+DOCKER = Path("/var/lib/docker")
+
+
+def private(path, text):
+    path.touch(mode=0o600)
+    path.write_text(text)
+
+
+def docker_inventory(handler):
+    # Both the Unix-socket discovery API and the fake Docker executable
+    # see the same containers, including their stopped and removed states.
+    ids = (MOCK / "consumers").read_text().split()
+    inspections = {f"/v1.44/containers/{i}/json": MOCK / (i + ".json") for i in ids}
+    if handler.path == "/v1.44/containers/json?all=1":
+        body = json.dumps([{"Id": identifier} for identifier in ids]).encode()
+    elif handler.path in inspections:
+        body = inspections[handler.path].read_bytes()
+    else:
+        return original_inventory(handler)
+    handler.send_response(200)
+    handler.send_header("Content-Length", str(len(body)))
+    handler.end_headers()
+    handler.wfile.write(body)
+
+
+original_inventory = Inventory.do_GET
+
+
+class Filter(Inventory):
+    def do_GET(self):
+        if self.path != "/_ping":
+            (MOCK / "unexpected").touch()
+            self.send_error(404)
+            return
+        self.send_response(200)
+        self.send_header("API-Version", "1.44")
+        self.end_headers()
+        self.wfile.write(b"OK")
+
+
+class Uninstall(ServerFixture):
+    def respond(self, tool, commands):
+        # Extend only ServerFixture's fake binaries. Unlisted actions still
+        # fail the test, including removal by name or with extra flags.
+        path = Path("/usr/bin") / tool
+        before = path.read_text()
+        self.addCleanup(path.write_text, before)
+        dispatch = 'case "$0 $*" in\n'
+        self.assertIn(dispatch, before)
+        cases = "".join(f'  "{path} {args}") {reply} ;;\n' for args, reply in commands.items())
+        path.write_text(before.replace(dispatch, dispatch + cases))
+
+    def setUp(self):
+        super().setUp()
+        (MOCK / "consumers").touch()
+        (MOCK / "names").touch()
+        self.respond("docker", {"ps --all --quiet --no-trunc": "cat consumers",
+                                "ps --all --format {{.Names}}": "cat names"})
+        self.reinstall()
+
+    def reinstall(self):
+        if not CLI.exists():
+            shutil.copyfile("/fixture/stacksmith", CLI)
+            CLI.chmod(0o755)
+
+    def clean_fixture(self):
+        self.assertFalse((MOCK / "unexpected").exists(), "unexpected service command")
+        for path in (ROOT, STATE, MOCK):
+            if path.exists():
+                shutil.rmtree(path)
+
+    def command(self, *args, code=0):
+        result = subprocess.run([CLI, *args, "--json"], stdin=subprocess.DEVNULL,
+                                capture_output=True, text=True, timeout=20)
+        self.assertNotIn(PRIVATE, result.stdout + result.stderr)
+        self.assertEqual(result.returncode, code, (args, result.stdout, result.stderr))
+        self.assertEqual(result.stderr, "")
+        self.assertEqual(result.stdout.count("\n"), 1)
+        return json.loads(result.stdout)
+
+    def completed_setup(self, action, target, changes):
+        # A completed earlier installation, as in the rediscovery fixture.
+        # Never run setup or contact a Server to obtain this record.
+        self.enterContext(patch.object(Inventory, "do_GET", docker_inventory))
+        STATE.mkdir(mode=0o700)
+        PLANS.mkdir(mode=0o700)
+        private(ROOT / "status-url", f"https://{HOST}/api/status\n")
+        plan = dict(schemaVersion=1, id="", request=dict(action=action, target=target),
+                    host=socket.gethostname(), created="2026-01-01T00:00:00Z",
+                    expires="2026-01-01T00:15:00Z", fingerprint="b" * 64,
+                    impact=dict(changes=changes, preserves=[], restarts=[], downtime="",
+                                recovery="", backupRequired=False, verification=[]))
+        plan["id"] = hashlib.sha256(json.dumps(plan, separators=(",", ":")).encode()).hexdigest()
+        start = dict(schemaVersion=1, id=plan["id"], action=action, target=target, host=plan["host"],
+                     status="started", time="2026-01-01T00:01:00Z")
+        end = dict(start, status="applied", time="2026-01-01T00:02:00Z")
+        private(PLANS / (plan["id"] + ".json"), json.dumps(plan))
+        private(PLANS / (plan["id"] + ".used"), json.dumps(start))
+        private(JOURNAL, json.dumps(start) + "\n" + json.dumps(end) + "\n")
+        return plan["id"]
+
+    def container(self, data, *, managed=False):
+        identifier, name = data["Id"], data["Name"].removeprefix("/")
+        private(MOCK / (identifier + ".json"), json.dumps(data))
+        for filename, value in (("consumers", identifier), ("names", name)):
+            with (MOCK / filename).open("a") as stream:
+                print(value, file=stream)
+        self.respond("docker", {"container inspect --format {{json .}} " + identifier: f"cat {identifier}.json"})
+        if managed:
+            private(MOCK / (identifier + ".stopped"), json.dumps(dict(data, State=dict(Status="exited"))))
+            self.respond("docker", {
+                "container stop " + identifier:
+                    f"mv {identifier}.stopped {identifier}.json; echo stop {name} >> actions",
+                "container rm " + identifier:
+                    f"test ! -e fail-removal; test ! -e {identifier}.stopped; "
+                    f"sed -i '/^{identifier}$/d' consumers; sed -i '/^{name}$/d' names; echo remove {name} >> actions",
+            })
+
+    def bridge(self, name, endpoint, labels):
+        network = dict(Id=NETWORK_ID, Name=name, Driver="bridge", Scope="local",
+                       Labels=labels, Containers={endpoint: {}})
+        (MOCK / "network.json").write_text(json.dumps(network))
+        (MOCK / "empty-network.json").write_text(json.dumps(dict(network, Containers={})))
+        with (MOCK / "networks").open("a") as stream:
+            print(name, file=stream)
+        self.respond("docker", {
+            "network inspect --format {{json .}} " + name:
+                f"if grep -qx {endpoint} consumers; then cat network.json; else cat empty-network.json; fi",
+            "network rm " + NETWORK_ID:
+                f"test ! -s consumers; sed -i '/^{name}$/d' networks; echo network >> actions",
+        })
+
+    def joined_agent(self):
+        ROOT.mkdir(mode=0o700)
+        private(ROOT / "bootstrap.yml", f"server: {HOST}\n")
+        private(ROOT / "agent-secret", PRIVATE * 2 + "\n")
+        setup_id = self.completed_setup("join", HOST, [])
+        mounts = [dict(Type="bind", Source=path, Destination=path, RW=True)
+                  for path in ("/var/run/docker.sock", "/var/lib/docker/volumes")]
+        agent = dict(Id=AGENT_ID, Name="/portainer_agent", Image="sha256:" + "c" * 64,
+                     State=dict(Status="running"), Mounts=mounts,
+                     Config=dict(Image="portainer/agent:2.33.3", Env=["AGENT_SECRET=" + PRIVATE * 2],
+                                 Labels={"io.stacksmith.managed": "true"}),
+                     HostConfig=dict(NetworkMode="stacksmith_agent"),
+                     NetworkSettings=dict(Networks={"stacksmith_agent": {}},
+                                          Ports={"9001/tcp": [dict(HostIp="127.0.0.1", HostPort="9001")]}))
+        self.container(agent, managed=True)
+        self.bridge("stacksmith_agent", AGENT_ID, {"io.stacksmith.managed": "true"})
+        return setup_id
+
+    def installed_filter(self):
+        # Match the shipped units and socket activation link. Only the
+        # isolated mock socket responds to the CLI's read-only Docker ping.
+        manager = Path("/run/systemd/system")
+        manager.mkdir(parents=True)
+        self.addCleanup(manager.rmdir)
+        FILTER.parent.mkdir(mode=0o700)
+        self.addCleanup(FILTER.parent.rmdir)
+        server = self.enterContext(UnixStreamServer(str(FILTER), Filter))
+        FILTER.chmod(0o600)
+        self.addCleanup(FILTER.unlink, missing_ok=True)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        trigger, service = "stacksmith-filter.socket", "stacksmith-filter.service"
+        link = UNITS / "sockets.target.wants" / trigger
+        link.parent.mkdir(parents=True, exist_ok=True)
+        link.symlink_to(UNITS / trigger)
+        self.addCleanup(link.unlink, missing_ok=True)
+        for name in (trigger, service):
+            path = UNITS / name
+            self.assertFalse(path.exists() or path.is_symlink())
+            private(path, (ASSETS / name).read_text())
+            self.addCleanup(path.unlink, missing_ok=True)
+            socket_unit = name == trigger
+            props = dict(Id=name, Names=name, LoadState="loaded", FragmentPath=path,
+                         DropInPaths="", NeedDaemonReload="no", UnitFileState="enabled" if socket_unit else "static",
+                         ActiveState="active", Job="", RequiredBy="", RequisiteOf="", BoundBy="", ConsistsOf="",
+                         PropagatesStopTo="", UpheldBy="", WantedBy="sockets.target" if socket_unit else "",
+                         TriggeredBy="" if socket_unit else trigger, Triggers=service if socket_unit else "")
+            (MOCK / name).write_text("".join(f"{key}={value}\n" for key, value in props.items()))
+            stop = f"test ! -L {link}; mv {name} {name}.stopped; echo stop {name} >> actions"
+            if socket_unit:
+                stop += f"; unlink {FILTER}"
+            self.respond("systemctl", {
+                "show --no-pager --property=FragmentPath,DropInPaths,LoadState,NeedDaemonReload " + name: "cat " + name,
+                "show --all --no-pager --property=" + ",".join(props) + " " + name: "cat " + name,
+                "is-active --quiet " + name: "test -f " + name,
+                "stop --job-mode=fail " + name: stop,
+                "show --no-pager --property=ActiveState,Job --all " + name:
+                    f"test -f {name}.stopped; printf 'ActiveState=inactive\\nJob=\\n'",
+            })
+        self.respond("systemctl", {"daemon-reload": f"test ! -e {UNITS / trigger}; test ! -e {UNITS / service}; "
+                                                    "echo reload >> actions"})
+        return [link, UNITS / trigger, UNITS / service, FILTER]
+
+    def volume(self, name, target, filename):
+        directory = DOCKER / "volumes" / name
+        data = directory / "_data"
+        data.mkdir(parents=True, mode=0o700)
+        self.addCleanup(shutil.rmtree, directory, ignore_errors=True)
+        private(data / filename, PRIVATE)
+        metadata = dict(Name=name, CreatedAt="2026-01-01T00:01:00Z", Mountpoint=str(data),
+                        Scope="local", Driver="local", Options=None,
+                        Labels={"com.docker.compose.project": "stacksmith",
+                                "com.docker.compose.volume": name.removeprefix("stacksmith_")})
+        (MOCK / (name + ".json")).write_text(json.dumps(metadata))
+        with (MOCK / "volumes").open("a") as stream:
+            print(name, file=stream)
+        self.respond("docker", {
+            "volume inspect --format {{json .}} " + name: f"test -d {directory}; cat {name}.json",
+            "volume rm " + name:
+                f"mv {directory} {name}.removed; sed -i '/^{name}$/d' volumes; echo erase {name} >> actions",
+        })
+        return dict(Type="volume", Name=name, Source=str(data), Destination=target, RW=True)
+
+    def installed_server(self):
+        self.write_inputs()
+        setup_id = self.completed_setup("init", "server", ["Install the systemd Docker socket filter."])
+        units = self.installed_filter()
+        for path in (CORE, CORE / "dynamic", CORE / "certs"):
+            path.mkdir(mode=0o700)
+        for name in ("docker-compose.yml", "traefik.yml"):
+            private(CORE / name, (ASSETS / name).read_text())
+        private(CORE / "admin-password", PRIVATE)
+        private(CORE / "stacksmith.svg", "<svg/>")
+        key, token = "AGENT_SECRET=" + PRIVATE * 3, "CLOUDFLARE_DNS_API_TOKEN=" + PRIVATE * 2
+        private(CORE / ".env", "\n".join([
+            f"TRAEFIK_TAILSCALE_IP={IP}", "TRAEFIK_SECONDARY_IP=127.0.0.2", "ACME_EMAIL=ops@mydomain.test",
+            f"TRAEFIK_DYNAMIC_CONFIG_DIR={CORE}/dynamic", f"TRAEFIK_CERTS_DIR={CORE}/certs", token, key,
+            f"PORTAINER_HOSTNAME={HOST}", f"PORTAINER_ADMIN_AUTHORITY={HOST}",
+            "PORTAINER_ADMIN_ENTRYPOINT=websecure-tailscale", "PORTAINER_ADMIN_RANGES=100.64.0.2",
+            f"PORTAINER_STATUS_RANGES={IP},100.64.0.2", "",
+        ]))
+        for path in (DOCKER, DOCKER / "volumes"):
+            path.mkdir(mode=0o700)
+            self.addCleanup(path.rmdir)
+        certs = self.volume(VOLUMES[0], "/letsencrypt", "acme.json")
+        data = self.volume(VOLUMES[1], "/data", "portainer.db")
+
+        def bind(source, destination, writable=False):
+            return dict(Type="bind", Source=str(source), Destination=destination, RW=writable)
+
+        def compose(identifier, name, image, network, setting, mounts):
+            config = hashlib.sha256(name.encode()).hexdigest()
+            labels = {"io.stacksmith.managed": "true", "traefik.enable": "true",
+                      "com.docker.compose.project": "stacksmith", "com.docker.compose.service": name,
+                      "com.docker.compose.config-hash": config, "com.docker.compose.project.working_dir": str(CORE),
+                      "com.docker.compose.project.config_files": f"{CORE}/docker-compose.yml,{CORE}/traefik.yml"}
+            self.container(dict(Id=identifier, Name="/stacksmith_" + name, Image="sha256:" + identifier,
+                                State=dict(Status="running"), Mounts=mounts,
+                                Config=dict(Image=image, Env=[setting], Labels=labels),
+                                HostConfig=dict(NetworkMode=network), NetworkSettings=dict(Networks={network: {}})),
+                           managed=True)
+            args = (f"compose --project-directory {CORE} --env-file {CORE}/.env -p stacksmith "
+                    f"-f {CORE}/docker-compose.yml -f {CORE}/traefik.yml config --hash {name}")
+            self.respond("docker", {args: f"echo {name} {config}"})
+
+        compose(ROUTER_ID, "traefik", "traefik:latest", "host", token, [
+            certs, bind(FILTER.parent, str(FILTER.parent)), bind(CORE / "dynamic", "/dynamic"),
+            bind(CORE / "certs", "/certs")])
+        compose(SERVER_ID, "portainer", "portainer/portainer-ce:latest", NETWORK, key, [
+            data, bind("/var/run/docker.sock", "/var/run/docker.sock", True),
+            bind(CORE / "admin-password", "/run/secrets/bootstrap"),
+            bind(CORE / "stacksmith.svg", "/public/stacksmith.svg")])
+        self.bridge(NETWORK, SERVER_ID, {"com.docker.compose.project": "stacksmith",
+                                         "com.docker.compose.network": "management-web"})
+        return setup_id, units, data
+
+    def test_retire_server_and_filter_before_separate_volume_erasure(self):
+        setup_id, units, data = self.installed_server()
+        actions = MOCK / "actions"
+        files = [p for root in (ROOT, DOCKER) for p in root.rglob("*") if p.is_file()]
+        originals = {p: (p.stat().st_ino, p.read_bytes()) for p in files}
+        self.assertTrue(self.command("uninstall", code=2)["blockers"])
+        review = self.command("uninstall", "services", "--plan")
+        for name in VOLUMES:
+            self.assertIn("Docker volume " + name, review["impact"]["preserves"])
+        self.assertFalse(actions.exists())
+        # A hidden vendor unit would take effect after removing the
+        # reviewed one. Refuse both preview and recheck before any stops.
+        vendor = Path("/usr/lib/systemd/system/stacksmith-filter.service")
+        vendor.parent.mkdir(parents=True, exist_ok=True)
+        self.assertFalse(vendor.exists() or vendor.is_symlink())
+        self.addCleanup(vendor.unlink, missing_ok=True)
+        vendor.write_text("[Service]\nExecStart=/usr/bin/true\n")
+        refusal = self.command("uninstall", "services", "--plan", code=1)
+        self.assertIn(str(vendor.parent), refusal["error"]["message"])
+        self.command("apply", "--plan", review["id"], code=1)
+        self.assertFalse(actions.exists() or (PLANS / (review["id"] + ".used")).exists())
+        self.assertTrue(all(p.exists() for p in units) and vendor.exists())
+        vendor.unlink()
+        # A managed label alone cannot authorize removing a container
+        # started from somebody else's Compose project.
+        portainer = MOCK / (SERVER_ID + ".json")
+        raw = portainer.read_bytes()
+        changed = json.loads(raw)
+        changed["Config"]["Labels"]["com.docker.compose.project.config_files"] = "/other/compose.yml"
+        portainer.write_text(json.dumps(changed))
+        self.command("uninstall", "services", "--plan", code=1)
+        self.command("apply", "--plan", review["id"], code=1)
+        self.assertFalse(actions.exists() or (PLANS / (review["id"] + ".used")).exists())
+        self.assertTrue(all(p.exists() for p in units))
+        portainer.write_bytes(raw)
+        result = self.command("apply", "--plan", review["id"])["retirement"]
+        self.assertEqual((result["role"], result["setupId"]), ("server", setup_id))
+        self.assertEqual([v["name"] for v in result["volumes"]], VOLUMES)
+        retired = ["stop stacksmith_traefik", "remove stacksmith_traefik", "stop stacksmith_portainer",
+                   "remove stacksmith_portainer", "network", "stop stacksmith-filter.socket",
+                   "stop stacksmith-filter.service", "reload"]
+        self.assertEqual(actions.read_text().splitlines(), retired)
+        self.assertFalse(any(p.exists() or p.is_symlink() for p in units))
+        self.assertEqual((MOCK / "consumers").read_text(), "")
+        self.assertNotIn(NETWORK, (MOCK / "networks").read_text().split())
+        self.assertTrue(CLI.exists() and JOURNAL.exists())
+        self.assertEqual({p: (p.stat().st_ino, p.read_bytes()) for p in files}, originals)
+
+        purge = self.command(*PURGE)
+        for name in VOLUMES:
+            self.assertIn(name, " ".join(purge["impact"]["changes"]))
+        erase = ("apply", "--plan", purge["id"], "--erase", purge["host"])
+        self.command("apply", "--plan", purge["id"], code=1)
+        # Even a stopped, read-only consumer can need the database again.
+        self.container(dict(Id="e" * 64, Name="/other", Image="sha256:" + "f" * 64, State=dict(Status="exited"),
+                            Config=dict(Image="other:latest"), HostConfig={}, NetworkSettings=dict(Networks={}),
+                            Mounts=[dict(data, RW=False)]))
+        self.command(*PURGE, code=1)
+        self.command(*erase, code=1)
+        self.assertEqual(actions.read_text().splitlines(), retired)
+        for path in ("consumers", "names"):
+            (MOCK / path).write_text("")
+        # The retained volume name has been reused since the review.
+        volume = MOCK / (data["Name"] + ".json")
+        raw = volume.read_bytes()
+        volume.write_text(json.dumps(dict(json.loads(raw), CreatedAt="2026-05-01T00:00:00Z")))
+        self.command(*PURGE, code=1)
+        self.command(*erase, code=1)
+        self.assertFalse((PLANS / (purge["id"] + ".used")).exists())
+        self.assertEqual(actions.read_text().splitlines(), retired)
+        self.assertEqual({p: (p.stat().st_ino, p.read_bytes()) for p in files}, originals)
+        volume.write_bytes(raw)
+        self.assertEqual(self.command(*erase)["status"], "applied")
+        self.assertEqual(actions.read_text().splitlines(), retired + ["erase " + name for name in VOLUMES])
+        self.assertEqual((MOCK / "volumes").read_text(), "")
+        self.assertFalse(CLI.exists() or JOURNAL.exists() or any(p.exists() for p in files))
+
+    def test_cli_caller_after_retirement_keeps_proof_for_a_fresh_review(self):
+        _, units, data = self.installed_server()
+        job = Path("/etc/cron.d/fixture-late")
+        job.parent.mkdir(exist_ok=True)
+        self.assertFalse(job.exists() or job.is_symlink())
+        self.addCleanup(job.unlink, missing_ok=True)
+        # A new caller appears after preflight, during filter retirement.
+        self.respond("systemctl", {
+            "daemon-reload": f"echo '@daily root /usr/local/bin/stacksmith doctor' > {job}; echo reload >> actions",
+        })
+        review = self.command("uninstall", "all", "--plan")
+        args = ("apply", "--plan", review["id"])
+        failure = self.command(*args, code=1)["error"]
+        self.assertEqual(failure["stoppedBefore"], "unlink")
+        self.assertIn("cron", failure["message"])
+        self.assertFalse(any(p.exists() or p.is_symlink() for p in units))
+        entry = self.command("work", review["id"])["items"][0]
+        self.assertEqual((entry["status"], entry["stoppedBefore"]), ("failed", "unlink"))
+        self.assertIn("retired the reviewed services", entry["explanation"])
+        actions = (MOCK / "actions").read_bytes()
+        self.command(*PURGE, code=1)
+        job.unlink()
+        self.command(*args, code=1)
+        self.command("uninstall", "cli", "--plan")
+        volume = MOCK / (data["Name"] + ".json")
+        original = volume.read_bytes()
+        volume.write_text(json.dumps(dict(json.loads(original), CreatedAt="2026-05-01T00:00:00Z")))
+        self.command(*PURGE, code=1)
+        volume.write_bytes(original)
+        fresh = self.command(*PURGE)
+        for name in VOLUMES:
+            self.assertIn(name, " ".join(fresh["impact"]["changes"]))
+        self.command("apply", "--plan", fresh["id"], code=1)
+        self.assertEqual((MOCK / "actions").read_bytes(), actions)
+        self.assertEqual((Path(data["Source"]) / "portainer.db").read_text(), PRIVATE)
+        self.assertTrue(CLI.exists() and JOURNAL.exists() and (CORE / ".env").exists())
+
+    def test_unconfirmed_second_volume_erasure_preserves_settings_and_evidence(self):
+        _, _, data = self.installed_server()
+        review = self.command(*PURGE)
+        # Simulate a successful Docker exit with the volume still listed.
+        self.respond("docker", {"volume rm " + data["Name"]: "echo unconfirmed >> actions"})
+        args = ("apply", "--plan", review["id"], "--erase", review["host"])
+        self.command(*args, code=1)
+        actions = (MOCK / "actions").read_text().splitlines()
+        self.assertEqual(actions[-2:], ["erase " + VOLUMES[0], "unconfirmed"])
+        self.assertEqual((MOCK / "volumes").read_text().split(), [data["Name"]])
+        self.assertEqual((Path(data["Source"]) / "portainer.db").read_text(), PRIVATE)
+        self.assertTrue(CLI.exists() and JOURNAL.exists() and (CORE / ".env").exists())
+        entry = self.command("work", review["id"])["items"][0]
+        self.assertEqual((entry["status"], entry["marker"]), ("failed", "present"))
+        self.command(*args, code=1)
+        self.assertEqual((MOCK / "actions").read_text().splitlines(), actions)
+
+    def test_retire_agent_then_erase_only_reviewed_data(self):
+        setup_id = self.joined_agent()
+        originals = {p: (p.stat().st_ino, p.read_bytes()) for p in ROOT.iterdir()}
+        services = self.command("uninstall", "services", "--plan")
+        self.assertFalse((MOCK / "actions").exists())
+        network = MOCK / "network.json"
+        original = network.read_bytes()
+        shared = json.loads(original)
+        shared["Containers"]["e" * 64] = {}
+        network.write_text(json.dumps(shared))
+        self.command("apply", "--plan", services["id"], code=1)
+        self.assertFalse((PLANS / (services["id"] + ".used")).exists())
+        self.assertFalse((MOCK / "actions").exists())
+        network.write_bytes(original)
+        receipt = self.command("apply", "--plan", services["id"])
+        self.assertEqual(receipt["retirement"]["setupId"], setup_id)
+        self.assertEqual(receipt["retirement"]["reviewed"], ["portainer_agent", "stacksmith_agent"])
+        actions = ["stop portainer_agent", "remove portainer_agent", "network"]
+        self.assertEqual((MOCK / "actions").read_text().splitlines(), actions)
+        self.assertTrue(CLI.exists())
+        for path, before in originals.items():
+            self.assertEqual((path.stat().st_ino, path.read_bytes()), before)
+        with Terminal([CLI, "setup"], {"PATH": "/usr/local/bin:/usr/bin:/bin", "TERM": "dumb"}, 44) as terminal:
+            terminal.finish()
+            result = " ".join(terminal.transcript[terminal.stdout].decode().split())
+            self.assertIn("intentional service retirement", result)
+            self.assertNotIn(PRIVATE, result)
+        review = self.command(*PURGE)
+        self.assertIn(str(ROOT / "agent-secret"), review["impact"]["changes"])
+        result = self.command("apply", "--plan", review["id"], "--erase", review["host"])
+        self.assertEqual(result["status"], "applied")
+        self.assertFalse(CLI.exists() or JOURNAL.exists() or any(p.exists() for p in originals))
+        self.assertFalse(list(PLANS.iterdir()))
+        self.assertEqual((MOCK / "actions").read_text().splitlines(), actions)
+
+    def test_agent_stop_without_confirmed_removal_keeps_evidence(self):
+        self.joined_agent()
+        review = self.command(*PURGE)
+        (MOCK / "fail-removal").touch()
+        args = ("apply", "--plan", review["id"], "--erase", review["host"])
+        self.command(*args, code=1)
+        entry = self.command("work", review["id"])["items"][0]
+        self.assertEqual((entry["status"], entry["marker"]), ("failed", "present"))
+        self.command(*args, code=1)
+        self.command(*PURGE, code=1)
+        self.assertTrue(CLI.exists() and JOURNAL.exists() and (ROOT / "agent-secret").exists())
+        self.assertEqual((MOCK / "actions").read_text().splitlines(), ["stop portainer_agent"])
+
+    def test_retired_agent_settings_still_checked_without_docker(self):
+        self.joined_agent()
+        review = self.command("uninstall", "services", "--plan")
+        self.command("apply", "--plan", review["id"])
+        history = JOURNAL.read_bytes()
+        # Temporarily take only ServerFixture's synthetic listener offline.
+        sock = Path("/var/run/docker.sock")
+        offline = MOCK / "inventory.sock"
+        self.assertTrue(sock.is_socket() and not sock.is_symlink())
+        sock.rename(offline)
+        self.addCleanup(offline.rename, sock)
+        secret = ROOT / "agent-secret"
+        original = secret.read_bytes()
+        secret.write_text(PRIVATE * 3 + "\n")
+        self.command(*PURGE, code=1)
+        self.assertTrue(CLI.exists() and secret.exists())
+        self.assertEqual(JOURNAL.read_bytes(), history)
+        secret.write_bytes(original)
+        plan = self.command(*PURGE)
+        self.assertIn(str(secret), plan["impact"]["changes"])
+
+    def test_purge_keeps_the_fleet_owners_private_files(self):
+        self.write_inputs()
+        kept = [ROOT / name for name in ("fleet.yml", "rollout.json", "rollout-key")]
+        for path in kept:
+            private(path, PRIVATE + "\n")
+        review = self.command(*PURGE)
+        for path in kept:
+            self.assertIn(str(path), review["impact"]["preserves"])
+            self.assertNotIn(str(path), review["impact"]["changes"])
+        kept[2].write_text(PRIVATE * 2 + "\n")
+        self.command("apply", "--plan", review["id"], "--erase", review["host"], code=1)
+        self.assertFalse(JOURNAL.exists())
+        self.assertTrue(CLI.exists() and (ROOT / "cloudflare-token").exists())
+        before = {path: (path.stat().st_ino, path.read_bytes()) for path in kept}
+        review = self.command(*PURGE)
+        self.command("apply", "--plan", review["id"], "--erase", review["host"])
+        self.assertFalse(CLI.exists() or JOURNAL.exists() or (ROOT / "cloudflare-token").exists())
+        self.assertEqual({path: (path.stat().st_ino, path.read_bytes()) for path in kept}, before)
+
+    def test_cli_dependencies_include_linked_jobs_and_custom_scheduler(self):
+        self.write_inputs()
+        units = Path("/etc/systemd/system")
+        cron = Path("/etc/cron.d")
+        units.mkdir(parents=True, exist_ok=True)
+        cron.mkdir(exist_ok=True)
+        masked = units / "fixture-masked.service"
+        caller = units / "fixture-linked.service"
+        timer_job = units / "stacksmith-maintenance.service"
+        cron_job = cron / "fixture-linked"
+        vendor = Path("/usr/lib/systemd/system/fixture-independent.service")
+        vendor.parent.mkdir(parents=True, exist_ok=True)
+        alias = units / "dbus-org.example.Fixture.service"
+        enabled = units / "multi-user.target.wants" / vendor.name
+        enabled.parent.mkdir(exist_ok=True)
+        for path in (masked, caller, timer_job, cron_job, vendor, alias, enabled):
+            self.assertFalse(path.exists() or path.is_symlink())
+            self.addCleanup(path.unlink, missing_ok=True)
+        vendor.write_text("[Service]\nExecStart=/usr/bin/true\n")
+        alias.symlink_to(vendor)
+        enabled.symlink_to(vendor)
+        masked.symlink_to("/dev/null")
+        private(timer_job, "[Service]\nExecStart=/usr/bin/python3 /usr/local/libexec/stacksmith-maintenance.py\n")
+        self.assertTrue(self.command("uninstall")["localChecksPassed"])
+        timer_job.write_text("[Service]\nExecStart=/usr/local/bin/stacksmith maintenance update\n")
+        self.assertTrue(self.command("uninstall", code=2)["blockers"])
+        timer_job.unlink()
+        actual = ROOT / "fixture.service"
+        private(actual, "[Service]\nExecStart=/usr/local/bin/stacksmith doctor\n")
+        caller.symlink_to(actual)
+        self.assertTrue(self.command("uninstall", code=2)["blockers"])
+        caller.unlink()
+        actual.write_text("@daily root /usr/local/bin/stacksmith status # " + PRIVATE + "\n")
+        cron_job.symlink_to("../stacksmith/fixture.service")
+        self.assertTrue(self.command("uninstall", code=2)["blockers"])
+        actual.write_text("# independent task\n")
+        review = self.command("uninstall", "cli", "--plan")
+        actual.chmod(0o620)
+        self.assertTrue(self.command("uninstall", code=2)["unavailable"])
+        self.command("apply", "--plan", review["id"], code=1)
+        self.assertTrue(CLI.exists())
+        self.assertFalse(JOURNAL.exists())
+        cron_job.unlink()
+        other = MOCK / "outside"
+        private(other, "@daily root /usr/local/bin/stacksmith status\n")
+        cron_job.symlink_to(other)
+        checks = self.command("uninstall", code=2)
+        self.assertTrue(checks["unavailable"])
+        self.assertFalse(checks["blockers"])
+
+    def test_ordinary_removal_and_return(self):
+        self.assertTrue(self.command("uninstall")["localChecksPassed"])
+        self.assertFalse(STATE.exists())
+        self.write_inputs()
+        token = ROOT / "cloudflare-token"
+        original = token.stat().st_ino, token.read_bytes()
+        services = self.command("uninstall", "services", "--plan")
+        self.assertEqual(services["impact"]["changes"], [])
+        self.command("apply", "--plan", services["id"], "--erase", services["host"], code=1)
+        self.assertFalse(JOURNAL.exists())
+        self.assertEqual(self.command("apply", "--plan", services["id"])["status"], "applied")
+        self.assertTrue(CLI.exists())
+        all_services = self.command("uninstall", "all", "--plan")
+        self.assertEqual(self.command("apply", "--plan", all_services["id"])["status"], "applied")
+        self.assertFalse(CLI.exists())
+        self.assertEqual((token.stat().st_ino, token.read_bytes()), original)
+        self.assertEqual(json.loads(JOURNAL.read_text().splitlines()[-1])["id"], all_services["id"])
+        self.reinstall()
+        self.assertEqual(self.command("work", all_services["id"])["items"][0]["status"], "applied")
+        self.command("apply", "--plan", all_services["id"], code=1)
+        self.assertTrue(CLI.exists())
+
+    def test_purge_is_exact_and_separate(self):
+        self.write_inputs()
+        host = socket.gethostname()
+        token = ROOT / "cloudflare-token"
+        env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "TERM": "dumb", "LANG": "C.UTF-8"}
+        with Terminal([CLI, "uninstall"], env, 40) as terminal:
+            self.assertIn("services", terminal.question())
+            terminal.send("\n")
+            terminal.finish()
+        self.assertFalse(STATE.exists())
+        with Terminal([CLI, "uninstall", "all", "--purge"], env, 40) as terminal:
+            review = " ".join(terminal.question().split())
+            self.assertIn("erase " + host, review)
+            self.assertIn(str(token), review)
+            self.assertNotIn(PRIVATE, review)
+            self.assertNotIn("apply --plan", review)
+            terminal.send("yes\n")
+            terminal.question()
+            terminal.send("\n")
+            terminal.finish()
+        self.assertFalse(JOURNAL.exists())
+        self.assertTrue(CLI.exists() and token.exists())
+        draft, = PLANS.glob("*.json")
+        self.command("work", "discard", draft.stem)
+        app = STATE / "services/notes"
+        app.mkdir(parents=True)
+        data = app / "data"
+        data.write_text(PRIVATE)
+        review = self.command(*PURGE)
+        self.assertIn(str(token), review["impact"]["changes"])
+        decision = ("apply", "--plan", review["id"])
+        self.command(*decision, code=1)
+        self.command(*decision, "--erase", "different-host", code=1)
+        token.write_text(PRIVATE * 3 + "\n")
+        self.command(*decision, "--erase", host, code=1)
+        self.assertFalse((PLANS / (review["id"] + ".used")).exists())
+        self.assertFalse(JOURNAL.exists())
+        self.assertTrue(CLI.exists() and token.exists())
+        review = self.command(*PURGE)
+        result = self.command("apply", "--plan", review["id"], "--erase", host)
+        self.assertEqual((result["status"], result["target"]), ("applied", "purge"))
+        self.assertFalse(CLI.exists() or token.exists() or JOURNAL.exists())
+        self.assertFalse(list(PLANS.glob("*")))
+        self.assertEqual(data.read_text(), PRIVATE)
+        self.reinstall()
+        self.assertTrue(self.command("uninstall")["localChecksPassed"])
+        self.command("apply", "--plan", review["id"], "--erase", host, code=1)
+        self.assertTrue(CLI.exists())
+
+    def test_unknown_paths_links_consumers_and_scheduled_callers(self):
+        self.write_inputs()
+        token = ROOT / "cloudflare-token"
+        token.chmod(0o644)
+        self.command(*PURGE, code=1)
+        token.chmod(0o600)
+        mystery = ROOT / "unknown"
+        mystery.touch(mode=0o600)
+        self.command(*PURGE, code=1)
+        mystery.unlink()
+        secret = ROOT / "agent-secret"
+        secret.symlink_to(token)
+        self.command(*PURGE, code=1)
+        secret.unlink()
+        os.link(token, secret)
+        self.command(*PURGE, code=1)
+        secret.unlink()
+        cron = Path("/etc/cron.d/fixture-stacksmith")
+        cron.parent.mkdir(exist_ok=True)
+        self.assertFalse(cron.exists())
+        cron.write_text("@daily root /usr/local/bin/stacksmith doctor # " + PRIVATE + "\n")
+        self.addCleanup(cron.unlink)
+        self.assertFalse(self.command("uninstall", code=2)["localChecksPassed"])
+        self.command(*PURGE, code=1)
+        cron.write_text("# inactive\n")
+        consumer = {"Id": "b" * 64, "Name": "/independent", "Image": "other",
+                    "State": {"Status": "running"}, "Config": {"Image": "other", "Env": [PRIVATE]},
+                    "HostConfig": {}, "NetworkSettings": {"Networks": {}},
+                    "Mounts": [{"Type": "bind", "Source": str(token), "Destination": "/key"}]}
+        self.container(consumer)
+        self.command(*PURGE, code=1)
+        self.assertFalse(JOURNAL.exists())
+        self.assertTrue(CLI.exists() and token.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -95,7 +95,7 @@ if [[ ${!#} == "https://raw.githubusercontent.com/j2-ms/stacksmith/main/scripts/
 fi
 if [[ ${!#} == "https://raw.githubusercontent.com/j2-ms/stacksmith/08ab1d0d0c6b9709478d680a5a5edbefd9f06b90/scripts/recover" ]]; then
   [[ $# == 6 && "$1 $2 $3 $4" == "-qfsm60 --max-filesize 65536 -o" && $5 == /root/ss.* ]]
-  cp /fixture/recover "$5"
+  cp /fixture/recover-v1 "$5"
   exit
 fi
 if [[ ${!#} == https://api.github.com/repos/j2-ms/stacksmith/* ]]; then
@@ -214,11 +214,11 @@ class Release(unittest.TestCase):
             obj = dict(type="tag", sha=ref_sha)
         save("ref-" + tag, dict(ref="refs/tags/" + tag, object=obj))
 
-    def publish_trial(self):
+    def publish_trial(self, base=old):
         # Both tags and their matching branch prefixes remain independently
         # queryable before and after the prerelease becomes stable.
         self.publish(new, release_id=77)
-        self.publish(old)
+        self.publish(base)
         stable = json.loads((api / "latest").read_bytes())
         stable["immutable"] = True
         (api / "latest").write_text(json.dumps(stable))
@@ -229,7 +229,7 @@ class Release(unittest.TestCase):
         (api / "list").write_text(json.dumps([stable, trial]))
         (api / "main").write_text(json.dumps(dict(commit=dict(sha=commits[new]))))
         (api / "base").write_text(json.dumps(dict(path=".github/trial-base", type="file", encoding="base64",
-                                                  content=base64.b64encode((old + "\n").encode()).decode())))
+                                                  content=base64.b64encode((base + "\n").encode()).decode())))
         return stable, trial
 
     def setUp(self):
@@ -301,7 +301,10 @@ class Release(unittest.TestCase):
         self.assertEqual(proc.returncode, 0 if ok else 1, proc)
         self.assertEqual(proc.stderr, "")
         result = json.loads(proc.stdout)
-        self.assertEqual(result["schemaVersion"], 1)
+        if "request" in result and "impact" in result:
+            self.assertEqual(result["schemaVersion"], 2 if result["expires"] == "0001-01-01T00:00:00Z" else 1)
+        else:
+            self.assertEqual(result["schemaVersion"], 1)
         if not ok:
             self.assertEqual(result["error"]["code"], "operation.failed")
         return result
@@ -315,7 +318,12 @@ class Release(unittest.TestCase):
     def check_licenses(self):
         metadata = self.cli("licenses")
         self.assertEqual(metadata["spdx"], "Apache-2.0")
-        expected = (fixtures / "licenses.sha256").read_text()
+        tag = self.cli("--version")["version"]
+        if tag.startswith("v0."):
+            # Published versions carry their own notices and dependencies.
+            expected = "".join(f"{digest(fixtures / tag / name)}  {name}\n" for name in ("LICENSE", "NOTICE"))
+        else:
+            expected = (fixtures / "licenses.sha256").read_text()
         actual = "".join(f"{hashlib.sha256(metadata[k].encode()).hexdigest()}  {k.upper()}\n"
                          for k in ("license", "notice"))
         self.assertEqual(actual, expected)
@@ -381,6 +389,27 @@ class Release(unittest.TestCase):
 
     def test_offline_first_update_v060(self):
         self.offline_case("first_update", candidate)
+
+    def test_offline_first_candidate_v060(self):
+        self.offline_case("first_candidate", candidate, new)
+
+    def test_offline_update_migrates_the_earlier_helper_then_restores(self):
+        self.offline_case("migrate_update", candidate, new, successor)
+
+    def test_offline_migration_conflicts_and_lost_install_reply(self):
+        self.offline_case("migrate_interrupted", candidate, new)
+
+    def test_reinstall_retains_and_migrates_the_earlier_helper_only_on_approval(self):
+        self.offline_case("migrate_reinstall", candidate, old)
+
+    def test_offline_migration_for_a_candidate(self):
+        self.offline_case("migrate_trial", old, new)
+
+    def test_offline_service_metadata(self):
+        self.offline_case("nested_settings", "core/.env")
+
+    def test_offline_backup_metadata(self):
+        self.offline_case("nested_settings", "recovery/portainer.json")
 
     def test_offline_first_update_with_saved_installer(self):
         self.offline_case("first_update", candidate, True)
@@ -782,7 +811,7 @@ exec /usr/bin/sync "$@"
         self.assertIn("did not attempt", text)
         self.assertIn("Do not replay", text)
         self.assertNotIn("may have changed", text)
-        output = self.check_evidence(self.save_tool(), plan, digest(live), proposed, 2)
+        output = self.check_evidence(self.save_tool(old), plan, digest(live), proposed, 2)
         self.assertIn(f"Stopped before {step}", output)
         self.assertNotIn("reconcile", output)
         self.cli("apply", "--plan", plan, ok=False)
@@ -839,7 +868,7 @@ exec /usr/bin/sync "$@"
             self.assertIn("new CLI calls fail", prompt)
             self.assertIn("Docker filter, observer and other jobs use the candidate", term.last_rows(review, 80))
             term.send("\n")
-            term.expect("Saved until")
+            term.expect("Saved the review")
             term.finish()
         self.check_live(old)
         self.assertFalse(self.prev.exists())
@@ -897,8 +926,13 @@ exec /usr/bin/sync "$@"
             sign_fixture(old)
         self.assertFalse(list(state.glob("plans/*.json")))
         pending = self.cli("uninstall", "cli")["id"]
-        self.assertIn("unfinished work", self.cli(*args, ok=False)["error"]["message"])
+        self.assertTrue(self.cli(*args)["request"]["candidate"])
         self.assertEqual(self.cli("work", pending)["items"][0]["status"], "unused")
+        # A discarded or idle preview is harmless. An ambiguous start is not.
+        marker = state / "plans" / (pending + ".used")
+        marker.write_text("{}")
+        marker.chmod(0o600)
+        self.assertIn("unfinished work", self.cli(*args, ok=False)["error"]["message"])
         self.check_live(old)
 
     def test_trial_cannot_launch_at_staging(self):
@@ -919,7 +953,7 @@ exec /usr/bin/sync "$@"
     def check_trial_recovery(self, *, interrupted=False, withdrawn=False):
         self.install()
         stable, _ = self.publish_trial()
-        tool = self.save_tool()
+        tool = self.save_tool(old)
         setting = state / "services" / "trial" / "settings"
         setting.parent.mkdir(mode=0o700, parents=True)
         state.chmod(0o700)
@@ -993,7 +1027,7 @@ exec /usr/bin/sync "$@"
         self.assertEqual(preview["request"], dict(action="update", target="cli", candidate=True,
                                                   tag=new, commit=commits[new]))
         with self.terminal([live, "resume"], width=80) as term:
-            self.assertIn(preview["id"], term.expect("> "))
+            self.assertNotIn(preview["id"], term.expect("> "))
             term.send("1\n")
             self.assertIn("Recheck on", term.expect("> "))
             term.send("y\n")
@@ -1142,13 +1176,13 @@ exec /usr/bin/sync "$@"
         self.assertEqual(journal.read_bytes(), audit)
         self.check_live(legacy)
 
-    def save_tool(self):
-        saved = self.guide_step(self.strict_save, f"{candidate}\n{commits[candidate]}\nsave\n")
+    def save_tool(self, tag=candidate):
+        saved = self.guide_step(self.strict_save, f"{tag}\n{commits[tag]}\nsave\n")
         directory = Path(saved.stdout.split("saved under\n")[1].splitlines()[0])
         self.assertEqual(directory.parent, Path("/root"))
         self.assertEqual(directory.stat().st_mode & 0o777, 0o700)
         self.assertEqual({p.name for p in directory.iterdir()}, {"install.sh", "install.sh.sigstore.json"})
-        self.assertEqual(digest(directory / "install.sh"), digest(fixtures / candidate / "install.sh"))
+        self.assertEqual(digest(directory / "install.sh"), digest(fixtures / tag / "install.sh"))
         return directory
 
     def check_evidence(self, directory, plan, before, after, code=0):
@@ -1312,7 +1346,7 @@ exec /usr/bin/sync "$@"
             sign_fixture(old)
 
     def test_offline_interrupted_rename_and_conflicting_evidence(self):
-        directory = self.save_tool()
+        directory = self.save_tool(old)
         self.install()
         plan = self.plan()
         before, after = (digest(fixtures / t / native) for t in (old, new))
@@ -1579,12 +1613,12 @@ exec /usr/bin/sync "$@"
             term.send("yes\n")
             self.assertIn("Type remove to continue.", term.expect("> "))
             term.send("\n")
-            term.expect("Saved until")
+            term.expect("Saved the review")
             term.finish()
         with self.terminal(["stacksmith", *self.args]) as term:
             self.expect_decision(term)
             term.send("N\n")
-            term.expect("Saved until")
+            term.expect("Saved the review")
             term.finish()
         for interrupt in (signal.SIGINT, signal.SIGHUP):
             with self.subTest(interrupt=interrupt), self.terminal(["stacksmith", *self.args]) as term:
@@ -1627,10 +1661,11 @@ exec /usr/bin/sync "$@"
             retry = " ".join(term.expect("> ").split())
             self.assertIn(f"Update Stacksmith to {new} on {socket.gethostname()}? [y/N]", retry)
             term.send("\n")
-            term.expect("Saved until")
+            term.expect("Saved the review")
             term.finish()
-            saved = " ".join(term.transcript[term.stdout].decode().split()).split("Saved until", 1)[1]
-            self.assertIn("UTC", saved)
+            saved = " ".join(term.transcript[term.stdout].decode().split()).split("Saved the review", 1)[1]
+            self.assertNotIn("UTC", saved)
+            self.assertIn("No change started.", saved)
             self.assertIn("stacksmith resume", saved)
             self.assertNotIn("> ", saved)
         self.check_live(old)
@@ -1649,13 +1684,13 @@ exec /usr/bin/sync "$@"
         self.install()
         saved = self.plan()
         with self.terminal([live, "resume"], width=80) as term:
-            self.assertIn(saved, term.expect("> "))
+            self.assertNotIn(saved, term.expect("> "))
             term.send("1\n")
             self.assertIn("Recheck on", term.expect("> "))
             replacement = self.plan()
             self.cli("apply", "--plan", replacement)
             term.send("yes\n")
-            term.expect("running CLI was moved", error=True)
+            term.expect("superseded", error=True)
             term.finish(1)
             self.assertNotIn(b"Single-use plan ID", term.transcript[term.stdout])
         self.assertEqual({p.stem for p in state.glob("plans/*.json")}, {saved, replacement})
@@ -1671,7 +1706,7 @@ exec /usr/bin/sync "$@"
             self.assertIn(b"stacksmith resume", term.transcript[term.stdout])
         with self.terminal([live, "resume"], width=80) as first, self.terminal([live, "resume"], width=80) as second:
             for session in (first, second):
-                self.assertIn(saved, session.expect("> "))
+                self.assertNotIn(saved, session.expect("> "))
             # The new preview is now row 1 on a fresh list. Neither session
             # may reinterpret its already displayed number against that list.
             later = self.plan()
@@ -1717,7 +1752,7 @@ exec /usr/bin/sync "$@"
             term.expect("stacksmith resume")
             term.finish()
         with self.terminal([live, "resume"], width=80) as term:
-            self.assertIn(saved, term.expect("> "))
+            self.assertNotIn(saved, term.expect("> "))
             term.send("1\n")
             detail = term.expect("> ")
             self.assertIn("Recheck on", detail)
@@ -1870,11 +1905,16 @@ printf 'LoadState=not-found\\nActiveState=inactive\\n'
             self.assertEqual(path.read_text(), content)
             path.unlink()
             self.check_live(old)
-        # A new plan appeared after review. It cannot be stranded by removal.
+        # A new draft cannot force a wait. Keep it but withdraw its authority,
+        # including if the same executable is subsequently reinstalled.
         other_plan = self.plan()
-        self.assertIn("pending plan", self.cli("apply", "--plan", plan, ok=False)["error"]["message"])
+        self.assertEqual(self.cli("apply", "--plan", plan)["status"], "applied")
         self.assertTrue((state / "plans" / (other_plan + ".json")).exists())
+        self.assertFalse(live.exists())
+        self.install()
         self.check_live(old)
+        self.assertEqual(self.cli("work", other_plan)["items"][0]["status"], "superseded")
+        self.assertIn("superseded", self.cli("apply","--plan",other_plan,ok=False)["error"]["message"])
 
     def interrupted_removal(self, *, start_persisted=True):
         self.install()
@@ -1954,7 +1994,7 @@ printf 'LoadState=not-found\\nActiveState=inactive\\n'
         with journal.open("a") as f:
             f.write('{"action":"rollout","progress":{"schemaVersion":1,"status":"complete"}}\n')
         error = self.cli("apply", "--plan", removal, ok=False)["error"]["message"]
-        self.assertIn("approval does not match", error)
+        self.assertIn("Review the change again before continuing.", error)
         self.assertFalse((state / "plans" / (removal + ".used")).exists())
         self.check_live(old)
 

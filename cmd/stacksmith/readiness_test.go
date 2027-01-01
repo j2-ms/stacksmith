@@ -137,7 +137,7 @@ func TestFirstHostReadinessOnlyShowsActionableOrVerboseEvidence(t *testing.T) {
 			text := strings.Join(strings.Fields(out.String()), " ")
 			stop := unchecked && os.Geteuid() == 0
 			if stop && !errors.Is(err, applyFailed) || !stop && err != nil ||
-				strings.Contains(text, "Clear - Management network") != verbose ||
+				strings.Contains(text, "Clear: Management network") != verbose ||
 				strings.Contains(text, "Docker inventory") != (unchecked && (verbose || stop)) || strings.Contains(text, "Tailscale Serve") != (unchecked && (verbose || stop)) ||
 				strings.Contains(text, "Check local access") != (unchecked && (verbose || stop)) ||
 				strings.Contains(text, "100.64.0.1") ||
@@ -188,7 +188,7 @@ func TestServerReadinessHelpAndReports(t *testing.T) {
 		p.render(r, options{check: true}, 0)
 		s := strings.Join(strings.Fields(out.String()), " ")
 		if !strings.Contains(s, "Local checks passed") || !strings.Contains(s, r.Address) ||
-			!strings.Contains(s, "80, 443 and 8082") || !strings.Contains(out.String(), "\nstacksmith init server --setup\n") ||
+			!strings.Contains(s, "80, 443 and 8082") || !strings.Contains(out.String(), "\nstacksmith setup\n") ||
 			strings.Contains(s, "apply") {
 			t.Fatal(s)
 		}

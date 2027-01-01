@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -42,6 +43,74 @@ func TestProtectionSelectionBeforeAccess(t *testing.T) {
 		var out, diag bytes.Buffer
 		if code := execute(t.Context(), args, &out, &diag); code != 1 || diag.Len() != 0 || !json.Valid(out.Bytes()) || !strings.Contains(out.String(), "operation.failed") {
 			t.Errorf("%s: %d %s %s", cmd, code, out.String(), diag.String())
+		}
+	}
+}
+
+func TestFirstBackupHelpDistinguishesMissingMount(t *testing.T) {
+	for _, args := range [][]string{{"backup"}, {"plan", "backup"}, {"backup", "fixture"}} {
+		var out bytes.Buffer
+		p := printer{out: &out, width: 44, ascii: true}
+		if err := p.help(args, false); err != nil {
+			t.Fatal(err)
+		}
+		plain := strings.Join(strings.Fields(out.String()), " ")
+		if !strings.Contains(out.String(), "\n"+recovery.ProvisionGuide+"\n") ||
+			!strings.Contains(plain, "expected repository mount") ||
+			!strings.Contains(plain, "Never initialize over a missing or existing backup") {
+			t.Fatal(args, out.String())
+		}
+		out.Reset()
+		p.failure(options{args: args}, errors.New("For a new repository only, see "+recovery.ProvisionGuide))
+		if !strings.Contains(out.String(), "\n"+recovery.ProvisionGuide+"\n") {
+			t.Fatal("setup URL split or punctuated", out.String())
+		}
+	}
+}
+
+func TestReturningToPrivateBackupAndStagingAttempts(t *testing.T) {
+	snap, checksum := strings.Repeat("a", 64), strings.Repeat("c", 64)
+	dir := "/var/lib/stacksmith/recovery/fixture/"
+	stage := dir + "restore-" + snap[:12] + "-456/"
+	archive, marker := stage+"fixture.tar.gz", stage+"VERIFIED.json"
+	f := recovery.FollowUp{Snapshot: snap, Checksum: checksum, Receipt: marker, Archive: archive}
+	for _, tc := range []struct {
+		action, target, status string
+		e                      recovery.Evidence
+		want                   []string
+	}{
+		{"backup", "fixture", "applied", recovery.Evidence{State: recovery.SavedReceipt, FollowUp: recovery.FollowUp{Snapshot: snap, Receipt: dir + snap + ".json", Checksum: checksum}},
+			[]string{"Matching backup receipt", dir + snap + ".json", "off-host", "password separately"}},
+		{"restore", "fixture", "applied", recovery.Evidence{State: recovery.CompleteArchive, FollowUp: f},
+			[]string{"restore rehearsal for fixture", archive, marker, checksum, "Integrity alone cannot prove recovery", "check the restored data", "remove this private plaintext copy"}},
+		{"recover", "fixture@" + snap, "uncertain", recovery.Evidence{State: recovery.CompleteArchive, FollowUp: f},
+			[]string{"recovery on a replacement host", "operation remains unresolved", "Do not replay", archive, marker, checksum, "independent backup receipt", "Import only in isolation"}},
+		{"restore", "fixture", "failed", recovery.Evidence{State: recovery.IncompletePlaintext, FollowUp: recovery.FollowUp{Snapshot: snap, Receipt: marker, Archive: archive}, Problem: "Plaintext present without VERIFIED.json."},
+			[]string{"Incomplete staging attempt", "without VERIFIED.json", archive, marker, "Do not import or delete"}},
+		{"restore", "fixture", "applied", recovery.Evidence{State: recovery.Unknown, FollowUp: recovery.FollowUp{Snapshot: snap}, Problem: "Check the original host."},
+			[]string{"File outcome unknown", "Check the original host", "Do not import or delete"}},
+	} {
+		item := control.WorkItem{ID: strings.Repeat("b", 64), Host: "cedar", Action: tc.action, Target: tc.target, Status: tc.status, Recovery: &tc.e}
+		work := control.WorkReport{Host: item.Host, Items: []control.WorkItem{item}}
+		for _, width := range []int{44, 80} {
+			var out bytes.Buffer
+			p := printer{out: &out, width: width, ascii: true}
+			p.workReport(work, false, true)
+			if strings.Contains(out.String(), dir) || strings.Contains(out.String(), checksum) {
+				t.Fatal("exposed private details in the list", out.String())
+			}
+			out.Reset()
+			p.workReport(work, true, false)
+			plain := strings.Join(strings.Fields(out.String()), " ")
+			if !strings.Contains(out.String(), "\n"+snap+"\n") || strings.Contains(plain, "stacksmith apply") || strings.Contains(plain, "[y/N]") ||
+				(tc.e.State != recovery.CompleteArchive && strings.Contains(plain, "Import only in isolation")) {
+				t.Fatal(tc.action, out.String())
+			}
+			for _, part := range tc.want {
+				if !strings.Contains(plain, part) {
+					t.Fatalf("missing %q in %s", part, out.String())
+				}
+			}
 		}
 	}
 }

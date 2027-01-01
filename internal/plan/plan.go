@@ -1,5 +1,5 @@
 // Package plan binds an approved operation to a specific machine, binary,
-// input set, observation and time window. Reconstruct before applying.
+// input set and observation. Reconstruct before applying.
 package plan
 
 import (
@@ -18,6 +18,7 @@ type Request struct {
 	Action          string   `json:"action"`
 	Target          string   `json:"target,omitempty"`
 	Catalogs        []string `json:"catalogs,omitempty"`
+	CatalogDigest   string   `json:"catalogDigest,omitempty"`
 	Config          string   `json:"config,omitempty"`
 	Tag             string   `json:"tag,omitempty"`
 	Commit          string   `json:"commit,omitempty"`
@@ -90,12 +91,14 @@ type Plan struct {
 	Host          string    `json:"host"`
 	Created       time.Time `json:"created"`
 	Expires       time.Time `json:"expires"`
+	History       string    `json:"history,omitempty"`
 	Fingerprint   string    `json:"fingerprint"`
 	Impact        Impact    `json:"impact"`
 }
 
 var ValidID = regexp.MustCompile("^[0-9a-f]{64}$")
 
+// Lifetime is fixed for legacy v1 documents only. Never extend their approval.
 const Lifetime = 15 * time.Minute
 
 func Digest(value any) string {
@@ -112,29 +115,73 @@ func New(now time.Time, req Request, s discovery.Snapshot, inputs any, impact Im
 	if s.Maintenance.NextRun != "" {
 		s.Maintenance.NextRun = "scheduled"
 	}
-	p := Plan{SchemaVersion: 1, Request: req, Host: s.Host, Created: now, Expires: now.Add(Lifetime), Fingerprint: Digest([]any{s, inputs}), Impact: impact}
+	p := Plan{SchemaVersion: 2, Request: req, Host: s.Host, Created: now, Fingerprint: Digest([]any{s, inputs}), Impact: impact}
 	p.ID = Digest(p)
 	return p
+}
+
+// After binds a new review to the most recent operation on these resources.
+// A later change invalidates it even if the original files are restored.
+func (p Plan) After(operation string) Plan {
+	p.History, p.ID = operation, ""
+	p.ID = Digest(p)
+	return p
+}
+
+func (p Plan) validWindow() bool {
+	if p.Created.IsZero() {
+		return false
+	}
+	switch p.SchemaVersion {
+	case 1:
+		return p.History == "" && p.Request.CatalogDigest == "" && p.Expires.Equal(p.Created.Add(Lifetime))
+	case 2:
+		return p.Expires.IsZero() && (p.History == "" || ValidID.MatchString(p.History))
+	}
+	return false
+}
+
+// Current only checks the clock. An unused review is never evidence that
+// its contents still match or that anyone has authorized the operation.
+func (p Plan) Current(now time.Time) bool {
+	return p.validWindow() && !now.Before(p.Created) && (p.SchemaVersion == 2 || now.Before(p.Expires))
 }
 
 // Matches checks the complete saved document, independently of expiry.
 // Approval still requires a fresh observation and Verify under the host lock.
 func (p Plan) Matches(id string) bool {
-	if p.SchemaVersion != 1 || !ValidID.MatchString(id) || p.ID != id || p.Expires.Sub(p.Created) != Lifetime {
+	if !p.validWindow() || !ValidID.MatchString(id) || p.ID != id {
 		return false
 	}
 	p.ID = ""
 	return Digest(p) == id
 }
 
-var ErrChanged = errors.New("approval does not match current observation, executable or inputs; generate a fresh plan")
+var ErrChanged = errors.New("Review the change again before continuing.")
 
 func (p Plan) Verify(now time.Time, id string, rebuilt Plan) error {
-	if !p.Matches(id) || !rebuilt.Matches(id) {
-		return ErrChanged
+	switch {
+	case !p.Matches(id):
+		return errors.New("The saved review does not match its ID. Check the private record and operation history.")
+	case now.Before(p.Created):
+		return errors.New("The saved review is dated in the future. Check the host clock.")
+	case !p.Current(now):
+		return fmt.Errorf("This earlier review expired. %w", ErrChanged)
+	case !rebuilt.Matches(rebuilt.ID):
+		return errors.New("Cannot verify the new observation. No change started.")
+	case rebuilt.ID == id:
+		return nil
+	case p.SchemaVersion != rebuilt.SchemaVersion:
+		return fmt.Errorf("This review was saved by an older CLI. %w", ErrChanged)
+	case p.Host != rebuilt.Host:
+		return fmt.Errorf("The host name changed. %w", ErrChanged)
+	case p.History != rebuilt.History:
+		return fmt.Errorf("Another operation superseded this review. Check its outcome. %w", ErrChanged)
+	case Digest(p.Request) != Digest(rebuilt.Request):
+		return fmt.Errorf("The selected task or settings changed. %w", ErrChanged)
+	case Digest(p.Impact) != Digest(rebuilt.Impact):
+		return fmt.Errorf("The effects or recovery requirements changed. %w", ErrChanged)
+	default:
+		return fmt.Errorf("The host, executable or inputs changed. %w", ErrChanged)
 	}
-	if now.Before(p.Created) || !now.Before(p.Expires) {
-		return errors.New("plan outside its 15 minute window; generate a fresh plan")
-	}
-	return nil
 }

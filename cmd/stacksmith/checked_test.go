@@ -44,7 +44,7 @@ func TestCurrentUpgradeFinishesAtFirstInspection(t *testing.T) {
 				t.Fatal(err, calls)
 			}
 			got := strings.Join(strings.Fields(out.String()), " ")
-			want := "cedar - All managed services are up to date. Portainer Server 2.99.1 Traefik 3.5.1"
+			want := "cedar: All managed services are up to date. Portainer Server 2.99.1 Traefik 3.5.1"
 			if !strings.HasPrefix(got, want) || !verbose && got != want || strings.Contains(got, "> ") ||
 				strings.Contains(got, "Single-use") || strings.Contains(diag.String(), "individual image probe") != verbose ||
 				strings.Count(diag.String(), "\n") != 1 {
@@ -83,6 +83,9 @@ func TestRejectInvalidScopeBeforeAccess(t *testing.T) {
 		"version extra", "init typo", "plan apply", "plan rollout status", "rollout approve:abc",
 		"rollout start", "rollout start:bad/name", "rollout next:bad", "rollout other", "catalog list --fleet",
 		"secrets list demo --fleet", "prepare demo --host cedar --catalog /apps", "verify demo --host cedar --catalog C:/apps",
+		"plan --fleet", "plan --host cedar", "plan maintenance --host cedar", "maintenance --plan --host cedar",
+		"plan maintenance pause --fleet", "plan maintenance agent-vlatest --host cedar",
+		"plan init server --host cedar --config local.yml", "plan init combined --fleet --config /srv/../server.yml",
 	} {
 		args := append(strings.Fields(line), "--inventory", "never-open-this-file.yml", "--json")
 		o, err := parse(args)
@@ -128,7 +131,6 @@ func TestHelpFollowsTheTaskAndKeepsPreviews(t *testing.T) {
 	}
 	for _, tc := range []struct{ line, same string }{
 		{"--help setup", "setup -h"}, {"help join --help", "join -h"}, {"help upgrade --check", "upgrade -h"},
-		{"help status --host cedar --inventory missing.yml", "status -h"},
 	} {
 		if read(tc.line, 0) != read(tc.same, 0) {
 			t.Error(tc)

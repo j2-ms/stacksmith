@@ -34,6 +34,8 @@ type SetupState struct {
 	SecretOnly, ChooseServerRole bool
 	Installed                    maintenance.Retained
 	Pending                      []WorkItem
+	EarlierCustom                []WorkItem
+	OlderReviews                 bool
 	receipt, machine             string
 	hasSetupRecord               bool
 }
@@ -44,6 +46,7 @@ func (item WorkItem) UsesCustomConfig() bool { return item.customConfig || item.
 
 var ErrSetupHistory = errors.New("Cannot confirm earlier work. Check the operation journal before continuing. Do not replay a change.")
 var ErrStatusOnly = errors.New("Found a Portainer status file but no Stacksmith setup record. This host may use Stacksmith only for maintenance.")
+var ErrRetiredSetup = errors.New("The removal receipt records an intentional service retirement. Keep the saved settings and volumes. Review them with their owner before restoring services. Nothing started.")
 
 func setupRole(item WorkItem) string {
 	switch {
@@ -63,6 +66,7 @@ func setupHistory(work WorkReport) (SetupState, WorkItem, error) {
 	}
 	// inspectHistory returns newest first, including old completed plans.
 	// A CLI reinstall or many subsequent updates must not hide the setup.
+	var direct, combined bool
 	for _, item := range work.Items {
 		role := setupRole(item)
 		if role == "" {
@@ -74,28 +78,59 @@ func setupHistory(work WorkReport) (SetupState, WorkItem, error) {
 		}
 		switch item.Status {
 		case "applied":
+			for _, later := range work.Items {
+				if later.Host != x.Host || later.Action != "uninstall" || later.Target == "cli" || !later.Finished.After(item.Finished) {
+					continue
+				}
+				if later.retiredServices() {
+					return x, applied, ErrRetiredSetup
+				}
+				if later.Status == "failed" && later.StoppedBefore != "dispatch" {
+					return x, applied, ErrSetupHistory
+				}
+			}
 			x.receipt = item.ID
 			return x, item, nil
-		case "failed", "expired":
+		case "failed", "expired", "superseded":
+			// Never use a custom review to choose a role for a different
+			// settings file. Keep prior choices accessible by their source.
 			if item.Status == "failed" && item.StoppedBefore != "dispatch" {
 				return x, applied, ErrSetupHistory
 			}
 			// A plan that never reached dispatch can identify the role
 			// chosen for the default files. It never supplies approval.
-			if x.Role == "" && !item.UsesCustomConfig() {
-				x.Role = role
+			if !item.UsesCustomConfig() {
+				direct = direct || role == "server"
+				combined = combined || role == "combined"
+				if x.Role == "" {
+					x.Role = role
+				}
+			}
+			if item.UsesCustomConfig() && (item.Status == "expired" || item.Status == "superseded") &&
+				item.Marker == "absent" && item.Journal == "absent" && !slices.ContainsFunc(x.EarlierCustom, func(prior WorkItem) bool {
+				return prior.Action == item.Action && prior.Target == item.Target && prior.Source.Config == item.Source.Config
+			}) {
+				x.EarlierCustom = append(x.EarlierCustom, item)
 			}
 		case "unused":
 			// Correcting a device list leaves the original plan on disk for
 			// audit. Recheck only the latest plan for the same default setup.
-			// Different roles and custom paths still require a choice.
-			if item.Action == "init" && !item.UsesCustomConfig() && slices.ContainsFunc(x.Pending, func(newer WorkItem) bool {
-				return newer.Action == "init" && newer.Target == item.Target && !newer.UsesCustomConfig()
+			// Different roles, destinations, explicit files or tied dates
+			// still require a choice. An ID cannot break a tie in intent.
+			if !item.UsesCustomConfig() && slices.ContainsFunc(x.Pending, func(newer WorkItem) bool {
+				return newer.Action == item.Action && newer.Target == item.Target &&
+					!newer.UsesCustomConfig() && newer.Created.After(item.Created)
 			}) {
+				x.OlderReviews = true
 				continue
 			}
 			x.Pending = append(x.Pending, item)
 		}
+	}
+	// Server and combined share their settings file. Review order alone
+	// cannot decide which component the operator wants to control Docker.
+	if direct && combined {
+		x.Role = ""
 	}
 	return x, applied, nil
 }
@@ -118,6 +153,9 @@ func readSetup(ctx context.Context, work WorkReport, saved func() (base.SetupFil
 	if applied.ID == "" {
 		if files.MixedCredentials && len(x.Pending) == 0 {
 			return x, fmt.Errorf("%w %w", base.ErrMixedCredentials, ErrSetupHistory)
+		}
+		if len(x.Pending) > 0 || files.Role != "" && !files.SecretOnly {
+			x.EarlierCustom = nil
 		}
 		// Both Server roles use the same settings. A disconnect after
 		// saving them can precede the first plan that records the choice.
@@ -147,7 +185,7 @@ func readSetup(ctx context.Context, work WorkReport, saved func() (base.SetupFil
 	if s.Role != setupRole(applied) {
 		return x, errors.New("The Docker services differ from the completed setup. Check the existing containers and volumes with their owner.")
 	}
-	x.Role, x.Pending = s.Role, nil
+	x.Role, x.Pending, x.EarlierCustom = s.Role, nil, nil
 	x.Installed, err = maintenance.Recognize(ctx, s)
 	if err != nil {
 		return x, err

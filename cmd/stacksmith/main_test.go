@@ -141,8 +141,12 @@ func TestBareCommandPrintsVersionAndHelpWithoutInspecting(t *testing.T) {
 		if rowsUsed(b.String(), width) > 23 {
 			t.Fatalf("first screen overflows at %d: %s", width, b.String())
 		}
-		for _, command := range []string{"setup", "status", "update", "upgrade", "resume", "--help --verbose"} {
-			if !strings.Contains(b.String(), "\nstacksmith "+command+"\n") {
+		commands := []string{"setup", "status", "doctor", "uninstall", "--help --verbose"}
+		if width >= 44 {
+			commands = append(commands, "update", "upgrade", "resume")
+		}
+		for _, command := range commands {
+			if !strings.Contains(b.String(), "\n  stacksmith "+command) {
 				t.Fatal(command, b.String())
 			}
 		}
@@ -159,8 +163,8 @@ func TestWorkstationHelpSeparatesLocalChecksFromLinuxSetup(t *testing.T) {
 		if rowsUsed(text, width) > 23 || strings.Contains(text, "./probe setup") {
 			t.Fatalf("workstation help at %d: %s", width, text)
 		}
-		for _, example := range []string{"./probe inspect operator@compute", "./probe doctor operator@compute", "stacksmith setup", "./probe --help --verbose"} {
-			if !strings.Contains(text, "\n"+example+"\n") {
+		for _, example := range []string{"stacksmith status", "stacksmith doctor", "stacksmith setup", "./probe --help --verbose"} {
+			if !strings.Contains(text, "\n  "+example) {
 				t.Fatalf("missing %s at %d: %s", example, width, text)
 			}
 		}
@@ -186,9 +190,9 @@ func TestVerboseHelpShowsEffectsAndRecognizedCommands(t *testing.T) {
 		(printer{width: width, out: &out, ascii: true}).commandIndex(true)
 		text := strings.Join(strings.Fields(out.String()), " ")
 		for _, fact := range []string{
-			"setup Run Portainer", "adopt Record a baseline",
-			"upgrade Check managed services on the Linux host for updates", "maintenance Check, pause or resume",
-			"update Check the installed Linux CLI for a signed update", "apply Start a reviewed change without another prompt",
+			"setup Start or continue setup on this host", "adopt Record a baseline",
+			"upgrade Check managed services for updates", "maintenance Check, pause or resume",
+			"update Check the installed CLI for a signed update", "apply --plan ID Start a reviewed change without another prompt",
 			"--inventory FILE Use this inventory instead of " + defaultInventory, "--verbose Show full details",
 		} {
 			if !strings.Contains(text, fact) {
@@ -197,7 +201,7 @@ func TestVerboseHelpShowsEffectsAndRecognizedCommands(t *testing.T) {
 		}
 		for name := range topics {
 			command, _, _ := strings.Cut(name, " ")
-			if command != "socket-filter" && command != "version" && !strings.Contains(text, " "+command+" ") {
+			if command != "inspect" && command != "socket-filter" && command != "version" && !strings.Contains(text, " "+command+" ") {
 				t.Errorf("missing command %q at %d columns", command, width)
 			}
 		}

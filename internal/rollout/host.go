@@ -134,10 +134,14 @@ func Run(ctx context.Context, inv fleet.Inventory, target string) (Progress, err
 		}
 		defer unlock()
 	}
-	return run(ctx, inv, target, state.Read, time.Now)
+	digest, err := state.RunningDigest()
+	if err != nil {
+		return Progress{}, err
+	}
+	return run(ctx, inv, target, state.Read, time.Now, fmt.Sprintf("%x", digest))
 }
 
-func run(ctx context.Context, inv fleet.Inventory, target string, read func(string) ([]byte, error), now func() time.Time) (Progress, error) {
+func run(ctx context.Context, inv fleet.Inventory, target string, read func(string) ([]byte, error), now func() time.Time, executable string) (Progress, error) {
 	p := Progress{}
 	raw, err := read(progressPath)
 	if err == nil {
@@ -147,7 +151,7 @@ func run(ctx context.Context, inv fleet.Inventory, target string, read func(stri
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return p, err
 	}
-	c := coordinator{inv: inv, now: now}
+	c := coordinator{inv: inv, now: now, executable: executable}
 	if target == "status" && p.Status == "" {
 		return c.run(ctx, p, target)
 	}
@@ -165,6 +169,10 @@ func run(ctx context.Context, inv fleet.Inventory, target string, read func(stri
 	}
 	if err != nil {
 		return p, err
+	}
+	if strings.HasPrefix(target, "discard:") {
+		c.save = save
+		return c.run(ctx, p, target)
 	}
 	key, err := read("/etc/stacksmith/rollout-key")
 	token := strings.TrimSpace(string(key))

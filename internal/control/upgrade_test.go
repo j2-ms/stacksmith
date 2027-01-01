@@ -15,6 +15,11 @@ import (
 func TestUpgradeHistoryRequiresMatchingComponentEvidence(t *testing.T) {
 	good := []maintenance.Result{{Component: "agent", Status: "current"}, {Component: "traefik", Status: "changed"}}
 	partial := []maintenance.Result{{Component: "portainer", Status: "changed"}, {Component: "agent", Status: "unconfirmed"}, {Component: "traefik", Status: "skipped"}}
+	manual := []maintenance.Result{
+		{Component: "traefik", Status: "current", PreviousVersion: "3.6.0", Version: "3.6.0", Restart: "no"},
+		{Component: "agent", Status: "changed", PreviousVersion: "2.44.1", Version: "2.45.2", Restart: "yes", ImageChanged: true},
+	}
+	interrupted := []maintenance.Result{manual[0], {Component: "agent", Status: "unconfirmed", PreviousVersion: "2.44.1", Restart: "unknown"}}
 	for _, tc := range []struct {
 		name, action, status string
 		results              []maintenance.Result
@@ -27,6 +32,9 @@ func TestUpgradeHistoryRequiresMatchingComponentEvidence(t *testing.T) {
 		{"false success", "upgrade", "applied", partial, "uncertain"},
 		{"unrecognized", "upgrade", "failed", []maintenance.Result{{Component: "agent", Status: "other"}}, "uncertain"},
 		{"old service record", "update", "applied", nil, "applied"},
+		{"verified maintenance", "update", "applied", manual, "applied"},
+		{"interrupted maintenance", "update", "failed", interrupted, "failed"},
+		{"inconsistent maintenance", "update", "applied", interrupted, "uncertain"},
 		{"older record with new data", "update", "applied", good, "uncertain"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -59,6 +67,27 @@ func TestUpgradeHistoryRequiresMatchingComponentEvidence(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestUpdateServerHistoryPreservesOnlyServerEvidence(t *testing.T) {
+	r := Receipt{Action: "update", Target: "server", Status: "applied", Components: []maintenance.Result{
+		{Component: "portainer", Status: "changed", PreviousVersion: "2.44.1", Version: "2.44.1", Restart: "yes", ImageChanged: true},
+	}}
+	if !r.validComponents() {
+		t.Fatal("missing same-version replacement")
+	}
+	r.Target = "cli"
+	if r.validComponents() {
+		t.Fatal("attached service result to CLI update")
+	}
+	r.Action, r.Target = "maintenance", "update-server"
+	if !r.validComponents() {
+		t.Fatal("lost update-server result")
+	}
+	r.Components[0].Version = "unsafe"
+	if r.validComponents() {
+		t.Fatal("unsafe version disclosed")
 	}
 }
 

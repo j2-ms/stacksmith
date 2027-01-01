@@ -100,3 +100,29 @@ func TestRolloutWithholdsUnsafeCommands(t *testing.T) {
 		}
 	}
 }
+
+func TestStopBetweenVerifiedBatches(t *testing.T) {
+	id := strings.Repeat("a", 64)
+	for _, w := range []int{20, 44, 80} {
+		var buf bytes.Buffer
+		p := printer{out: &buf, width: w, ascii: true}
+		o := options{args: []string{"rollout", "status"}, inventory: "private fleet.yml"}
+		x := rollout.Progress{Status: "verified", Scope: "matched", Canary: "spark", Discard: "rollout discard:" + id}
+		if err := json.Unmarshal([]byte(`{"verified":[{"host":"spark"}]}`), &x); err != nil {
+			t.Fatal(err)
+		}
+		p.rollout(x, o)
+		message := strings.Join(strings.Fields(buf.String()), " ")
+		for _, want := range []string{"stop this rollout", "Verified Agents stay in place", "rollout next --inventory 'private fleet.yml'", "rollout discard:" + id + " --inventory 'private fleet.yml'"} {
+			if !strings.Contains(message, want) {
+				t.Errorf("missing %q at %d columns: %s", want, w, buf.String())
+			}
+		}
+		buf.Reset()
+		x.Pending = "spark"
+		p.rollout(x, o)
+		if strings.Contains(buf.String(), "discard:") || strings.Contains(buf.String(), "rollout next") {
+			t.Fatal(buf.String())
+		}
+	}
+}

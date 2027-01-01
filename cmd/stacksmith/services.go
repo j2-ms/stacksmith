@@ -47,15 +47,12 @@ func (g *guide) scheduleTask() ([]string, error) {
 		g.p.warn("Last service result" + g.p.sep() + m.ServiceResult)
 	}
 	g.p.maintenance(s, options{})
-	action, reason := scheduleChoice(s)
+	action, reason := maintenance.ScheduleChoice(s)
 	if reason != "" {
 		g.p.text(reason)
 	}
-	if action == "" {
-		if m.TimerKnown && m.TimerState == "absent" && m.ServiceState == "absent" && !m.Installed {
-			g.p.text("To review installing the updater with scheduling off")
-			g.p.shell("stacksmith maintenance install")
-		}
+	if action == "" || action == "install" {
+		g.p.scheduleNext(s, action)
 		return nil, back
 	}
 	verb := "pause"
@@ -75,29 +72,32 @@ func (g *guide) scheduleTask() ([]string, error) {
 	}
 }
 
-func scheduleChoice(s discovery.Snapshot) (string, string) {
-	m := s.Maintenance
-	switch {
-	case !m.TimerKnown || m.TimerState == "" || m.ServiceState == "" || !m.NextRunKnown:
-		return "", "Cannot confirm the timer and service state. Check systemd on this host before changing the schedule."
-	case m.TimerState == "absent" && m.ServiceState == "absent" && !m.Installed:
-		return "", "No timer found. A one-time service upgrade does not need a schedule."
-	case m.TimerState == "absent" || m.ServiceState == "absent" || m.TimerFileState != "enabled" && m.TimerFileState != "disabled":
-		return "", "Incomplete or unsupported timer. Check the installation and its owner before continuing."
-	case m.TimerState != "active" && m.TimerState != "inactive" || m.TimerState == "inactive" && m.NextRun != "":
-		return "", "Check the timer state and next run in systemd before changing the schedule."
-	case !m.Disabled():
-		return "disable", "A pause leaves active work running. Stacksmith must verify the timer and its owner first."
-	case m.ServiceRunning() || m.ServiceState == "failed" || len(m.Pending) > 0 || m.ServiceResult != "" && m.ServiceResult != "success":
-		return "", "Check active work and recovery with the owner before resuming."
-	case maintenance.LegacyTimer(m):
-		return "", "Only the legacy owner can resume this schedule."
-	case slices.Contains(s.Issues, "maintenance.partial") && !slices.Contains(s.Issues, "maintenance.config-unreadable"):
-		return "", "The updater is incomplete. Check ownership and the missing files before resuming."
-	case m.PortainerAutoUpdate || slices.Contains(s.Issues, "maintenance.config-invalid"):
-		return "", "This policy cannot be resumed here. Review the settings with the owner."
+func (p printer) scheduleAdvice(s discovery.Snapshot) {
+	if !s.Maintenance.Installed && len(s.Maintenance.Pending) == 0 &&
+		!slices.ContainsFunc(s.Issues, func(issue string) bool {
+			return strings.HasPrefix(issue, "maintenance.") && strings.HasSuffix(issue, "-unreadable")
+		}) {
+		return
 	}
-	return "enable", "Only a verified Core timer can resume. Stacksmith will check private settings and recovery. A missed run may start immediately."
+	action, reason := maintenance.ScheduleChoice(s)
+	if action == "" {
+		p.text(reason)
+	}
+	p.scheduleNext(s, action)
+}
+
+func (p printer) scheduleNext(s discovery.Snapshot, action string) {
+	switch {
+	case action == "disable":
+		p.next("Preview pausing the timer only", "sudo", installedCLI, "maintenance", "disable", "--plan")
+	case action == "enable":
+		p.next("Preview resuming the schedule", "sudo", installedCLI, "maintenance", "enable", "--plan")
+	case action == "install":
+		p.next("Preview installing the updater with scheduling off", "sudo", installedCLI, "maintenance", "install", "--plan")
+	case os.Geteuid() != 0 && (!s.Docker || slices.Contains(s.Issues, "maintenance.config-unreadable") ||
+		slices.Contains(s.Issues, "maintenance.script-unreadable") || slices.Contains(s.Issues, "maintenance.journal-unreadable")):
+		p.next("Recheck with administrator access", "sudo", installedCLI, "status")
+	}
 }
 
 // Only a missing or expired, otherwise trustworthy backup reaches this

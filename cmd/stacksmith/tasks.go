@@ -22,7 +22,7 @@ func (o options) guidedTask() bool {
 	}
 	if len(o.args) == 1 {
 		switch o.args[0] {
-		case "resume", "catalog", "init", "adopt", "maintenance":
+		case "resume", "catalog", "init", "adopt", "maintenance", "uninstall":
 			return true
 		}
 	}
@@ -71,6 +71,9 @@ func (g *guide) startTask(o options, workstation bool) int {
 		args = []string{"work"}
 	case "uninstall":
 		args = []string{"work", "removal"}
+		if len(o.args) == 1 {
+			args = []string{"uninstall"}
+		}
 	default:
 		return 1
 	}

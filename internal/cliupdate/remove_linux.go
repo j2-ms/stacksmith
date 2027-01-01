@@ -67,13 +67,16 @@ func inspectRemoval(ctx context.Context) (Removal, RemovalChecks, func()) {
 	}
 	id, err := InstalledIdentity()
 	if err != nil {
-		checks.Unavailable = append(checks.Unavailable, "cannot confirm the active, protected installation at "+binary)
+		checks.Unavailable = append(checks.Unavailable, strings.TrimSuffix(ErrInstallation.Error(), "."))
 	}
 	return Removal(id), checks, unlock
 }
 
 func dependencies(ctx context.Context) RemovalChecks {
 	checks := RemovalChecks{Blockers: []string{}, Unavailable: []string{}}
+	jobs := CheckJobs(true, false)
+	checks.Blockers = append(checks.Blockers, jobs.Blockers...)
+	checks.Unavailable = append(checks.Unavailable, jobs.Unavailable...)
 	// A stopped service may still be activated tomorrow. Also check the unit
 	// files on disk when the system manager is offline or needs a reload.
 	if _, err := os.Lstat("/run/stacksmith/docker.sock"); err == nil {

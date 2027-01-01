@@ -9,6 +9,18 @@ Third-party notices
 The following notices apply to components used to build the Linux CLI.
 Each component retains its own license.
 
+j2-ms CLI (github.com/j2-ms/cli v0.1.1)
+--------------------------------------
+https://github.com/j2-ms/cli/tree/dd36dd9acbd0a893b5abd8b73efeaf50f31ac9dd
+
+j2-ms CLI is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Go text processing (golang.org/x/text v0.37.0)
+----------------------------------------------
+https://go.googlesource.com/text/+/refs/tags/v0.37.0/
+
+The width package uses the Go license and patent grant reproduced below.
+
 Go YAML (go.yaml.in/yaml/v3 v3.0.6)
 -----------------------------------
 https://github.com/yaml/go-yaml/tree/v3.0.6

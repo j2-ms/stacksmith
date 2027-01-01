@@ -3,10 +3,12 @@ package maintenance
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"runtime"
 	"testing"
 	"time"
 
+	"github.com/j2-ms/stacksmith/internal/base"
 	"github.com/j2-ms/stacksmith/internal/plan"
 )
 
@@ -22,6 +24,7 @@ func TestPublishedUpgradeTargets(t *testing.T) {
 		"ss-filter-"+os.Getenv("GITHUB_RUN_ID")+"-"+os.Getenv("GITHUB_RUN_ATTEMPT") {
 		t.Fatal("requires a disposable GitHub-hosted runner")
 	}
+	t.Run("Compose definitions", testManagedComposeHashes)
 	source := registry{manifest: inspectManifest, tags: publicTags}
 	server := ""
 	for _, c := range []upgradeService{
@@ -80,6 +83,68 @@ func TestPublishedUpgradeTargets(t *testing.T) {
 				}
 			}
 			t.Logf("verified %s %s for Linux %s", c.label(), c.Target, runtime.GOARCH)
+		})
+	}
+}
+
+// Prove that a preview via stdin resolves relative binds and the project
+// exactly as the file Compose will use. No containers are created here.
+func testManagedComposeHashes(t *testing.T) {
+	for _, tc := range []struct{ role, route string }{
+		{"server", "v0.1"}, {"combined", "v0.1"}, {"server", "loopback"}, {"agent", "router"},
+	} {
+		t.Run(tc.role+"/"+tc.route, func(t *testing.T) {
+			_, p := projectFixture(t, tc.role, tc.route)
+			project := p.Config.Core
+			project.Directory = t.TempDir()
+			write := func(name string, data []byte) string {
+				path := filepath.Join(project.Directory, filepath.Base(name))
+				if err := os.WriteFile(path, data, 0600); err != nil {
+					t.Fatal(err)
+				}
+				return path
+			}
+			write(".env", p.env)
+			project.Files = nil
+			for _, c := range p.Services {
+				if c.Name != "agent" {
+					project.Files = append(project.Files, write(c.file(), p.definitions[c.Name]))
+				}
+			}
+			for i := range p.Services {
+				c := &p.Services[i]
+				if c.Name == "agent" {
+					continue
+				}
+				var err error
+				c.ConfigHash, err = composeHash(t.Context(), project, *c, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				same, err := composeHash(t.Context(), project, *c, p.definitions[c.Name])
+				if err != nil || same != c.ConfigHash {
+					t.Fatal("stdin changed the effective configuration", err)
+				}
+			}
+			if err := p.compareDefinitions(t.Context(), base.ManagedDefinition, composeHash); err != nil {
+				t.Fatal(err)
+			}
+			for _, c := range p.Services {
+				if c.Name != "portainer" || tc.route != "v0.1" {
+					if c.Definition != nil {
+						t.Fatal("unnecessary replacement", c.Name)
+					}
+					continue
+				}
+				if c.Definition == nil {
+					t.Fatal("missing released change")
+				}
+				write(c.file(), c.Definition.Body)
+				got, err := composeHash(t.Context(), project, c, nil)
+				if err != nil || got != c.Definition.ConfigHash || got == c.ConfigHash {
+					t.Fatal("preview and replacement differ", err)
+				}
+			}
 		})
 	}
 }

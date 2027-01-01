@@ -4,27 +4,60 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/j2-ms/stacksmith/internal/discovery"
 	"github.com/j2-ms/stacksmith/internal/plan"
 	"github.com/j2-ms/stacksmith/scripts"
 )
 
-func TestTrialVerificationLeavesTimeForTheDecision(t *testing.T) {
+func TestTrialVerificationLimitsNetworkTime(t *testing.T) {
 	ordinary, trial := verificationLimit(false), verificationLimit(true)
-	if ordinary != 5*time.Minute || trial <= ordinary || 2*trial+time.Minute > plan.Lifetime {
-		t.Fatalf("verification budgets %s (stable) and %s (trial) with %s lifetime", ordinary, trial, plan.Lifetime)
+	if ordinary != 5*time.Minute || trial != 7*time.Minute {
+		t.Fatalf("verification budgets %s (stable) and %s (trial)", ordinary, trial)
+	}
+}
+
+// Passing main CI is required before publication. The actual v0.6.0
+// updater can trial and return with its own v1 records. That alone cannot
+// justify a declaration covering the v2 work written by this revision.
+func TestTrialDeclarationCoversSavedReviewFormat(t *testing.T) {
+	check := func(tag string, schema int) bool {
+		return ValidateTag(tag) == nil && (schema == 1 || compareVersions(tag, "v0.6.0") > 0)
+	}
+	if !check("v0.6.0", 1) || check("v0.6.0", 2) || !check("v1.2.3", 2) {
+		t.Fatal("a trial must account for the saved work left after rollback")
+	}
+	base, err := os.ReadFile("../../.github/trial-base")
+	if os.IsNotExist(err) {
+		return // direct stable release or development without a proposed trial
+	}
+	tag, newline := strings.CutSuffix(string(base), "\n")
+	review := plan.New(time.Now(), plan.Request{Action: "update", Target: "cli"}, discovery.Snapshot{}, nil, plan.Impact{})
+	if err != nil || !newline || !check(tag, review.SchemaVersion) {
+		t.Fatal("do not declare rollback to a CLI that cannot read this release's saved reviews. Test deferred and discarded work with a compatible stable reader first")
 	}
 }
 
 func TestInstalledRecoveryHelperCompatibility(t *testing.T) {
-	// A previous install leaves this helper in place, even after CLI removal.
-	// Updating the guide's checksum alone would strand those installations.
-	const installed = "4e9b766893f7e73aa8f0e04e9d0124f636c4eb03b85f7fc6015d57971c75a520"
-	if got := fmt.Sprintf("%x", sha256.Sum256(scripts.Recovery)); got != installed {
-		t.Fatal("scripts/recover changed. Add a migration for installed helpers and test update, reinstall and rollback before changing these bytes (#86).")
+	current := fmt.Sprintf("%x", sha256.Sum256(scripts.Recovery))
+	// A release can leave either tool installed indefinitely. The next
+	// migration must exercise this revision too, not only the first bridge.
+	const reviewed = "417041d7dc90a57e5301e9e178744a82628e6caabfd3209c74df205d4d7fd8ca"
+	if current != reviewed {
+		t.Fatal("review the changed tool and test migration from every shipped revision in the native fixtures")
+	}
+	if current == originalTool || !KnownRecoveryTool(current) || !KnownRecoveryTool(originalTool) ||
+		!strings.Contains(string(scripts.Recovery), `"`+originalTool+`"`) {
+		t.Fatal("the signed installer and updater must recognize the reviewed predecessor")
+	}
+	for _, other := range []string{"", "v1", strings.Repeat("f", 64), current + "0", originalTool[:63]} {
+		if KnownRecoveryTool(other) {
+			t.Fatal("unrecognized recovery tool accepted")
+		}
 	}
 }
 
@@ -127,6 +160,17 @@ func TestNewRecoveryToolRequiresItsOwnEvidence(t *testing.T) {
 		!strings.HasSuffix(missing.Recovery, " "+c.Previous()) {
 		t.Fatal("missing tool must be disclosed without recommending an unavailable export")
 	}
+	c.previousTool = originalTool
+	replacement := c.Impact()
+	if plan.Digest(missing) == plan.Digest(replacement) || len(replacement.Review()) != 0 ||
+		strings.Contains(replacement.Recovery, "sudo stacksmith-recover export") {
+		t.Fatal("replacing an earlier tool requires a new full review")
+	}
+	for _, item := range []string{binary + "-recover.previous-" + originalTool, embeddedTool(), "before the CLI"} {
+		if !strings.Contains(strings.Join(replacement.Changes, " "), item) {
+			t.Error("missing helper migration evidence", item)
+		}
+	}
 }
 
 func TestPublishedUpdatesOnlyMoveForward(t *testing.T) {
@@ -176,10 +220,47 @@ func TestStrictUpdatesKeepFullReview(t *testing.T) {
 			t.Errorf("%s received a short review", tc.policy)
 		}
 		changes := strings.Join(impact.Changes, " ")
+		lead, _, _ := strings.Cut(changes, "Source commit")
+		for _, item := range []string{pinned.Tag, "Docker filter", "next CLI call", "settings and data", "sudo stacksmith-recover"} {
+			if !strings.Contains(lead, item) {
+				t.Errorf("pinned review must explain %q before the hashes", item)
+			}
+		}
 		for _, evidence := range []string{tc.policy, commit, pinned.Before, pinned.After} {
 			if !strings.Contains(changes, evidence) {
 				t.Errorf("%s review missing %q", tc.policy, evidence)
 			}
 		}
+	}
+}
+
+func TestPinnedReviewExplainsWhatTheSelectedCLIWillRead(t *testing.T) {
+	for _, tc := range []struct {
+		tag                  string
+		incompatible, bridge bool
+	}{
+		{"v0.4.0", true, false},
+		{"v0.5.0", true, true},
+		{"v0.6.0", true, true},
+		{"v0.7.0", false, false},
+		{"v1.0.0", false, false},
+	} {
+		t.Run(tc.tag, func(t *testing.T) {
+			c := Change{Current: "v1.1.0", Tag: tc.tag, Commit: strings.Repeat("c", 40),
+				Before: strings.Repeat("a", 64), After: strings.Repeat("b", 64)}
+			impact := c.Impact()
+			lead, evidence, ok := strings.Cut(strings.Join(impact.Changes, " "), "Source commit")
+			if !ok || impact.Review() != nil || !strings.HasSuffix(evidence, "Current SHA-256 "+c.Before+" Proposed SHA-256 "+c.After) {
+				t.Fatal("lost the full review or offline evidence", impact)
+			}
+			for _, warning := range []string{tc.tag + " cannot read the v2 review saved for this change", "Keep the records", "compatible CLI"} {
+				if strings.Contains(lead, warning) != tc.incompatible {
+					t.Errorf("incorrect saved work warning %q in %s", warning, lead)
+				}
+			}
+			if strings.Contains(lead, "uncertainty and block first-update preparation") != tc.bridge {
+				t.Errorf("incorrect first-update advice in %s", lead)
+			}
+		})
 	}
 }

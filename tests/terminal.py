@@ -134,35 +134,13 @@ args = sys.argv[1:]
 with open(os.environ["CALLS"], "a") as log:
     print(args, file=log)
 if Path(sys.argv[0]).name == "tailscale":
-    assert args[0] == "ssh" and args[2:] == ["/usr/bin/python3 -I -B -"]
-    assert "docker" in sys.stdin.read()
-    if args[1] == "operator@busy":
-        if os.fork() == 0:
-            time.sleep(8)  # Hold the stdout pipe open after the helper exits.
-            os._exit(0)
-        Path(os.environ["CALLS"] + ".ready").touch()
-        time.sleep(12)
-    time.sleep(0.2)
-    if args[1] == "operator@lost":
-        print("private SSH error", file=sys.stderr)
-        sys.exit(1)
-    if args[1] == "operator@unreadable":
-        print("private\x1b[32mremote output")
-        print("private SSH error", file=sys.stderr)
-        sys.exit(0)
-    host, containers = "compute", []
-    if args[1] in ("operator@server", "operator@alias2", "operator@zeta"):
-        host = "zeta" if args[1] == "operator@zeta" else "server"
-        refreshed = "REFRESHED" in os.environ and Path(os.environ["REFRESHED"]).exists()
-        health = "healthy" if host == "zeta" or refreshed else "unhealthy"
-        containers.append(dict(Id="a"*64, Name="/web", Image="sha256:"+"b"*64,
-                               State=dict(Status="running", Health=dict(Status=health)),
-                               Config=dict(Image="portainer/portainer-ce", Env=["PRIVATE=secret"]),
-                               HostConfig={}, NetworkSettings={}))
-    print(json.dumps(dict(host=host, arch="amd64", os="linux", containers=containers,
-                          script="absent", absent=True, timer="LoadState=not-found",
-                          service="LoadState=not-found")))
-    sys.exit(0)
+    raise AssertionError("unexpected Tailscale request")
+if args[-2] == "operator@busy":
+    if os.fork() == 0:
+        time.sleep(8)  # Hold the stdout pipe open after the helper exits.
+        os._exit(0)
+    Path(os.environ["CALLS"] + ".ready").touch()
+    time.sleep(12)
 assert "-oStrictHostKeyChecking=yes" in args and "-oBatchMode=yes" in args
 assert args[-1].startswith("/usr/local/bin/stacksmith ") and args[-1].endswith(" --json")
 if args[-1].startswith("/usr/local/bin/stacksmith plan "):
@@ -176,14 +154,33 @@ if args[-2] == "operator@wrong":
 if args[-2] == "operator@lost" or " apply " in args[-1]:
     print("untrusted remote stderr", file=sys.stderr)
     sys.exit(255)
-if args[-1] == "/usr/local/bin/stacksmith status --json":
-    assert args[-2] == "operator@compute"
-    print(json.dumps(dict(schemaVersion=1, host="compute", os="linux", arch="amd64", role="agent",
+host = args[-2].split("@")[-1]
+task = args[-1].split()[1]
+if task in ("status", "discover"):
+    assert host == "compute"
+    print(json.dumps(dict(schemaVersion=1, host=host, os="linux", arch="amd64", role="agent",
                           docker=False, containers=[], issues=["docker.unavailable"])))
     sys.exit(2)
-print(json.dumps(dict(schemaVersion=1, host="compute", findings=[
-    dict(status="passed", id="known", resource="compute", message="Passed check"),
-    dict(status="failed", id="urgent", resource="compute", message="Check\x1b[32m access now")])))
+if task == "brief":
+    print(json.dumps(dict(schemaVersion=1, role="agent", observedAt="2026-12-25T00:00:00Z",
+                          completeDockerInventory=True, containers=2,
+                          checks={"passed":{"inventory.docker":1}, "failed":{"container.health":1}})))
+    sys.exit(2)
+assert task in ("doctor", "verify")
+findings = [
+    dict(status="passed", id="inventory.docker", severity="info", resource=host, message="Read Docker."),
+    dict(status="passed", id="tailscale.connected", severity="info", resource=host, message="Connected."),
+    dict(status="unverified", id="maintenance.journal-unreadable", resource=host, message="Not readable.")]
+if host == "urgent":
+    findings += [
+        dict(status="failed", id="network.agent.funnel", severity="critical", resource=host,
+             message="Check\x1b[32m access now"),
+        dict(status="failed", id="container.health", resource="web", message="Container is unhealthy. Check logs."),
+        dict(status="failed", id="container.health", resource="api", message="Container is unhealthy. Check logs.")]
+if host == "empty":
+    findings = [dict(status="unverified", id="agent.management-connectivity", resource="worker",
+                     message="Verify access through Portainer.")]
+print(json.dumps(dict(schemaVersion=1, host=host, findings=findings)))
 sys.exit(2)
 ''')
             tool.chmod(0o700)
@@ -191,9 +188,8 @@ sys.exit(2)
     def setUp(self):
         self.log.write_text("")
 
-    def assert_inspections(self, *destinations):
-        self.assertEqual(self.log.read_text().splitlines(),
-                         [repr(["ssh", dest, "/usr/bin/python3 -I -B -"]) for dest in destinations])
+    def assert_offline(self):
+        self.assertEqual(self.log.read_bytes(), b"")
 
     def one_shot(self, term, code=0):
         """Commands must finish with stdin still open and no keystrokes."""
@@ -218,7 +214,7 @@ sys.exit(2)
                     with Terminal([self.cli, *args], env, width, cwd=work) as term:
                         plain = self.one_shot(term)
                         self.assertEqual(term.transcript[term.stderr], b"")
-                        self.assert_inspections()
+                        self.assert_offline()
                         self.assertEqual(list(Path(work).iterdir()), [])
                         return term.transcript[term.stdout], plain
 
@@ -234,7 +230,8 @@ sys.exit(2)
                 reference, full = output("--help", "--verbose")
                 self.assertEqual(reference, output("--verbose", "--help")[0])
                 self.assertNotEqual(reference, help_text)
-                for name in ("inspect", "doctor", "catalog", "maintenance", "backup", "rollout"):
+                self.assertNotIn("stacksmith inspect", full)
+                for name in ("setup", "doctor", "catalog", "maintenance", "backup", "rollout"):
                     self.assertIn(name, full)
                 for obsolete in ("stacksmith menu", "--browse", "stacksmith help all"):
                     self.assertNotIn(obsolete, plain + full)
@@ -249,7 +246,7 @@ sys.exit(2)
                 return result.stdout
 
             self.assertEqual(output(), output("--version") + output("--help"))
-            self.assert_inspections()
+            self.assert_offline()
             self.assertEqual(list(Path(work).iterdir()), [])
 
     def test_invalid_task_or_destination_never_prompts_or_connects(self):
@@ -259,203 +256,107 @@ sys.exit(2)
                 with self.subTest(args=args), Terminal([self.cli, *args], self.env, 44, cwd=work) as term:
                     self.assertEqual(self.one_shot(term, 1), "")
                     self.assertTrue(term.transcript[term.stderr])
-                    self.assert_inspections()
+                    self.assert_offline()
                     self.assertEqual(list(Path(work).iterdir()), [])
 
-    def test_inspection_summary_fits_a_terminal_without_input(self):
-        for width, settings, flags, color, ascii_only in (
-            (20, {"TERM": "dumb"}, [], False, True),
-            (44, {"COLORFGBG": "0;15"}, [], True, False),
-            (80, {"COLORFGBG": "15;0"}, [], True, False),
-            (80, {"NO_COLOR": "1"}, [], False, False),
-            (44, {}, ["--ascii"], False, True),
-        ):
-            with self.subTest(width=width, settings=settings, flags=flags):
-                self.log.write_text("")
-                argv = [self.cli, "inspect", "operator@alias2", *flags]
-                with Terminal(argv, {**self.env, **settings}, width) as term:
-                    term.expect("Inspecting", error=True)
-                    plain = self.one_shot(term, 2)
-                    raw = term.transcript[term.stdout]
-                    self.assertEqual(b"\x1b[" in raw, color)
-                    if ascii_only:
-                        self.assertTrue(raw.isascii())
-                    separator = " - " if ascii_only else " · "
-                    visible = Terminal.last_rows(plain, width)
-                    for part in ("operator@alias2" + separator + "Partial inspection (exit 2)",
-                                 "Reported hostname server", "web - unhealthy", "1 container seen",
-                                 "Tailscale status unknown", "Credentials and journals unchecked",
-                                 "new SSH connection", "stacksmith doctor operator@alias2"):
-                        self.assertIn(part, visible)
-                    if width == 20:
-                        self.assertIn("Maintenance service and timer unknown.", visible)
-                        self.assertIn("Role - server", visible)
+    def test_retired_probes_never_change_the_selected_host(self):
+        for scope in ([], ["--host", "compute"], ["--fleet"], ["--host", "lost", "--fleet"]):
+            for old in (["inspect"], ["inspect", "operator@compute"], ["doctor", "operator@compute"]):
+                for flags in ([], ["--json"]):
+                    args = [*old, *scope, *flags]
+                    if scope:
+                        args += ["--inventory", self.inv]
+                    result = subprocess.run([self.cli, *args], env=self.env, text=True,
+                                            capture_output=True, timeout=10)
+                    self.assertEqual(result.returncode, 1, args)
+                    if flags:
+                        self.assertEqual(result.stderr, "")
+                        self.assertEqual(json.loads(result.stdout)["error"]["code"], "operation.failed")
                     else:
-                        self.assertIn("Maintenance service status unknown.", visible)
-                        self.assertIn("Maintenance timer status unknown.", visible)
-                    self.assertIn("\nstacksmith doctor operator@alias2\n", plain)
-                    self.assertNotIn("Inventory details", plain)
-                    self.assertNotIn("container.health", plain)
-                    self.assert_inspections("operator@alias2")
+                        self.assertEqual(result.stdout, "")
+                    if "--host" not in scope or "--fleet" not in scope:
+                        self.assertIn("retired", result.stdout + result.stderr)
+                    self.assert_offline()
 
-    def test_verbose_inspection_includes_findings_from_one_connection(self):
-        for width in (20, 44, 80):
-            with self.subTest(width=width), tempfile.TemporaryDirectory() as work:
+    def test_bad_scope_never_falls_back_to_the_local_host(self):
+        for args in (["--host"], ["--host", "operator@compute"], ["--host", "absent"],
+                     ["--host", "compute", "--fleet"], ["--fleet", "--config", "/fake/file"],
+                     ["--host", "compute", "--catalog", "/fake/path"], ["status", "compute", "--fleet"],
+                     ["--inventory", self.inv], ["--config", "/fake/file"], ["--catalog", "/fake/path"]):
+            result = subprocess.run([self.cli, "--json", *args], env=self.env, text=True,
+                                    capture_output=True, timeout=10, cwd=self.cli.parent)
+            self.assertEqual(result.returncode, 1, args)
+            self.assertEqual(json.loads(result.stdout)["error"]["code"], "operation.failed")
+            self.assertEqual(result.stderr, "")
+            self.assert_offline()
+
+    def test_help_keeps_selected_scope_without_contact(self):
+        scope = ["--host", "compute", "--inventory", self.inv]
+        for args in (["help", "update", "--plan"], ["help", "plan", "update"]):
+            for width in (20, 44, 80):
+                with Terminal([self.cli, *args, *scope], self.env, width) as term:
+                    output = self.one_shot(term)
+                    self.assertIn(f"stacksmith plan update --host compute --inventory '{self.inv}'", output)
+                    self.assertNotIn("stacksmith plan update\n", output)
+                    self.assert_offline()
+
+    def test_installed_health_names_every_check_and_respects_terminal_settings(self):
+        scope = ["--host", "compute", "--inventory", self.inv]
+        for width, settings, flags in ((20, {"TERM": "dumb"}, []), (44, {"NO_COLOR": ""}, []),
+                                       (44, {}, ["--ascii"]), (80, {}, [])):
+            for args in (["doctor"], ["doctor", "--verbose"], ["--verbose", "doctor"], ["verify"]):
                 self.log.write_text("")
-                refreshed = Path(work) / "refreshed"
-                env = {**self.env, "TERM": "dumb", "REFRESHED": str(refreshed)}
-                argv = [self.cli, "inspect", "operator@alias2", "--verbose"]
-                for flag in ("--help", "--version"):
-                    with Terminal([*argv, flag], env, width) as term:
-                        self.assertTrue(self.one_shot(term).strip())
-                        self.assertEqual(term.transcript[term.stderr], b"")
-                        self.assert_inspections()
-
-                with Terminal(argv, env, width) as term:
-                    plain = self.one_shot(term, 2)
-                    report = " ".join(plain.split())
-                    for part in ("operator@alias2", "Reported hostname server", "web - unhealthy",
-                                 "Inventory details", "linux/amd64", "Health and access", "container.health",
-                                 "inventory.docker", "remote.journals-unverified", "remote.credentials-unverified"):
-                        self.assertIn(part, report)
-                    self.assertNotIn("stacksmith doctor", report)
-                    self.assertNotIn("new SSH connection", report)
-                    self.assert_inspections("operator@alias2")
-
-                # A new invocation must reflect the new evidence.
-                refreshed.touch()
-                with Terminal(argv, env, width) as term:
-                    fresh = " ".join(self.one_shot(term, 2).split())
-                    self.assertIn("web - running healthy", fresh)
-                    self.assertNotIn("web - unhealthy", fresh)
-                    self.assertNotIn("container.health", fresh)
-                    self.assert_inspections("operator@alias2", "operator@alias2")
-
-    def test_remote_doctor_summary_and_details_keep_the_selected_alias(self):
-        for width in (20, 44, 80):
-            with self.subTest(width=width):
-                self.log.write_text("")
-                env = {**self.env, "TERM": "dumb"}
-                argv = [self.cli, "doctor", "operator@alias2"]
-                with Terminal(argv, env, width) as term:
-                    plain = self.one_shot(term, 2)
-                    summary = " ".join(plain.split())
-                    for part in ("operator@alias2", "Reported hostname server", "Health and access",
-                                 "web - unhealthy", "new SSH connection"):
-                        self.assertIn(part, summary)
-                    self.assertIn("\nstacksmith doctor operator@alias2 --verbose\n", plain)
-                    self.assertNotIn("inventory.docker", plain)
-                    self.assert_inspections("operator@alias2")
-                with Terminal([*argv, "--verbose"], env, width) as term:
+                with Terminal([self.cli, *args, *scope, *flags], {**self.env, **settings}, width) as term:
                     report = " ".join(self.one_shot(term, 2).split())
-                    for part in ("operator@alias2", "container.health", "inventory.docker",
-                                 "remote.journals-unverified", "remote.credentials-unverified"):
+                    for part in ("Health and access", "1 unverified", "2 passed", "Maintenance journal",
+                                 "Docker inventory", "Tailscale connection", "unfinished", "Portainer"):
                         self.assertIn(part, report)
-                    self.assertNotIn("stacksmith doctor", report)
-                    self.assert_inspections("operator@alias2", "operator@alias2")
+                    self.assertEqual("Host checks only" in report, "verify" in args)
+                    self.assertEqual("inventory.docker" in report, "--verbose" in args)
+                    if flags or settings:
+                        self.assertNotIn(b"\x1b", term.transcript[term.stdout])
+                    if flags:
+                        self.assertTrue(term.transcript[term.stdout].isascii())
+                    self.assertNotIn("·", report)
+                    self.assertEqual(len(self.log.read_text().splitlines()), 1)
+                    self.assertIn("operator@compute", self.log.read_text())
+        for flags in (["--json"], ["--json", "--verbose"], ["--verbose", "--json"]):
+            result = subprocess.run([self.cli, *flags, "doctor", *scope], env=self.env, text=True,
+                                    capture_output=True, timeout=10)
+            self.assertEqual(result.returncode, 2)
+            self.assertEqual(result.stderr, "")
+            row, = json.loads(result.stdout)
+            self.assertEqual([f["id"] for f in row["output"]["findings"]],
+                             ["inventory.docker", "tailscale.connected", "maintenance.journal-unreadable"])
 
-    def test_fleet_inspection_preserves_file_scope_and_per_host_counts(self):
-        with tempfile.TemporaryDirectory() as work:
-            root = Path(work)
-            (root / "fleet.local.yml").write_text(self.inv.read_text())
-            fleet = """schemaVersion: 1
-hosts:
-  zeta: {address: operator@zeta, role: server}
-  server: {address: operator@server, role: server}
-"""
-            (root / "my fleet.yml").write_text(fleet)
-            (root / "fleet.yml").write_text(fleet + "  lost: {address: operator@lost, role: agent}\n")
-            env = {**self.env, "TERM": "dumb"}
-            for width, flags in ((20, []), (44, ["--verbose"]), (80, [])):
-                with self.subTest(width=width, flags=flags):
-                    self.log.write_text("")
-                    argv = [self.cli, "inspect", "--fleet", *flags]
-                    with Terminal(argv, env, width, cwd=work) as term:
-                        report = " ".join(self.one_shot(term, 1).split())
-                        for part in ("fleet.yml", "all 3 hosts", "1 failed, 2 partial, 0 succeeded",
-                                     "lost - Failed", "Tailscale SSH inspection failed", "web - unhealthy",
-                                     "server", "zeta", "replace --fleet with --host NAME",
-                                     "Use the inventory name. This opens a new SSH connection."):
-                            self.assertIn(part, report)
-                        self.assertNotIn("fleet.local.yml", report)
-                        self.assertNotIn("operator@compute", report)
-                        self.assertNotIn("stacksmith inspect --verbose", report)
-                        self.assertEqual("container.health" in report, bool(flags))
-                        self.assert_inspections("operator@lost", "operator@server", "operator@zeta")
-
-                    self.log.write_text("")
-                    with Terminal([*argv, "--inventory", "my fleet.yml"], env, width, cwd=work) as term:
-                        plain = self.one_shot(term, 2)
-                        report = " ".join(plain.split())
-                        for part in ("my fleet.yml", "all 2 hosts", "0 failed, 2 partial, 0 succeeded"):
-                            self.assertIn(part, report)
-                        self.assertNotIn("lost", report)
-                        if flags:
-                            self.assertEqual(report.count("Inventory details"), 2)
-                            self.assertEqual(report.count("Health and access"), 2)
-                            self.assertNotIn("stacksmith inspect --verbose", plain)
-                        else:
-                            self.assertIn("\nstacksmith inspect --verbose --fleet --inventory 'my fleet.yml'\n", plain)
-                        self.assert_inspections("operator@server", "operator@zeta")
-
-                    self.log.write_text("")
-                    with Terminal([self.cli, "inspect", "--host", "zeta", "--inventory", "my fleet.yml",
-                                   *flags], env, width, cwd=work) as term:
-                        report = " ".join(self.one_shot(term, 2).split())
-                        self.assertIn("Fleet - host zeta", report)
-                        self.assertIn("my fleet.yml", report)
-                        self.assertNotIn("--fleet", report)
-                        self.assert_inspections("operator@zeta")
-
+    def test_mixed_fleet_keeps_all_problems_and_selection(self):
+        inventory = self.inv.with_name("operators private.yml")
+        inventory.write_text(self.inv.read_text() +
+                             "  urgent: {address: operator@urgent, role: agent}\n"
+                             "  empty: {address: operator@empty, role: agent}\n")
+        for flags in ([], ["--verbose"]):
             self.log.write_text("")
-            run = subprocess.run([self.cli, "inspect", "--fleet", "--inventory", "my fleet.yml",
-                                  "--verbose", "--json"], env=env, cwd=work, capture_output=True,
-                                 text=True, timeout=10)
-            self.assertEqual(run.returncode, 2)
-            self.assertEqual(run.stderr, "")
-            self.assertNotIn("PRIVATE", run.stdout)
-            rows = json.loads(run.stdout)
-            self.assertEqual([row["name"] for row in rows], ["server", "zeta"])
-            for row in rows:
-                self.assertEqual(row["exitCode"], 2)
-                self.assertEqual(row["output"]["host"], row["name"])
-                self.assertNotIn("findings", row["output"])
-            self.assert_inspections("operator@server", "operator@zeta")
+            with Terminal([self.cli, "doctor", "--fleet", "--inventory", inventory, *flags], self.env, 44) as term:
+                result = self.one_shot(term, 1)
+                plain = " ".join(result.split())
+                for part in ("lost", "empty", "compute", "urgent", "Public Agent access", "web", "api",
+                             "Container is unhealthy", "Maintenance journal", "No Docker inventory evidence",
+                             "1 failed, 3 partial, 0 succeeded"):
+                    self.assertIn(part, plain)
+                self.assertIn(str(inventory), result)
+                self.assertEqual(len(self.log.read_text().splitlines()), 4)
+                self.assertNotIn("\x1b", result)
 
-    def test_fleet_rejects_invalid_selections_without_falling_back(self):
-        with tempfile.TemporaryDirectory() as work:
-            root = Path(work)
-            (root / "fleet.local.yml").write_text(self.inv.read_text())
-            (root / "bad.yml").write_text("private: PRIVATE\n")
-            argv = [self.cli, "inspect"]
-            # Even a working legacy file must not replace the missing default.
-            with Terminal([*argv, "--fleet"], self.env, 44, cwd=work) as term:
-                self.assertEqual(self.one_shot(term, 1), "")
-                self.assertIn(b"fleet.yml", term.transcript[term.stderr])
-            (root / "fleet.yml").write_text(self.inv.read_text())
-            for scope, path, problem in ((["--fleet"], "missing.yml", "Inventory file not found"),
-                                         (["--fleet"], "bad.yml", "Invalid v1 fleet inventory"),
-                                         (["--host", "absent"], "fleet.yml", "Unknown inventory host")):
-                with self.subTest(scope=scope, path=path):
-                    with Terminal([*argv, *scope, "--inventory", path], self.env, 44, cwd=work) as term:
-                        self.assertEqual(self.one_shot(term, 1), "")
-                        self.assertIn(problem.encode(), term.transcript[term.stderr])
-                        self.assertIn(path.encode(), term.transcript[term.stderr])
-                        self.assert_inspections()
-
-            (root / "my fleet.yml").write_text("""schemaVersion: 1
-hosts:
-  a: {address: operator@server, role: server}
-  alias2: {address: operator@alias2, role: server}
-""")
-            with Terminal([*argv, "--host", "alias2", "--inventory", "my fleet.yml"], self.env, 44,
-                          cwd=work) as term:
-                report = " ".join(self.one_shot(term, 1).split())
-                for part in ("host alias2", "my fleet.yml", "1 failed", "Reported hostname server"):
-                    self.assertIn(part, report)
-                self.assertIn("unconfirmed", report.lower())
-                self.assertNotIn("stacksmith inspect --verbose", report)
-                self.assert_inspections("operator@alias2")
+    def test_brief_keeps_inventory_paths_private(self):
+        for flags in ([], ["--verbose"]):
+            args = [self.cli, "brief", "--host", "compute", "--inventory", self.inv, *flags]
+            with Terminal(args, self.env, 44) as term:
+                report = self.one_shot(term, 2)
+                self.assertNotIn(str(self.inv), report + term.transcript[term.stderr].decode())
+                task = "doctor" if flags else "brief"
+                self.assertIn(f"stacksmith {task} --verbose --host compute --inventory FILE", report)
+                self.assertIn("new SSH connection", " ".join(report.split()))
+                self.assertNotIn("web", report)
 
     def test_named_status_preserves_legacy_selection_and_unknown_counts(self):
         scope = ["--host", "compute", "--inventory", self.inv]
@@ -484,47 +385,6 @@ hosts:
         self.assertEqual(results[0], results[1])
         self.assertEqual(results[0], results[2])
         self.assertEqual(len(self.log.read_text().splitlines()), 3)
-
-    def test_machine_inspection_remains_a_snapshot_even_with_verbose(self):
-        for args in (["inspect", "operator@alias2"], ["doctor", "operator@alias2"]):
-            with self.subTest(args=args):
-                results = []
-                self.log.write_text("")
-                for flags in ([], ["--verbose"]):
-                    run = subprocess.run([self.cli, *args, "--json", *flags], env=self.env, text=True,
-                                         input="ignored\n", capture_output=True, timeout=10)
-                    self.assertEqual(run.returncode, 2)
-                    self.assertEqual(run.stderr, "")
-                    self.assertNotIn("PRIVATE", run.stdout)
-                    results.append(json.loads(run.stdout))
-                self.assertEqual(results[0], results[1])
-                data = results[0]
-                self.assertEqual(data["schemaVersion"], 1)
-                self.assertEqual(data["host"], "server")
-                if args[0] == "inspect":
-                    self.assertNotIn("findings", data)
-                    self.assertEqual(data["containers"][0]["health"], "unhealthy")
-                else:
-                    self.assertIn("container.health", [f["id"] for f in data["findings"]])
-                self.assert_inspections("operator@alias2", "operator@alias2")
-
-    def test_direct_inspection_finishes_without_a_menu(self):
-        with tempfile.TemporaryDirectory() as tools:
-            (Path(tools) / "stacksmith").symlink_to(self.cli)
-            linked = {**self.env, "PATH": f"{tools}:{self.env['PATH']}"}
-            for command, env, followup in (("inspect", self.env, "doctor operator@alias"),
-                                           ("doctor", linked, "doctor operator@alias --verbose")):
-                with Terminal([self.cli, command, "operator@alias"], env, 44) as term:
-                    term.finish(2)
-                    result = term.transcript[term.stdout].decode().replace("\r", "")
-                    self.assertIn(f"\nstacksmith {followup}\n", result)
-                    plain = re.sub(r"\033\[[0-9;]+m", "", result)
-                    self.assertIn("new SSH connection", " ".join(plain.split()))
-                    self.assertIn("Reported hostname compute", result)
-                    self.assertNotIn(str(self.cli), result)
-                    self.assertNotIn("Choose [1]", result)
-                    self.assertNotIn("> ", result)
-        self.assert_inspections("operator@alias", "operator@alias")
 
     @staticmethod
     def catalogue_app(root, app_id, variable, *, managed=False):
@@ -583,7 +443,7 @@ hosts:
             self.assertEqual(run.stdout, "")
             self.assertIn("terminal", run.stderr.lower())
             self.assertEqual(self.catalogue_state(root), before)
-            self.assert_inspections()
+            self.assert_offline()
 
     def test_catalog_uses_the_selected_source_without_preparing_files(self):
         with tempfile.TemporaryDirectory() as work:
@@ -729,9 +589,9 @@ hosts:
                     self.assertIn("3 apps", term.question())
                     term.send("database\n")
                     filtered = term.question()
-                    self.assertIn("2 apps - database", filtered)
+                    self.assertIn("2 apps: database", filtered)
                     self.assertIn(str(first), filtered)
-                    self.assertIn(f"2 demo - Demo - private {second}", filtered)
+                    self.assertIn(f"2 demo: Demo: private {second}", filtered)
                     term.send("2\n")
                     review = term.question()
                     for part in (str(second), "SECOND_USER", "DB_PASSWORD", "Review file preparation? [y/N]",
@@ -757,19 +617,19 @@ hosts:
                         term.send(answer + "\n")
                         term.expect("changed", error=True)
                         unchanged = term.question()
-                        self.assertIn("2 apps - database", unchanged)
-                        self.assertIn("2 demo - Demo", unchanged)
+                        self.assertIn("2 apps: database", unchanged)
+                        self.assertIn("2 demo: Demo", unchanged)
                         self.assertIn(str(second), unchanged)
                     term.send("database\n")
                     if change == "removed checkout":
                         term.expect("Cannot reload", error=True)
                     reloaded = term.question()
                     if change == "edit":
-                        self.assertIn("2 demo - Revised", reloaded)
+                        self.assertIn("2 demo: Revised", reloaded)
                         term.send("2\n")
                         self.assertIn("SECOND_USER", term.question())
                         term.send("\n")
-                        self.assertIn("2 demo - Revised", term.question())
+                        self.assertIn("2 demo: Revised", term.question())
                     elif change == "missing":
                         self.assertIn("1 demo", reloaded)
                         self.assertNotIn("2 demo", reloaded)
@@ -787,7 +647,7 @@ hosts:
             root = Path(work)
             tools = root / "tools"
             tools.mkdir()
-            shutil.copy(self.cli.parent / "tailscale", tools / "tailscale")
+            shutil.copy(self.cli.parent / "ssh", tools / "ssh")
             env = {**self.env, "PATH": str(tools)}
             build = root / "O'Neil & Co"
             build.mkdir()
@@ -799,12 +659,12 @@ hosts:
                     other.chmod(0o700)
                 for cwd, executable in ((build, "./stacksmith"), (root, "./O'Neil & Co/stacksmith"),
                                         (root, str(build / "stacksmith"))):
-                    result = subprocess.run([executable, "inspect", "operator@alias"], env=env, cwd=cwd,
+                    result = subprocess.run([executable, "status", "--host", "compute", "--inventory", self.inv], env=env, cwd=cwd,
                                             capture_output=True, text=True, timeout=15)
                     self.assertEqual(result.returncode, 2)
                     self.assertEqual(result.stderr, "")
                     command = result.stdout.splitlines()[-1]
-                    self.assertEqual(shlex.split(command), [executable, "doctor", "operator@alias"])
+                    self.assertEqual(shlex.split(command), [executable, "doctor", "--host", "compute", "--inventory", str(self.inv)])
                     checked = subprocess.run(["/bin/bash", "--noprofile", "--norc", "-c", command],
                                              env=env, cwd=cwd, capture_output=True, text=True, timeout=15)
                     self.assertEqual(checked.returncode, 2, checked)
@@ -814,28 +674,12 @@ hosts:
 
             unsafe = root / "unsafe\nname"
             shutil.copy(self.cli, unsafe)
-            result = subprocess.run([unsafe, "inspect", "operator@alias"], env=env,
+            result = subprocess.run([unsafe, "status", "--host", "compute", "--inventory", self.inv], env=env,
                                     capture_output=True, text=True, timeout=15)
             self.assertEqual(result.returncode, 2)
             self.assertIn("Choose the trusted Stacksmith executable", result.stdout)
             self.assertNotIn("unsafe", result.stdout)
             self.assertNotIn("stacksmith doctor", result.stdout)
-
-    def test_inspection_failure_distinguishes_connection_from_invalid_reply(self):
-        for destination, step in (("operator@lost", "Tailscale SSH inspection failed"),
-                                  ("operator@unreadable", "Could not read the remote observation")):
-            for flags in ([], ["--json"]):
-                result = subprocess.run([self.cli, "inspect", destination, *flags], env=self.env,
-                                        capture_output=True, text=True, timeout=15)
-                self.assertEqual(result.returncode, 1)
-                if flags:
-                    self.assertEqual(result.stderr, "")
-                    self.assertEqual(json.loads(result.stdout)["error"]["code"], "operation.failed")
-                else:
-                    self.assertEqual(result.stdout, "")
-                self.assertIn(step, result.stderr + result.stdout)
-                self.assertNotIn("private", result.stderr + result.stdout)
-                self.assertNotIn("\x1b", result.stderr + result.stdout)
 
     def test_interrupting_catalogue_entry_never_selects_a_default(self):
         env = {**self.env, "TERM": "dumb"}
@@ -859,15 +703,21 @@ hosts:
 
     def test_interrupted_helper_cannot_hold_terminal_open(self):
         ready = Path(str(self.log) + ".ready")
-        with Terminal([self.cli, "inspect", "operator@busy"], self.env, 44) as term:
-            term.expect("Inspecting", error=True)
+        inventory = self.inv.with_name("busy.yml")
+        inventory.write_text(self.inv.read_text().replace("lost", "busy"))
+        with Terminal([self.cli, "doctor", "--host", "busy", "--inventory", inventory], self.env, 44) as term:
+            term.expect("Running doctor", error=True)
             deadline = time.monotonic() + 10
             while not ready.exists():
                 self.assertLess(time.monotonic(), deadline)
                 time.sleep(0.02)
             term.process.send_signal(signal.SIGINT)
-            term.expect("Interrupted", error=True, timeout=4)
+            # Installed SSH reports each host's outcome on stdout, including
+            # interrupted rows. Progress stays on stderr.
+            term.expect("Interrupted during SSH.", timeout=4)
             term.finish(1)
+            self.assertIn(b"1 failed, 0 partial, 0 succeeded", term.transcript[term.stdout])
+            self.assertNotIn(b"Interrupted", term.transcript[term.stderr])
         self.assertEqual(len(self.log.read_text().splitlines()), 1)
 
     def test_wrong_host_does_not_count_as_success(self):
@@ -886,7 +736,7 @@ hosts:
                 self.assertIn("unexpected response", second["error"])
             else:
                 self.assertIn("1 failed, 1 partial, 0 succeeded", result.stdout)
-                self.assertIn("compute - Health", result.stdout)
+                self.assertIn("compute: Health", result.stdout)
                 self.assertNotIn("unrelated", result.stdout)
 
     def test_help_and_version_skip_remote_apply(self):
@@ -914,7 +764,7 @@ hosts:
         with Terminal([self.cli, *args], self.env, 44) as term:
             term.expect("Running doctor", error=True)
             term.expect("lost")
-            term.expect("Check[32m access now")
+            term.expect("Docker inventory")
             term.finish(1)
         args = ["apply", "--plan", "a" * 64, "--host", "compute", "--inventory", self.inv]
         for flags in ([], ["--json"]):
@@ -991,7 +841,7 @@ hosts:
         self.assertEqual(self.log.read_text(), "")
 
     def test_json_and_pipes(self):
-        for args, code in [(["--version"], 0), (["inspect", "operator@compute"], 2),
+        for args, code in [(["--version"], 0), (["inspect", "operator@compute"], 1),
                            (["inspect", "operator@lost"], 1),
                            (["doctor", "--fleet", "--inventory", self.inv], 1),
                            (["inspect", "--help"], 0), (["--unknown"], 1)]:
@@ -1006,15 +856,13 @@ hosts:
                 self.assertEqual([r["exitCode"] for r in data], [2, 1])
             elif code == 1:
                 self.assertEqual(data["error"]["code"], "operation.failed")
-            elif code == 2:
-                self.assertIn("remote.journals-unverified", data["issues"])
-        result = subprocess.run([self.cli, "inspect", "operator@compute"], env=self.env,
+        result = subprocess.run([self.cli, "status", "--host", "compute", "--inventory", self.inv], env=self.env,
                                 capture_output=True, text=True, timeout=15)
         self.assertEqual(result.returncode, 2)
         self.assertEqual(result.stderr, "")
         self.assertNotIn("\033", result.stdout)
         self.assertNotIn("Working", result.stdout)
-        self.assertIn("\nstacksmith doctor operator@compute\n", result.stdout)
+        self.assertIn(f"\nstacksmith doctor --host compute --inventory '{self.inv}'\n", result.stdout)
 
 
 if __name__ == "__main__":

@@ -80,7 +80,11 @@ func Diagnose(s Snapshot) []Finding {
 			}
 		}
 		if c.Health == "unhealthy" || c.State == "restarting" || c.State == "dead" {
-			check("container.health", "high", "failed", "Container reports an unhealthy, restarting or dead state. Inspect its local logs.")
+			state := c.State
+			if state != "restarting" && state != "dead" {
+				state = "unhealthy"
+			}
+			check("container.health", "high", "failed", "Container is "+state+". Inspect its local logs.")
 		}
 		if c.HostNetwork {
 			check("network.host", "medium", "unverified", "Host networking is configured. Verify actual listener addresses and firewall policy on this host.")

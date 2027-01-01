@@ -32,7 +32,7 @@ def run(expires_during, healthy=True):
         assert args[-1] == "portainer"
         event(action)
 
-    updater = object.__new__(p.Updater)
+    updater = object.__new__(p.ServerUpdater)
     updater.state = lambda name: copy.deepcopy(journal.get(name, {}))
     updater.core_container = Mock(return_value={
         "Id": p.BACKED_UP_CONTAINER, "Image": p.BACKED_UP_IMAGE, "State": {"Running": True},

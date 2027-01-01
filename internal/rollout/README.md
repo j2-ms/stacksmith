@@ -90,11 +90,11 @@ Approve each subsequent batch separately. Hosts update serially in
 hostname order. Server, Traefik and application changes stay outside
 this rollout.
 
-Approval binds the inventory, endpoint configuration and exact short-lived
-remote plan IDs. The server version is checked again by the updater under
+Approval binds the coordinator executable, inventory, endpoint settings and
+exact remote plan IDs. The server version is checked again by the updater under
 its transaction lock. Each host must pass an authenticated management check
-before advancing. Prior successes are checked again. An expired unstarted
-batch can be restaged with `rollout next`. That invalidates the old batch ID.
+before advancing. Prior successes are checked again. New v2 reviews have no decision deadline. A legacy Agent can issue a
+time-limited v1 review. An expired unstarted batch can be restaged with `rollout next`. That invalidates the old batch ID.
 
 ## Read saved progress
 
@@ -110,6 +110,41 @@ For `mismatch`, select the original inventory and check endpoint settings.
 For `unknown`, check access to both files and their format. In either case
 `next` is empty and `advice` explains the correction. Preserve any
 `pending` host and check its journal first.
+
+If the coordinator changed, `reviewChanged: true` directs you to a fresh
+batch. When the status is `verified`, you can stage the next batch or
+stop here. A pending host always needs [verification](#recovery) first.
+
+## Stop a rollout
+
+On the trusted coordinator, check the same inventory and record the host
+plan IDs privately before stopping.
+
+```sh
+sudo stacksmith rollout status --verbose --inventory /etc/stacksmith/fleet.yml
+```
+
+Use the full ID in the displayed `rollout discard` command. For an unused
+batch this can be the batch ID. Between batches, after a legacy review
+expires or after the coordinator changes, use the separate stop command
+from status (the optional `discard` field in JSON). That ID cannot approve
+an update. If another operator has advanced the rollout, check status again.
+
+```bash
+read -r -p 'Full ID from the discard command ' id &&
+  sudo stacksmith rollout "discard:$id" --inventory /etc/stacksmith/fleet.yml
+```
+
+Stopping works even if the Server or an Agent is offline. It closes the
+rollout on the coordinator and keeps verified progress. Agents already
+updated stay in place. No host is contacted.
+
+Unused host reviews can remain, including after an interrupted batch.
+Before replacing or removing the CLI on those hosts, have each owner check
+`sudo stacksmith work --verbose` locally and compare the full IDs. Inspect
+each review with `sudo stacksmith work ID`. Withdraw only an unused review
+from this rollout with `sudo stacksmith work discard ID` on that host.
+Never discard or repeat an unconfirmed attempt.
 
 ## Recovery
 
@@ -127,4 +162,4 @@ A new rollout cannot overwrite an active one. If authorized recovery
 requires abandoning a rollout, first verify all pending operations have
 stopped, preserve the progress file separately under operator control,
 then begin a fresh canary review. Existing remote plans remain subject to
-their own expiry and single-use checks.
+their own revalidation and single-use checks.

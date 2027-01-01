@@ -1,14 +1,13 @@
 package main
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"runtime"
 	"slices"
 	"strconv"
-	"strings"
 
+	"github.com/j2-ms/cli"
 	"github.com/j2-ms/stacksmith/internal/catalog"
 	"github.com/j2-ms/stacksmith/internal/plan"
 )
@@ -89,25 +88,16 @@ func (g *guide) appInputs(selected catalog.Entry, index int) error {
 		}
 		return nil
 	}
-	g.p.text("For new apps only. Portainer deploys the app separately. Keep existing credentials and volumes when migrating.")
-	for {
-		var prompt bytes.Buffer
-		p := g.p
-		p.out = &prompt
-		p.title("Review file preparation? [y/N]")
-		answer, err := g.readDecision(&prompt)
-		if err != nil {
-			return err
-		}
-		switch strings.ToLower(answer) {
-		case "", "n", "no":
-			return back
-		case "y", "yes":
-		default:
-			g.diag.warn("Type y to review or press Enter to keep browsing.")
-			continue
-		}
-		break
+	yes, err := g.confirm(cli.Question{
+		Review:  cli.Section{Text: []string{"For new apps only. Portainer deploys the app separately. Keep existing credentials and volumes when migrating."}},
+		Prompt:  "Review file preparation?",
+		OnEnter: "keep browsing",
+	})
+	if err != nil {
+		return err
+	}
+	if !yes {
+		return back
 	}
 	// Recheck before requesting access. Check again while planning as
 	// administrator, then let the saved plan protect apply as usual.

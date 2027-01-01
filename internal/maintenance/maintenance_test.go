@@ -24,10 +24,10 @@ func example(t *testing.T, role string, installed bool) (discovery.Snapshot, []b
 	if role != "agent" {
 		s.Containers = append(s.Containers,
 			discovery.Container{Kind: "portainer", ID: strings.Repeat("c", 64), Name: "stacksmith_portainer", Project: "stacksmith", Service: "portainer", Image: "portainer/portainer-ce:latest", ImageID: image, State: "running", ConfigHash: "a"},
-			discovery.Container{Kind: "traefik", Name: "stacksmith_traefik", Project: "stacksmith", Service: "traefik", Image: "traefik:latest", State: "running", ConfigHash: "b"})
+			discovery.Container{Kind: "traefik", ID: strings.Repeat("b", 64), ImageID: shaID("2"), Name: "stacksmith_traefik", Project: "stacksmith", Service: "traefik", Image: "traefik:latest", State: "running", ConfigHash: "b"})
 	}
 	if role != "server" {
-		s.Containers = append(s.Containers, discovery.Container{Kind: "agent", Name: "portainer_agent", Image: "portainer/agent:2.99.1", State: "running", Ports: []discovery.Port{{HostIP: "127.0.0.1", HostPort: 9001, ContainerPort: 9001, Protocol: "tcp"}}})
+		s.Containers = append(s.Containers, discovery.Container{Kind: "agent", ID: strings.Repeat("d", 64), ImageID: shaID("3"), Name: "portainer_agent", Image: "portainer/agent:2.99.1", State: "running", Ports: []discovery.Port{{HostIP: "127.0.0.1", HostPort: 9001, ContainerPort: 9001, Protocol: "tcp"}}})
 	}
 	if installed {
 		s.Maintenance = discovery.Maintenance{

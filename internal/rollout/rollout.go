@@ -1,4 +1,4 @@
-// Package rollout serializes explicit, short-lived approvals for agent-only
+// Package rollout serializes explicit, single-use approvals for agent-only
 // upgrades. The server update and any local timer changes remain independent.
 package rollout
 
@@ -42,6 +42,7 @@ type verified struct {
 // Progress is the saved, non-secret state of one rollout.
 type Progress struct {
 	SchemaVersion int         `json:"schemaVersion"`
+	Executable    string      `json:"executable,omitempty"`
 	Binding       string      `json:"binding"`
 	Version       string      `json:"version"`
 	Canary        string      `json:"canary"`
@@ -55,19 +56,22 @@ type Progress struct {
 
 	// Only the read-only status view includes these fields. Keep them out of
 	// saved progress and the v1 batch approval digest.
-	Scope   string `json:"scope,omitempty"`
-	Expired bool   `json:"expired,omitempty"`
-	Advice  string `json:"advice,omitempty"`
+	Scope         string `json:"scope,omitempty"`
+	ReviewChanged bool   `json:"reviewChanged,omitempty"`
+	Expired       bool   `json:"expired,omitempty"`
+	Advice        string `json:"advice,omitempty"`
+	Discard       string `json:"discard,omitempty"`
 }
 
 type coordinator struct {
-	inv    fleet.Inventory
-	config settings
-	now    func() time.Time
-	remote func(context.Context, fleet.Inventory, string, []string) ([]fleet.Result, error)
-	status func(context.Context) (string, error)
-	check  func(context.Context, int, discovery.Container) error
-	save   func(Progress) error
+	executable string
+	inv        fleet.Inventory
+	config     settings
+	now        func() time.Time
+	remote     func(context.Context, fleet.Inventory, string, []string) ([]fleet.Result, error)
+	status     func(context.Context) (string, error)
+	check      func(context.Context, int, discovery.Container) error
+	save       func(Progress) error
 }
 
 var version = regexp.MustCompile(`^[0-9]{1,8}[.][0-9]{1,8}[.][0-9]{1,8}$`)
@@ -182,11 +186,16 @@ func (c coordinator) confirm(ctx context.Context, p Progress) error {
 }
 
 func (c coordinator) stage(ctx context.Context, p *Progress) error {
-	if p.Pending != "" {
+	// A missing host name cannot turn an unconfirmed dispatch into an
+	// unused batch. Keep the original evidence even for a direct next.
+	if p.Pending != "" || p.Status == "verification-required" {
 		if !p.canResume() {
 			return errors.New("pending host and batch disagree. Check rollout status and host journals")
 		}
 		return errors.New("resolve uncertain apply with rollout resume before planning")
+	}
+	if p.Status == "verified" && !p.canDiscard() {
+		return errors.New(invalidVerified)
 	}
 	if err := c.confirm(ctx, *p); err != nil {
 		return err
@@ -208,6 +217,7 @@ func (c coordinator) stage(ctx context.Context, p *Progress) error {
 	if len(pending) == 0 {
 		return errors.New("rollout already complete")
 	}
+	p.Executable = c.executable
 	p.Status = "approval-required"
 	p.Batch = []batchPlan{}
 	p.Approval = ""
@@ -233,12 +243,12 @@ func (c coordinator) stage(ctx context.Context, p *Progress) error {
 		now := c.now()
 		if !req.Matches(id) || req.Host != name || req.Request.Action != "maintenance" || req.Request.Target != target ||
 			req.Request.Config != "" || len(req.Request.Catalogs) != 0 || len(req.Request.Reconciled) != 0 || !slices.Equal(req.Impact.Restarts, []string{"portainer_agent"}) ||
-			now.Before(req.Created) || !now.Before(req.Expires) {
+			!req.Current(now) {
 			return fmt.Errorf("unexpected, expired or non-agent plan from %s", name)
 		}
 		p.Batch = append(p.Batch, batchPlan{name, c.config.Endpoints[name], a.ID, a.Image, id, req.Expires})
 	}
-	// A slow host can consume the remaining lifetime of an earlier plan.
+	// An older Agent can still issue a time-limited v1 review.
 	if p.batchExpired(c.now()) {
 		return errors.New("batch expired during staging. Check host clocks and connectivity, then stage again")
 	}
@@ -272,14 +282,22 @@ func (c coordinator) verify(ctx context.Context, p *Progress) error {
 }
 
 func (c coordinator) approve(ctx context.Context, p *Progress, id string) error {
+	if p.Executable != c.executable {
+		return errors.New("The coordinator executable changed. Check status and stage a fresh batch with rollout next.")
+	}
 	if p.Status != "approval-required" || p.Pending != "" || len(p.Batch) == 0 || !plan.ValidID.MatchString(id) || id != p.Approval {
 		return errors.New("expected the full current batch approval ID")
 	}
-	p.Approval = ""
-	p.Next = ""
 	if id != p.approvalID() {
 		return errors.New("batch identity mismatch")
 	}
+	// A later host can still have a legacy deadline. Check the entire
+	// batch before contacting any host and again before first dispatch.
+	if p.batchExpired(c.now()) {
+		return errors.New("Batch expired. Review a fresh batch with rollout next.")
+	}
+	p.Approval = ""
+	p.Next = ""
 	for len(p.Batch) > 0 {
 		x := p.Batch[0]
 		if err := c.confirm(ctx, *p); err != nil {
@@ -289,7 +307,11 @@ func (c coordinator) approve(ctx context.Context, p *Progress, id string) error 
 		if err != nil {
 			return err
 		}
-		if a.ID != x.PreviousID || a.Image != x.PreviousImage || !c.now().Before(x.Expires) {
+		now := c.now()
+		if p.batchExpired(now) {
+			return errors.New("Batch expired. Review a fresh batch with rollout next.")
+		}
+		if a.ID != x.PreviousID || a.Image != x.PreviousImage || !x.Expires.IsZero() && !now.Before(x.Expires) {
 			return fmt.Errorf("%s changed or approval expired; review and run rollout next", x.Host)
 		}
 		p.Pending = x.Host
@@ -329,7 +351,7 @@ func (c coordinator) run(ctx context.Context, p Progress, target string) (Progre
 		if !hasArg || c.config.Endpoints[arg] <= 0 {
 			return p, errors.New("choose a configured canary with rollout start:<hostname>")
 		}
-		if p.Status != "" && p.Status != "complete" {
+		if p.Status != "" && p.Status != "complete" && p.Status != "discarded" {
 			return p, errors.New("an active rollout already exists; inspect rollout status")
 		}
 		v, err := c.status(ctx)
@@ -340,19 +362,27 @@ func (c coordinator) run(ctx context.Context, p Progress, target string) (Progre
 		err = c.stage(ctx, &p)
 		return p, err
 	}
-	if p.SchemaVersion != 1 || p.Binding != binding {
+	if p.SchemaVersion != 1 || p.Binding != binding || p.Status == "discarded" {
 		return p, errors.New("no matching active rollout; check inventory, endpoint settings and rollout status")
 	}
 	var err error
 	switch {
 	case target == "next":
 		err = c.stage(ctx, &p)
+	case op == "discard" && hasArg:
+		// Recheck under the coordinator lock. Another operator might have
+		// staged a batch or dispatched an Agent since the status check.
+		if !p.canDiscard() || !plan.ValidID.MatchString(arg) || arg != p.Approval && arg != p.discardID() {
+			return p, errors.New("Use the full discard ID from rollout status. Resolve any pending verification first.")
+		}
+		p.Batch, p.Approval, p.Status, p.Next = nil, "", "discarded", "rollout status"
+		err = c.save(p)
 	case op == "approve" && hasArg:
 		err = c.approve(ctx, &p, arg)
 	case target == "resume":
 		err = c.verify(ctx, &p)
 	default:
-		err = errors.New("expected rollout start:<hostname>, approve:<id>, next, resume or status")
+		err = errors.New("expected rollout start:<hostname>, approve:<id>, discard:<id>, next, resume or status")
 	}
 	return p, err
 }

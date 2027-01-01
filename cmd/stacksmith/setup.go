@@ -274,7 +274,7 @@ func (g *guide) setupField(s *base.Setup, field string) error {
 		label := "Cloudflare token"
 		if field == "secret" {
 			g.p.text("Before sharing the secret, confirm that " + s.Address + " can read GET /api/status over HTTPS on " + cfg.Server + ". Ask for status access only. The Agent needs no sign-in access.")
-			g.p.text("Before registration, only that Server should be able to reach this Agent on TCP 9001.")
+			g.p.text("Check the private route before registering the environment in Portainer. Only that Server should reach the Agent on TCP 9001. Status access alone does not register it.")
 			g.p.text("Use the existing Server's AGENT_SECRET. Get it privately from its administrator.")
 			label = "Shared Agent secret"
 		} else {

@@ -158,9 +158,24 @@ func (c *upgradeService) runningImage(raw, meta, arch string) error {
 	var record struct {
 		ID, Image               string
 		ImageManifestDescriptor *imageDescriptor
+		State                   struct {
+			Running   bool
+			StartedAt string
+		}
 	}
 	if len(raw) > discovery.MaxProbeBytes || json.Unmarshal([]byte(raw), &record) != nil || record.ID != c.ContainerID || record.Image != c.ImageID {
 		return errors.New("The local container changed or is unavailable. Check status and review the upgrade again.")
+	}
+	// A Docker restart can leave both the container and image IDs intact.
+	// Keep the exact start time for the locked comparison and worker check.
+	// Inert registry fixtures can identify an image without running it.
+	c.StartedAt = ""
+	if record.State.Running {
+		started, err := time.Parse(time.RFC3339Nano, record.State.StartedAt)
+		if err != nil || started.IsZero() {
+			return errors.New("Cannot confirm when " + c.label() + " started. Check the running container before upgrading.")
+		}
+		c.StartedAt = record.State.StartedAt
 	}
 	var image localImage
 	if len(meta) > discovery.MaxProbeBytes || json.Unmarshal([]byte(meta), &image) != nil ||
@@ -190,8 +205,10 @@ func (c *upgradeService) runningImage(raw, meta, arch string) error {
 // a DNS lookup, contacts Portainer or starts a service.
 type localProject struct {
 	Upgrade
-	target   recovery.StatusTarget
-	loginURL string
+	target      recovery.StatusTarget
+	loginURL    string
+	env         []byte
+	definitions map[string][]byte
 }
 
 func readProject(ctx context.Context, s discovery.Snapshot) (localProject, error) {
@@ -232,6 +249,7 @@ func readProject(ctx context.Context, s discovery.Snapshot) (localProject, error
 	u.Config.StatusURL = u.Server.StatusURL()
 	files := []string{sum(status)}
 	if routing {
+		u.definitions = make(map[string][]byte)
 		if err := base.VerifyFilter(ctx); err != nil {
 			return u, err
 		}
@@ -258,16 +276,28 @@ func readProject(ctx context.Context, s discovery.Snapshot) (localProject, error
 			if err != nil || len(data) == 0 || len(data) > 1<<20 {
 				return u, errors.New("The private Compose project is missing, unsafe or incomplete. Preserve the current files for review.")
 			}
-			files = append(files, sum(data))
-			if path == coreDir+"/docker-compose.yml" && bytes.Contains(data, []byte("./stacksmith.svg")) {
+			switch path {
+			case coreDir + "/docker-compose.yml", coreDir + "/traefik.yml":
+				for i := range u.Services {
+					c := &u.Services[i]
+					if c.file() == path {
+						c.FileHash = sum(data)
+						u.definitions[c.Name] = data
+					}
+				}
+			case coreDir + "/admin-password":
+				u.PasswordDigest = sum(data)
+			}
+			if path == coreDir+"/docker-compose.yml" && hasLogo(data) {
 				u.Logo = true
 				logo, err := state.Read(coreDir + "/stacksmith.svg")
 				if err != nil || len(logo) == 0 {
 					return u, errors.New("Check the Portainer logo file mounted by the protected project.")
 				}
-				files = append(files, sum(logo))
+				u.LogoDigest = sum(logo)
 			}
 			if path == coreDir+"/.env" {
+				u.env, u.EnvDigest = data, sum(data)
 				u.loginURL = u.target.LoginURL(data)
 				for line := range strings.SplitSeq(string(data), "\n") {
 					if ip, ok := strings.CutPrefix(line, "TRAEFIK_TAILSCALE_IP="); ok {
@@ -330,6 +360,9 @@ func Recognize(ctx context.Context, s discovery.Snapshot) (Retained, error) {
 
 func readInstallation(ctx context.Context, s discovery.Snapshot) (Upgrade, error) {
 	project, err := readProject(ctx, s)
+	if err == nil {
+		err = project.compareDefinitions(ctx, base.ManagedDefinition, composeHash)
+	}
 	u := project.Upgrade
 	if err != nil {
 		return u, err
@@ -348,6 +381,9 @@ func readInstallation(ctx context.Context, s discovery.Snapshot) (Upgrade, error
 		}
 		if err := inspectRunning(ctx, c, s.Arch); err != nil {
 			return u, err
+		}
+		if c.StartedAt == "" {
+			return u, errors.New("Cannot confirm " + c.label() + " is running. Check its status before upgrading.")
 		}
 		if !numericVersion.MatchString(c.Current) {
 			return u, errors.New("Check the running service versions. A stable numeric version is required.")

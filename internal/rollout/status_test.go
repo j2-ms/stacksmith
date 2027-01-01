@@ -37,6 +37,7 @@ func TestSavedStatus(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t)
+			h.legacy = tc.name == "expired"
 			h.must(t, "start:alpha")
 			approval := h.stored.Approval
 			if tc.pending {
@@ -89,7 +90,7 @@ func TestSavedStatus(t *testing.T) {
 				t.Fatalf("unexpected read %q", path)
 				return nil, os.ErrPermission
 			}
-			got, err := run(t.Context(), h.inv, "status", read, h.now)
+			got, err := run(t.Context(), h.inv, "status", read, h.now, h.executable)
 			if err != nil || !slices.Equal(reads, []string{progressPath, settingsPath}) {
 				t.Fatal(err, reads)
 			}
@@ -121,6 +122,7 @@ func TestSavedStatus(t *testing.T) {
 
 func TestStatusCannotConsumeOrExtendAnApproval(t *testing.T) {
 	h := newHarness(t)
+	h.legacy = true
 	h.must(t, "start:bravo")
 	first := h.stored.Approval
 	h.must(t, "status")
@@ -149,8 +151,45 @@ func TestIdleStatusNeedsOnlyProgress(t *testing.T) {
 			t.Fatalf("unexpected read %q", path)
 		}
 		return nil, os.ErrNotExist
-	}, h.now)
+	}, h.now, h.executable)
 	if err != nil || got.Status != "idle" {
 		t.Fatal(got, err)
+	}
+}
+
+func TestStaleRolloutCanBeWithdrawnWithoutRevealingApproval(t *testing.T) {
+	for _, legacy := range []bool{false, true} {
+		h := newHarness(t)
+		h.legacy = legacy
+		h.must(t, "start:alpha")
+		id, calls := h.stored.Approval, h.calls
+		if legacy {
+			h.clock = h.clock.Add(plan.Lifetime)
+		} else {
+			h.executable = plan.Digest("reinstalled")
+		}
+		status := h.savedStatus(h.stored)
+		token, ok := strings.CutPrefix(status.Discard, "rollout discard:")
+		if !ok || token == id || !plan.ValidID.MatchString(token) || status.Approval != "" || status.ValidSaved() {
+			t.Fatal(status)
+		}
+		if h.step("approve:"+token) == nil || h.step("discard:"+plan.Digest("another batch")) == nil {
+			t.Fatal("accepted a mismatched batch decision")
+		}
+		h.must(t, "discard:"+token)
+		if h.calls != calls || h.stored.Status != "discarded" || !h.stored.ValidSaved() || h.step("discard:"+token) == nil {
+			t.Fatal("withdrawal contacted a host or was reusable")
+		}
+	}
+}
+
+func TestClosedRolloutCannotHideUnfinishedWork(t *testing.T) {
+	for _, status := range []string{"discarded", "complete"} {
+		for _, p := range []Progress{{Pending: "alpha"}, {Approval: plan.Digest("pending")}, {Batch: []batchPlan{{Host: "alpha"}}}} {
+			p.SchemaVersion, p.Status = 1, status
+			if p.ValidSaved() {
+				t.Fatal("accepted unfinished work as closed", p)
+			}
+		}
 	}
 }

@@ -53,7 +53,7 @@ func readDigest(ctx context.Context, id string) (string, error) {
 	return "", errors.New("cannot establish running registry image digest")
 }
 
-func (repo repository) archive(ctx context.Context, c Change, cfg settings) (receipt, error) {
+func (repo repository) archive(ctx context.Context, c Change, cfg settings, record attempt) (receipt, error) {
 	r := receipt{Target: c.Target, Host: c.Host, Source: c.Source, ImageID: c.ImageID, ContainerID: c.ContainerID, Version: cfg.Version, Created: time.Now().UTC()}
 	var err error
 	r.RepoDigest, err = readDigest(ctx, c.ImageID)
@@ -79,10 +79,13 @@ func (repo repository) archive(ctx context.Context, c Change, cfg settings) (rec
 		}
 	}
 	defer reader.Close()
-	return repo.save(ctx, r, reader)
+	return repo.save(ctx, r, reader, func(r receipt) error {
+		record.Snapshot, record.ReceiptDigest = r.Snapshot, plan.Digest(r)
+		return record.save()
+	})
 }
 
-func (repo repository) save(ctx context.Context, r receipt, reader io.Reader) (receipt, error) {
+func (repo repository) save(ctx context.Context, r receipt, reader io.Reader, record func(receipt) error) (receipt, error) {
 	hash := sha256.New()
 	cmd := repo.restic(ctx, "backup", "--json", "--stdin", "--stdin-filename", r.Target+".tar.gz",
 		"--tag", "service="+r.Target, "--tag", "version="+r.Version, "--tag", "image="+r.RepoDigest)
@@ -96,7 +99,12 @@ func (repo repository) save(ctx context.Context, r receipt, reader io.Reader) (r
 		return r, err
 	}
 	r.Checksum = hex.EncodeToString(hash.Sum(nil))
-	progress.Step(ctx, "Reading back the encrypted snapshot and checking the archive")
+	// Capture the new snapshot before a potentially long readback. The
+	// separate receipt is published only after all verification succeeds.
+	if err := record(r); err != nil {
+		return r, err
+	}
+	progress.Step(ctx, "Reading back the new encrypted snapshot to check the archive before saving its receipt")
 	digest, err := repo.verify(ctx, r.Snapshot, io.Discard)
 	if err != nil || digest != r.Checksum {
 		return r, errors.New("backup readback or structural verification failed, no receipt published")

@@ -27,12 +27,12 @@ and check what happens to an existing installation.
    the [automation contract](docs/operators.md#agent-contract). With `--json`,
    expect one JSON value on stdout and empty stderr even on a handled error.
 
-Stacksmith doesn't yet depend on [j2-ms/cli](https://github.com/j2-ms/cli).
-[Issue #73](https://github.com/j2-ms/stacksmith/issues/73) tracks the move
-to the [shared Go components](https://github.com/j2-ms/cli/blob/main/USAGE.md).
-Adding a [reviewed revision](https://github.com/j2-ms/cli/blob/main/USAGE.md#ship-a-reviewed-revision)
-to `go.mod` and updating `go.sum` are part of that migration. In the
-meantime, propose reusable behavior in the shared library.
+Use the [shared Go components](https://github.com/j2-ms/cli/blob/main/USAGE.md)
+for human output. Stacksmith chooses the tasks, checks, evidence and safe
+actions. The library lays them out. Keep commands and paths literal, protect
+credentials, and keep machine documents and license bytes out of the
+renderer. When updating the [reviewed revision](https://github.com/j2-ms/cli/blob/main/USAGE.md#ship-a-reviewed-revision),
+check `go.mod`, `go.sum`, [notices](NOTICE) and [the dependency check](tests/verify-licenses.py).
 
 ## Build and test
 
@@ -42,7 +42,7 @@ From a reviewed checkout with a supported Go toolchain matching [CI](.github/wor
 go mod verify &&
   go build -trimpath -o stacksmith ./cmd/stacksmith &&
   ./stacksmith --version &&
-  ./stacksmith inspect --help
+  ./stacksmith setup --help
 ```
 
 On Windows, use PowerShell instead.
@@ -53,7 +53,7 @@ if ($LASTEXITCODE -ne 0) { throw "Check the dependencies." }
 go build -trimpath -o stacksmith.exe ./cmd/stacksmith
 if ($LASTEXITCODE -ne 0) { throw "Build failed." }
 .\stacksmith.exe --version
-.\stacksmith.exe inspect --help
+.\stacksmith.exe setup --help
 ```
 
 Expect `dev` for a local build. Use `./stacksmith` or `.\stacksmith.exe` in place of `stacksmith` until it is on your PATH.
@@ -63,7 +63,7 @@ Expect `dev` for a local build. Use `./stacksmith` or `.\stacksmith.exe` in plac
 | Task | Start here | Focused check |
 | --- | --- | --- |
 | Commands, help, prompts and reports | [CLI](cmd/stacksmith) | `go test ./cmd/stacksmith` |
-| Docker, Tailscale and pre-install probes | [Discovery](internal/discovery) | `go test ./internal/discovery` |
+| Docker inventory, Tailscale and health checks | [Discovery](internal/discovery) | `go test ./internal/discovery` |
 | SSH, inventory and canary batches | [Fleet](internal/fleet) and [rollout](internal/rollout) | `go test ./internal/fleet ./internal/rollout` |
 | Approval, journal or host lock | [Control](internal/control), [plan](internal/plan) and [state](internal/state) | `go test ./internal/plan ./internal/control` |
 | Bootstrap, adoption and socket access | [Base](internal/base), [adoption](internal/adopt), [filter](internal/filter) | `go test ./internal/base ./internal/adopt ./internal/filter` |
@@ -81,7 +81,7 @@ For [artwork](assets/brand/README.md) changes, check [the Portainer SVG](brand.g
 
 Keep the [install command](README.md#install-the-cli) stable across releases. Review [launcher trust and verifier changes](docs/releasing.md#maintain-the-verifier-pins) separately.
 
-For a small help change, edit [the command topics](cmd/stacksmith/help.go), add a transcript expectation and run the focused CLI tests. Inspect the result with `./stacksmith inspect --help`. No Docker, SSH or credentials are needed.
+For a small help change, edit [the command topics](cmd/stacksmith/help.go), add a transcript expectation and run the focused CLI tests. Inspect the result with `./stacksmith setup --help`. No Docker, SSH or credentials are needed.
 
 ```sh
 go mod verify
@@ -97,7 +97,6 @@ Format changed Go files with `gofmt`. On Linux, run the following as an ordinary
 go test -race -count=1 ./...
 python3 tests/terminal.py
 python3 tests/docs.py
-python3 -m unittest discover -s internal/discovery -v
 python3 -m unittest discover -s internal/maintenance/assets -v
 bash tests/verify-release.sh
 shellcheck scripts/start scripts/build-installer scripts/recover tests/verify-release.sh
@@ -112,10 +111,10 @@ A reviewed catalogue can be checked with `STACKSMITH_TEST_CATALOG=/absolute/chec
 
 Use a **disposable Linux runner** for [Core CI](.github/workflows/ci.yml). Never run live scripts with access to a workstation, production Docker socket, real tailnet, production credentials or existing service state. Use only synthetic inventories, identities and data. Destroy the isolated environment after collecting sanitized results.
 
-- The Linux job checks privileged catalogue ownership, Docker adoption, refusal on drift and replay, encrypted recovery, Traefik routing, timer preservation and observer permissions. Some scripts create services, bind ports, manipulate accounts or start containers. [Portainer access](internal/base/access_linux_test.go) uses disposable TLS, local addresses and a simulated operator-controlled forward. A [separate namespace](internal/base/ports_linux_test.go) checks that a nonroot process without capabilities cannot bind a free low port, then connects to Traefik on 80 and 443 on both aliases and forces a known collision. It publishes no ports and changes no host settings. The [image check](internal/maintenance/registry_linux_test.go) compares current public Docker manifests and version tags with local Docker metadata without starting the containers.
-- [Maintenance](tests/live-maintenance.sh) checks real systemd timers, including a pause while an updater is running. A [separate boot test](tests/boot-maintenance.sh) starts a network-isolated systemd guest twice with the same private filesystem. It checks that a timer paused through the CLI stays disabled after the second boot. The runner itself never reboots.
+- The Linux job checks privileged catalogue ownership, Docker adoption, refusal on drift and replay, encrypted recovery, Traefik routing, timer preservation and [observer access](tests/observer.sh) on real systemd. Some scripts create services, bind ports, manipulate accounts or start containers. [Portainer access](internal/base/access_linux_test.go) uses disposable TLS, local addresses and a simulated operator-controlled forward. A [separate namespace](internal/base/ports_linux_test.go) checks that a nonroot process without capabilities cannot bind a free low port, then connects to Traefik on 80 and 443 on both aliases and forces a known collision. It publishes no ports and changes no host settings. The [image check](internal/maintenance/registry_linux_test.go) compares current public Docker manifests and version tags with local Docker metadata without starting the containers.
+- [Maintenance](tests/live-maintenance.sh) checks real systemd timers, including a pause while an updater is running. A [separate boot test](tests/boot-maintenance.sh) starts a network-isolated systemd guest with a protected copy of the CLI. It verifies observer retirement and then checks that a timer paused through the CLI stays disabled across two more boots. The runner itself never reboots.
 - The native AMD64 and ARM64 jobs [rebuild v0.1.0 through v0.6.0](docs/releasing.md#reproduction-and-tests) and exercise the README installer, upgrades, offline recovery and rollback. Three synthetic versions cover a stable installation, a one-time CLI trial and a later stable update. [First update and interruption tests](tests/offline-recovery.py) exercise the actual older updaters. `tests/cli-release.py` writes system paths inside a network-disabled disposable container with simulated downloads and signatures. Run it through the job, never directly on a host. The [operator session test](tests/operator-session.py) simulates sign-in under an ordinary UID. A separate administrator process checks the exact request. Neither modifies sudo policy.
-- Both architectures run [readiness](tests/readiness.py) and [guided setup](tests/setup.py) with the release candidate in network-disabled containers. These tests use synthetic inventories, real socket binds and pseudoterminals. Check that the token never appears on either output stream and that signals during hidden input restore terminal echo.
+- Both architectures run [readiness](tests/readiness.py), [guided setup](tests/setup.py) and [removal](tests/uninstall.py) with the release candidate in network-disabled containers. These tests use synthetic inventories, real socket binds and pseudoterminals. Removal uses simulated Docker and systemd responses. It covers the Server, Agent, Traefik, filter, retained volumes and interrupted erasure. Check that the token never appears on either output stream and that signals during hidden input restore terminal echo.
 - Fresh containers on each architecture download and verify signed v0.3.0 through v0.6.0 in strict mode, compare installed bytes with the recorded digests and check temporary Cosign cleanup. Each needs public HTTPS access to GitHub and Sigstore and the distribution's curl package. It has no credentials, writable host paths or Docker socket.
 - For changes to the operator path, check the [terminal walkthrough](tests/terminal.py) and [documentation tests](tests/docs.py). Feedback from operators and contributors after release informs subsequent versions. Public signing, real DNS, tailnet access, authenticated Portainer rollout and recovery cutover remain separate operator decisions.
 
@@ -140,6 +139,13 @@ Server and authorization for a restricted private connection. Give the
 two setup goals to different newcomers. Stop at a missing prerequisite
 or uncertain result. Pause observation during private input.
 
+After sign-in, ask which host and workloads they can see. Record whether
+Portainer opened on Home or the Environment Wizard and whether they could
+return using the existing account. Check access from an [allowed and a
+denied or revoked test device](docs/bootstrap.md#check-access-from-another-device).
+Record only the access role and the outcome. A successful HTTPS check
+does not demonstrate a browser sign-in.
+
 Keep the goal, first hesitation, counts of lookups, repeated decisions
 and interruptions, and whether the person finished, stopped safely or
 needed help. Exclude names, commands containing private data, IDs and
@@ -149,6 +155,15 @@ Record returning operators separately. After a disconnect or an eligible
 CLI reinstall, can they recognize their saved work, decline management
 and confirm the same services and settings remain? Keep scripted
 checks separate from both kinds of operator experience.
+
+For an [authorized candidate trial](docs/release.md#try-one-cli-candidate),
+use a disposable installation with running services and a compatible stable
+reader. Have a returning operator check an ordinary task, its data and
+history before the trial. From a fresh session, ask them to locate the
+previous executable, explain what the offline check established and decide
+whether it is safe to return. Repeat the checks on the candidate and after
+returning to stable. Record where help was needed or why the trial stopped.
+Leave this exercise open when a compatible candidate or permission is missing.
 
 ## Submit a pull request
 

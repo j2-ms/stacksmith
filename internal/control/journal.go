@@ -25,15 +25,20 @@ type journalRecord struct {
 
 func (r Receipt) sameOperation(other Receipt) bool {
 	return r.ID == other.ID && r.Host == other.Host && r.Action == other.Action &&
-		r.Target == other.Target && r.Tag == other.Tag && r.Commit == other.Commit && r.Previous == other.Previous
+		r.Target == other.Target && r.Tag == other.Tag && r.Commit == other.Commit && r.Previous == other.Previous &&
+		(r.Retirement == nil && other.Retirement == nil || plan.Digest(r.Retirement) == plan.Digest(other.Retirement))
 }
 
 // A successful upgrade requires a result for each service in one supported
 // installation. An interrupted dispatch has no such evidence. Never accept
 // a skipped or unconfirmed service as part of an applied receipt.
 func (r Receipt) validComponents() bool {
-	if r.Action != "upgrade" || r.Status == "started" || r.StoppedBefore == "dispatch" {
+	if r.Status == "started" || r.StoppedBefore == "dispatch" {
 		return len(r.Components) == 0
+	}
+	if r.Action != "upgrade" {
+		// Earlier v1 maintenance receipts have no component detail.
+		return len(r.Components) == 0 || maintenance.ValidUpdateResults(r.Action, r.Target, r.Status, r.Components)
 	}
 	if r.Target != "" || !maintenance.ValidResults(r.Components) {
 		return false

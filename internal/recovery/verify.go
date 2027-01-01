@@ -82,6 +82,30 @@ type VerifiedBackup struct {
 	Expires                            time.Time
 }
 
+// The same encrypted archive must be checked independently at every gate.
+// Tell a returning operator why we're reading it again.
+type BackupCheck int
+
+const (
+	ForReview BackupCheck = iota
+	AfterApproval
+	AfterDownloads
+	BeforeRestart
+)
+
+func (check BackupCheck) message() string {
+	switch check {
+	case AfterApproval:
+		return "Rechecking the Portainer backup against the approved Server change"
+	case AfterDownloads:
+		return "Checking the Portainer backup again after image downloads, before restarting the Server"
+	case BeforeRestart:
+		return "Checking the Portainer backup again before restarting the Server with the new settings"
+	default:
+		return "Reading the encrypted Portainer backup to check it matches the running Server for this review"
+	}
+}
+
 // VerifyServerBackup keeps the narrow update-server action on its original
 // service-only path. It uses the same gate as a one-time local upgrade.
 func VerifyServerBackup(ctx context.Context, imageID string) (VerifiedBackup, error) {
@@ -93,12 +117,12 @@ func VerifyServerBackup(ctx context.Context, imageID string) (VerifiedBackup, er
 	if err != nil {
 		return VerifiedBackup{}, err
 	}
-	return VerifyForUpgrade(ctx, s, endpoint, imageID)
+	return ForReview.VerifyForUpgrade(ctx, s, endpoint, imageID)
 }
 
 // VerifyForUpgrade never writes the repository, replaces a receipt or sends
 // an API key. Confirm the administration route even for a reusable backup.
-func VerifyForUpgrade(ctx context.Context, s discovery.Snapshot, endpoint Server, imageID string) (VerifiedBackup, error) {
+func (check BackupCheck) VerifyForUpgrade(ctx context.Context, s discovery.Snapshot, endpoint Server, imageID string) (VerifiedBackup, error) {
 	if err := ctx.Err(); err != nil {
 		return VerifiedBackup{}, err
 	}
@@ -120,7 +144,7 @@ func VerifyForUpgrade(ctx context.Context, s discovery.Snapshot, endpoint Server
 		return VerifiedBackup{}, err
 	}
 	proof, err := checkBackup(r, s, admin, imageID, time.Now, func() (string, error) {
-		progress.Step(ctx, "Reading and verifying the encrypted Portainer backup")
+		progress.Step(ctx, check.message())
 		return (repository{root: cfg.Repository, target: server}).verify(ctx, r.Snapshot, io.Discard)
 	})
 	if ctx.Err() != nil {

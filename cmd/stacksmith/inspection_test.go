@@ -35,18 +35,12 @@ func TestAdviceStopsAtLastConfirmedStep(t *testing.T) {
 		request, diagnosis, usage string
 		row                       bool
 	}{
-		{"inspect", "expected a destination", "inspect", false},
-		{"inspect invalid@host:22", "expected a destination", "inspect", false},
-		{"inspect operator@compute --host probe", "single SSH destination", "inspect", false},
-		{"inspect --host probe --inventory missing.yml", "missing.yml", "", false},
-		{"inspect --fleet --inventory bad.yml", "bad.yml", "", false},
-		{"inspect --host absent", "fleet.yml", "", false},
+		{"status --host probe --inventory missing.yml", "missing.yml", "", false},
+		{"status --fleet --inventory bad.yml", "bad.yml", "", false},
+		{"status --host absent", "fleet.yml", "", false},
 		{"apply --plan short", "full 64-character plan ID", "apply", false},
 		{"apply --host probe --inventory missing.yml", "expected apply --plan", "apply", false},
 		{"apply --plan " + id + " --host probe --inventory missing.yml", "missing.yml", "", false},
-		{"inspect operator@compute", "start local tailscale", "", false},
-		{"doctor operator@compute", "start local tailscale", "", false},
-		{"inspect --fleet", "start local tailscale", "", true},
 		{"apply --plan " + id + " --host probe", "start local ssh", "", true},
 	} {
 		t.Run(tc.request, func(t *testing.T) {
@@ -90,7 +84,7 @@ func TestAdviceStopsAtLastConfirmedStep(t *testing.T) {
 					if out.Len() != 0 {
 						t.Fatal(out.String())
 					}
-					if tc.usage != "" && !strings.Contains(message, "\nstacksmith "+tc.usage+" --help\n") {
+					if tc.usage != "" && !strings.Contains(message, "\nstacksmith "+tc.usage+" --help") {
 						t.Fatal(message)
 					}
 				}
@@ -128,13 +122,6 @@ func TestRecoveryAdviceDependsOnConfirmedStep(t *testing.T) {
 }
 
 func TestInspectionSuppressesUntrustedDiagnostics(t *testing.T) {
-	inv := fleet.Inventory{Hosts: map[string]fleet.Host{"probe": {Address: "operator@compute"}}}
-	rows, code, err := inspectFleet(t.Context(), inv, "probe", func(context.Context, string) (discovery.Snapshot, error) {
-		return discovery.Snapshot{}, errors.New("private\n\x1b[32muntrusted")
-	})
-	if err != nil || code != 1 || len(rows) != 1 || rows[0].Error == "" || strings.Contains(rows[0].Error, "private") {
-		t.Fatal(rows, code, err)
-	}
 	for _, path := range []string{"private\nname", "https://private.example/path", "private\x1b[32m"} {
 		msg := (inventoryError{"Inventory unavailable", path}).Error()
 		if strings.Contains(msg, "private") || !strings.Contains(msg, "--inventory") {
@@ -158,8 +145,8 @@ func TestInteractiveCommandsRejectConflictingScopeAndChangeOptions(t *testing.T)
 
 func TestPlainCommandsDoNotEnterInteractiveTasks(t *testing.T) {
 	for _, command := range []string{
-		"status", "doctor", "inspect operator@alias", "inspect --fleet", "catalog list",
-		"inspect operator@alias --verbose", "inspect --host alpha --verbose", "inspect --fleet --verbose",
+		"status", "doctor", "catalog list",
+		"status --verbose", "status --host alpha --verbose", "doctor --fleet --verbose",
 		"work", "work removal", "uninstall cli --plan",
 	} {
 		o, err := parse(strings.Fields(command))
@@ -196,7 +183,7 @@ func TestBriefAndDoctorReportAvailableEvidence(t *testing.T) {
 		result               any
 		command, want, avoid string
 	}{
-		{report{Host: "local", Findings: []discovery.Finding{check}}, "doctor", "container.health", "stacksmith doctor --verbose"},
+		{report{Host: "local", Findings: []discovery.Finding{check}}, "doctor", "Container health", "0 containers"},
 		{brief{Checks: map[string]map[string]int{"failed": {"container.health": 3}}}, "brief --verbose", "failed 3 container.health", "stacksmith brief"},
 		{brief{}, "brief", "Health summary", "container.health"},
 	} {

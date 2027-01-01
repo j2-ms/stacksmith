@@ -57,7 +57,7 @@ func TestDeferralShowsResumeCommand(t *testing.T) {
 			if code := g.directReview(testPlan()); code != 0 {
 				t.Fatal(code, out.String())
 			}
-			_, hint, ok := strings.Cut(out.String(), "Saved until")
+			_, hint, ok := strings.Cut(out.String(), "Saved the review")
 			if !ok || !strings.Contains(hint, "\nstacksmith resume\n") || strings.Contains(hint, "apply --plan") || strings.Contains(hint, "> ") {
 				t.Fatalf("width=%d answer=%q: %s", width, answer, out.String())
 			}
@@ -103,11 +103,11 @@ func TestResumeUsesListedIDAndCannotApplyBySelection(t *testing.T) {
 				t.Fatalf("%q: exit %d calls %v, wanted %v, %s", tc.input, code, calls, tc.want, out.String())
 			}
 			text := out.String()
-			if strings.Count(text, "compute - Saved work") != 1 || !strings.Contains(text, "Enter a record number") ||
-				!strings.Contains(strings.Join(strings.Fields(text), " "), "Select an unused change to review it.") || strings.Contains(text, "Saved work (read only)") {
+			if strings.Count(text, "compute: Saved work") != 1 || !strings.Contains(text, "Enter a record number") ||
+				!strings.Contains(strings.Join(strings.Fields(text), " "), "Ready to review (nothing started)") || strings.Contains(text, "Saved work (read only)") {
 				t.Fatal("resume must identify the host and explain how to open a record", text)
 			}
-			if !strings.Contains(text, "\n"+id+"\n") || strings.Contains(text, "apply --plan") || strings.Contains(text, "Decision") ||
+			if strings.Contains(text, "\n"+id+"\n") != strings.Contains(tc.input, "details") || strings.Contains(text, "apply --plan") || strings.Contains(text, "Decision") ||
 				strings.Contains(text, "Type details for the saved review.") != slices.Contains(tc.want, "work "+id) ||
 				strings.Contains(text, "Original impact") != strings.Contains(tc.input, "details") {
 				t.Fatal(text)
@@ -120,7 +120,7 @@ func TestResumeVerboseIncludesOlderWorkInOneReport(t *testing.T) {
 	recent := savedItem(testPlan())
 	recent.Action, recent.Target = "update", ""
 	older := recent
-	older.ID, older.Status = strings.Repeat("a", 64), "expired"
+	older.ID, older.Status, older.Expires = strings.Repeat("a", 64), "expired", recent.Created.Add(-24*time.Hour)
 	for _, command := range []string{"resume", "resume --verbose"} {
 		var out bytes.Buffer
 		g := simulatedTask(t, &out, "\n")
@@ -140,7 +140,7 @@ func TestResumeVerboseIncludesOlderWorkInOneReport(t *testing.T) {
 			t.Fatal(code, out.String())
 		}
 		text := out.String()
-		if strings.Count(text, recent.ID) != 1 || strings.Count(text, "> ") != 1 ||
+		if strings.Contains(text, recent.ID) != all || strings.Count(text, "> ") != 1 ||
 			!strings.Contains(text, "routine service update") || strings.Contains(text, older.ID) != all ||
 			strings.Contains(text, "Approval expiry") != all || strings.Contains(text, "resume --verbose") == all {
 			t.Fatal(command, text)

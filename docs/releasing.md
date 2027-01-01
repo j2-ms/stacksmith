@@ -63,10 +63,12 @@ Use one fresh numeric tag for the entire trial. For example, a candidate for `v0
 
 ### Before publishing
 
-1. Check that the latest stable release is immutable, includes trial support and is at least v0.6.0. Demonstrate offline recovery to this stable version on a disposable installation. Include an interrupted replacement, an unusable candidate and retained settings and journals. Stop if the stable version cannot read the resulting state.
+1. Check that the latest stable release is immutable, includes trial support and is at least v0.6.0. Demonstrate offline recovery to this stable version on a disposable installation. Include an interrupted replacement, an unusable candidate, deferred and discarded reviews, retained settings and journals. Confirm the restored CLI can read that work. Stop if the stable version cannot read the resulting state.
 2. Include `.github/trial-base` in the candidate's reviewed source. Put the exact compatible stable tag followed by one LF in that file. It records the compatibility decision at the commit verified by every signature. It cannot prove compatibility by itself. Remove it in a reviewed change before a future direct stable release, or update it for the next trial.
 3. Have a repository administrator confirm [immutable releases are enabled](https://docs.github.com/en/rest/repos/repos#check-if-immutable-releases-are-enabled-for-a-repository) before granting publication approval. The setting can change after a previous release. The workflow lacks administration access. It requires your confirmation and checks the published release itself. If immutability is missing, the prerelease can be public but verification, trial and promotion stop.
 4. Review the public notes and notification impact. [Creating a release triggers notifications](https://docs.github.com/en/rest/releases/releases#create-a-release), including a public prerelease. Do not rely on a second announcement when its channel changes. Ordinary installs and updates ignore prereleases. Older strict verifiers accept independently specified numeric tags and commits without checking the channel. Never approve that override for a trial.
+
+**When introducing v2 reviews**, ship a compatible reader on stable before offering a trial that writes them. The [compatibility test](../internal/cliupdate/release_test.go) rejects a `.github/trial-base` declaration for v0.6.0 or earlier while this source writes v2 reviews. Passing that check alone cannot establish compatibility with a later stable release. The [disposable fixture](../tests/offline-recovery.py) exercises the actual v0.6.0 client's preparation, a synthetic candidate and return with only v1 work. A separate case preserves a newer discarded draft and checks that the restored v0.6.0 reader reports uncertainty. Neither simulation authorizes publication or substitutes for a separately approved operator trial.
 
 ### Publish one candidate
 
@@ -119,7 +121,11 @@ The [pinned launcher](../scripts/start) is also the verifier embedded in each CL
 
 [Build the signed installer](../scripts/build-installer) with the independent [recovery tool](../scripts/recover). The original launcher calls the signed installer in its private staging directories. The installer recognizes this call after signature and checksum verification and installs the helper before the launcher publishes the CLI. Regular downloads and verification must leave the host alone. The CLI embeds the identical helper for updates. A conflicting helper stops installation or update.
 
-Keep the [first-update command](release.md#prepare-the-first-update) tied to a reviewed commit and its SHA-256. Check that the public download matches `scripts/recover` byte for byte. An installed helper survives CLI removal. Before changing its bytes, provide a [reviewed migration for existing helpers](https://github.com/j2-ms/stacksmith/issues/86) and test update, reinstall and rollback across versions. Keep earlier downloads available. Replace the fixed-byte test only once those migration tests pass.
+Keep the [first-update command](release.md#prepare-the-first-update) pinned to its [original source](https://github.com/j2-ms/stacksmith/blob/08ab1d0d0c6b9709478d680a5a5edbefd9f06b90/scripts/recover) and SHA-256. Never substitute a later file under that pin. The [updater](../internal/cliupdate/recovery_linux.go) recognizes only its embedded bytes and explicitly reviewed earlier digests. The signed installer uses the same rule. CLI-only removal retains both the active and saved recovery tools.
+
+Before shipping a different helper, add the previous exact digest to both trust lists and keep its immutable source available. Check that the new tool reads all earlier plan, receipt and recovery formats. Exercise the previous first-update instructions, a trial, two successive updates and CLI-only removal followed by reinstall. Check that refusing migration preserves both files, and that an interruption on either side of the atomic replacement leaves a working tool. Recheck earlier history without starting the new CLI. A candidate that writes incompatible state cannot safely offer a trial to that stable version.
+
+When changing the Cosign pins, follow these steps.
 
 1. Review the chosen [official Cosign release](https://github.com/sigstore/cosign/releases/tag/v3.1.7), changes, security notices and [Sigstore verification instructions](https://docs.sigstore.dev/cosign/system_config/installation/). Obtain both standalone Linux files and check their provenance with already trusted tools. Never run a download to decide whether to trust it.
 2. Compute `sha256sum cosign-linux-amd64 cosign-linux-arm64`. Compare both results independently with the upstream checksums and release asset digests. Include the version, source, both digests and verification evidence for independent PR review.
@@ -128,7 +134,7 @@ Keep the [first-update command](release.md#prepare-the-first-update) tied to a r
 
 ## Reproduction and tests
 
-Use the clean tagged source on Linux with Go 1.27.5. The workflow rebuilds with a fresh compiler cache, compares binaries byte-for-byte and checks the amd64 CLI version and embedded license files. Compare the fixed pins with `sha256sum scripts/start scripts/recover` and verify that the same launcher installs consecutive releases. Compare the signed installer with `bash scripts/build-installer | cmp - "$assets/install.sh"` and the signed license files with `LICENSE` and `NOTICE` in the tagged source. For v0.1.0 through v0.3.0, the installer was `scripts/verify-release.sh`. For v0.4.0 through v0.6.0, it was `scripts/start`. Signatures include ephemeral credentials and timestamps.
+Use the clean tagged source on Linux with Go 1.27.5. The workflow rebuilds with a fresh compiler cache, compares binaries byte-for-byte and checks the amd64 CLI version and embedded license files. Compare the launcher pin with `sha256sum scripts/start` and each recovery pin with that revision's original file. Verify that the same launcher installs consecutive releases. Compare the signed installer with `bash scripts/build-installer | cmp - "$assets/install.sh"` and the signed license files with `LICENSE` and `NOTICE` in the tagged source. For v0.1.0 through v0.3.0, the installer was `scripts/verify-release.sh`. For v0.4.0 through v0.6.0, it was `scripts/start`. Signatures include ephemeral credentials and timestamps.
 
 ```bash
 (
@@ -148,7 +154,7 @@ Use the clean tagged source on Linux with Go 1.27.5. The workflow rebuilds with 
 )
 ```
 
-When changing Go or dependencies, review the licenses and update `NOTICE` with the applicable texts and attributions. `tests/verify-licenses.py` checks the Apache text, Go and YAML notices and the external module list for both architectures.
+When changing Go or dependencies, review the licenses and update `NOTICE` with the applicable texts and attributions. [The license check](../tests/verify-licenses.py) covers the Apache text, the Go toolchain, YAML, [j2-ms/cli v0.1.1](https://github.com/j2-ms/cli/tree/dd36dd9acbd0a893b5abd8b73efeaf50f31ac9dd) and `golang.org/x/text` v0.37.0 for both architectures. The shared CLI uses the same Apache license text as Stacksmith. The check compares both files byte for byte and checks the attribution in `NOTICE`. Review the exact module revisions in [go.mod](../go.mod) and their checksums in [go.sum](../go.sum).
 
 Core CI runs actionlint and ShellCheck. `python3 tests/docs.py` renders the operator introduction and checks links without publishing. `go test -count=1 ./tests` parses the release workflow and exercises its Bash checks with jq and simulated GitHub responses. `bash tests/verify-release.sh` exercises installer policy and tampering checks offline.
 

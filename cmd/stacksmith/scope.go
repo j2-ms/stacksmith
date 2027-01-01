@@ -10,6 +10,7 @@ import (
 	"github.com/j2-ms/stacksmith/internal/base"
 	"github.com/j2-ms/stacksmith/internal/catalog"
 	"github.com/j2-ms/stacksmith/internal/fleet"
+	"github.com/j2-ms/stacksmith/internal/maintenance"
 	"github.com/j2-ms/stacksmith/internal/plan"
 )
 
@@ -25,6 +26,9 @@ func terminalRequired(command string) error {
 // must never silently broaden a request to the whole fleet.
 func (o *options) validateScope(args []string) error {
 	if len(args) == 0 {
+		if len(o.args) != 0 && o.args[0] == "plan" {
+			return errors.New("Name the change to preview. For example, use plan adopt to check a baseline.")
+		}
 		return nil
 	}
 	cmd, target := o.localCommand()
@@ -37,7 +41,10 @@ func (o *options) validateScope(args []string) error {
 	if err := validateProtectionTarget(cmd, target, false); err != nil {
 		return err
 	}
-	if len(args) > 2 && cmd != "catalog" && cmd != "secrets" && cmd != "update" {
+	if cmd == "work" && target == "discard" && (len(args) != 3 || !plan.ValidID.MatchString(args[2])) {
+		return errors.New("Use work discard with the full 64-character ID from work --verbose.")
+	}
+	if len(args) > 2 && !(cmd == "work" && target == "discard") && cmd != "catalog" && cmd != "secrets" && cmd != "update" {
 		return errors.New("Unexpected extra arguments. Check the command and target.")
 	}
 	if len(o.roots) != 0 {
@@ -55,6 +62,10 @@ func (o *options) validateScope(args []string) error {
 		return errors.New("Use --config only with init or join.")
 	}
 	switch cmd {
+	case "inventory":
+		if target != "check" || o.host != "" || o.all {
+			return errors.New("Use inventory check --inventory FILE to validate one file locally. This check never connects to a host.")
+		}
 	case "status", "discover", "export", "brief":
 		if target != "" {
 			return errors.New("Choose a destination with --host NAME or omit it to check this host.")
@@ -78,6 +89,13 @@ func (o *options) validateScope(args []string) error {
 	case "adopt":
 		if !adopt.ValidComponent(target) {
 			return errors.New("Choose portainer, agent, traefik, maintenance, applications or all.")
+		}
+	case "maintenance":
+		if target == "" && !o.preview && o.args[0] != "plan" && !o.all && o.host == "" {
+			break // choose a local schedule action interactively
+		}
+		if !maintenance.ValidTarget(target) {
+			return errors.New("Choose maintenance install, enable, disable or update. To check the schedule, use status on the host.")
 		}
 	case "join":
 		if target == "" && (o.preview || o.args[0] == "plan" || o.host != "" || o.all) || target != "" && !base.ValidServer(target) {
@@ -109,10 +127,8 @@ func (o *options) validateScope(args []string) error {
 	if cmd == "prepare" && !o.preview && o.args[0] != "plan" {
 		return errors.New("Preview remote file preparation with prepare APP --host NAME --catalog PATH --plan. Use the catalogue path on that Linux host.")
 	}
-	for _, root := range o.roots {
-		if !path.IsAbs(root) || path.Clean(root) != root || !fleet.ValidArgument(root) {
-			return errors.New("Use a clean absolute Linux path without spaces for --catalog on the remote host.")
-		}
+	if err := o.remotePaths(); err != nil {
+		return err
 	}
 	// The SSH transport recognizes the command by its first word. Keep
 	// option/value pairs and the relative order of catalogue roots intact.
@@ -134,6 +150,21 @@ func (o *options) validateScope(args []string) error {
 	return nil
 }
 
+func (o options) remotePaths() error {
+	valid := func(value string) bool {
+		return path.IsAbs(value) && path.Clean(value) == value && fleet.ValidArgument(value)
+	}
+	if o.config != "" && !valid(o.config) {
+		return errors.New("Use a clean absolute Linux path without spaces for --config on the remote host.")
+	}
+	for _, root := range o.roots {
+		if !valid(root) {
+			return errors.New("Use a clean absolute Linux path without spaces for --catalog on the remote host.")
+		}
+	}
+	return nil
+}
+
 func rolloutAction(target string) error {
 	switch target {
 	case "status", "resume", "next":
@@ -141,6 +172,11 @@ func rolloutAction(target string) error {
 	}
 	op, arg, ok := strings.Cut(target, ":")
 	switch op {
+	case "discard":
+		if ok && plan.ValidID.MatchString(arg) {
+			return nil
+		}
+		return errors.New("Use discard:ID with the full ID shown for this action by rollout status.")
 	case "approve":
 		if ok && plan.ValidID.MatchString(arg) {
 			return nil
@@ -152,5 +188,5 @@ func rolloutAction(target string) error {
 		}
 		return errors.New("Use start:HOST with the inventory name of the first Agent to upgrade.")
 	}
-	return errors.New("Choose rollout status, start:HOST, next, approve:ID or resume on the coordinator.")
+	return errors.New("Choose rollout status, start:HOST, next, approve:ID, discard:ID or resume on the coordinator.")
 }

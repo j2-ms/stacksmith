@@ -4,11 +4,9 @@ package control
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"runtime"
 	"slices"
@@ -25,6 +23,7 @@ import (
 	"github.com/j2-ms/stacksmith/internal/plan"
 	"github.com/j2-ms/stacksmith/internal/progress"
 	"github.com/j2-ms/stacksmith/internal/recovery"
+	"github.com/j2-ms/stacksmith/internal/retire"
 	"github.com/j2-ms/stacksmith/internal/state"
 )
 
@@ -37,7 +36,7 @@ type operation struct {
 	run    func() error
 }
 
-func prepare(ctx context.Context, s discovery.Snapshot, r plan.Request) (operation, error) {
+func prepare(ctx context.Context, s discovery.Snapshot, r plan.Request, current string) (operation, error) {
 	// Server readiness reports incomplete inventory alongside any known
 	// conflicts and refuses planning before reading bootstrap credentials.
 	server := r.Action == "init" && (r.Target == "server" || r.Target == "combined")
@@ -77,7 +76,7 @@ func prepare(ctx context.Context, s discovery.Snapshot, r plan.Request) (operati
 		if r.Target != "" || r.Config != "" || len(r.Catalogs) != 0 {
 			return operation{}, errors.New("Use upgrade on the local host without a target or settings.")
 		}
-		if err := upgradeReady(ctx, s.Host); err != nil {
+		if err := updateReady(ctx, s.Host, r); err != nil {
 			return operation{}, err
 		}
 		c, err := maintenance.PlanUpgrade(ctx, s)
@@ -93,11 +92,19 @@ func prepare(ctx context.Context, s discovery.Snapshot, r plan.Request) (operati
 				return operation{}, errors.New("use update or update server")
 			}
 		}
+		// A manual update or newly enabled timer can change the Agent
+		// or its Server. Keep timer pauses and the coordinator's own
+		// version-specific Agent operation available.
+		if target == "update" || target == "update-server" || target == "enable" {
+			if err := updateReady(ctx, s.Host, r); err != nil {
+				return operation{}, err
+			}
+		}
 		c, e := maintenance.Plan(ctx, s, target)
 		return operation{c.Impact, c, func() error { return maintenance.Apply(ctx, c) }}, e
 	case "backup", "restore", "recover":
 		c, e := recovery.Plan(ctx, s, r.Action, r.Target)
-		return operation{c.Impact, &c, func() error { return c.Apply(ctx) }}, e
+		return operation{c.Impact, &c, func() error { return c.Apply(ctx, current) }}, e
 	case "egress":
 		c, e := egress.Plan(ctx, s, r.Target)
 		return operation{c.Impact, c, func() error { return egress.Apply(ctx, c) }}, e
@@ -109,7 +116,7 @@ func build(ctx context.Context, now time.Time, r plan.Request, current, version 
 	var p plan.Plan
 	var op operation
 	var s discovery.Snapshot
-	digest, err := runningDigest()
+	digest, err := state.RunningDigest()
 	if err != nil {
 		return p, op, err
 	}
@@ -120,7 +127,7 @@ func build(ctx context.Context, now time.Time, r plan.Request, current, version 
 		cliupdate.ValidateCandidate(r.Tag) != nil || current == "" && r.Commit != "") {
 		return p, op, cliupdate.ErrCandidateSyntax
 	}
-	if r.ChangesCLI() {
+	if r.ChangesCLI() || r.Action == "uninstall" {
 		if r.Config != "" || len(r.Catalogs) != 0 {
 			return p, op, errors.New("unexpected CLI management inputs")
 		}
@@ -129,10 +136,15 @@ func build(ctx context.Context, now time.Time, r plan.Request, current, version 
 			return p, op, err
 		}
 		s = discovery.Snapshot{SchemaVersion: 1, Host: host, OS: runtime.GOOS, Arch: runtime.GOARCH}
-		if r.Action == "uninstall" {
-			if r.Tag != "" || r.Commit != "" || r.PublishedStable {
-				return p, op, errors.New("unexpected release inputs for removal")
+		if r.Action == "uninstall" && (r.Tag != "" || r.Commit != "" || r.PublishedStable) {
+			return p, op, errors.New("unexpected release inputs for removal")
+		}
+		if r.Action == "uninstall" && r.Target != "cli" {
+			op, err = planRetirement(ctx, current, host, r.Target)
+			if err != nil {
+				return p, op, err
 			}
+		} else if r.Action == "uninstall" {
 			progress.Report(ctx, "Checking outstanding work and CLI dependencies")
 			history, historyErr := checkRetirement(ctx, current, host, r.Reconciled)
 			c, installationErr := cliupdate.PlanRemoval(ctx)
@@ -156,15 +168,8 @@ func build(ctx context.Context, now time.Time, r plan.Request, current, version 
 			} else if err := cliupdate.Validate(r.Tag, r.Commit); err != nil {
 				return p, op, err
 			}
-			if r.Candidate {
-				// The stable CLI will need a complete journal to establish
-				// what happened if the candidate cannot start.
-				h := inspectHistory(ctx, host, "")
-				checks := h.blockers(current, nil)
-				checkRollout(&checks)
-				if h.State != "present" || !checks.Clear() {
-					return p, op, errors.New("Resolve unfinished work before a CLI trial. Check stacksmith work and rollout status. Use stacksmith resume to revisit an existing plan.")
-				}
+			if err := updateReady(ctx, host, r); err != nil {
+				return p, op, err
 			}
 			c, err := cliupdate.Plan(ctx, r, version)
 			if err != nil {
@@ -192,10 +197,13 @@ func build(ctx context.Context, now time.Time, r plan.Request, current, version 
 		if err != nil {
 			return p, op, err
 		}
-		op, err = prepare(ctx, s, r)
+		op, err = prepare(ctx, s, r, current)
 		if err != nil {
 			return p, op, err
 		}
+	}
+	if app, ok := op.inputs.(catalog.Preparation); ok {
+		r.CatalogDigest = app.Entry.Digest
 	}
 	machine, e := machineIdentity()
 	if e != nil {
@@ -212,33 +220,6 @@ func machineIdentity() ([]byte, error) {
 	return machine, nil
 }
 
-// A running task may outlast an update. On Linux os.Executable can
-// still name the live path after its original inode has been unlinked.
-func runningDigest() ([]byte, error) {
-	name, err := os.Executable()
-	if err != nil {
-		return nil, err
-	}
-	f, err := os.Open("/proc/self/exe")
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	running, err := f.Stat()
-	if err != nil {
-		return nil, err
-	}
-	current, err := os.Stat(name)
-	if err != nil || !os.SameFile(current, running) {
-		return nil, errors.New("the running CLI was moved or replaced. Check the active version and restart before continuing")
-	}
-	digest := sha256.New()
-	if _, err = io.Copy(digest, f); err != nil {
-		return nil, err
-	}
-	return digest.Sum(nil), nil
-}
-
 func authorized() error {
 	if runtime.GOOS != "linux" {
 		return errors.New("Run this change on the Linux host you want to manage.")
@@ -249,24 +230,33 @@ func authorized() error {
 	return nil
 }
 
-// A coordinator may already own the Agent version. Do not let a local
-// upgrade supersede its batch or uncertain operation on a managed host.
-func upgradeReady(ctx context.Context, host string) error {
-	checks := cliupdate.RemovalChecks{}
-	checkRollout(&checks)
-	if !checks.Clear() {
-		return errors.New("Cannot confirm the Agent rollout is complete. Check rollout status and resolve pending work on the coordinator before upgrading.")
-	}
+// Check both ends of a rollout at preview and again under the apply lock.
+// Replacing a coordinator could strand its batch or revive it on rollback.
+func updateReady(ctx context.Context, host string, r plan.Request) error {
 	h := inspectHistory(ctx, host, "")
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if h.Incomplete() {
+	return h.checkUpdate(r, state.Read)
+}
+
+func (h history) checkUpdate(r plan.Request, read func(string) ([]byte, error)) error {
+	checks := h.rolloutChecks()
+	checkRollout(&checks, read)
+	if err := checks.Err(); err != nil {
+		return err
+	}
+	// A trial needs a complete journal for recovery. A stable update can
+	// still recover from an earlier interrupted CLI replacement.
+	if r.Candidate && (h.State != "present" || h.Incomplete()) {
+		return errors.New("Resolve unfinished work before a CLI trial. Check stacksmith work and rollout status. Use stacksmith resume to revisit an existing plan.")
+	}
+	if r.Action == "upgrade" && h.Incomplete() {
 		return errors.New("Cannot confirm earlier work. Check saved plans and the operation journal before upgrading.")
 	}
 	for _, item := range h.Items {
-		if item.Status == "unused" && item.Action == "maintenance" && strings.HasPrefix(item.Target, "agent-v") {
-			return errors.New("An Agent rollout plan is still open. Check the coordinator before upgrading this host.")
+		if item.Status == "uncertain" && (item.Action == "" || item.agentRollout()) {
+			return errors.New("Cannot rule out an interrupted Agent rollout. Check the host journal and coordinator before continuing.")
 		}
 	}
 	return nil
@@ -287,6 +277,10 @@ func Stage(ctx context.Context, r plan.Request, version string, interactive bool
 	if e = state.PrivateDir(plans); e != nil {
 		return p, e
 	}
+	journal, _, e := loadJournal(ctx, "")
+	if e != nil {
+		return p, e
+	}
 	p, _, e = build(ctx, time.Now(), r, "", version)
 	if e != nil {
 		return p, e
@@ -297,6 +291,7 @@ func Stage(ctx context.Context, r plan.Request, version string, interactive bool
 	if interactive && len(p.Impact.Result()) != 0 {
 		return p, nil
 	}
+	p = operationsByScope(journal).bind(p)
 	// Keep a second, independently exportable copy of the exact review
 	// before showing the decision. Never derive it from a later journal.
 	if r.Action == "update" && r.Target == "cli" {
@@ -304,7 +299,13 @@ func Stage(ctx context.Context, r plan.Request, version string, interactive bool
 		if e = state.PrivateDir(reviews); e != nil {
 			return p, errors.New("Cannot prepare offline recovery. Check the private recovery directory before updating.")
 		}
-		if e = state.WriteJSON(reviews+"/"+p.ID+".json", p); e != nil {
+		// Keep v2 reviews out of the original helper's *.json export.
+		// It must still check an earlier update until migration is approved.
+		suffix := ".json"
+		if p.SchemaVersion == 2 {
+			suffix = ".v2"
+		}
+		if e = state.WriteJSON(reviews+"/"+p.ID+suffix, p); e != nil {
 			return p, errors.New("Cannot save the recovery review. Check private storage before updating.")
 		}
 	}
@@ -332,16 +333,15 @@ type Receipt struct {
 	Recovery    recovery.FollowUp    `json:"-"`
 	Egress      egress.FollowUp      `json:"-"`
 	Components  []maintenance.Result `json:"components,omitempty"`
+	Retirement  *retire.Record       `json:"retirement,omitempty"`
 }
 
 func (r Receipt) cliStep() string {
-	if r.Target == "cli" {
-		switch r.Action {
-		case "update":
-			return "rename"
-		case "uninstall":
-			return "unlink"
-		}
+	switch {
+	case r.Action == "update" && r.Target == "cli":
+		return "rename"
+	case r.Action == "uninstall" && (r.Target == "cli" || r.Target == "all" && r.Retirement != nil):
+		return "unlink"
 	}
 	return ""
 }
@@ -421,6 +421,9 @@ func applyFailure(r Receipt, err error) *ApplyError {
 			step += ". Preserve existing credentials, volumes and any private files"
 		}
 	}
+	if r.Target == "all" && r.StoppedBefore == "unlink" {
+		step = retainedAfterRetirement + " " + step
+	}
 	return &ApplyError{Host: r.Host, Dispatched: r.StoppedBefore != "dispatch", StoppedBefore: r.StoppedBefore, step: step, cause: err}
 }
 
@@ -455,26 +458,33 @@ func revalidate(ctx context.Context, id, version string) (plan.Plan, operation, 
 	if _, e = os.Lstat(plans + "/" + id + ".used"); !errors.Is(e, os.ErrNotExist) {
 		return p, operation{}, errors.New("plan already consumed or cannot confirm its availability. Check the host and operation journal. Do not replay")
 	}
-	// Evidence of a previous attempt takes priority over advice to replan.
-	// Only a valid removal goes on to check the entire history in build.
-	verification := p.Verify(time.Now(), id, p)
-	if verification != nil || p.Request.Action != "uninstall" {
-		journal, _, err := loadJournal(ctx, id)
-		if err != nil {
-			return p, operation{}, err
-		}
-		if _, used := journal[id]; used {
-			return p, operation{}, errors.New("plan already recorded in the journal without its marker. Check the host and operation history. Do not replay")
-		}
+	// A missing marker never erases evidence of an earlier attempt.
+	journal, _, err := loadJournal(ctx, "")
+	if err != nil {
+		return p, operation{}, err
 	}
-	if verification != nil {
-		return p, operation{}, verification
+	if _, used := journal[id]; used {
+		return p, operation{}, errors.New("plan already recorded in the journal without its marker. Check the host and operation history. Do not replay")
 	}
-	progress.Report(ctx, "Rechecking the saved plan on "+p.Host)
+	if _, e = os.Lstat(discarded(id)); !errors.Is(e, os.ErrNotExist) {
+		return p, operation{}, errors.New("This review was discarded or its status cannot be confirmed. Check work on the original host.")
+	}
+	if e = p.Verify(time.Now(), id, p); e != nil {
+		return p, operation{}, e
+	}
+	if p.SchemaVersion != 2 {
+		return p, operation{}, fmt.Errorf("An earlier CLI saved this review. %w", plan.ErrChanged)
+	}
+	operations := operationsByScope(journal)
+	if p.History != operations.history(p.Request.Action, p.Request.Target) {
+		return p, operation{}, errors.New("Another operation superseded this review. Check the host and operation history before proceeding.")
+	}
+	progress.Report(ctx, "Rechecking "+p.Request.Action+" on "+p.Host)
 	fresh, op, e := build(ctx, p.Created, p.Request, id, version)
 	if e != nil {
 		return p, operation{}, e
 	}
+	fresh = operations.bind(fresh)
 	approvedAt := time.Now().UTC()
 	if e = p.Verify(approvedAt, id, fresh); e != nil {
 		return p, operation{}, e
@@ -508,14 +518,17 @@ func Apply(ctx context.Context, id, version string) (Receipt, error) {
 	if e != nil {
 		return rec, e
 	}
+	if e = checkErasure(ctx, p); e != nil {
+		return rec, e
+	}
 	if c, ok := op.inputs.(*cliupdate.Change); ok {
 		if e = c.PrepareRecovery(ctx, p.ID); e != nil {
 			return rec, e
 		}
 	}
 	approvedAt := time.Now().UTC()
-	if approvedAt.Before(p.Created) || !approvedAt.Before(p.Expires) {
-		return rec, errors.New("This plan has expired. Review a new plan before continuing.")
+	if !p.Current(approvedAt) {
+		return rec, errors.New("Cannot confirm the host clock. Check it before continuing.")
 	}
 	rec = Receipt{SchemaVersion: 1, ID: id, Action: p.Request.Action, Target: p.Request.Target, Host: p.Host, Status: "started", Time: approvedAt, Catalogs: p.Request.Catalogs}
 	entered, bindingErr := base.FirstPasswordFor(ctx, p)
@@ -532,6 +545,10 @@ func Apply(ctx context.Context, id, version string) (Receipt, error) {
 	if c, ok := op.inputs.(*cliupdate.Change); ok {
 		rec.Tag, rec.Commit, rec.Previous = c.Tag, c.Commit, c.Previous()
 	}
+	removing, _ := op.inputs.(*retirement)
+	if removing != nil {
+		rec.Retirement = &removing.Change.Record
+	}
 	if e = state.WriteJSON(plans+"/"+id+".used", rec); e != nil {
 		return rec, &ApplyError{Host: rec.Host, step: "Could not confirm the consumed marker", cause: e}
 	}
@@ -539,8 +556,22 @@ func Apply(ctx context.Context, id, version string) (Receipt, error) {
 		return rec, &ApplyError{Host: rec.Host, step: "Could not confirm the journal start", cause: e}
 	}
 	progress.Report(ctx, "Applying "+rec.Action+" on "+rec.Host)
+	started := rec
 	err := rec.dispatch(ctx, op.run)
 	rec.Components = results
+	if err == nil && removing != nil && removing.Change.Target == "purge" {
+		// Never recreate erased history or claim completion in a journal
+		// whose removal has not yet succeeded. Return the receipt directly.
+		start, e := json.Marshal(started)
+		if e == nil {
+			e = removing.Change.Finish(ctx, id, removing.History.JournalDigest, start)
+		}
+		if e != nil {
+			rec.Status = "failed"
+			return rec, &ApplyError{Host: rec.Host, Dispatched: true, step: "CLI removed but erasure of local history is unconfirmed. Compare the remaining files with your private review", cause: e}
+		}
+		return rec, nil
+	}
 	if e = state.Audit(rec); e != nil {
 		step := "Could not confirm the final " + rec.Status + " receipt"
 		if err != nil {

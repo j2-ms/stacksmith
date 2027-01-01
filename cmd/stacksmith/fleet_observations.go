@@ -39,12 +39,12 @@ func (h *displayedHost) assess(o options) {
 		h.priority = incompleteChecks
 	}
 	switch o.args[0] {
-	case "inspect", "status", "discover":
+	case "status", "discover":
 		var s discovery.Snapshot
 		if json.Unmarshal(h.Output, &s) != nil || s.SchemaVersion != 1 || s.Host != h.Name {
 			return
 		}
-		if s.Role != h.Role && (o.args[0] == "inspect" || s.Docker || s.Role != "unknown" || h.Code != 2) {
+		if s.Role != h.Role && (s.Docker || s.Role != "unknown" || h.Code != 2) {
 			return
 		}
 		h.snapshot = &s
@@ -66,22 +66,25 @@ func (h *displayedHost) assess(o options) {
 			return
 		}
 		h.health = &x
-		if len(x.Findings) == 0 {
-			h.priority = incompleteChecks
-		}
+		inventory := false
 		for _, f := range x.Findings {
 			switch {
 			case checkPriority(f) <= 1:
 				h.priority = urgentFailure
 			case f.Status == "failed":
 				h.priority = min(h.priority, needsAttention)
-			case f.ID == "inventory.docker" && f.Status == "unverified":
-				h.priority = min(h.priority, missingInventory)
+			case f.ID == "inventory.docker" && f.Status == "passed":
+				inventory = true
 			case f.Status == "unverified":
 				h.priority = min(h.priority, incompleteChecks)
 			case f.Status == "recommendation":
 				h.priority = min(h.priority, hasAdvice)
 			}
+		}
+		// An older host may omit inventory evidence even on exit 0.
+		// Preserve its request result but keep the gap ahead of passes.
+		if !inventory {
+			h.priority = min(h.priority, missingInventory)
 		}
 	case "brief":
 		var b brief
@@ -135,7 +138,7 @@ func (p printer) fleetReport(rows []fleet.Result, o options, interrupted bool) {
 	if !interrupted {
 		p.title("Fleet" + p.sep() + o.scope(len(rows)))
 	}
-	if safeInventoryPath(o.inventory) {
+	if o.args[0] != "brief" && safeInventoryPath(o.inventory) {
 		p.raw(o.inventory)
 	}
 	p.text(fmt.Sprintf("Requests%s%d failed, %d partial, %d succeeded", p.sep(), totals[0], totals[1], totals[2]))
@@ -160,18 +163,14 @@ func (p printer) fleetReport(rows []fleet.Result, o options, interrupted bool) {
 		p.warn("Needs attention" + p.sep() + strings.Join(names, ", "))
 	}
 	for _, h := range hosts[:totals[0]] {
-		p.failedRequest(h.Result, o)
+		p.failedRequest(h.Result)
 	}
 	compact := o.all && !o.verbose && len(confirmed) > 1
 	switch {
 	case compact && !slices.ContainsFunc(confirmed, func(h displayedHost) bool { return h.snapshot == nil || h.snapshot.OS != "linux" }):
 		if totals[0] > 0 {
 			p.raw("")
-			if o.args[0] == "inspect" {
-				p.title("Partial inspections")
-			} else {
-				p.title("Reported inventories")
-			}
+			p.title("Reported inventories")
 		}
 		p.fleetSnapshots(confirmed, o)
 	case compact && !slices.ContainsFunc(confirmed, func(h displayedHost) bool { return h.summary == nil }):
@@ -180,10 +179,6 @@ func (p printer) fleetReport(rows []fleet.Result, o options, interrupted bool) {
 		for _, h := range confirmed {
 			host := o
 			host.host, host.all = h.Name, false
-			if compact && h.health != nil && h.priority == noProblems {
-				p.text(fmt.Sprintf("%s%s%d passed", h.Name, p.sep(), len(h.health.Findings)))
-				continue
-			}
 			p.raw("")
 			switch {
 			case h.snapshot != nil:
@@ -213,7 +208,9 @@ func (p printer) fleetReport(rows []fleet.Result, o options, interrupted bool) {
 		}
 	}
 	if totals[0] > 0 {
-		if o.args[0] == "export" && safeInventoryPath(o.inventory) {
+		if o.args[0] == "brief" && o.verbose {
+			p.investigateBrief(o, " with a new SSH connection per host")
+		} else if o.args[0] == "export" && safeInventoryPath(o.inventory) {
 			p.next("After resolving the failure, check the same selection over SSH", o.command("status")...)
 		} else if !o.verbose && len(confirmed) > 0 && len(o.args) == 1 {
 			p.text("For details on a confirmed host, add --verbose.")
@@ -223,29 +220,10 @@ func (p printer) fleetReport(rows []fleet.Result, o options, interrupted bool) {
 	p.followUp(o)
 }
 
-func (p printer) failedRequest(r fleet.Result, o options) {
+func (p printer) failedRequest(r fleet.Result) {
 	p.raw("")
 	p.warn(r.Name + p.sep() + "Failed")
-	var s discovery.Snapshot
-	if o.args[0] != "inspect" || len(r.Output) == 0 || json.Unmarshal(r.Output, &s) != nil {
-		p.text(r.Error)
-		return
-	}
-	// An unreadable Docker inventory cannot establish a role. Keep the
-	// original identity failure and evidence, without claiming a mismatch
-	// where the hostname agreed but the role could not be established.
-	if s.Host == r.Name && s.Role == "unknown" {
-		if s.Docker {
-			p.warn("Role unknown. No recognized Portainer Server or Agent was found.")
-		} else {
-			p.warn("Role unknown. The Docker inventory is incomplete.")
-		}
-	} else {
-		p.text(r.Error)
-	}
-	p.text("Expected role " + r.Role + ". Unconfirmed response follows.")
-	o.host, o.all = r.Name, false
-	p.snapshot(s, o, r.Code)
+	p.text(r.Error)
 }
 
 // Shared statements cover all confirmed hosts below, never failed requests.
@@ -267,9 +245,6 @@ func (p printer) fleetSnapshots(hosts []displayedHost, o options) {
 			affected[gap]++
 		}
 	}
-	if o.args[0] == "inspect" {
-		p.warn("Credentials and journals unchecked. Check both directly on each host below.")
-	}
 	if sameTailscale {
 		p.tailscaleStatus(tailscale)
 	}
@@ -281,7 +256,7 @@ func (p printer) fleetSnapshots(hosts []displayedHost, o options) {
 	for i, h := range hosts {
 		s := *h.snapshot
 		label := s.Host + p.sep() + s.Role
-		if h.Code == 2 && o.args[0] != "inspect" {
+		if h.Code == 2 {
 			label += p.sep() + "partial"
 		}
 		if s.Docker {

@@ -232,9 +232,12 @@ func Plan(ctx context.Context, r plan.Request, version string) (Change, error) {
 	if before == after {
 		return c, errors.New("the verified release is already installed")
 	}
-	c.needsRecoveryTool, err = recoveryStatus()
+	tool, err := InspectRecoveryTool()
 	if err != nil {
 		return c, err
+	}
+	if tool != embeddedTool() {
+		c.needsRecoveryTool, c.previousTool = true, tool
 	}
 	c.Before, c.After, c.Manifest, c.payload = before, after, fmt.Sprintf("%x", sha256.Sum256(manifest)), data
 	return c, nil

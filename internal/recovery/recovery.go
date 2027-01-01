@@ -24,9 +24,10 @@ import (
 )
 
 const (
-	configDir = "/etc/stacksmith/recovery"
-	private   = state.Home + "/recovery"
-	server    = "portainer"
+	configDir      = "/etc/stacksmith/recovery"
+	private        = state.Home + "/recovery"
+	server         = "portainer"
+	ProvisionGuide = "https://github.com/j2-ms/stacksmith/blob/main/internal/recovery/README.md#provision-once"
 )
 
 var (
@@ -118,7 +119,7 @@ func readSettings(target string) (settings, error) {
 	path := configDir + "/" + target + ".json"
 	if err := readJSON(path, &s); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return s, errors.New("No recovery settings found. Check the app ID and prepare " + path + " using the backup guide.")
+			return s, missingSettings(path)
 		}
 		return s, err
 	}
@@ -126,16 +127,21 @@ func readSettings(target string) (settings, error) {
 		return s, errors.New("use a dedicated local restic repository or mounted backup volume")
 	}
 	if err := state.CheckPath(s.Repository, false); err != nil {
-		return s, err
+		return s, errors.New("Check the backup mount and the repository path and permissions. If you expected a backup here, stop. Do not initialize a repository.")
 	}
 	if err := state.CheckPath(filepath.Join(s.Repository, "config"), true); err != nil {
-		return s, errors.New("Check that the intended restic repository is mounted and its config is private. Initialize only a new repository.")
+		return s, errors.New("Check that the intended restic repository is mounted and its config is private. Do not initialize over a missing or existing backup.")
 	}
 	pass, err := state.Read(configDir + "/" + target + ".password")
 	if err != nil || len(bytes.TrimSpace(pass)) < 16 || bytes.ContainsAny(bytes.TrimSpace(pass), "\n\r") {
 		return s, errors.New("Check " + configDir + "/" + target + ".password for a private, single-line restic password of at least 16 bytes.")
 	}
 	return s, nil
+}
+
+func missingSettings(path string) error {
+	return errors.New("No recovery settings found. Check the app ID and " + path +
+		". If backups should exist, check the mount and restore the original settings and password. Do not initialize a repository there. For a new repository only, see " + ProvisionGuide)
 }
 
 func (s settings) source(target string) (string, error) {
@@ -158,13 +164,17 @@ func pendingReceipt(target string) (receipt, error) {
 	if err != nil {
 		return r, err
 	}
-	if r.Target != target || !sha.MatchString(r.Snapshot) || !sha.MatchString(r.Checksum) ||
-		!image.MatchString(r.ImageID) || !sha.MatchString(r.ContainerID) ||
-		!image.MatchString(r.RepoDigest) || !version.MatchString(r.Version) || r.Created.IsZero() ||
-		r.InstanceID != "" && !version.MatchString(r.InstanceID) {
+	if !r.validFor(target) {
 		return r, errors.New("invalid recovery receipt")
 	}
 	return r, nil
+}
+
+func (r receipt) validFor(target string) bool {
+	return r.Target == target && sha.MatchString(r.Snapshot) && sha.MatchString(r.Checksum) &&
+		image.MatchString(r.ImageID) && sha.MatchString(r.ContainerID) &&
+		image.MatchString(r.RepoDigest) && version.MatchString(r.Version) && !r.Created.IsZero() &&
+		(r.InstanceID == "" || version.MatchString(r.InstanceID))
 }
 
 // ValidateTarget checks the selection before requesting access or reading
@@ -324,8 +334,11 @@ func (c *Change) describeStaging() {
 
 func recent(when, now time.Time) bool { return !when.After(now) && now.Sub(when) < 24*time.Hour }
 
-func (c *Change) Apply(ctx context.Context) error {
+func (c *Change) Apply(ctx context.Context, operation string) error {
 	c.FollowUp = FollowUp{}
+	if !plan.ValidID.MatchString(operation) {
+		return errors.New("missing recovery operation ID")
+	}
 	s, err := discovery.Collect(ctx)
 	if err != nil {
 		return err
@@ -354,11 +367,21 @@ func (c *Change) Apply(ctx context.Context) error {
 	if err := state.PrivateDir(dir); err != nil {
 		return err
 	}
+	if err := state.PrivateDir(dir + "/attempts"); err != nil {
+		return progress.Failure("Cannot save the recovery attempt. Check the private recovery directory and its permissions")
+	}
+	record := attempt{Operation: operation, Host: c.Host, Action: c.Action, Target: c.Target}
 	repo := repository{root: cfg.Repository, target: c.Target}
 	if c.Action != "backup" {
 		stage, err := os.MkdirTemp(dir, "restore-"+c.Snapshot[:12]+"-")
 		if err != nil {
 			return err
+		}
+		// Persist this exact directory before writing any plaintext. An
+		// interruption before this point can leave only an empty directory.
+		record.Stage, record.Snapshot = filepath.Base(stage), c.Snapshot
+		if syncDirectory(dir) != nil || record.save() != nil {
+			return progress.Failure("Cannot confirm the staging directory for this attempt. Check private recovery records. No archive was written")
 		}
 		progress.Step(ctx, "Staging a private plaintext archive in "+stage)
 		archive := filepath.Join(stage, c.Target+".tar.gz")
@@ -381,13 +404,13 @@ func (c *Change) Apply(ctx context.Context) error {
 			return err
 		}
 		marker := filepath.Join(stage, "VERIFIED.json")
-		if err = state.WriteJSON(marker, map[string]string{"snapshot": c.Snapshot, "sha256": sum, "target": c.Target}); err != nil {
+		if err = state.WriteJSON(marker, verification{Snapshot: c.Snapshot, SHA256: sum, Target: c.Target}); err != nil {
 			return progress.Failure("Could not confirm VERIFIED.json. Preserve the staged files and do not use the archive")
 		}
 		c.FollowUp = FollowUp{Snapshot: c.Snapshot, Checksum: sum, Receipt: marker, Archive: archive}
 		return nil
 	}
-	r, err := repo.archive(ctx, *c, cfg)
+	r, err := repo.archive(ctx, *c, cfg, record)
 	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -442,6 +465,10 @@ func publish(dir string, r receipt) error {
 	if err := os.Rename(temp, current); err != nil {
 		return err
 	}
+	return syncDirectory(dir)
+}
+
+func syncDirectory(dir string) error {
 	f, err := os.Open(dir)
 	if err != nil {
 		return err

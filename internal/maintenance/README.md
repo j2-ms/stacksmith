@@ -11,15 +11,18 @@ The script and unit files on existing hosts are never rewritten.
 
 ## Upgrade this host
 
-Run `stacksmith upgrade` on the installed Linux host. When the managed images
-all match, the terminal shows their running versions and exits. Nothing
+Run `stacksmith upgrade` on the installed Linux host after updating the CLI.
+It checks both the managed images and the Compose settings shipped with
+the CLI. When both match, the terminal shows the running versions and exits. Nothing
 needs approval and no saved work is added. A matching version label alone
 cannot establish that the image is current.
 
-If services need changes, review the host, versions, restarts and recovery.
-Type `details` for image identities and backup evidence or use `--verbose`
-for every check. For a saved preview without image pulls or restarts, run
+If services need changes, review the host, versions, settings, restarts and
+recovery. Use `--verbose` for image identities, saved file paths and backup
+evidence. For a saved preview without file replacements, image pulls or restarts, run
 `sudo stacksmith upgrade --plan`. This always stops before approval.
+If a Server backup check blocks the preview, you can still see which
+services would restart and why. No upgrade plan is saved in that case.
 `--host` and `--fleet` cannot select this task. `stacksmith update` checks the CLI.
 
 | Installation | Services checked in order |
@@ -28,6 +31,26 @@ for every check. For a saved preview without image pulls or restarts, run
 | Combined | Portainer Server, local Agent, Traefik |
 | Joined Agent with routing | Agent, local Traefik |
 | Joined Agent without routing | Agent |
+
+### Review a Compose change
+
+Stacksmith recognizes the released Portainer and Traefik files under
+`/etc/stacksmith/core` and compares the effective Compose settings for
+each service. A change to comments, quoting or key order alone leaves the
+file and container in place. A recognized change lists the affected
+service, what changes and whether its image changes too. For example, on a
+v0.1 or v0.2 Server the review can add the read-only Portainer sign-in
+logo while keeping the current image. This still restarts the Server and
+requires a matching backup. The standalone Agent remains outside Compose.
+
+**Local changes** mean the installed definition differs from the supported
+release files or the running service. **Cannot compare** means Stacksmith
+could not establish a safe comparison, for example after a parsing error
+or an unavailable Compose check. Stop in either case. Preserve the files,
+compare them privately with the release used for setup and check with the
+owner before changing anything. The review never prints an expanded
+Compose file. It uses the installed credentials, management listener and
+device grants. Old setup answers cannot reinstate a revoked device.
 
 Keep the private settings from [setup](../../docs/bootstrap.md). Stacksmith
 checks those files against running containers, Compose hashes, the Agent's
@@ -54,9 +77,27 @@ pinned projects, unsupported versions or downgrades.
 Only a Server replacement needs a [verified backup](../recovery/README.md#operation-and-verification).
 The upgrade leaves the CLI, apps, other machines and timers alone. It needs
 no scheduler. Wait for competing work to finish and resolve pending recovery.
-After approval it holds the host and updater locks, downloads images by
-digest and rechecks the review and backup before restarting any service.
-It updates the corresponding local tags and keeps older images for recovery.
+After approval it holds the host and updater locks, downloads any changed
+images by digest and checks the project and running identities again.
+Unchanged images need no downloads or local tag changes. Changed images
+keep their previous versions locally for recovery.
+
+The backup checks have separate purposes. Creating a backup reads back
+the new encrypted archive before saving its receipt. The upgrade review
+checks it against the running Server. Approval rechecks that binding,
+then Stacksmith checks it again after any downloads, before replacement.
+An Agent-only upgrade needs none of these backup checks.
+
+Before replacing settings, Stacksmith saves the previous file privately
+at `/var/lib/stacksmith/compose/<original SHA-256>/docker-compose.yml` or
+`/var/lib/stacksmith/compose/<original SHA-256>/traefik.yml`. It recreates
+only affected services, then checks the file and container identities,
+mounts, access rules and local health. A pending `definition` entry in
+`/var/lib/stacksmith-maintenance/<service>.json` records the previous and
+proposed file hashes in `old_file` and `new_file`. After interruption,
+keep both files and this record. Check which file is installed, which
+image and volume are active and whether the expected routes work. No
+automatic settings rollback is attempted. Involve the owner in recovery.
 
 If the backup expires during the final checks, Stacksmith stops before
 replacing the Server. Once it confirms the services are unchanged, it
@@ -71,6 +112,33 @@ the original Agent or router image passed recovery checks. Verify any
 Earlier changes can remain in place. Preserve `/var/lib/stacksmith-maintenance`,
 the original images and backup. Never downgrade a migrated Portainer database.
 Check authenticated Agent connectivity separately in Portainer.
+
+### Check what restarted
+
+For `stacksmith maintenance update`, `stacksmith update server` and
+`stacksmith upgrade`, read each service result. A different image can
+restart a service even when the version stays the same. **Current** means
+no replacement was needed at the time of the check. Manual updates record
+each service as soon as its step finishes. A Traefik result cannot tell you
+whether it restarted later while the Agent was updating. During `upgrade`,
+Stacksmith also compares Docker start times across steps and stops if
+another service restarted unexpectedly, even with the same container ID. **Failed** means the updater stopped and the
+original image was observed again. Check the restart information even on
+failure. **Unconfirmed** means the available evidence cannot establish
+the outcome. Do not infer a restart from a successful process exit.
+
+After disconnecting, use `sudo stacksmith work` on the same host and open
+the operation by its full ID. Compare the result with `sudo stacksmith status`
+and preserve the private service journals. A missing final receipt cannot
+confirm a change. Never replay an interrupted operation.
+
+In JSON the receipt's `components` array gives `component` and `status`,
+with `previousVersion` and `version` when known. The `restart` field can
+be `yes`, `no` or `unknown`. The flags `imageChanged` and
+`definitionChanged` identify confirmed changes. A failed command can
+return component evidence alongside its error. Skipped steps and older
+receipts may lack details. Missing evidence cannot establish that a
+service stayed up.
 
 ## Actions
 
@@ -118,6 +186,15 @@ jobs or run a fleet rollout. A successful local agent health check is not
 proof of an authenticated Portainer connection.
 
 ## Pause and resume
+
+Check `stacksmith status` or open `stacksmith maintenance` on the host.
+A failed timer or runtime-only enablement needs inspection in systemd.
+A running or failed **service** can still have an active timer. You can
+review pausing that timer while work or recovery is pending. A paused
+schedule needs a clean recovery check before resuming. If there is pending
+work without a timer, preserve the journals and settle recovery before
+considering installation. Have an administrator recheck private settings
+when the current account cannot read them.
 
 As an authorized Linux administrator, check the intended host and request
 a timer-only plan.

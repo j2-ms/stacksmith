@@ -75,6 +75,7 @@ func upgradeFixture(t *testing.T, role string, routing, scheduled bool) (discove
 	}
 	for i := range u.Services {
 		c := &u.Services[i]
+		c.StartedAt = "2026-01-02T12:34:56.123456789Z"
 		c.Current = "2.99.1"
 		if c.Name == "traefik" {
 			c.Current = "3.5.1"
@@ -408,6 +409,8 @@ func TestUpgradeChecksEveryOutcomeAndStopsLaterSteps(t *testing.T) {
 		{"wrong Server", 1, "unconfirmed,skipped,skipped"},
 		{"wrong version", 1, "unconfirmed,skipped,skipped"},
 		{"other target changed", 1, "unconfirmed,skipped,skipped"},
+		{"other target restarted", 1, "unconfirmed,skipped,skipped"},
+		{"missing start time", 1, "unconfirmed,skipped,skipped"},
 		{"Agent restored", 2, "changed,restored,skipped"},
 		{"Agent reports expiry", 2, "changed,unconfirmed,skipped"},
 		{"router failed", 3, "changed,changed,unconfirmed"},
@@ -429,7 +432,7 @@ func TestUpgradeChecksEveryOutcomeAndStopsLaterSteps(t *testing.T) {
 			}
 			var results []Result
 			for _, c := range u.Services {
-				results = append(results, Result{c.Name, "skipped"})
+				results = append(results, Result{Component: c.Name, Status: "skipped"})
 			}
 			before := u.installed()
 			calls := 0
@@ -444,6 +447,7 @@ func TestUpgradeChecksEveryOutcomeAndStopsLaterSteps(t *testing.T) {
 				after := before.installed()
 				row := &after.Services[i]
 				row.Current, row.ImageID, row.ContainerID = c.Target, c.Proposed.Config, strings.Repeat("f", 64)
+				row.StartedAt = "2026-01-02T12:34:57Z"
 				switch name {
 				case "portainer":
 					after.Server.Version = c.Target
@@ -464,6 +468,10 @@ func TestUpgradeChecksEveryOutcomeAndStopsLaterSteps(t *testing.T) {
 						after.Server.Version = "8.8.8"
 					case "other target changed":
 						after.Services[1].ContainerID = "different"
+					case "other target restarted":
+						after.Services[1].StartedAt = row.StartedAt
+					case "missing start time":
+						row.StartedAt = ""
 					case "cancel after Server":
 						cancel()
 					}
@@ -472,7 +480,9 @@ func TestUpgradeChecksEveryOutcomeAndStopsLaterSteps(t *testing.T) {
 						return "backup-expired", before, nil
 					}
 					if tc.fault == "Agent restored" {
-						return "restored", before, nil
+						after.Services[i] = before.Services[i]
+						after.Services[i].StartedAt = "2026-01-02T12:34:58Z"
+						return "restored", after, nil
 					}
 					row.Reference = "portainer/agent:" + c.Target
 				case "traefik":
@@ -494,15 +504,56 @@ func TestUpgradeChecksEveryOutcomeAndStopsLaterSteps(t *testing.T) {
 			if strings.Join(got, ",") != tc.want || (tc.fault == "") != (err == nil) || calls != tc.calls || !ValidResults(results) {
 				t.Fatalf("got %v, calls %d, error %v", results, calls, err)
 			}
+			if tc.fault == "Agent restored" && results[1].Restart != "yes" {
+				t.Fatal("restored Agent restarted under its original container ID", results)
+			}
+		})
+	}
+}
+
+func TestUpgradeRechecksEarlierUptimeDuringAnotherReplacement(t *testing.T) {
+	for _, want := range []string{"yes", "unknown", "no"} {
+		t.Run(want, func(t *testing.T) {
+			s, u := upgradeFixture(t, "agent", true, false)
+			u.Server.Version = u.Services[0].Current
+			if err := u.review(t.Context(), s, fixtureRegistry(t, u, true), nil); err != nil {
+				t.Fatal(err)
+			}
+			u.Services[1].Proposed = candidate{shaID("d"), shaID("e")}
+			rows := make([]Result, len(u.Services))
+			err := u.run(t.Context(), rows, func(active Upgrade, name string) (string, Upgrade, error) {
+				if name != "traefik" {
+					t.Fatal("unexpected replacement")
+				}
+				after := active.installed()
+				after.Services[1].ContainerID, after.Services[1].ImageID = strings.Repeat("e", 64), shaID("e")
+				after.Services[1].StartedAt = "2026-01-02T12:35:00Z"
+				switch want {
+				case "yes":
+					after.Services[0].StartedAt = "2026-01-02T12:34:57Z"
+				case "unknown":
+					return "", Upgrade{}, stopped
+				}
+				return "changed", after, nil
+			})
+			if (err == nil) != (want == "no") || !ValidResults(rows) || rows[0].Status != "current" || rows[0].Restart != want {
+				t.Fatal("wrong restart evidence for earlier service", rows, err)
+			}
+			if strings.Contains(rows[0].Summary(), "during a later step") != (want == "yes") ||
+				strings.Contains(rows[0].Summary(), "No restart during this check.") != (want == "no") {
+				t.Fatal(rows[0].Summary())
+			}
 		})
 	}
 }
 
 func TestNeverClaimDatabaseRollbackOrContinueAfterFailure(t *testing.T) {
 	for _, invalid := range [][]Result{
-		nil, {{"agent", "changed"}, {"agent", "current"}}, {{"portainer", "restored"}, {"traefik", "skipped"}},
-		{{"agent", "unconfirmed"}, {"traefik", "changed"}}, {{"agent", "skipped"}, {"traefik", "unconfirmed"}},
-		{{"other", "current"}}, {{"agent", "not sure"}},
+		nil, {{Component: "agent", Status: "changed"}, {Component: "agent", Status: "current"}}, {{Component: "portainer", Status: "restored"}, {Component: "traefik", Status: "skipped"}},
+		{{Component: "agent", Status: "unconfirmed"}, {Component: "traefik", Status: "changed"}}, {{Component: "agent", Status: "skipped"}, {Component: "traefik", Status: "unconfirmed"}},
+		{{Component: "other", Status: "current"}}, {{Component: "agent", Status: "not sure"}},
+		{{Component: "agent", Status: "current", Restart: "unknown"}},
+		{{Component: "agent", Status: "current", Restart: "yes"}},
 	} {
 		if ValidResults(invalid) {
 			t.Fatal("accepted ambiguous results", invalid)
