@@ -280,7 +280,7 @@ When local apply records a confirmed stop, `error.stoppedBefore` names the step 
 
 For `upgrade`, `maintenance update` and `update server`, v1 adds an optional **`components`** array to the apply receipt or failure document, alongside `error` on failure. A detailed `work ID --json` can include `items[].components`. Read each `component` (`portainer`, `agent` or `traefik`) and its `status`. A missing result cannot establish success.
 
-Compare `previousVersion` and `version` when present. The flags `imageChanged` and `definitionChanged` record confirmed changes. Check `restart` (`yes`, `no` or `unknown`) separately. A service can restart without changing versions, including during recovery. Treat absent fields as unknown.
+Compare `previousVersion` and `version` when present. The flags `imageChanged` and `definitionChanged` record confirmed changes. Check `restart` (`yes`, `no` or `unknown`) separately. A service can restart without changing versions, including during recovery. For manual updates, `no` covers the service's own step. A later change can still interrupt it. Treat absent fields as unknown.
 
 | Component status | Meaning |
 | --- | --- |

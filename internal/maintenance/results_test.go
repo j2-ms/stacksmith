@@ -95,7 +95,7 @@ func TestManualResultStream(t *testing.T) {
 			}
 			switch tc.name {
 			case "existing image":
-				if !strings.Contains(rows[0].Summary(), "3.6.0. No restart.") || !strings.Contains(rows[1].Summary(), "from 2.44.1 to 2.45.2. Restarted.") {
+				if !strings.Contains(rows[0].Summary(), "3.6.0. No restart during this check.") || !strings.Contains(rows[1].Summary(), "from 2.44.1 to 2.45.2. Restarted.") {
 					t.Fatal(rows)
 				}
 			case "different image same version":

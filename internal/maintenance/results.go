@@ -114,7 +114,7 @@ func (r Result) Summary() string {
 			line += ". Restarted."
 		}
 	case "no":
-		line += ". No restart."
+		line += ". No restart during this check."
 	case "unknown":
 		line += ". Restart unknown."
 	}

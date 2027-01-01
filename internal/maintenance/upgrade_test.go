@@ -540,7 +540,7 @@ func TestUpgradeRechecksEarlierUptimeDuringAnotherReplacement(t *testing.T) {
 				t.Fatal("wrong restart evidence for earlier service", rows, err)
 			}
 			if strings.Contains(rows[0].Summary(), "during a later step") != (want == "yes") ||
-				strings.Contains(rows[0].Summary(), "No restart.") != (want == "no") {
+				strings.Contains(rows[0].Summary(), "No restart during this check.") != (want == "no") {
 				t.Fatal(rows[0].Summary())
 			}
 		})

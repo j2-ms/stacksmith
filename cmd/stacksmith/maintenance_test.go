@@ -24,14 +24,14 @@ func TestManualServiceEvidenceAcrossViews(t *testing.T) {
 		{"maintenance", "update", []maintenance.Result{
 			{Component: "traefik", Status: "current", Version: "3.5.1", PreviousVersion: "3.5.1", Restart: "no"},
 			{Component: "agent", Status: "changed", Version: "2.45.1", PreviousVersion: "2.45.0", Restart: "yes", ImageChanged: true},
-		}, []string{"Traefik: current at 3.5.1. No restart.", "Portainer Agent: changed image from 2.45.0 to 2.45.1. Restarted."}},
+		}, []string{"Traefik: current at 3.5.1. No restart during this check.", "Portainer Agent: changed image from 2.45.0 to 2.45.1. Restarted."}},
 		{"update", "server", []maintenance.Result{
 			{Component: "portainer", Status: "changed", Version: "2.45.1", PreviousVersion: "2.45.1", Restart: "yes", ImageChanged: true},
 		}, []string{"Portainer Server: changed image at 2.45.1. Restarted."}},
 		{"upgrade", "", []maintenance.Result{
 			{Component: "portainer", Status: "changed", Version: "2.45.1", PreviousVersion: "2.45.1", Restart: "yes", DefinitionChanged: true},
 			{Component: "traefik", Status: "current", Version: "3.5.1", PreviousVersion: "3.5.1", Restart: "no"},
-		}, []string{"Portainer Server: changed Compose settings at 2.45.1. Restarted.", "Traefik: current at 3.5.1. No restart."}},
+		}, []string{"Portainer Server: changed Compose settings at 2.45.1. Restarted.", "Traefik: current at 3.5.1. No restart during this check."}},
 	} {
 		r := control.Receipt{SchemaVersion: 1, Host: "compute", Action: tc.action, Target: tc.target, Status: "applied", Components: tc.rows}
 		for _, width := range []int{20, 44, 80} {

@@ -118,10 +118,11 @@ Check authenticated Agent connectivity separately in Portainer.
 For `stacksmith maintenance update`, `stacksmith update server` and
 `stacksmith upgrade`, read each service result. A different image can
 restart a service even when the version stays the same. **Current** means
-no replacement was needed at the time of the check. A later step can
-reveal a restart even when the container ID is unchanged. Stacksmith
-compares Docker start times and stops the upgrade if another service
-restarted unexpectedly. **Failed** means the updater stopped and the
+no replacement was needed at the time of the check. Manual updates record
+each service as soon as its step finishes. A Traefik result cannot tell you
+whether it restarted later while the Agent was updating. During `upgrade`,
+Stacksmith also compares Docker start times across steps and stops if
+another service restarted unexpectedly, even with the same container ID. **Failed** means the updater stopped and the
 original image was observed again. Check the restart information even on
 failure. **Unconfirmed** means the available evidence cannot establish
 the outcome. Do not infer a restart from a successful process exit.
