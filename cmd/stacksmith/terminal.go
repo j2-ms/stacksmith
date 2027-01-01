@@ -107,12 +107,13 @@ func (p printer) sep() string { return ": " }
 
 func (p printer) text(s string)  { p.sections(cli.Section{Text: []string{s}}) }
 func (p printer) title(s string) { p.sections(cli.Section{Title: s}) }
+
 // heading starts a new section after earlier output. Use title for the first line.
 func (p printer) heading(s string) {
 	p.raw("")
 	p.title(s)
 }
-func (p printer) warn(s string)  { p.field("Warning", s) }
+func (p printer) warn(s string) { p.field("Warning", s) }
 func (p printer) field(label, value string) {
 	p.sections(cli.Section{Fields: []cli.Field{{Label: label, Value: value}}})
 }
