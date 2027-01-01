@@ -149,7 +149,9 @@ func (p printer) failure(o options, err error) {
 		topic = "setup"
 	}
 	usage := topic
+	task := args
 	if len(args) > 1 && args[0] == "plan" {
+		task = args[1:]
 		if args[1] != "plan" && isChange(args[1]) {
 			usage = "plan " + topic
 		} else {
@@ -177,6 +179,13 @@ func (p printer) failure(o options, err error) {
 	}
 	releaseOption := errors.Is(err, cliupdate.ErrReleaseSyntax) || errors.Is(err, cliupdate.ErrCandidateSyntax)
 	switch {
+	case topic == "update" && len(task) > 1 && (releaseOption || o.args[0] == "help") && cliupdate.ValidateTag(task[1]) != nil:
+		p.text("Choose update cli for Stacksmith or update server for Portainer Server.")
+		if task[1] == "services" && o.host == "" && !o.all && !o.customInventory() {
+			p.text("To preview upgrades for all managed services on the Linux host")
+			p.raw("stacksmith upgrade --plan")
+		}
+		return
 	case (topic == "update server" || topic == "maintenance update-server") && releaseOption:
 		p.text("Portainer Server uses the installed service updater. It accepts no CLI release options.")
 		command, target, _ := strings.Cut(topic, " ")
@@ -265,7 +274,10 @@ func (p printer) failure(o options, err error) {
 		return
 	}
 	if errors.Is(err, context.Canceled) {
-		if topic == "export" {
+		if o.requestedUpdate {
+			p.text("Update interrupted before replacement. Check the original host offline.")
+			p.raw("sudo stacksmith-recover")
+		} else if topic == "export" {
 			p.text("Interrupted. No inventory proposal was created. Keep the existing file.")
 		} else {
 			p.text("Interrupted.")
@@ -315,7 +327,10 @@ func usageHint(message string) bool {
 	case "unknown option", "unexpected target", "unexpected additional arguments", "Only host changes can be previewed.":
 		return true
 	}
-	for _, prefix := range []string{"expected apply ", "expected catalog ", "expected the full ", "use a stable ", "use work ", "use work,", "use rollout ", "use secrets ", "apply requires ", "--"} {
+	for _, prefix := range []string{
+		"expected apply ", "expected catalog ", "expected the full ",
+		"use a stable ", "use work ", "use work,", "use rollout ", "use secrets ", "apply requires ", "--",
+	} {
 		if strings.HasPrefix(message, prefix) {
 			return true
 		}

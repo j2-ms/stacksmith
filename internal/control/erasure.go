@@ -74,23 +74,29 @@ func (r inventoryRecord) save() error {
 	if dir == "" || state.NewPrivateDir(dir) != nil || state.WriteJSON(dir+"/review.json", r) != nil {
 		return errRemovalRecord
 	}
-	return r.check()
+	return r.check(nil)
 }
 
-func (r inventoryRecord) check() error {
+func matchesRecord(path string, value any) bool {
+	expected, err := json.MarshalIndent(value, "", "  ")
+	stored, readErr := state.Read(path)
+	return err == nil && readErr == nil && bytes.Equal(stored, append(expected, '\n'))
+}
+
+func (r inventoryRecord) check(started *Receipt) error {
 	dir := ErasureDirectory(r.Review.ID)
-	if dir == "" || state.CheckPrivateDir(dir) != nil {
+	if dir == "" || state.CheckPrivateDir(dir) != nil || !matchesRecord(dir+"/review.json", r) {
 		return errRemovalRecord
 	}
-	expected, err := json.MarshalIndent(r, "", "  ")
-	stored, readErr := state.Read(dir + "/review.json")
-	if err != nil || readErr != nil || !bytes.Equal(stored, append(expected, '\n')) {
+	if _, err := os.Lstat(dir + "/receipt.json"); !errors.Is(err, os.ErrNotExist) {
 		return errRemovalRecord
 	}
-	for _, file := range []string{"/started.json", "/receipt.json"} {
-		if _, err := os.Lstat(dir + file); !errors.Is(err, os.ErrNotExist) {
+	if started == nil {
+		if _, err := os.Lstat(dir + "/started.json"); !errors.Is(err, os.ErrNotExist) {
 			return errRemovalRecord
 		}
+	} else if !matchesRecord(dir+"/started.json", started) {
+		return errRemovalRecord
 	}
 	return nil
 }

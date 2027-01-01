@@ -432,3 +432,18 @@ func TestMissingErasureReceiptKeepsOriginalFailure(t *testing.T) {
 		}
 	}
 }
+
+func TestAfterRecoverySetupNeverPromisesAnUntouchedHost(t *testing.T) {
+	cause := errors.New("sensitive path")
+	for _, failure := range []*ApplyError{
+		{Host: "cedar", step: "Could not confirm the journal start", preparedCLI: true, cause: cause},
+		applyFailure(Receipt{Host: "cedar", Action: "update", Target: "cli", StoppedBefore: "dispatch"}, context.Canceled),
+	} {
+		for _, text := range []string{failure.Error(), failure.Detail()} {
+			if !strings.Contains(text, "CLI replacement did not start") || !strings.Contains(text, "recovery tool or its records may have changed") ||
+				strings.Contains(text, "No host action") || strings.Contains(text, "sensitive path") {
+				t.Fatal(text)
+			}
+		}
+	}
+}

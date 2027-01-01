@@ -581,7 +581,6 @@ def inspect(*, proving=False, history=None, restoring=False):
         print("These records will remain. Saved work and update preparation may stop.")
     print("Signatures unavailable. CLI startup and service health unchecked.")
     if did_restore:
-        print("Check the active version\nstacksmith --version")
         return None
     if status != "applied":
         if records and "stoppedBefore" in records[-1]:
@@ -638,7 +637,7 @@ def restore(lock, pointer, info):
     check(live.samefile(saved) and digest(live, True) == info["before"])
     publish(reviews / (key + ".restored"), encode(pointer))
     print("Restored Stacksmith", info["current"], "on", info["host"])
-    print("Check the active version and this host\nstacksmith --version\nstacksmith status")
+    print("Check the services on this host\nstacksmith status")
 
 
 # Published native digests, also checked by the reproducible builds in CI.

@@ -896,6 +896,26 @@ class Uninstall(ServerFixture):
         self.command(*args, code=1)
         self.assertEqual((MOCK / "actions").read_text().splitlines(), ["stop portainer_agent"])
 
+    def check_lost_removal_record(self, filename):
+        self.joined_agent()
+        review = self.command(*PURGE)
+        key = review["id"]
+        path = Path("/root/stacksmith-removal-" + key[:16]) / filename
+        self.respond("docker", {"network rm " + NETWORK_ID:
+                                f"test ! -s consumers; : > '{path}'; : > networks; echo network >> actions"})
+        result = self.command("apply", "--plan", key, "--erase", review["host"], code=1)
+        self.assertIn("Stopped before clearing local history", result["error"]["message"])
+        self.assertFalse(CLI.exists())
+        self.assertTrue((PLANS / (key + ".used")).exists())
+        self.assertEqual(json.loads(JOURNAL.read_text().splitlines()[-1])["status"], "failed")
+        self.assertEqual(self.removal_record(key, "receipt")["status"], "failed")
+
+    def test_erasure_inventory_lost_during_removal_preserves_history(self):
+        self.check_lost_removal_record("review.json")
+
+    def test_erasure_start_lost_during_removal_preserves_history(self):
+        self.check_lost_removal_record("started.json")
+
     def test_purge_is_exact_and_separate(self):
         self.write_inputs()
         host = socket.gethostname()

@@ -443,7 +443,12 @@ sys.exit(2)
                     argv = [self.cli, "catalog", *args, "--catalog", root]
                     with Terminal(argv, self.env, 44) as term:
                         plain = self.one_shot(term)
-                        self.assertIn("1 app" if len(ids) == 1 else f"{len(ids)} apps", plain)
+                        if ids:
+                            self.assertIn("1 app" if len(ids) == 1 else f"{len(ids)} apps", plain)
+                        else:
+                            self.assertIn("No matching apps.", plain)
+                            self.assertNotIn("0 apps", plain)
+                            self.assertIn(f"catalog list --catalog {root}", plain)
                         self.assertNotIn("1 apps", plain)
                         for app in ("alpha", "notes"):
                             self.assertEqual(app in plain, app in ids)
@@ -825,11 +830,14 @@ sys.exit(2)
             review = term.expect(command)
             self.assertIn("Review maintenance baseline", " ".join(review.split()))
             self.assertNotIn("stacksmith resume", review)
-            self.assertIn(f"\n{saved['id']}\n", review)
+            self.assertIn("without another question", " ".join(review.split()))
+            self.assertNotIn(saved["id"], review)
             term.finish()
+            self.assertEqual(term.transcript[term.stdout].decode().count(saved["id"]), 1)
         plain = subprocess.run(args, env=env, text=True, capture_output=True, check=True, timeout=15)
         self.assertEqual(plain.stderr, "")
         self.assertIn(f"\n{command}\n", plain.stdout)
+        self.assertEqual(plain.stdout.count(saved["id"]), 1)
         result = subprocess.run([*args, "--json"], env=env, text=True, capture_output=True,
                                 check=True, timeout=15)
         self.assertEqual(result.stderr, "")

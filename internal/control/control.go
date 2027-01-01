@@ -419,15 +419,21 @@ type ApplyError struct {
 	StoppedBefore string
 	step          string
 	detail        string
+	preparedCLI   bool
 	cause         error
 }
 
 func (e *ApplyError) Unwrap() error { return e.cause }
 
+const beforeReplacement = "CLI replacement did not start. The recovery tool or its records may have changed."
+
 func (e *ApplyError) Error() string {
 	step := e.step
 	if step == "" {
 		step = "Apply stopped"
+	}
+	if e.preparedCLI && !e.Dispatched {
+		return fmt.Sprintf("%s. %s Check offline recovery on %s. Do not replay.", step, beforeReplacement, e.Host)
 	}
 	if reason := stopExplanation(e.StoppedBefore); reason != "" {
 		return fmt.Sprintf("%s. %s Plan consumed on %s. Do not replay.", step, reason, e.Host)
@@ -446,6 +452,12 @@ func (e *ApplyError) Detail() string {
 	detail := e.detail
 	if detail == "" {
 		detail = e.step
+	}
+	if e.preparedCLI && !e.Dispatched {
+		if e.StoppedBefore == "dispatch" {
+			return beforeReplacement
+		}
+		return strings.TrimSuffix(detail, ".") + ". " + beforeReplacement
 	}
 	if reason := stopExplanation(e.StoppedBefore); reason != "" {
 		if e.StoppedBefore == "dispatch" {
@@ -490,7 +502,7 @@ func applyFailure(r Receipt, err error) *ApplyError {
 		step = retainedAfterRetirement + " " + step
 		detail = retainedAfterRetirement + " " + detail
 	}
-	return &ApplyError{Host: r.Host, Dispatched: r.StoppedBefore != "dispatch", StoppedBefore: r.StoppedBefore, step: step, detail: detail, cause: err}
+	return &ApplyError{Host: r.Host, Dispatched: r.StoppedBefore != "dispatch", StoppedBefore: r.StoppedBefore, step: step, detail: detail, preparedCLI: r.Action == "update" && r.Target == "cli", cause: err}
 }
 
 // Recheck reloads the exact plan selected for resumption. Reading work or
@@ -560,7 +572,7 @@ func revalidate(ctx context.Context, id, version string) (plan.Plan, operation, 
 	// Both resume and apply need the independent inventory. Don't offer
 	// an erasure decision if the evidence would disappear with the host.
 	if removing, ok := op.inputs.(*retirement); ok && removing.Change.Target == "purge" {
-		if e = removalInventory(fresh, removing.Change).check(); e != nil {
+		if e = removalInventory(fresh, removing.Change).check(nil); e != nil {
 			return p, operation{}, e
 		}
 	}
@@ -602,20 +614,24 @@ func Apply(ctx context.Context, id, version string, requestedUpdate bool) (Recei
 	if e = checkErasure(ctx, p); e != nil {
 		return rec, e
 	}
-	if c, ok := op.inputs.(*replacement); ok {
-		if e = c.PrepareRecovery(ctx, p.ID); e != nil {
+	entered, bindingErr := base.FirstPasswordFor(ctx, p)
+	if bindingErr != nil {
+		return Receipt{}, bindingErr
+	}
+	change, replacing := op.inputs.(*replacement)
+	if replacing {
+		if e = change.PrepareRecovery(ctx, p.ID); e != nil {
 			return rec, e
 		}
 	}
 	approvedAt := time.Now().UTC()
 	if !p.Current(approvedAt) {
+		if replacing {
+			return rec, fmt.Errorf("%w Check the host clock and offline recovery before continuing.", cliupdate.ErrRecoverySetup)
+		}
 		return rec, errors.New("Cannot confirm the host clock. Check it before continuing.")
 	}
 	rec = Receipt{SchemaVersion: 1, ID: id, Action: p.Request.Action, Target: p.Request.Target, Host: p.Host, Status: "started", Time: approvedAt, Catalogs: p.Request.Catalogs}
-	entered, bindingErr := base.FirstPasswordFor(ctx, p)
-	if bindingErr != nil {
-		return Receipt{}, bindingErr
-	}
 	if c, ok := op.inputs.(base.Change); ok {
 		rec.Bootstrap = c.FollowUp()
 		rec.Bootstrap.PasswordEntered = entered
@@ -623,8 +639,8 @@ func Apply(ctx context.Context, id, version string, requestedUpdate bool) (Recei
 	if app, ok := op.inputs.(catalog.Preparation); ok {
 		rec.Application = &app
 	}
-	if c, ok := op.inputs.(*replacement); ok {
-		rec.Tag, rec.Commit, rec.Previous = c.Tag, c.Commit, c.Previous()
+	if replacing {
+		rec.Tag, rec.Commit, rec.Previous = change.Tag, change.Commit, change.Previous()
 	}
 	removing, _ := op.inputs.(*retirement)
 	if removing != nil {
@@ -632,10 +648,10 @@ func Apply(ctx context.Context, id, version string, requestedUpdate bool) (Recei
 	}
 	erasing := removing != nil && removing.Change.Target == "purge"
 	if e = state.WriteJSON(plans+"/"+id+".used", rec); e != nil {
-		return rec, &ApplyError{Host: rec.Host, step: "Could not confirm that this review was marked as used", cause: e}
+		return rec, &ApplyError{Host: rec.Host, step: "Could not confirm that this review was marked as used", preparedCLI: replacing, cause: e}
 	}
 	if e = state.Audit(rec); e != nil {
-		return rec, &ApplyError{Host: rec.Host, step: "Could not confirm the journal start", cause: e}
+		return rec, &ApplyError{Host: rec.Host, step: "Could not confirm the journal start", preparedCLI: replacing, cause: e}
 	}
 	if erasing {
 		if e = rec.recordErasure(nil); e != nil {
@@ -645,6 +661,12 @@ func Apply(ctx context.Context, id, version string, requestedUpdate bool) (Recei
 	started := rec
 	err := rec.dispatch(ctx, op.run)
 	rec.Components = results
+	if err == nil && erasing && removalInventory(p, removing.Change).check(&started) != nil {
+		// Service retirement can take time. Never erase the local evidence
+		// if the independent inventory or start record changed meanwhile.
+		rec.Status = "failed"
+		err = progress.Failure("CLI and reviewed data removed. The independent removal record changed. Stopped before clearing local history")
+	}
 	if err == nil && erasing {
 		// Never recreate erased history or claim completion in a journal
 		// whose removal has not yet succeeded. Return the receipt directly.
@@ -676,7 +698,7 @@ func Apply(ctx context.Context, id, version string, requestedUpdate bool) (Recei
 			step = applyFailure(rec, err).step + ". " + step
 		}
 		// Without a confirmed final receipt the history still needs review.
-		failure := &ApplyError{Host: rec.Host, Dispatched: rec.StoppedBefore != "dispatch", step: step, cause: errors.Join(err, e)}
+		failure := &ApplyError{Host: rec.Host, Dispatched: rec.StoppedBefore != "dispatch", preparedCLI: replacing, step: step, cause: errors.Join(err, e)}
 		failure.withRecordError(recordErr)
 		return rec, failure
 	}

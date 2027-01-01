@@ -62,7 +62,7 @@ var topics = map[string]topic{
 		"inventory check"},
 	"verify": {
 		"Check a host or prepared app",
-		"With no app, check host health. Name an app to check its existing files against the original catalogue. Deployment and runtime health need separate checks.",
+		"With no app, check host health. Name an app to check its existing files and permissions. Deployment and runtime health need separate checks.",
 		"verify"},
 	"catalog": {
 		"Choose an app for Portainer",
@@ -669,6 +669,9 @@ func (p printer) localExample(o options, name string, args []string, preview boo
 			}
 			p.text("From the original catalogue, replace APP with the app ID")
 			p.raw(sudoCLI + "verify APP")
+			if o.verbose {
+				p.appHelp(name)
+			}
 		}
 		p.heading("From this computer over SSH")
 		if name == "verify" {
@@ -864,7 +867,7 @@ func (p printer) taskAdvice(o options, name string, task []string, preview bool)
 			p.text("For scripts, use catalog list --json or catalog search TERM --json.")
 		}
 	}
-	if o.verbose && (name != "verify" || len(task) == 1 && len(o.roots) == 0) {
+	if o.verbose && name != "verify" {
 		p.appHelp(name)
 	}
 }
@@ -952,7 +955,9 @@ func (p printer) retiredHelp(o options, args []string) {
 
 func (p printer) selectedHelp(o options, name string, t topic, example []string, preview bool) {
 	p.title(t.title)
-	p.text(t.effect)
+	if name != "plan" {
+		p.text(t.effect)
+	}
 	if preview || name == "plan" {
 		p.text("Save a review on each selected host over SSH. No change starts.")
 	} else {
@@ -960,6 +965,8 @@ func (p printer) selectedHelp(o options, name string, t topic, example []string,
 	}
 	p.command(o.command(example...)...)
 	switch name {
+	case "plan":
+		p.text("On each original Linux host, use resume to review again or work discard ID to discard an unused review.")
 	case "adopt":
 		if !slices.Contains(example, "--component") {
 			p.text("Without --component, this covers all recognized components.")

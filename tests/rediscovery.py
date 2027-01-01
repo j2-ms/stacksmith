@@ -321,11 +321,13 @@ esac
     unit.touch()
     case.addCleanup(unit.unlink, missing_ok=True)
     with case.terminal([live, "uninstall", "cli"]) as term:
-        term.finish()
-        view = " ".join(term.transcript[term.stdout].decode().split())
-        for part in (unit.name, "Services keep running", "Keep the CLI installed", "sudo stacksmith work removal"):
+        term.finish(1)
+        case.assertFalse(term.transcript[term.stdout])
+        view = " ".join(term.transcript[term.stderr].decode().split())
+        for part in (unit.name, "Hand off its consumers", "sudo stacksmith work removal"):
             case.assertIn(part, view)
         case.assertNotIn("> ", view)
+        term.record("CLI removal blocked by a live dependency")
     case.cli("uninstall", "cli", ok=False)
     unit.unlink()
     removal = case.cli("uninstall", "cli")["id"]

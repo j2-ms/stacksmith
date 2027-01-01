@@ -120,6 +120,12 @@ func TestVerifyHelpDistinguishesExistingFilesFromHostHealth(t *testing.T) {
 			if !strings.Contains(plain, "host health") || !strings.Contains(plain, "existing files") {
 				t.Fatal(got)
 			}
+			if len(flags) != 0 {
+				local := strings.Index(plain, "sudo stacksmith verify paperless")
+				if local < 0 || local >= strings.Index(plain, "From this computer over SSH") {
+					t.Fatal(got)
+				}
+			}
 			for _, args := range [][]string{{"verify", "ledger"}, {"verify", "--catalog", "/apps"}} {
 				got = helpText(t, width, append(args, flags...)...)
 				if !strings.Contains(got, "\nsudo stacksmith verify ") || strings.Contains(got, "paperless") ||
@@ -283,6 +289,9 @@ func TestUsageErrorsKeepOneRelevantNextStep(t *testing.T) {
 		{"update cli --candidate v1.2.3 --candidate v2.0.0", "Duplicate option", "v1.2.3"},
 		{"help update clii --candidate v2.0.0 --tag v1.2.3", "stacksmith update cli --help", "v1.2.3"},
 		{"status --tag v1.2.3", "Only update cli accepts", "stacksmith update cli"},
+		{"update services", "stacksmith upgrade --plan", "--tag"},
+		{"update unknown", "update server for Portainer Server", "stacksmith upgrade --plan"},
+		{"help plan update services --host cedar", "update server for Portainer Server", "stacksmith upgrade --plan"},
 	} {
 		var out, diag bytes.Buffer
 		code := execute(t.Context(), strings.Fields(tc.line), &out, &diag)

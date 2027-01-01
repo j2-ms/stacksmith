@@ -22,7 +22,7 @@ func (p printer) appHelp(name string) {
 		p.text("If files pass their checks or the app needs none, the interactive check ends there. Use secrets list APP to find remaining inputs.")
 		p.text("For a remote preview, add --host NAME and use that host's --catalog path.")
 	case "verify":
-		p.text("On the Linux host, use the original catalogue")
+		p.text("For example, with an explicit catalogue path")
 		p.raw(sudoCLI + "verify paperless --catalog /srv/catalogue")
 		p.text("If files are missing, check for an existing deployment. Preserve its credentials and volumes.")
 	}

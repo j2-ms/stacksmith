@@ -49,14 +49,14 @@ func WithSelection(ctx context.Context, digest string) context.Context {
 
 func (c Change) checkSelection(ctx context.Context) error {
 	if expected, _ := ctx.Value(selectionKey{}).(string); expected != "" && expected != plan.Digest(c) {
-		return errors.New("The installed copy or the published release changed. Check the version again before updating.")
+		return errors.New("The installed copy or the published release changed. Review the new selection before updating.")
 	}
 	return nil
 }
 
 var (
 	// Even an interrupted recovery setup can leave a new helper installed.
-	ErrRecoverySetup = errors.New("The CLI was not replaced. The recovery tool may have changed.")
+	ErrRecoverySetup = errors.New("The CLI was not replaced. The recovery tool or its records may have changed.")
 
 	// ErrInstallation names only the expected path, never the path of an
 	// unexpected executable or a private filesystem diagnostic.
@@ -224,6 +224,9 @@ func (c Change) Impact() plan.Impact {
 				callers = append(callers, "Saved work will report uncertainty and block first-update preparation.")
 			}
 			callers = append(callers, "Keep the records. Use a compatible CLI to manage saved work.")
+		}
+		if c.Trial == nil && (c.Tag == "v0.7.0" || c.Tag == "v0.7.1") {
+			callers = append(callers, c.Tag+" does not recognize this recovery tool. It will block future CLI updates and erasure. Keep the tool for offline restore.")
 		}
 		changes = append(changes, callers...)
 		changes = append(changes,

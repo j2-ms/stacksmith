@@ -46,7 +46,7 @@ func TestInstalledRecoveryHelperCompatibility(t *testing.T) {
 	current := fmt.Sprintf("%x", sha256.Sum256(scripts.Recovery))
 	// Any shipped tool can remain installed indefinitely after an update
 	// or rollback. Exercise every migration against the native fixtures.
-	const reviewed = "d4246ccd01189b02a85b3e3f63b6370a14200d9dc6223ce79d7b87d3dbee7242"
+	const reviewed = "417990997a05098279c2ff6e21131d20ae505208900dc52555caa38ceade29e8"
 	if current != reviewed {
 		t.Fatal("review the changed tool and test migration from every shipped revision in the native fixtures")
 	}
@@ -245,6 +245,7 @@ func TestPinnedReviewExplainsWhatTheSelectedCLIWillRead(t *testing.T) {
 		{"v0.5.0", true, true},
 		{"v0.6.0", true, true},
 		{"v0.7.0", false, false},
+		{"v0.7.1", false, false},
 		{"v1.0.0", false, false},
 	} {
 		t.Run(tc.tag, func(t *testing.T) {
@@ -262,6 +263,12 @@ func TestPinnedReviewExplainsWhatTheSelectedCLIWillRead(t *testing.T) {
 			}
 			if strings.Contains(lead, "uncertainty and block first-update preparation") != tc.bridge || strings.Contains(strings.Join(impact.Review(), " "), "block first-update preparation") != tc.bridge {
 				t.Errorf("incorrect first-update advice in %s", lead)
+			}
+			olderTool := tc.tag == "v0.7.0" || tc.tag == "v0.7.1"
+			for _, text := range []string{lead, strings.Join(impact.Review(), " ")} {
+				if strings.Contains(text, "block future CLI updates and erasure") != olderTool {
+					t.Errorf("incorrect recovery tool advice in %s", text)
+				}
 			}
 		})
 	}

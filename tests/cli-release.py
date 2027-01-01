@@ -1078,8 +1078,9 @@ exec /usr/bin/sync "$@"
         (api / "list").write_text(json.dumps([stable, promoted]))
         (api / "latest").write_text(json.dumps(promoted))
         with self.terminal([live, "update"]) as term:
-            term.expect("latest stable version")
             term.finish()
+            self.assertEqual(" ".join(term.transcript[term.stdout].decode().split()),
+                             f"Stacksmith {new} is the latest stable version.")
         self.assertEqual(live.stat().st_ino, inode)
         self.publish(successor, release_id=78)
         followup = self.cli("update", "cli")
@@ -1294,7 +1295,14 @@ exec /usr/bin/sync "$@"
         trial = dict(stable, id=77, tag_name=new, prerelease=True)
         (api / "list").write_text(json.dumps([trial, stable]))
         with self.terminal([live, "update"], width=80) as term:
-            plan, review = self.expect_decision(term, version=candidate)
+            # The published v0.5.0 updater still prints its full evidence.
+            review = term.expect("> ")
+            self.assertIn("Press Enter to decide later.", " ".join(review.split()))
+            self.assertIn("[y/N]", review)
+            self.assertNotIn("apply --plan", review)
+            plan = review.split("Single-use plan ID\n")[1].splitlines()[0]
+            self.assertRegex(plan, r"^[0-9a-f]{64}$")
+            self.assertFalse((state / "plans" / (plan + ".used")).exists())
             for value in (before, after, commits[candidate], str(self.prev)):
                 self.assertIn("\n" + value + "\n", review)
             self.assertNotIn(new, review)
@@ -1684,6 +1692,30 @@ exec /usr/bin/sync "$@"
 
     def test_direct_update_disconnect_under_lock(self):
         self.check_direct_revalidation("lost terminal")
+
+    def test_pin_to_v071_warns_and_preserves_offline_restore(self):
+        self.install()
+        prior = "v0.7.1"
+        self.publish(prior, release_id=40)
+        self.publish(new)
+        helper = live.with_name("stacksmith-recover")
+        argv = [live, "update", "cli", "--tag", prior, "--commit", commits[prior]]
+        with self.terminal(argv, width=44) as term:
+            review = term.question()
+            self.assertIn("Strict downgrade", review)
+            self.assertIn("block future CLI updates and erasure", review)
+            self.assertIn("sudo stacksmith-recover", review)
+            term.send("yes\n")
+            term.finish()
+            term.record("review a downgrade to the earlier updater")
+        self.check_live(prior)
+        self.assertEqual(digest(helper), digest(fixtures / "recover"))
+        self.assertIn("recovery", self.cli("update", "cli", ok=False)["error"]["message"])
+        with self.terminal([helper, "restore"], width=80) as term:
+            self.assertIn("Restore only Stacksmith", term.question())
+            term.send("restore\n")
+            term.finish()
+        self.check_live(old)
 
     def test_direct_failed_version_check_explains_what_did_not_run(self):
         self.install()
