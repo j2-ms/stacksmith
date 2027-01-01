@@ -13,6 +13,8 @@ import (
 	"sync"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/j2-ms/cli"
 )
 
 // Display names only. SSH, services and changes to the installed file use
@@ -35,6 +37,7 @@ type printer struct {
 	out          io.Writer
 	width        int
 	color, ascii bool
+	terminal     bool
 	guided       bool
 	executable   func() string
 }
@@ -63,7 +66,8 @@ func console(out, errOut io.Writer, o options) (printer, bool) {
 	}
 	term := os.Getenv("TERM")
 	_, noColor := os.LookupEnv("NO_COLOR")
-	p.color = !noColor && ansi && errANSI && term != "" && term != "dumb" && !o.ascii
+	p.terminal = ansi && errANSI
+	p.color = !noColor && p.terminal && term != "" && term != "dumb" && term != "unknown" && !o.ascii
 	locale := os.Getenv("LC_ALL")
 	if locale == "" {
 		locale = os.Getenv("LC_CTYPE")
@@ -72,42 +76,39 @@ func console(out, errOut io.Writer, o options) (printer, bool) {
 		locale = os.Getenv("LANG")
 	}
 	p.ascii = o.ascii || term == "dumb" || locale == "C" || locale == "POSIX"
+	p.color = p.color && !p.ascii
 	return p, true
 }
 
-func (p printer) sep() string {
-	if p.ascii {
-		return " - "
-	}
-	return " · "
+// Stacksmith owns the streams and the meaning of the content. The shared
+// renderer owns text safety, layout, wrapping and terminal cues. Keep JSON,
+// inventory documents and the embedded notices out of this path.
+func (p printer) renderer() cli.Renderer {
+	return cli.Renderer{Width: p.width, Terminal: p.terminal || p.color, ASCII: p.ascii}
 }
 
-func (p printer) raw(s string) { fmt.Fprintln(p.out, clean(s)) }
+func (p printer) sections(sections ...cli.Section) {
+	io.WriteString(p.out, p.renderer().Render(sections...))
+}
 
-func (p printer) text(s string)  { p.wrap("", s) }
-func (p printer) title(s string) { p.wrap("1", s) }
-func (p printer) warn(s string)  { p.wrap("1;33", s) }
+func (p printer) sep() string { return ": " }
 
-func (p printer) wrap(style, s string) {
-	line := ""
-	write := func() {
-		if p.color && style != "" {
-			fmt.Fprintf(p.out, "\x1b[%sm%s\x1b[0m\n", style, line)
-		} else {
-			fmt.Fprintln(p.out, line)
-		}
+func (p printer) text(s string)  { p.sections(cli.Section{Text: []string{s}}) }
+func (p printer) title(s string) { p.sections(cli.Section{Title: s}) }
+func (p printer) warn(s string)  { p.field("Warning", s) }
+func (p printer) field(label, value string) {
+	p.sections(cli.Section{Fields: []cli.Field{{Label: label, Value: value}}})
+}
+
+// Preserve the flush-left lines in existing copy/paste workflows. Using a
+// literal also withholds a whole unsafe value instead of silently editing it.
+func (p printer) raw(s string) {
+	if s == "" {
+		fmt.Fprintln(p.out)
+		return
 	}
-	for _, word := range strings.Fields(clean(s)) {
-		if line != "" && utf8.RuneCountInString(line)+1+utf8.RuneCountInString(word) > p.width {
-			write()
-			line = ""
-		}
-		if line != "" {
-			line += " "
-		}
-		line += word
-	}
-	write()
+	line := p.renderer().Render(cli.Section{Steps: []cli.NextStep{{Literal: s}}})
+	io.WriteString(p.out, strings.TrimPrefix(line, "  "))
 }
 
 // Quote individual arguments for the operator's shell. Reject arguments
@@ -178,16 +179,24 @@ func shellExecutable(path string, windows bool) string {
 // Only substitute at the start of a trusted example or a quoted command.
 // Never put a workstation executable after sudo or in an SSH request.
 func (p printer) shell(line string) {
+	cmd := p.invocation(line)
+	if cmd == "" {
+		p.warn("Choose the trusted Stacksmith executable you started. Give it these arguments")
+		p.raw(strings.TrimPrefix(line, "stacksmith "))
+		return
+	}
+	p.raw(cmd)
+}
+
+func (p printer) invocation(line string) string {
 	if tail, ok := strings.CutPrefix(line, "stacksmith "); ok && p.executable != nil {
 		exe := shellExecutable(p.executable(), runtime.GOOS == "windows")
 		if exe == "" {
-			p.warn("Choose the trusted Stacksmith executable you started. Give it these arguments")
-			p.raw(tail)
-			return
+			return ""
 		}
 		line = exe + " " + tail
 	}
-	p.raw(line)
+	return line
 }
 
 func (p printer) command(args ...string) {

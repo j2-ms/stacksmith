@@ -27,12 +27,12 @@ and check what happens to an existing installation.
    the [automation contract](docs/operators.md#agent-contract). With `--json`,
    expect one JSON value on stdout and empty stderr even on a handled error.
 
-Stacksmith doesn't yet depend on [j2-ms/cli](https://github.com/j2-ms/cli).
-[Issue #73](https://github.com/j2-ms/stacksmith/issues/73) tracks the move
-to the [shared Go components](https://github.com/j2-ms/cli/blob/main/USAGE.md).
-Adding a [reviewed revision](https://github.com/j2-ms/cli/blob/main/USAGE.md#ship-a-reviewed-revision)
-to `go.mod` and updating `go.sum` are part of that migration. In the
-meantime, propose reusable behavior in the shared library.
+Use the [shared Go components](https://github.com/j2-ms/cli/blob/main/USAGE.md)
+for human output. Stacksmith chooses the tasks, checks, evidence and safe
+actions. The library lays them out. Keep commands and paths literal, protect
+credentials, and keep machine documents and license bytes out of the
+renderer. When updating the [reviewed revision](https://github.com/j2-ms/cli/blob/main/USAGE.md#ship-a-reviewed-revision),
+check `go.mod`, `go.sum`, [notices](NOTICE) and [the dependency check](tests/verify-licenses.py).
 
 ## Build and test
 
@@ -42,7 +42,7 @@ From a reviewed checkout with a supported Go toolchain matching [CI](.github/wor
 go mod verify &&
   go build -trimpath -o stacksmith ./cmd/stacksmith &&
   ./stacksmith --version &&
-  ./stacksmith inspect --help
+  ./stacksmith setup --help
 ```
 
 On Windows, use PowerShell instead.
@@ -53,7 +53,7 @@ if ($LASTEXITCODE -ne 0) { throw "Check the dependencies." }
 go build -trimpath -o stacksmith.exe ./cmd/stacksmith
 if ($LASTEXITCODE -ne 0) { throw "Build failed." }
 .\stacksmith.exe --version
-.\stacksmith.exe inspect --help
+.\stacksmith.exe setup --help
 ```
 
 Expect `dev` for a local build. Use `./stacksmith` or `.\stacksmith.exe` in place of `stacksmith` until it is on your PATH.
@@ -63,7 +63,7 @@ Expect `dev` for a local build. Use `./stacksmith` or `.\stacksmith.exe` in plac
 | Task | Start here | Focused check |
 | --- | --- | --- |
 | Commands, help, prompts and reports | [CLI](cmd/stacksmith) | `go test ./cmd/stacksmith` |
-| Docker, Tailscale and pre-install probes | [Discovery](internal/discovery) | `go test ./internal/discovery` |
+| Docker inventory, Tailscale and health checks | [Discovery](internal/discovery) | `go test ./internal/discovery` |
 | SSH, inventory and canary batches | [Fleet](internal/fleet) and [rollout](internal/rollout) | `go test ./internal/fleet ./internal/rollout` |
 | Approval, journal or host lock | [Control](internal/control), [plan](internal/plan) and [state](internal/state) | `go test ./internal/plan ./internal/control` |
 | Bootstrap, adoption and socket access | [Base](internal/base), [adoption](internal/adopt), [filter](internal/filter) | `go test ./internal/base ./internal/adopt ./internal/filter` |
@@ -81,7 +81,7 @@ For [artwork](assets/brand/README.md) changes, check [the Portainer SVG](brand.g
 
 Keep the [install command](README.md#install-the-cli) stable across releases. Review [launcher trust and verifier changes](docs/releasing.md#maintain-the-verifier-pins) separately.
 
-For a small help change, edit [the command topics](cmd/stacksmith/help.go), add a transcript expectation and run the focused CLI tests. Inspect the result with `./stacksmith inspect --help`. No Docker, SSH or credentials are needed.
+For a small help change, edit [the command topics](cmd/stacksmith/help.go), add a transcript expectation and run the focused CLI tests. Inspect the result with `./stacksmith setup --help`. No Docker, SSH or credentials are needed.
 
 ```sh
 go mod verify

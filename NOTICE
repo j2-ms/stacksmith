@@ -9,6 +9,18 @@ Third-party notices
 The following notices apply to components used to build the Linux CLI.
 Each component retains its own license.
 
+j2-ms CLI (github.com/j2-ms/cli v0.1.0)
+--------------------------------------
+https://github.com/j2-ms/cli/tree/6a688eef0b12f0db40d58f7c10e37f4f5bae815b
+
+Stacksmith uses the shared Go terminal components from this revision.
+
+Go text processing (golang.org/x/text v0.37.0)
+----------------------------------------------
+https://go.googlesource.com/text/+/refs/tags/v0.37.0/
+
+The width package uses the Go license and patent grant reproduced below.
+
 Go YAML (go.yaml.in/yaml/v3 v3.0.6)
 -----------------------------------
 https://github.com/yaml/go-yaml/tree/v3.0.6
