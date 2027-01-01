@@ -71,7 +71,7 @@ func readUnit(ctx context.Context, trigger string) (unit, error) {
 		if err != nil {
 			return unit{}, errUnit
 		}
-		active, enabled, err := parseUnit(out, name, trigger)
+		active, enabled, err := u.properties(out, name)
 		if err != nil {
 			return unit{}, err
 		}

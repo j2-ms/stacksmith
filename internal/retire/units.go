@@ -33,7 +33,8 @@ func bootLink(name string) string { return unitDir + target(name) + ".wants/" + 
 
 // Refuse incomplete evidence rather than treating a missing property as
 // empty. No outside unit may be stopped, restarted or activated indirectly.
-func parseUnit(out, name, trigger string) (active, enabled bool, err error) {
+func (u unit) properties(out, name string) (active, enabled bool, err error) {
+	trigger := u.Name
 	// Only return fixed property names and known units. A unit or drop-in
 	// may contain private paths and commands that must not appear in logs.
 	refuse := func(field string) (bool, bool, error) {
@@ -69,9 +70,18 @@ func parseUnit(out, name, trigger string) (active, enabled bool, err error) {
 			!enabled && props["WantedBy"] != "" || props["TriggeredBy"] != "" || props["Triggers"] != partner(trigger) {
 			return refuse("activation and dependencies")
 		}
-	} else if name != partner(trigger) || props["UnitFileState"] != "static" || props["WantedBy"] != "" ||
-		props["TriggeredBy"] != trigger || props["Triggers"] != "" || active && trigger != socket {
-		return refuse("service state and triggers")
+	} else {
+		if name != partner(trigger) || props["UnitFileState"] != "static" || props["WantedBy"] != "" ||
+			props["Triggers"] != "" || active && trigger != socket {
+			return refuse("service state and triggers")
+		}
+		// The trigger was checked first, including its exact Triggers edge
+		// and boot link. systemd can unload a disabled, inactive trigger
+		// between queries. Only then may an idle service have an empty
+		// reverse edge. A missing field or another trigger always blocks.
+		if by := props["TriggeredBy"]; by != trigger && (by != "" || u.Active || u.Enabled || active) {
+			return refuse("TriggeredBy")
+		}
 	}
 	return active, enabled, nil
 }

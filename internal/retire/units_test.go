@@ -22,7 +22,7 @@ func syntheticUnit(name, trigger string) string {
 func TestUnitRefusalIdentifiesTheCheckWithoutItsValue(t *testing.T) {
 	original := syntheticUnit(observerTimer, observerTimer)
 	data := strings.Replace(original, "DropInPaths=", "DropInPaths=/private/settings.conf", 1)
-	_, _, err := parseUnit(data, observerTimer, observerTimer)
+	_, _, err := (unit{Name: observerTimer}).properties(data, observerTimer)
 	if err == nil || !strings.Contains(err.Error(), "DropInPaths for "+observerTimer) || strings.Contains(err.Error(), "private") {
 		t.Fatal(err)
 	}
@@ -30,9 +30,10 @@ func TestUnitRefusalIdentifiesTheCheckWithoutItsValue(t *testing.T) {
 
 func TestEffectiveUnitAndReverseDependencies(t *testing.T) {
 	for _, trigger := range []string{timer, observerTimer, socket} {
+		u := unit{Name: trigger, Enabled: true, Active: true}
 		for _, name := range []string{trigger, partner(trigger)} {
 			data := syntheticUnit(name, trigger)
-			active, enabled, err := parseUnit(data, name, trigger)
+			active, enabled, err := u.properties(data, name)
 			if err != nil || active != (name == trigger) || enabled != (name == trigger) {
 				t.Fatal(trigger, name, active, enabled, err)
 			}
@@ -49,15 +50,49 @@ func TestEffectiveUnitAndReverseDependencies(t *testing.T) {
 				strings.Replace(data, "PropagatesStopTo=", "PropagatesStopTo=other.service ", 1),
 				data + "ActiveState=inactive\n",
 			} {
-				if _, _, err := parseUnit(changed, name, trigger); err == nil {
+				if _, _, err := u.properties(changed, name); err == nil {
 					t.Fatal("accepted ambiguous unit", changed)
 				}
 			}
 			if name != trigger {
-				_, _, err := parseUnit(strings.Replace(data, "ActiveState=inactive", "ActiveState=active", 1), name, trigger)
+				_, _, err := u.properties(strings.Replace(data, "ActiveState=inactive", "ActiveState=active", 1), name)
 				if (err == nil) != (trigger == socket) {
 					t.Fatal("would interrupt an active scheduled run", name, err)
 				}
+			}
+		}
+	}
+}
+
+func TestDormantTriggerCanBeUnloadedBetweenQueries(t *testing.T) {
+	for _, trigger := range []string{timer, observerTimer, socket} {
+		u := unit{Name: trigger}
+		data := strings.NewReplacer("ActiveState=active", "ActiveState=inactive", "UnitFileState=enabled", "UnitFileState=disabled", "WantedBy="+target(trigger), "WantedBy=").Replace(syntheticUnit(trigger, trigger))
+		var err error
+		u.Active, u.Enabled, err = u.properties(data, trigger)
+		if err != nil || u.Active || u.Enabled {
+			t.Fatal(trigger, err)
+		}
+		name := partner(trigger)
+		if _, _, err := u.properties(strings.Replace(data, "Triggers="+name, "Triggers=", 1), trigger); err == nil {
+			t.Fatal("must confirm the trigger's service first", trigger)
+		}
+		service := strings.Replace(syntheticUnit(name, trigger), "TriggeredBy="+trigger, "TriggeredBy=", 1)
+		if _, _, err := u.properties(service, name); err != nil {
+			t.Fatal("inactive service and verified dormant trigger", trigger, err)
+		}
+		for _, changed := range []string{
+			strings.Replace(service, "TriggeredBy=\n", "", 1),
+			strings.Replace(service, "TriggeredBy=", "TriggeredBy=other.timer", 1),
+			strings.Replace(service, "ActiveState=inactive", "ActiveState=active", 1),
+		} {
+			if _, _, err := u.properties(changed, name); err == nil {
+				t.Fatal("accepted unexpected activation evidence", trigger)
+			}
+		}
+		for _, live := range []unit{{Name: trigger, Enabled: true}, {Name: trigger, Active: true}} {
+			if _, _, err := live.properties(service, name); err == nil {
+				t.Fatal("accepted missing reverse edge for an active or enabled unit", live)
 			}
 		}
 	}
