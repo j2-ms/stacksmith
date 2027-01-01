@@ -228,6 +228,6 @@ jobs:
         run: bash tests/live-maintenance.sh
       - name: Confirm observer access without Docker permissions
         run: bash tests/observer.sh
-      - name: Retire the observer and check the paused timer across isolated systemd boots
+      - name: Retire the observer and filter and check the paused timer across isolated systemd boots
         if: ${{ !cancelled() && steps.binaries.outcome == 'success' }}
         run: bash tests/boot-maintenance.sh

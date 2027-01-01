@@ -416,6 +416,20 @@ class Uninstall(ServerFixture):
         saved = self.command("work", review["id"])["items"][0]
         self.assertEqual((saved["id"], saved["status"], saved["impact"]),
                          (review["id"], "unused", review["impact"]))
+        # Return after saving the review off-host. Recheck that exact ID
+        # and decline erasure before making a separate explicit decision.
+        env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "TERM": "dumb", "LANG": "C.UTF-8"}
+        with Terminal([CLI, "resume", "--verbose"], env, 44) as terminal:
+            choices = terminal.question()
+            self.assertLess(choices.index(review["id"]), choices.index(ordinary["id"]))
+            terminal.send("1\n")
+            self.assertIn(review["id"], terminal.question())
+            terminal.send("y\n")
+            decision = terminal.question()
+            self.assertIn("erase " + review["host"], decision)
+            self.assertNotIn(PRIVATE, decision)
+            terminal.send("\n")
+            terminal.finish()
         self.assertFalse((MOCK / "actions").exists())
         result = self.command("apply", "--plan", review["id"], "--erase", review["host"])
         self.assertEqual(result["retirement"]["setupId"], setup_id)

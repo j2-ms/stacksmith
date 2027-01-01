@@ -268,6 +268,11 @@ def migrate_update(case, published, current, successor):
         case.assertIn(expected, history)
     case.assertNotIn("stacksmith-recover restore", history)
     case.assertIn("Unknown option", run(case, "history", first["id"][:10], code=2))
+    # A clean start must account for both generations of the helper and
+    # their records. Leaving the preview unapproved must preserve rollback.
+    removal = case.cli("uninstall", "all", "--purge", "--plan")
+    for path in (helper, earlier, first["previous"], receipt["previous"], *reviews.iterdir()):
+        case.assertIn(str(path), removal["impact"]["changes"])
     broken_cli(case, exported[review["id"]])
     # A restored client can still discover an update. Never restore the
     # earlier helper or replay the consumed request on its behalf.
