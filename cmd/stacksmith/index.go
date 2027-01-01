@@ -57,11 +57,13 @@ func (p printer) gettingStarted(workstation bool) {
 		task("status", "See what's running"),
 		task("doctor", "Check health and access"))
 	if workstation {
-		start.Text = []string{"Sign in with your usual account."}
+		start.Title = "On the Linux host as your usual user"
 	}
 	sections = append(sections, start)
 	if workstation {
-		sections[0].Commands = append(sections[0].Commands, task("uninstall", "Review what to remove or keep"))
+		sections[0].Commands = append(sections[0].Commands,
+			task("upgrade --plan", "Preview service restarts"),
+			task("uninstall", "Review what to remove or keep"))
 		// A long, quoted executable can consume several physical rows.
 		// Keep the full index copyable and avoid repeating the path.
 		if len(p.invocation("stacksmith --help --verbose"))+2 > p.width {
@@ -82,8 +84,7 @@ func (p printer) gettingStarted(workstation bool) {
 	}
 	sections = append(sections, p.commands("All commands", task("--help --verbose", "")))
 	p.sections(sections...)
-	p.text("Add -h or --help for examples.")
-	p.text("Use -v or --version to check this copy.")
+	p.text("Help -h or --help. Version -v or --version.")
 }
 
 func (p printer) commandIndex(verbose bool) {

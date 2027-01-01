@@ -23,6 +23,13 @@ If removal stops at **Check who installed the filter**, [check the setup
 record](#check-who-installed-the-filter) before trying another command.
 Erasure requires the same ownership checks.
 
+**Before an erasure preview**, [back up Portainer](../internal/recovery/README.md#operation-and-verification)
+and [rehearse the restore](../internal/recovery/README.md#stage-and-rehearse-a-restore).
+Keep the encrypted repository, receipt and compatible image details
+off-host and the password separately. Complete the rehearsal first.
+Saving new work later changes the inventory. Portainer's archive
+excludes your applications. Check each application's backup too.
+
 You can add `--plan` to a scoped command for a separate preview. A preview
 saves a private review. It never stops a service. In a terminal, review the
 proposed resources on this host and press Enter to defer. Approval requires

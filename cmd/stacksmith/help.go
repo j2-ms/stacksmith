@@ -354,7 +354,7 @@ func (p printer) topicHelp(args []string, o options) error {
 		t.effect = "Compare the files and permissions with the original catalogue. Deployment and runtime health need separate checks."
 	}
 	if o.purge {
-		t = topic{"Permanent data loss", "Remove managed services, the CLI and the reviewed local data, including the journal. Save a verified backup and the full review off this host first.", "uninstall all --purge --plan"}
+		t = topic{"Permanent data loss", "Remove managed services, the CLI and reviewed data, including the journal. Test recovery before previewing. Secure the backup and private removal record off-host.", "uninstall all --purge --plan"}
 	}
 	if o.erase != "" {
 		t = topic{"Permanent data loss", "Adding --erase HOST to apply authorizes permanent erasure without another prompt. Use only the full erasure review ID and exact hostname on the original host. Keep an independent backup and review first.", "apply --plan ID --erase HOST"}
@@ -791,14 +791,28 @@ func (p printer) taskAdvice(o options, name string, task []string, preview bool)
 		if name == "upgrade" && !preview {
 			p.text("Omit --plan to decide about restarts after the review.")
 		}
+		if name == "upgrade" && o.verbose {
+			p.text("A missing backup can block the upgrade. You can still see the proposed restarts. Routine maintenance leaves Portainer Server alone.")
+			p.raw("stacksmith maintenance update --plan")
+		}
+	case "maintenance", "status":
+		if !preview {
+			p.heading("Preview restarts on the Linux host")
+			p.text("All managed services, including Portainer Server")
+			p.raw("stacksmith upgrade --plan")
+			p.text("Routine maintenance of Traefik or the Agent only")
+			p.raw("stacksmith maintenance update --plan")
+		}
 	case "uninstall", "uninstall cli", "uninstall services", "uninstall all":
 		switch {
 		case name == "uninstall" && !preview:
 			p.text("For a preview, choose cli, services or all and add --plan.")
+			p.text("To erase data too, test recovery first. Then preview permanent removal")
+			p.raw("stacksmith uninstall all --purge --plan")
 		case name == "uninstall cli":
 			p.text("Check the host and journal for interrupted work. Only after independent reconciliation, repeat --reconciled once per unresolved full ID.")
 		case o.purge && preview:
-			p.text("This preview removes nothing. Erasure requires the full review ID and --erase HOST with the exact hostname.")
+			p.text("This preview removes nothing. Check the private inventory under /root. Erasure requires the full review ID and --erase HOST with the exact hostname.")
 		case o.purge:
 			p.text("In the removal prompt, only erase followed by the exact hostname authorizes erasure. Enter cancels.")
 		}
@@ -882,7 +896,8 @@ func (p printer) setupHelp(verbose bool) {
 		p.text("To check the host before entering settings")
 		p.raw("stacksmith init server --check --verbose")
 		p.heading("First Server sign-in")
-		p.text("Set a temporary password at the hidden prompt. Sign in as admin from an allowed device at the printed HTTPS address.")
+		p.text(temporaryPassword)
+		p.text("At the hidden prompt, enter it once. Sign in as admin from an allowed device at the printed HTTPS address.")
 		p.environmentWizard()
 		p.text("Change the password under My account. Sign in again and open local on Home. Compare Host > Details > Hostname with this Docker host.")
 		p.text("Automated installations keep the initial password in this private file. Portainer reads it at startup. After rotation it contains the old password.")

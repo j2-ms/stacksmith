@@ -164,10 +164,17 @@ esac
     (mock / "network").write_text(json.dumps(network))
     with case.terminal([live, "uninstall", "services"], width=44) as term:
         review = term.question()
-        for part in ("portainer_agent", "stacksmith_agent", "registration", "remove services"):
+        for part in ("Portainer Agent", "private network", "registration", "remove services"):
             case.assertIn(part, review)
+        for name in ("portainer_agent", "stacksmith_agent"):
+            case.assertNotIn(name, review)
+        term.send("details\n")
+        evidence = term.question()
+        for name in ("portainer_agent", "stacksmith_agent"):
+            case.assertIn(name, evidence)
         term.send("\n")
         term.finish()
+        term.record("Agent retirement, inspect details and defer")
     case.assertFalse(log.exists())
     review = case.cli("uninstall", "services", "--plan")
     (mock / "interrupted").touch()
