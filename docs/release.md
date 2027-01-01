@@ -1,4 +1,4 @@
-# Stacksmith Core releases
+# Stacksmith releases
 
 | Task | Instructions |
 | --- | --- |

@@ -1,6 +1,6 @@
 # Iron Proxy
 
-Core can prepare the catalogue's Iron Proxy for a fresh installation. Your policy and deployment remain yours. Neither operation changes running workloads, distributes trust, attaches clients or decides which operator may administer the proxy.
+Stacksmith can prepare the catalogue's Iron Proxy for a fresh installation. Your policy and deployment remain yours. Neither operation changes running workloads, distributes trust, attaches clients or decides which operator may administer the proxy.
 
 ## Prepare once
 

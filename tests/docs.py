@@ -79,10 +79,11 @@ class Docs(unittest.TestCase):
 
     def test_preserved_entry_points(self):
         for path, ids in {
-            "README.md": ["stacksmith-core", "first-five-minutes", "where-things-live",
+            "README.md": ["stacksmith", "first-five-minutes", "where-things-live",
                           "prepare-an-application", "operator-guide", "build-and-test", "license"],
-            "CONTRIBUTING.md": ["build-and-test", "safe-tests", "integration-tests"],
-            "docs/release.md": ["stacksmith-core-releases", "first-install", "update-the-cli",
+            "CONTRIBUTING.md": ["contributing-to-stacksmith", "build-and-test", "safe-tests", "integration-tests"],
+            "docs/releasing.md": ["publishing-stacksmith"],
+            "docs/release.md": ["stacksmith-releases", "first-install", "update-the-cli",
                                 "interruption-and-rollback", "operator-verification",
                                 "save-the-recovery-tool", "check-the-installed-file", "report-a-problem",
                                 "maintainer-procedure", "reproduction-and-tests"],
@@ -110,10 +111,14 @@ class Docs(unittest.TestCase):
         pin = hashlib.sha256((ROOT / "scripts/start").read_bytes()).hexdigest()
         self.assertIn(pin, command)
         self.assertLess(command.index("sha256sum -c"), command.index('/bin/bash -p "$f"'))
-        for name in ("stacksmith-lockup", "stacksmith-lockup-on-dark"):
-            path = f"assets/brand/logo/{name}.svg"
-            self.assertIn(path, readme)
-            self.assertTrue((ROOT / path).is_file())
+
+    def test_readme_uses_shared_artwork(self):
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        brand = "https://raw.githubusercontent.com/j2-ms/brand/main"
+        self.assertIn(f'src="{brand}/marks/stacksmith-lockup.svg"', readme)
+        self.assertIn(f'srcset="{brand}/marks/stacksmith-lockup-on-dark.svg"', readme)
+        self.assertIn(f'src="{brand}/covers/stacksmith.jpg"', readme)
+        self.assertTrue((ROOT / "assets/brand/logo/stacksmith-lockup-on-dark.svg").is_file())
 
     def test_cosign_pins_match_the_legacy_instructions_and_signing_job(self):
         launcher = (ROOT / "scripts/start").read_text(encoding="utf-8")

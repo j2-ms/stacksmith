@@ -1,4 +1,4 @@
-# Contributing to Stacksmith Core
+# Contributing to Stacksmith
 
 [Install and use the CLI](docs/release.md) · [Plan a change](#plan-a-change) · [Build and test](#build-and-test) · [Find the code](#code-map) · [Run safe tests](#safe-tests) · [Check a disposable system](#integration-tests) · [Prepare a release](docs/releasing.md)
 
@@ -109,7 +109,7 @@ A reviewed catalogue can be checked with `STACKSMITH_TEST_CATALOG=/absolute/chec
 
 `go test ./internal/rollout` exercises a synthetic coordinator. `go test -count=1 -run TestRestic ./internal/recovery` uses a temporary repository to check encrypted backup, exact readback, invalid payloads and passwords. The discovery and maintenance fixtures run without a Docker socket, real services or privileged access.
 
-Use a **disposable Linux runner** for [Core CI](.github/workflows/ci.yml). Never run live scripts with access to a workstation, production Docker socket, real tailnet, production credentials or existing service state. Use only synthetic inventories, identities and data. Destroy the isolated environment after collecting sanitized results.
+Use a **disposable Linux runner** for [the CI workflow](.github/workflows/ci.yml). Never run live scripts with access to a workstation, production Docker socket, real tailnet, production credentials or existing service state. Use only synthetic inventories, identities and data. Destroy the isolated environment after collecting sanitized results.
 
 - The Linux job checks privileged catalogue ownership, Docker adoption, refusal on drift and replay, encrypted recovery, Traefik routing, timer preservation and [observer access](tests/observer.sh) on real systemd. Some scripts create services, bind ports, manipulate accounts or start containers. [Portainer access](internal/base/access_linux_test.go) uses disposable TLS, local addresses and a simulated operator-controlled forward. A [separate namespace](internal/base/ports_linux_test.go) checks that a nonroot process without capabilities cannot bind a free low port, then connects to Traefik on 80 and 443 on both aliases and forces a known collision. It publishes no ports and changes no host settings. The [image check](internal/maintenance/registry_linux_test.go) compares current public Docker manifests and version tags with local Docker metadata without starting the containers.
 - [Maintenance](tests/live-maintenance.sh) checks real systemd timers, including a pause while an updater is running. A [separate boot test](tests/boot-maintenance.sh) starts a network-isolated systemd guest with a protected copy of the CLI. It verifies observer retirement and then checks that a timer paused through the CLI stays disabled across two more boots. The runner itself never reboots.
