@@ -164,8 +164,19 @@ func Run(ctx context.Context, inv Inventory, name string, args []string) ([]Resu
 			out = append(out, r)
 			continue
 		}
-		progress.Step(ctx, "Running "+args[0]+" over SSH on "+n)
-		e := cmd.Wait()
+		// Apply can change the host as soon as SSH starts. Inspections
+		// and previews need a progress line only when a host is slow.
+		phase := "Running " + args[0] + " over SSH on " + n
+		var e error
+		if args[0] == "apply" {
+			progress.Step(ctx, phase)
+			e = cmd.Wait()
+		} else {
+			progress.Report(ctx, phase)
+			done := progress.Wait(ctx, phase)
+			e = cmd.Wait()
+			done()
+		}
 		cause := t.Err()
 		cancel()
 		if cmd.ProcessState != nil {

@@ -321,7 +321,7 @@ func (c Change) removeVolume(ctx context.Context, v resource) error {
 		return errDrift
 	}
 	if _, err := run(ctx, "docker", "volume", "rm", v.Name); err != nil || !dockerAbsent(ctx, "volume", v.Name) {
-		return progress.Failure("Check the remaining volume " + v.Name + " with its owner.")
+		return progress.Failure("Ask the owner to check whether this volume still exists.")
 	}
 	return nil
 }

@@ -91,6 +91,14 @@ func (r report) evidence(f discovery.Finding) string {
 			return gap
 		}
 	}
+	// A remote diagnostic with control sequences cannot be displayed
+	// faithfully. Keep the finding and give safe advice from its check ID.
+	if f.Message != clean(f.Message) {
+		if f.ID == "network.agent.funnel" && f.Status == "failed" {
+			return "Check Tailscale Funnel on port 9001 now. Restrict Agent access to the private network."
+		}
+		return "Check this resource on the host. Its diagnostic contains control characters."
+	}
 	if f.ID == "tailscale.connected" && f.Status == "failed" && f.Message != "" {
 		return f.Message + " Check the Tailscale service and address on this host."
 	}

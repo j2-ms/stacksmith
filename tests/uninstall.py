@@ -583,6 +583,7 @@ class Uninstall(ServerFixture):
         self.assertFalse(failure.stdout)
         self.assertIn("Confirmed erasure of " + VOLUMES[0], " ".join(failure.stderr.split()))
         self.assertIn("Could not confirm erasure of " + data["Name"], " ".join(failure.stderr.split()))
+        self.assertEqual(failure.stderr.count(data["Name"]), 1)
         self.assertNotIn("stacksmith work ", failure.stderr)
         self.assertIn("/root/stacksmith-removal-" + review["id"][:16], failure.stderr)
         partial = self.removal_record(review["id"], "receipt")

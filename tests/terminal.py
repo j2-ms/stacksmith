@@ -369,6 +369,10 @@ sys.exit(2)
                 self.assertIn(str(inventory), result)
                 self.assertEqual(len(self.log.read_text().splitlines()), 4)
                 self.assertNotIn("\x1b", result)
+                self.assertNotIn("[32m", result)
+                self.assertIn("Check Tailscale Funnel on port 9001 now.", plain)
+                self.assertNotIn("Warning: Needs attention:", plain)
+                self.assertEqual(term.transcript[term.stderr].count(b"Running doctor"), 4 if flags else 0)
                 term.record("doctor, mixed fleet" + (" verbose" if flags else ""))
 
     def test_brief_keeps_inventory_paths_private(self):
@@ -839,10 +843,10 @@ sys.exit(2)
     def test_interactive_fleet_waits_and_unknown_apply(self):
         args = ["doctor", "--fleet", "--inventory", self.inv]
         with Terminal([self.cli, *args], self.env, 44) as term:
-            term.expect("Running doctor", error=True)
             term.expect("lost")
             term.expect("Docker inventory")
             term.finish(1)
+            self.assertEqual(term.transcript[term.stderr], b"")
         args = ["apply", "--plan", "a" * 64, "--host", "compute", "--inventory", self.inv]
         for flags in ([], ["--json"]):
             self.log.write_text("")
@@ -924,8 +928,8 @@ sys.exit(2)
         args = [*request, "--host", "compute", "--inventory", self.inv]
         command = f"stacksmith apply --plan {saved['id']} --host compute --inventory '{self.inv}'"
         with Terminal(args, env, 44) as term:
-            term.expect("Running plan", error=True)
             review = term.expect(command)
+            self.assertEqual(term.transcript[term.stderr], b"")
             self.assertIn("Review maintenance baseline", " ".join(review.split()))
             self.assertNotIn("stacksmith resume", review)
             visible = re.sub(r"\x1b\[[0-9;]*m", "", review)

@@ -161,7 +161,7 @@ func (p printer) fleetReport(rows []fleet.Result, o options, interrupted bool) {
 			}
 			names = append(names, h.Name)
 		}
-		p.warn("Needs attention" + p.sep() + strings.Join(names, ", "))
+		p.field("Needs attention", strings.Join(names, ", "))
 	}
 	for _, h := range hosts[:totals[0]] {
 		if !single {

@@ -549,11 +549,18 @@ def nested_settings(case, changed):
     out = run(case)
     case.assertIn("Metadata unchanged for the settings checked", out)
     case.assertIn("Contents and data unchecked", out)
-    review = run(case, "restore", code=1)
-    case.assertIn("deeper folders, other paths, volumes and databases", review)
-    for name in ("core", "recovery"):
-        case.assertNotIn(str(config / name), out)
-        case.assertIn(str(config / name), review)
+    with case.terminal([helper, "restore"]) as term:
+        prompt = term.expect("> ")
+        case.assertIn("Contents and data unchecked", prompt)
+        case.assertIn("Type details", prompt)
+        term.send("details\n")
+        review = term.expect("> ")
+        case.assertIn("deeper folders, other paths, volumes and databases", review)
+        for name in ("core", "recovery"):
+            case.assertNotIn(str(config / name), out + prompt)
+            case.assertIn(str(config / name), review)
+        term.send("\n")
+        term.finish()
     pointer = reviews / "current"
     case.assertNotIn("fixture-private", pointer.read_text())
     # In-place edits change neither parent directory's mtime. A metadata
