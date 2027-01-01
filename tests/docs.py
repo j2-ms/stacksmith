@@ -91,6 +91,13 @@ class Docs(unittest.TestCase):
         }.items():
             self.assertFalse(set(ids) - anchors(ROOT / path), path)
 
+    def test_pause_guides_explain_both_timer_owner_labels(self):
+        for path in ("docs/operators.md", "internal/maintenance/README.md"):
+            text = (ROOT / path).read_text(encoding="utf-8")
+            pause = text.split("sudo stacksmith maintenance disable --plan\n```", 1)[1].split("\n## ", 1)[0]
+            for label in ("`Core`", "`legacy`"):
+                self.assertIn(label, pause, path)
+
     def test_first_install_and_recovery_use_the_checked_launcher(self):
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
         guide = (ROOT / "docs/release.md").read_text(encoding="utf-8")

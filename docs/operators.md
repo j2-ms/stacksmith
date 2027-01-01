@@ -219,7 +219,9 @@ Type **pause** when offered to review stopping future runs, or request a preview
 sudo stacksmith maintenance disable --plan
 ```
 
-Verify the host, timer and owner. The label `legacy` before the timer name identifies the original updater. Only its owner should re-enable it. After an approved pause, check `status` again and on the next boot. Expect **disabled**, **inactive** and **No next run scheduled**.
+Verify the host and the label before `stacksmith-maintenance.timer` in the plan. `Core` means Stacksmith installed the timer. `legacy` identifies the original updater. Only its owner should re-enable it.
+
+After an approved pause, check `status` again and on the next boot. Expect **disabled**, **inactive** and **No next run scheduled**.
 
 Review any pending transaction or unreadable journal with the owner. **resume** requires a verified Stacksmith installation and separate approval. A missed run can start immediately. See [pause and resume](../internal/maintenance/README.md#pause-and-resume) or [retire a legacy updater](../internal/maintenance/README.md#retire-a-legacy-updater).
 

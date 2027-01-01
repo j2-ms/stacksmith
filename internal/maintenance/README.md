@@ -204,10 +204,10 @@ sudo stacksmith status
 sudo stacksmith maintenance disable --plan
 ```
 
-Check the host and the [owner label](units.go) immediately before
-`stacksmith-maintenance.timer` in the plan. The label `legacy` identifies
-the original updater. If you cannot confirm who installed the timer,
-withhold approval and check with the host owner.
+Check the host and the label before `stacksmith-maintenance.timer` in
+the plan. `Core` means Stacksmith installed the timer. `legacy` identifies
+the original updater. If the owner is unclear, withhold approval and
+check with the host owner.
 Only after approval, run the displayed apply command with the full plan ID.
 Apply rechecks the script, protected configuration, both unit files,
 systemd's loaded definitions, dependencies and boot link. A modified unit,
