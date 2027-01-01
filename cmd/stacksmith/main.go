@@ -386,6 +386,9 @@ func execute(ctx context.Context, args []string, out, errOut io.Writer) int {
 				slices.Contains([]string{"status", "discover", "doctor", "brief", "export", "verify"}, o.args[0]) {
 				if rows, ok := result.([]fleet.Result); ok && len(rows) > 0 {
 					diag.interruptedFleet(rows, o)
+					if o.args[0] != "export" {
+						return 1 // The report already explains the interruption.
+					}
 				}
 			}
 			if receipt, ok := result.(control.Receipt); ok && len(receipt.Components) > 0 {

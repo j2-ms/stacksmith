@@ -26,11 +26,12 @@ const (
 
 type displayedHost struct {
 	fleet.Result
-	priority int
-	snapshot *discovery.Snapshot
-	warnings []string
-	health   *report
-	summary  *brief
+	priority      int
+	snapshot      *discovery.Snapshot
+	warnings      []string
+	health        *report
+	summary       *brief
+	linuxRequired bool
 }
 
 func (h *displayedHost) assess(o options) {
@@ -48,6 +49,7 @@ func (h *displayedHost) assess(o options) {
 			return
 		}
 		h.snapshot = &s
+		h.linuxRequired = s.OS != "" && s.OS != "linux"
 		h.warnings = hostWarnings(s)
 		switch {
 		case s.Tailscale.AgentFunnel || len(s.Maintenance.Pending) > 0:
@@ -66,6 +68,7 @@ func (h *displayedHost) assess(o options) {
 			return
 		}
 		h.health = &x
+		h.linuxRequired = x.workstation()
 		inventory := false
 		for _, f := range x.Findings {
 			switch {
@@ -92,6 +95,7 @@ func (h *displayedHost) assess(o options) {
 			return
 		}
 		h.summary = &b
+		h.linuxRequired = b.Checks["unverified"]["host.unsupported"] > 0
 		switch {
 		case b.Checks["failed"]["network.agent.funnel"] > 0 || b.Checks["failed"]["maintenance.pending"] > 0:
 			h.priority = urgentFailure
@@ -133,24 +137,26 @@ func (p printer) fleet(rows []fleet.Result, o options) {
 	p.fleetReport(rows, o, false)
 }
 
+const briefPrivacy = "Keep this report private. It names inventory hosts."
+
 func (p printer) fleetReport(rows []fleet.Result, o options, interrupted bool) {
 	hosts, totals := fleetDisplay(rows, o)
 	single := !interrupted && o.host != "" && len(rows) == 1
 	task := o.args[0]
 	if !interrupted && !single {
-		p.title("Fleet" + p.sep() + o.scope(len(rows)))
+		p.title("Fleet" + p.sep() + hostCount(len(rows)))
 	}
 	if task != "brief" && safeInventoryPath(o.inventory) && !single {
 		p.raw("Inventory: " + o.inventory)
 	}
-	if !single {
+	if !single && (interrupted || isChange(task) || totals[0]+totals[1] > 0) {
 		p.field("Requests", fmt.Sprintf("%d failed, %d partial, %d succeeded", totals[0], totals[1], totals[2]))
 	}
 	if task == "export" && !interrupted {
 		p.warn("Export incomplete. Keep the existing inventory.")
 	}
-	if task == "brief" {
-		p.text("Keep this report private. It names inventory hosts.")
+	if task == "brief" && !interrupted {
+		p.text(briefPrivacy)
 	}
 	confirmed := hosts[totals[0]:]
 	if len(rows) > 1 && len(confirmed) > 0 && confirmed[0].priority <= needsAttention {
@@ -163,12 +169,25 @@ func (p printer) fleetReport(rows []fleet.Result, o options, interrupted bool) {
 		}
 		p.field("Needs attention", strings.Join(names, ", "))
 	}
-	for _, h := range hosts[:totals[0]] {
+	for i := 0; i < totals[0]; {
+		r := hosts[i].Result
+		i++
+		// A missing SSH client can fail every read in the same way. Give
+		// one explanation, keeping each name and every original wire row.
+		if o.all && !isChange(task) {
+			names := []string{r.Name}
+			for i < totals[0] && hosts[i].Error == r.Error {
+				names = append(names, hosts[i].Name)
+				i++
+			}
+			r.Name = strings.Join(names, ", ")
+		}
 		if !single {
 			p.raw("")
 		}
-		p.failedRequest(h.Result, o)
+		p.failedRequest(r, o)
 	}
+	var reviewChecks bool
 	compact := o.all && !o.verbose && len(confirmed) > 1
 	switch {
 	case compact && !slices.ContainsFunc(confirmed, func(h displayedHost) bool { return h.snapshot == nil || h.snapshot.OS != "linux" }):
@@ -200,7 +219,9 @@ func (p printer) fleetReport(rows []fleet.Result, o options, interrupted bool) {
 				}
 				p.snapshot(*h.snapshot, host, h.Code)
 			case h.health != nil:
-				p.findings(*h.health, host)
+				if p.findings(*h.health, host) && !h.linuxRequired {
+					reviewChecks = true
+				}
 			case h.summary != nil:
 				p.hostBrief(h.Name, *h.summary, o.verbose, h.Code == 2)
 			case !p.remoteResult(h.Result, host):
@@ -216,7 +237,7 @@ func (p printer) fleetReport(rows []fleet.Result, o options, interrupted bool) {
 		(totals[0] != 0 || o.verbose && (task == "doctor" || task == "verify")) {
 		p.raw("Inventory: " + o.inventory)
 	}
-	if slices.ContainsFunc(confirmed, func(h displayedHost) bool { return h.health != nil }) {
+	if slices.ContainsFunc(confirmed, func(h displayedHost) bool { return h.health != nil && len(h.health.Findings) != 0 && !h.linuxRequired }) {
 		if task == "verify" {
 			p.text("Host checks only. Name an app to check its prepared files.")
 		}
@@ -237,10 +258,11 @@ func (p printer) fleetReport(rows []fleet.Result, o options, interrupted bool) {
 		}
 		return
 	}
-	// Don't send operators back over SSH for a clean report. A complete
-	// status read can still carry health findings, independent of its exit.
-	if !slices.ContainsFunc(confirmed, func(h displayedHost) bool {
-		return h.priority != noProblems || h.snapshot != nil && needsHealthCheck(*h.snapshot, h.Code)
+	// Recheck only when a Linux host has more to show. An older CLI can
+	// omit a check, and a complete status read can still carry a failure.
+	if !reviewChecks && !slices.ContainsFunc(confirmed, func(h displayedHost) bool {
+		return h.health == nil && !h.linuxRequired &&
+			(h.priority != noProblems || h.snapshot != nil && needsHealthCheck(*h.snapshot, h.Code))
 	}) {
 		return
 	}
@@ -296,17 +318,23 @@ func (p printer) fleetSnapshots(hosts []displayedHost, o options) {
 	first := hosts[0].snapshot
 	tailscale := tailscaleGap(first.Tailscale)
 	sameTailscale := true
+	noDockerLists := true
 	m := first.Maintenance
 	sameMaintenance := m.Installed && m.TimerKnown && m.NextRunKnown &&
 		m.ServiceResult == "success" && m.ServiceState == "inactive" && len(m.Pending) == 0
 	for i, h := range hosts {
 		s := *h.snapshot
 		sameTailscale = sameTailscale && tailscaleGap(s.Tailscale) == tailscale
+		noDockerLists = noDockerLists && !s.Docker && len(s.Containers) == 0
 		sameMaintenance = sameMaintenance && !slices.Contains(s.Issues, "maintenance.partial") && reflect.DeepEqual(s.Maintenance, first.Maintenance)
 		gaps[i] = p.coverageGaps(s)
 		for _, gap := range gaps[i] {
 			affected[gap]++
 		}
+	}
+	if noDockerLists {
+		p.inventory(false, 0)
+		p.text("Check the Docker service and account access on each reported host.")
 	}
 	if sameTailscale {
 		p.tailscaleStatus(tailscale)
@@ -333,8 +361,10 @@ func (p printer) fleetSnapshots(hosts []displayedHost, o options) {
 			if s.Role == "unknown" {
 				p.warn("Role unknown. Expected " + h.Role + ".")
 			}
-			p.inventory(false, len(s.Containers))
-			p.dockerAdvice(o)
+			if !noDockerLists {
+				p.inventory(false, len(s.Containers))
+				p.dockerAdvice(o)
+			}
 		}
 		if !sameTailscale {
 			p.tailscaleStatus(tailscaleGap(s.Tailscale))

@@ -162,7 +162,11 @@ func hostWarnings(s discovery.Snapshot) []string {
 	}
 	// Use the same diagnosis as doctor for failures without a dedicated
 	// inventory warning, such as privileged containers and exposed listeners.
-	for _, f := range discovery.Diagnose(s) {
+	// Diagnose sorts by check and resource. List the affected containers
+	// together only while the failure and its advice stay the same.
+	for findings := discovery.Diagnose(s); len(findings) != 0; {
+		f := findings[0]
+		findings = findings[1:]
 		if f.Status != "failed" {
 			continue
 		}
@@ -170,7 +174,12 @@ func hostWarnings(s discovery.Snapshot) []string {
 		case "network.agent.funnel", "maintenance.pending", "maintenance.service-result", "container.health", "tailscale.connected":
 			continue
 		}
-		warnings = append(warnings, f.Resource+": "+f.Message)
+		names := []string{f.Resource}
+		for len(findings) != 0 && findings[0].ID == f.ID && findings[0].Status == f.Status && findings[0].Message == f.Message {
+			names = append(names, findings[0].Resource)
+			findings = findings[1:]
+		}
+		warnings = append(warnings, strings.Join(names, ", ")+": "+f.Message)
 	}
 	return warnings
 }
@@ -214,7 +223,7 @@ func coverageGap(id string) string {
 	case "remote.journals-unverified":
 		return "Journals were not checked."
 	case "host.unsupported":
-		return "Local host checks require Linux."
+		return "Host checks require Linux."
 	}
 	return ""
 }
@@ -245,7 +254,7 @@ func (p printer) observationHeading(o options, reported, label string) string {
 
 func (p printer) snapshot(s discovery.Snapshot, o options, code int) {
 	if s.OS != "" && s.OS != "linux" {
-		p.observationHeading(o, s.Host, "Local host checks require Linux.")
+		p.observationHeading(o, s.Host, coverageGap("host.unsupported"))
 		return
 	}
 	warnings := hostWarnings(s)
@@ -438,7 +447,13 @@ func (p printer) counts(counts map[string]int) {
 }
 
 func (r report) workstation() bool {
-	return r.snapshot != nil && r.snapshot.OS != "" && r.snapshot.OS != "linux"
+	if r.snapshot != nil {
+		return r.snapshot.OS != "" && r.snapshot.OS != "linux"
+	}
+	// Installed CLIs return findings without a snapshot.
+	return slices.ContainsFunc(r.Findings, func(f discovery.Finding) bool {
+		return f.ID == "host.unsupported" && f.Status == "unverified"
+	})
 }
 
 // An unknown role alone says nothing about whether it is safe to set up a
@@ -519,7 +534,6 @@ func (r report) problem(f discovery.Finding) string {
 // A remote doctor report can establish a gap without supplying counts.
 func (p printer) reportInventory(r report, o options) {
 	if r.workstation() {
-		p.text("Linux container checks did not run here.")
 		return
 	}
 	if s := r.snapshot; s != nil {
@@ -544,7 +558,7 @@ func (p printer) brief(b brief, verbose bool) {
 }
 
 func (p printer) hostBrief(host string, b brief, verbose, partial bool) {
-	if b.Checks["unverified"]["host.unsupported"] > 0 {
+	if host == "" && b.Checks["unverified"]["host.unsupported"] > 0 {
 		p.warn("Local health checks require Linux.")
 		return
 	}
@@ -581,6 +595,9 @@ func (p printer) hostBrief(host string, b brief, verbose, partial bool) {
 
 // Keep urgent failures visible even when the brief omits resource names.
 func (p printer) briefWarnings(b brief) {
+	if b.Checks["unverified"]["host.unsupported"] > 0 {
+		p.warn(coverageGap("host.unsupported"))
+	}
 	if b.Checks["failed"]["network.agent.funnel"] > 0 {
 		p.warn("Funnel is enabled for port 9001. Check public access now.")
 	}
@@ -634,7 +651,7 @@ func (p printer) followUp(o options) {
 	case "doctor", "verify":
 		if !o.verbose && (o.args[0] == "doctor" || len(o.args) == 1) {
 			args := o.command(slices.Concat(o.args, []string{"--verbose"})...)
-			p.next("Recheck with severity and check IDs"+usingSSH, withRoots(args, o.roots)...)
+			p.next("Show severity and check IDs"+usingSSH, withRoots(args, o.roots)...)
 		}
 	case "brief":
 		p.investigateBrief(o, usingSSH)
@@ -652,6 +669,12 @@ func (p printer) interruptedFleet(rows []fleet.Result, o options) {
 		} else {
 			attempted = append(attempted, row)
 		}
+	}
+	if o.args[0] == "brief" {
+		p.text(briefPrivacy)
+	}
+	if len(attempted) == 0 {
+		p.title("Interrupted before any host was checked.")
 	}
 	if len(unchecked) != 0 {
 		p.warn("Not checked" + p.sep() + strings.Join(unchecked, ", "))
@@ -741,7 +764,11 @@ func (p printer) remoteResult(r fleet.Result, o options) bool {
 		if r.Code == 2 {
 			p.warn("Partial report. Check coverage on this host.")
 		}
-		p.text(fmt.Sprintf("%d application projects reported", len(apps)))
+		if len(apps) == 1 {
+			p.text("1 application project reported")
+		} else {
+			p.text(fmt.Sprintf("%d application projects reported", len(apps)))
+		}
 		if o.verbose {
 			for _, app := range apps {
 				p.text(app)

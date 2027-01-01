@@ -47,6 +47,8 @@ var checkNames = map[string]string{
 	"network.host":                         "Host networking",
 	"network.shared-bridge":                "Shared application network",
 	"network.wildcard-bind":                "Published port access",
+	"remote.credentials-unverified":        "Remote credentials",
+	"remote.journals-unverified":           "Remote journals",
 	"tailscale.address-invalid":            "Tailscale address",
 	"tailscale.connected":                  "Tailscale connection",
 	"tailscale.serve-unknown":              "Tailscale Serve settings",
@@ -112,8 +114,8 @@ func (r report) evidence(f discovery.Finding) string {
 // own row so a long report never separates a problem from its explanation.
 // Never reorder or mutate the structured report supplied to scripts.
 func (p printer) findings(r report, o options) bool {
-	if r.workstation() {
-		p.observationHeading(o, r.Host, "Local host checks require Linux.")
+	if r.snapshot != nil && r.workstation() {
+		p.observationHeading(o, r.Host, coverageGap("host.unsupported"))
 		return false
 	}
 	host := p.observationHeading(o, r.Host, "Health and access")
@@ -147,7 +149,7 @@ func (p printer) healthChecks(r report, o options, host string) bool {
 	var recommendations []string
 	var inventory string
 	var needsReview bool
-	var lastID, lastStatus, lastDetail string
+	var lastStatus, lastDetail string
 	if o.verbose {
 		counts := make(map[string]int)
 		for _, f := range findings {
@@ -168,10 +170,10 @@ func (p printer) healthChecks(r report, o options, host string) bool {
 		} else if f.Status != "passed" || o.verbose && f.ID != "inventory.docker" {
 			detail = r.evidence(f)
 		}
-		// Only adjacent identical observations can share an explanation.
-		// A different state between two failures changes what "above" means.
-		repeated := lastID == f.ID && lastStatus == f.Status && lastDetail == detail
-		lastID, lastStatus, lastDetail = f.ID, f.Status, detail
+		// Adjacent checks can need the same advice, for example a service
+		// and timer that couldn't be read. Keep every name and check ID.
+		repeated := detail != "" && lastStatus == f.Status && lastDetail == detail
+		lastStatus, lastDetail = f.Status, detail
 		if repeated {
 			detail = ""
 		}

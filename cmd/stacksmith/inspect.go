@@ -81,16 +81,19 @@ func (p printer) inventoryFailure(e inventoryError) {
 	p.next("See an example and check the file offline", "stacksmith", "inventory", "--help")
 }
 
+func hostCount(n int) string {
+	if n == 1 {
+		return "1 host"
+	}
+	return fmt.Sprintf("%d hosts", n)
+}
+
 func (p printer) checkedInventory(inv fleet.Inventory, o options) {
 	p.title("Valid v1 fleet inventory")
 	if safeInventoryPath(o.inventory) {
 		p.raw(o.inventory)
 	}
-	noun := "hosts"
-	if len(inv.Hosts) == 1 {
-		noun = "host"
-	}
-	p.text(fmt.Sprintf("%d %s. No connections made.", len(inv.Hosts), noun))
+	p.text(hostCount(len(inv.Hosts)) + ". No connections made.")
 	for _, name := range slices.Sorted(maps.Keys(inv.Hosts)) {
 		h := inv.Hosts[name]
 		p.field(name, h.Role)
@@ -205,7 +208,7 @@ func (p printer) exportAdvice(coverage fleet.Coverage, o options, code int) {
 		case "linux-required":
 			p.text("Run export on the Linux host or use --host NAME with a private inventory and an installed CLI.")
 		case "docker-unavailable":
-			p.text("Docker inventory unavailable. Have an administrator check Docker access on the Linux host.")
+			p.text("Could not confirm a complete Docker inventory. Have an administrator check Docker access on the Linux host.")
 		case "role-unknown":
 			p.text("Role unknown. Confirm Portainer Server or Agent is installed.")
 		default:
@@ -239,8 +242,8 @@ func (p printer) exportAdvice(coverage fleet.Coverage, o options, code int) {
 	}
 	if o.coverage {
 		p.text("Save this report privately. Only its inventory field can be used as a fleet file.")
-	} else if code == 2 || o.host != "" {
-		p.text("Use export --coverage on the next check to save coverage alongside the inventory.")
+	} else if code == 2 || len(coverage.Unselected) != 0 {
+		p.text("Add --coverage to save the checked scope with the inventory.")
 	}
 }
 
