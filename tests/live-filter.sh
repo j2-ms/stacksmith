@@ -24,6 +24,7 @@ backend_b=
 proxy=
 network="ss-filter-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
 created_network=
+cli_tree=
 cleanup() {
   local result=$? id
   set +e
@@ -50,15 +51,31 @@ cleanup() {
     sudo systemctl stop stacksmith-filter.socket stacksmith-filter.service
   fi
   sudo rm -f "$activation" "$units/stacksmith-filter.service" "$units/stacksmith-filter.socket" /usr/local/bin/stacksmith
+  if [[ -n $cli_tree ]]; then
+    sudo rm -f "$cli_tree/bin/stacksmith"
+    sudo rmdir "$cli_tree/bin" "$cli_tree"
+  fi
   sudo systemctl daemon-reload
   exit "$result"
 }
 trap cleanup EXIT
 
-sudo install -o root -g root -m 0755 ./stacksmith /usr/local/bin/stacksmith
-ss() { sudo /usr/local/bin/stacksmith "$@" --json; }
+# The hosted tool directory can be writable by the runner. Give each CLI
+# invocation a private, root-owned /usr/local without changing host permissions.
+# Link the same executable at the path the socket service runs.
+cli_tree=$(sudo mktemp -d /var/tmp/stacksmith-filter.XXXXXXXX)
+sudo install -D -o root -g root -m 0755 ./stacksmith "$cli_tree/bin/stacksmith"
+sudo ln "$cli_tree/bin/stacksmith" /usr/local/bin/stacksmith
+ss() {
+  sudo systemd-run --quiet --wait --pipe --collect --property="BindReadOnlyPaths=$cli_tree:/usr/local" \
+    /usr/local/bin/stacksmith "$@" --json
+}
 echo "Installing the filter from a reviewed plan"
-install_id=$(ss init filter --plan | jq -er 'if .error then error(.error.message) else .id end')
+install_id=$(ss init filter --plan | jq -er '
+  if .error then error(.error.message) else
+    select(.request == {"action":"init","target":"filter"} and
+      .impact.changes == ["Install the systemd Docker socket filter."]) | .id
+  end')
 ss apply --plan "$install_id" | jq -e 'if .error then error(.error.message) else .status == "applied" end'
 sudo test -L "$activation"
 filtered() {
@@ -148,4 +165,8 @@ ss apply --plan "$remove_id" | jq -e 'if .error then error(.error.message) else 
 for path in "$socket" "$activation" "$units"/stacksmith-filter.{socket,service}; do
   sudo test ! -e "$path" && sudo test ! -L "$path" || exit 1
 done
+for unit in stacksmith-filter.{socket,service}; do
+  [[ $(systemctl show -p LoadState --value "$unit") == not-found ]]
+done
 sudo test -x /usr/local/bin/stacksmith
+[[ $(docker inspect -f '{{.State.Running}}' ss-smoke) == true ]]

@@ -33,7 +33,7 @@ func (e Evidence) checkFilter(intact bool) error {
 	case e.Filter:
 		return nil
 	case e.FailedFilterID != "":
-		return &FilterError{e.FailedFilterID, "Setup included the Docker socket filter but failed. The record cannot confirm which steps finished. Check the remaining services with their owner."}
+		return &FilterError{e.FailedFilterID, "Setup proposed installing the Docker socket filter but failed. The record cannot confirm who installed the current filter. Check the remaining services with their owner."}
 	case e.ReusedFilterID != "":
 		return &FilterError{e.ReusedFilterID, "Setup reused an existing Docker socket filter. Stacksmith found no completed installation for it. Arrange a handoff with its owner."}
 	default:

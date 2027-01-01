@@ -116,6 +116,9 @@ class Uninstall(ServerFixture):
             return when.strftime("%Y-%m-%dT%H:%M:%S.%f").rstrip("0").rstrip(".") + "Z"
 
         created = datetime.now(UTC)
+        if request["action"] in ("init", "join"):
+            # Completed work remains evidence after the original approval expires.
+            created -= timedelta(days=1)
         plan = dict(schemaVersion=1, id="", request=request, host=socket.gethostname(),
                     created=stamp(created), expires=stamp(created + timedelta(minutes=15)), fingerprint="b" * 64,
                     impact=dict(changes=changes, preserves=preserves, restarts=[], downtime="",
@@ -410,6 +413,9 @@ class Uninstall(ServerFixture):
         review = self.command(*PURGE)
         for path in (first, second, HISTORY / "traefik.json"):
             self.assertIn(str(path), review["impact"]["changes"])
+        saved = self.command("work", review["id"])["items"][0]
+        self.assertEqual((saved["id"], saved["status"], saved["impact"]),
+                         (review["id"], "unused", review["impact"]))
         self.assertFalse((MOCK / "actions").exists())
         result = self.command("apply", "--plan", review["id"], "--erase", review["host"])
         self.assertEqual(result["retirement"]["setupId"], setup_id)

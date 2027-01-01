@@ -44,6 +44,7 @@ func TestRetirementUsesCompletedInstallationProvenance(t *testing.T) {
 	machine := plan.Digest("machine")
 	const host = "cedar"
 	reviews := map[string][]byte{}
+	var journal strings.Builder
 	work := WorkReport{Host: host}
 	read := func(path string) ([]byte, error) {
 		if v, ok := reviews[path]; ok {
@@ -52,12 +53,25 @@ func TestRetirementUsesCompletedInstallationProvenance(t *testing.T) {
 		return nil, os.ErrNotExist
 	}
 	stage := func(r plan.Request, impact plan.Impact, status string, retirement *retire.Record) string {
-		created := time.Date(2026, 12, 17, 3, len(work.Items), 0, 0, time.UTC)
+		// Simulate a host clock moving backwards between operations.
+		created := time.Date(2026, 12, 17, 3, 59-len(work.Items), 0, 0, time.UTC)
 		p := plan.New(created, r, discovery.Snapshot{Host: host}, nil, impact)
-		item := WorkItem{ID: p.ID, Host: host, Action: r.Action, Target: r.Target, Finished: created.Add(time.Second), Status: status}
-		marker := Receipt{ID: p.ID, Host: host, Action: r.Action, Target: r.Target, Status: "started", Time: created, Retirement: retirement}
 		reviews[plans+"/"+p.ID+".json"] = []byte(line(t, p))
-		reviews[plans+"/"+p.ID+".used"] = []byte(line(t, marker))
+		if status != "unused" {
+			marker := Receipt{SchemaVersion: 1, ID: p.ID, Host: host, Action: r.Action, Target: r.Target, Status: "started", Time: created, Retirement: retirement}
+			reviews[plans+"/"+p.ID+".used"] = []byte(line(t, marker))
+			end := marker
+			end.Status, end.Time = status, created.Add(time.Second)
+			journal.WriteString(line(t, marker) + line(t, end))
+		}
+		records, err := scanJournal(t.Context(), strings.NewReader(journal.String()), "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		item, _ := inspectItem(p.ID, records[p.ID], true, created.Add(time.Minute), false, read)
+		if item.Status != status {
+			t.Fatal(item)
+		}
 		work.Items = append([]WorkItem{item}, work.Items...)
 		return p.ID
 	}
@@ -68,13 +82,32 @@ func TestRetirementUsesCompletedInstallationProvenance(t *testing.T) {
 	if err != nil || e.Filter || e.Role != "" || e.SetupID != "" {
 		t.Fatal("adoption, reuse or failed setup granted ownership", e, err)
 	}
+	filter := plan.Request{Action: "init", Target: "filter"}
+	install := plan.Impact{Changes: []string{"Install the systemd Docker socket filter."}}
+	reuse := plan.Impact{Preserves: []string{"existing filter units"}}
+	stage(filter, install, "applied", nil)
+	stage(filter, reuse, "applied", nil)
+	if e, err := ownership(work, "", machine, read); err != nil || !e.Filter {
+		t.Fatal("testing a managed filter lost its original installation", e, err)
+	}
+	failed := stage(filter, install, "failed", nil)
+	stage(filter, reuse, "applied", nil)
+	if e, err := ownership(work, "", machine, read); err != nil || e.Filter || e.FailedFilterID != failed {
+		t.Fatal("an earlier installation survived a failed replacement", e, err)
+	}
+	stage(filter, install, "applied", nil)
+	stage(filter, plan.Impact{Changes: install.Changes, Preserves: reuse.Preserves}, "applied", nil)
+	if e, err := ownership(work, "", machine, read); err != nil || e.Filter {
+		t.Fatal("an earlier installation survived conflicting evidence", e, err)
+	}
 	id := stage(plan.Request{Action: "join", Target: "admin.mydomain.test"}, plan.Impact{Changes: []string{
 		"Install the systemd Docker socket filter.", "Forward Tailscale TCP 9001. Confirm tailnet policy."}}, "applied", nil)
 	stage(plan.Request{Action: "maintenance", Target: "install"}, plan.Impact{}, "applied", nil)
 	stage(plan.Request{Action: "prepare", Target: "notes"}, plan.Impact{Changes: []string{"Create private service directory " + ServiceBase + "/notes"}}, "applied", nil)
 	draft := stage(plan.Request{Action: "uninstall", Target: "all"}, plan.Impact{}, "unused", nil)
 	e, err = ownership(work, draft, machine, read)
-	if err != nil || !e.Filter || !e.Forward || !e.Scheduler || e.Role != "agent" || e.SetupID != id || e.Server != "admin.mydomain.test" ||
+	if err != nil || !e.Filter || e.FailedFilterID != "" || e.ReusedFilterID != "" || !e.Forward || !e.Scheduler ||
+		e.Role != "agent" || e.SetupID != id || e.Server != "admin.mydomain.test" ||
 		!slices.Equal(e.Apps, []string{"notes"}) || slices.Contains(e.Plans, draft) {
 		t.Fatal(e, err)
 	}
@@ -118,7 +151,7 @@ func TestFilterInstallationHistory(t *testing.T) {
 		{"failed installation", 1, "init", "server", earlier, "", "failed", false},
 		{"other action", 1, "adopt", "traefik", earlier, "", "applied", false},
 		{"other target", 1, "init", "agent", earlier, "", "applied", false},
-		{"invalid server", 1, "join", "", earlier, "", "applied", false},
+		{"missing join destination", 1, "join", "", earlier, "", "applied", false},
 		{"other wording", 1, "init", "filter", earlier + ".", "", "applied", false},
 		{"other schema", 2, "init", "filter", earlier, "", "applied", false},
 	} {

@@ -161,10 +161,14 @@ this host. For erasure, also preserve the private journal, relevant plans,
 backup and restore receipts and any offline CLI recovery information you
 need. A review contains sensitive operational details.
 
-To save a preview privately on a trusted host, choose a **new** file outside
-the Stacksmith directories. The example creates a unique file accessible
-only to your account. Copy it to approved encrypted storage and verify the
-copy before returning to the decision.
+If you already have a preview, keep its full ID. Use `sudo stacksmith work ID`
+to read that same review. Adding `--json` exports the record and its impact.
+Creating another preview adds a file to the erasure inventory and can
+invalidate your first decision.
+
+If you have **no preview yet**, you can save the erasure plan as JSON
+instead of using the terminal preview below. This example creates a
+unique file accessible only to your account outside Stacksmith's directories.
 
 ```sh
 review=$(mktemp "$HOME/stacksmith-removal.XXXXXXXX") &&
@@ -172,13 +176,18 @@ review=$(mktemp "$HOME/stacksmith-removal.XXXXXXXX") &&
   printf 'Review and secure %s\n' "$review"
 ```
 
+Copy the review to approved encrypted storage and verify the copy.
+Use `stacksmith resume --verbose` and match the full ID to return to
+that decision. Rechecking the review still leaves you a choice.
+
 Do not post the file, credentials or private journal in an issue. An
 inventory or a receipt cannot restore a database. Test the independent
 backup and its password before losing the original.
 
 ## Erase reviewed local data
 
-Use this separate preview **only** if you also intend to erase local data.
+Use this preview **only** if you also intend to erase local data and
+have not already saved an erasure plan.
 It works after ordinary service retirement when the original evidence and
 retained resources still match. If the CLI is already gone, first
 [reinstall the signed CLI](release.md#verify-removal-and-reinstall).
