@@ -61,8 +61,16 @@ func (p printer) render(result any, o options, code int) {
 		p.receipt(x, o)
 	case control.WorkReport:
 		if len(o.args) == 3 && o.args[1] == "discard" && len(x.Items) == 1 && x.Items[0].Status == "discarded" {
+			item := x.Items[0]
 			p.title(x.Host + p.sep() + "Review discarded")
-			p.text("Kept your settings for " + savedTaskName(x.Items[0]) + ". Nothing started.")
+			if item.Action == "uninstall" && item.Target == "purge" {
+				p.text("No data erased. Discarding a review keeps its private inventory.")
+				if dir := control.ErasureDirectory(item.ID); dir != "" {
+					p.raw(dir + "/review.json")
+				}
+			} else {
+				p.text("Kept your settings for " + savedTaskName(item) + ". Nothing started.")
+			}
 			return
 		}
 		detail := len(o.args) > 1
@@ -289,7 +297,6 @@ func (p printer) failure(o options, err error) {
 		return
 	}
 	if errors.Is(err, recovery.ErrBackupRequired) && o.host == "" && !o.all &&
-		(o.preview || len(args) > 0 && args[0] == "plan") &&
 		(topic == "upgrade" || topic == "update server" || topic == "maintenance update-server") {
 		p.text(explanation(err.Error()))
 		p.next("Preview a separate encrypted backup", "sudo", installedCLI, "backup", "portainer", "--plan")
@@ -362,11 +369,7 @@ func (p printer) detail(s string) {
 	start := 0
 	for i, word := range words {
 		if word == "/api/status" && i > start && words[i-1] == "GET" {
-			if i-1 > start {
-				p.text(strings.Join(words[start:i-1], " "))
-			}
-			p.raw("GET /api/status")
-			start = i + 1
+			// The endpoint is part of the sentence, not a file to copy.
 			continue
 		}
 		if !strings.HasPrefix(word, "/") && !strings.HasPrefix(word, "https://") && !revision.MatchString(word) && !plan.ValidID.MatchString(word) {

@@ -73,7 +73,7 @@ class Filter(Inventory):
         self.wfile.write(b"OK")
 
 
-class Uninstall(ServerFixture):
+class InstalledHost(ServerFixture):
     def respond(self, tool, commands):
         # Extend only ServerFixture's fake binaries. Unlisted actions still
         # fail the test, including removal by name or with extra flags.
@@ -362,6 +362,8 @@ class Uninstall(ServerFixture):
                                          "com.docker.compose.network": "management-web"})
         return setup_id, units, data
 
+
+class Uninstall(InstalledHost):
     def check_blocked_filter(self, units, reason, lookup):
         originals = {p: p.read_bytes() for p in PLANS.glob("*")}
         journal = JOURNAL.read_bytes() if JOURNAL.exists() else None
@@ -768,6 +770,38 @@ class Uninstall(ServerFixture):
         self.assertTrue(checks["unavailable"])
         self.assertFalse(checks["blockers"])
 
+    def test_picker_distinguishes_filter_dependency_from_shared_blocker(self):
+        self.installed_server()
+        env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "TERM": "dumb"}
+        rollout = STATE / "rollout.json"
+        # The filter needs the executable, but retiring it with its owner
+        # is a valid option. An unreadable rollout blocks both scopes.
+        for blocked in (False, True):
+            if blocked:
+                private(rollout, "{")
+            checks = self.command("work", "removal", code=2)
+            self.assertNotIn("servicesBlocked", checks)
+            self.assertTrue(any("filter" in reason for reason in checks["blockers"]))
+            before = set(PLANS.iterdir())
+            for flags in ([], ["--verbose"]):
+                with Terminal([CLI, "uninstall", *flags], env, 44) as term:
+                    if blocked:
+                        term.finish(1)
+                        self.assertEqual(term.transcript[term.stdout], b"")
+                        self.assertIn("rollout status", " ".join(term.transcript[term.stderr].decode().split()))
+                    else:
+                        view = term.question()
+                        self.assertNotIn("Remove just the command", view)
+                        self.assertIn("Keep the CLI", view)
+                        term.send("\n")
+                        term.finish()
+                    term.record(("shared removal blocker" if blocked else "service removal available")
+                                + (" verbose" if flags else ""), PRIVATE)
+            self.assertEqual(set(PLANS.iterdir()), before)
+            for scope in ("cli", "services", "all"):
+                self.command("uninstall", scope, "--plan", code=1 if blocked or scope == "cli" else 0)
+        self.assertFalse((MOCK / "actions").exists())
+
     def test_ordinary_removal_and_return(self):
         self.assertTrue(self.command("uninstall")["localChecksPassed"])
         self.assertFalse(STATE.exists())
@@ -904,6 +938,32 @@ class Uninstall(ServerFixture):
 
     def test_purge_conversation_pipe(self):
         self.check_purge_conversation(80, pipe=True)
+
+    def test_discard_closes_only_the_review_and_preserves_private_evidence(self):
+        self.joined_agent()
+        kept = {}
+        for flags in ([], ["--verbose"]):
+            review = self.command(*PURGE, *flags)
+            key = review["id"]
+            directory = Path("/root/stacksmith-removal-" + key[:16])
+            kept[key] = self.removal_record(key)
+            result = subprocess.run([CLI, "work", "discard", key, *flags], stdin=subprocess.DEVNULL,
+                                    text=True, capture_output=True, timeout=15)
+            self.assertEqual((result.returncode, result.stderr), (0, ""))
+            self.assertIn("Review discarded", result.stdout)
+            self.assertIn("No data erased", result.stdout)
+            self.assertIn(str(directory / "review.json"), result.stdout.splitlines())
+            self.assertNotIn(key, result.stdout)
+            self.assertNotIn("apply --plan", result.stdout)
+            record_session("discard erasure preview" + (" verbose" if flags else ""), "pipe",
+                           result.returncode, result.stdout, result.stderr, PRIVATE)
+            self.assertIn("discarded", self.command("apply", "--plan", key, "--erase", review["host"],
+                                                    code=1)["error"]["message"])
+            self.assertEqual(list(directory.iterdir()), [directory / "review.json"])
+        self.assertEqual(len(kept), 2)
+        for key, original in kept.items():
+            self.assertEqual(self.removal_record(key), original)
+        self.assertFalse((MOCK / "actions").exists())
 
     def test_purge_refuses_changed_or_incomplete_inventory(self):
         self.joined_agent()

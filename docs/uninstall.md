@@ -198,9 +198,14 @@ transcript. The inventory excludes credential contents. It cannot
 restore a database or recover a repository password. Test recovery
 and keep that password separately before removing its local copy.
 
-These records survive erasure, cancellation and discard. Keep them
-private under your retention policy. Local files cannot establish what
-an administrator may have changed. Never post them or IDs in an issue.
+Each preview creates a separate private inventory, including with `--json`.
+Discarding the review, cancelling or completing erasure does not delete it.
+For a recurring check, use `sudo stacksmith work removal --json` to inspect
+CLI dependencies without creating a review. That check does not inventory
+what erasure would delete. Keep removal records private under your retention
+policy. Preserve the evidence for any pending or unconfirmed removal.
+Local files cannot establish what an administrator may have changed.
+Never post them or IDs in an issue.
 
 If you already have a preview, `stacksmith resume --verbose` lets you
 check it again. Creating another preview changes the erasure inventory
