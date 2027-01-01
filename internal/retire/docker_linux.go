@@ -63,7 +63,7 @@ func readVolume(ctx context.Context, name string) (resource, error) {
 	return v, nil
 }
 
-func installationSettings(e Evidence, routed bool) (map[string]string, string, error) {
+func installationSettings(e Evidence, routed, logo bool) (map[string]string, string, error) {
 	values := map[string]string{}
 	var binds []string
 	url, err := state.Read(settings + "/status-url")
@@ -79,7 +79,12 @@ func installationSettings(e Evidence, routed bool) (map[string]string, string, e
 			}
 		}
 		for _, name := range []string{"traefik.yml", ".env", "docker-compose.yml", "admin-password", "stacksmith.svg"} {
-			if e.Role == "agent" && name != "traefik.yml" && name != ".env" {
+			if e.Role == "agent" && name != "traefik.yml" && name != ".env" || name == "stacksmith.svg" && !logo {
+				// A joined Agent or an earlier Server never installed this file.
+				// Do not treat an extra private file as ours during erasure.
+				if !absent(core + "/" + name) {
+					return nil, "", errOwnership
+				}
 				continue
 			}
 			body, err := state.Read(core + "/" + name)
@@ -129,11 +134,12 @@ func (s *services) inspectDocker(ctx context.Context, e Evidence, snapshot disco
 		if !plan.ValidID.MatchString(e.SetupID) || e.Role != snapshot.Role {
 			return errOwnership
 		}
-		if err := maintenance.CheckManagedDefinitions(ctx, snapshot); err != nil {
+		logo, err := maintenance.CheckManagedDefinitions(ctx, snapshot)
+		if err != nil {
 			return err
 		}
 		routed := !absent(core)
-		values, digest, err := installationSettings(e, routed)
+		values, digest, err := installationSettings(e, routed, logo)
 		if err != nil {
 			return err
 		}
@@ -158,7 +164,7 @@ func (s *services) inspectDocker(ctx context.Context, e Evidence, snapshot disco
 				return errOwnership
 			}
 			raw, err := readContainer(ctx, snapshot.Containers[index].ID)
-			if err != nil || !raw.matches(name, e.Role, values) {
+			if err != nil || !raw.matches(name, e.Role, values, logo) {
 				return errOwnership
 			}
 			s.Containers = append(s.Containers, raw.identity())
@@ -190,7 +196,9 @@ func (s *services) inspectDocker(ctx context.Context, e Evidence, snapshot disco
 		}
 		if e.Retired != nil {
 			if e.Role != "" {
-				_, digest, err := installationSettings(e, !absent(core))
+				// After retirement there is no running Compose project to check.
+				// The receipt binds the exact files, including any logo, instead.
+				_, digest, err := installationSettings(e, !absent(core), !absent(core+"/stacksmith.svg"))
 				if err != nil || digest != e.Retired.Settings {
 					return errDrift
 				}

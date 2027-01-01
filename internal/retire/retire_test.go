@@ -102,7 +102,7 @@ func TestRoleSpecificContainersAndCredentials(t *testing.T) {
 			}
 			t.Run(role+"/"+name, func(t *testing.T) {
 				c := sampleContainer(t, name)
-				if c.matches(name, role, creds) {
+				if c.matches(name, role, creds, true) {
 					t.Fatal("a label authorized removal")
 				}
 				key := "AGENT_SECRET"
@@ -140,8 +140,23 @@ func TestRoleSpecificContainersAndCredentials(t *testing.T) {
 					volume(certVolume, "/letsencrypt")
 				}
 				c.Config.Env = []string{key + "=" + creds[key]}
-				if !c.matches(name, role, creds) || c.matches(name, role, map[string]string{key: "other"}) {
+				if !c.matches(name, role, creds, true) || c.matches(name, role, map[string]string{key: "other"}, true) {
 					t.Fatal("project credentials not bound to the installed container")
+				}
+				if name == server {
+					// A v0.1 or v0.2 Server has no sign-in logo. Removing
+					// that bind is a mismatch on a later definition.
+					earlier := c
+					earlier.Mounts = slices.DeleteFunc(slices.Clone(c.Mounts), func(m mount) bool {
+						return m.Destination == "/public/stacksmith.svg"
+					})
+					if !earlier.matches(name, role, creds, false) || earlier.matches(name, role, creds, true) || c.matches(name, role, creds, false) {
+						t.Fatal("logo mount does not match the installed Server definition")
+					}
+					earlier.Mounts = append(earlier.Mounts, mount{Type: "bind", Source: "/other", Destination: "/public/stacksmith.svg"})
+					if earlier.matches(name, role, creds, true) || earlier.matches(name, role, creds, false) {
+						t.Fatal("unknown mount accepted")
+					}
 				}
 				before, err := decodeContainer(c.ID, encoded(t, c))
 				if err != nil {
@@ -155,7 +170,7 @@ func TestRoleSpecificContainersAndCredentials(t *testing.T) {
 				}
 				c.State.Status = "running"
 				c.Mounts[0].Source = "/different"
-				if c.matches(name, role, creds) || before.identity() == c.identity() {
+				if c.matches(name, role, creds, true) || before.identity() == c.identity() {
 					t.Fatal("replaced mount accepted")
 				}
 			})
@@ -231,6 +246,7 @@ func TestOnlyReviewedPrivateEntries(t *testing.T) {
 		class      string
 	}{
 		{settings, "agent-secret", false, private}, {settings, "cloudflare-token", false, private},
+		{settings, "fleet.yml", false, ""}, {settings, "rollout.json", false, ""}, {settings, "rollout-key", false, ""},
 		{settings, "core/.env", false, project}, {settings, "core/dynamic/site.toml", false, ""},
 		{settings, "core/../custom", false, ""}, {settings, "recovery/notes.password", false, backup},
 		{state.Home, "plans/" + id + ".discarded", false, history}, {state.Home, "plans/" + id + ".used", false, history},
@@ -253,6 +269,27 @@ func TestOnlyReviewedPrivateEntries(t *testing.T) {
 	}
 	if (Evidence{}).classify(settings, "core/.env", false) != "" {
 		t.Fatal("adopted project became erasable")
+	}
+}
+
+func TestRetainFleetOwnerFiles(t *testing.T) {
+	c := Change{Target: "purge"}
+	for _, name := range []string{"fleet.yml", "rollout.json", "rollout-key"} {
+		c.Coordinator = append(c.Coordinator, file{Path: settings + "/" + name, Digest: "private evidence"})
+	}
+	review := c.Impact()
+	for _, f := range c.Coordinator {
+		if !slices.Contains(review.Preserves, f.Path) || strings.Contains(strings.Join(review.Changes, " "), f.Path) {
+			t.Fatal("fleet owner file missing or marked for erasure", f.Path)
+		}
+	}
+	if strings.Contains(string(encoded(t, review)), "private evidence") {
+		t.Fatal("leaked fleet owner evidence")
+	}
+	before := plan.Digest(c)
+	c.Coordinator[0].Inode++
+	if plan.Digest(c) == before {
+		t.Fatal("replaced inventory retained its approval")
 	}
 }
 

@@ -114,7 +114,7 @@ func (c containerInspect) identity() resource {
 	})}
 }
 
-func (c containerInspect) matches(name, role string, credentials map[string]string) bool {
+func (c containerInspect) matches(name, role string, credentials map[string]string, logo bool) bool {
 	if c.Name != "/"+name || c.State.Status != "running" || c.Config.Labels["io.stacksmith.managed"] != "true" ||
 		len(c.HostConfig.VolumesFrom) != 0 {
 		return false
@@ -155,7 +155,9 @@ func (c containerInspect) matches(name, role string, credentials map[string]stri
 			bind("/var/run/docker.sock", "/var/run/docker.sock", true)
 		}
 		bind(core+"/admin-password", "/run/secrets/bootstrap", false)
-		bind(core+"/stacksmith.svg", "/public/stacksmith.svg", false)
+		if logo {
+			bind(core+"/stacksmith.svg", "/public/stacksmith.svg", false)
+		}
 	default:
 		return false
 	}

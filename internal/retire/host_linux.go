@@ -211,7 +211,7 @@ func (c Change) Apply(ctx context.Context, id string) error {
 		// Only this acquisition may have created an empty scheduler lock
 		// or its directory after review. Never accept a replaced lock.
 		if c.Installation != fresh.Installation || plan.Digest(c.Services) != plan.Digest(fresh.Services) ||
-			!slices.Equal(c.Files, fresh.Files) || !slices.Equal(c.Retained, fresh.Retained) ||
+			!slices.Equal(c.Files, fresh.Files) || !slices.Equal(c.Coordinator, fresh.Coordinator) || !slices.Equal(c.Retained, fresh.Retained) ||
 			len(fresh.Maintenance) < len(c.Maintenance) || !slices.Equal(c.Maintenance, fresh.Maintenance[:len(c.Maintenance)]) ||
 			!scheduled && len(fresh.Maintenance) != len(c.Maintenance) {
 			return progress.Failure(errDrift.Error())

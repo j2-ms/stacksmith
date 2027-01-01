@@ -84,6 +84,7 @@ type Change struct {
 	Record       Record
 	Services     services
 	Files        []file
+	Coordinator  []file
 	Retained     []string
 	Maintenance  []file
 	evidence     Evidence
@@ -162,6 +163,12 @@ func (c Change) Impact() plan.Impact {
 		}
 		i.Changes = append(i.Changes, "Erase this decision and /var/lib/stacksmith/operations.jsonl last. Local history and recovery evidence will be lost.")
 		i.Preserves = append(i.Preserves, "The empty host lock, unrelated application files, external registrations, DNS, remote copies and system logs")
+		if len(c.Coordinator) > 0 {
+			i.Preserves = append(i.Preserves, "Hand these files to the fleet owner. Confirm a replacement coordinator and revoke unused Portainer tokens separately.")
+			for _, f := range c.Coordinator {
+				i.Preserves = append(i.Preserves, f.Path)
+			}
+		}
 		i.Recovery = "No undo. An independent backup requires its own password. Save both separately before approval. Review DNS and revoke unused tokens with their providers."
 	} else {
 		i.Preserves = append(i.Preserves, "Private settings, credentials, certificates, staged restores, backups, previous CLIs and journals", "/etc/stacksmith", "/var/lib/stacksmith")

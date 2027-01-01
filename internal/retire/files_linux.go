@@ -202,6 +202,17 @@ func (c *Change) collect(ctx context.Context, root, rel, current string) (bool, 
 		name := entry.Name()
 		next := filepath.Join(rel, name)
 		full := filepath.Join(root, next)
+		// The operator supplies these files and can use them to manage
+		// other hosts. Bind them to the review but never schedule deletion.
+		if root == settings && rel == "" && slices.Contains([]string{"rollout.json", "rollout-key", "fleet.yml"}, name) {
+			f, err := identify(ctx, full, "fleet coordinator", false)
+			if err != nil {
+				return false, err
+			}
+			c.Coordinator = append(c.Coordinator, f)
+			keep = true
+			continue
+		}
 		if root == state.Home {
 			switch next {
 			case "lock":
@@ -422,7 +433,7 @@ func (c Change) Finish(ctx context.Context, id string, prior, start []byte) erro
 	expected := slices.DeleteFunc(slices.Clone(c.Files), func(f file) bool {
 		return f.Class != history && f.Class != reviews && f.Class != executable
 	})
-	if !slices.Equal(remaining.Files, expected) || len(remaining.Maintenance) != 0 {
+	if !slices.Equal(remaining.Files, expected) || !slices.Equal(remaining.Coordinator, c.Coordinator) || len(remaining.Maintenance) != 0 {
 		return errDrift
 	}
 	for _, f := range append(expected, last...) {

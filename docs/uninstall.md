@@ -47,6 +47,14 @@ can require a fresh decision.
   journals, rollback containers and images. Check `sudo stacksmith work`
   and [resolve incomplete operations](work.md#read-the-evidence) before
   trying another change.
+- On a [fleet coordinator](../internal/rollout/README.md), arrange a
+  handoff with the fleet owner before removing the CLI. Even erasure
+  keeps the operator's private inventory `/etc/stacksmith/fleet.yml`,
+  settings `/etc/stacksmith/rollout.json` and Portainer token
+  `/etc/stacksmith/rollout-key`. Check the replacement coordinator and
+  its access first. Revoke unused tokens in Portainer and have the owner
+  secure or remove these files separately. The completed or discarded
+  batch record under `/var/lib/stacksmith` is part of erasure.
 
 Stacksmith checks original setup records, protected definitions and current
 Docker resources together. Discovery labels, a familiar name or an adoption
@@ -100,7 +108,7 @@ Review each affected category, including anything you need on another host.
 | Data in the review | What you lose |
 | --- | --- |
 | `stacksmith_portainer-data` and `stacksmith_traefik-certificates` when managed here | Accounts, configuration, Portainer database, certificates and private keys |
-| `/etc/stacksmith`, private Compose archives and retired maintenance settings | Bootstrap answers, credentials, device selections, project files and earlier definitions |
+| Reviewed files under `/etc/stacksmith`, private Compose archives and retired maintenance settings | Bootstrap answers, credentials, device selections, project files and earlier definitions. The fleet owner's files stay on the host. |
 | Managed `secrets.env` handoffs | Generated credentials that applications may still need. Move those dependencies first. Application data directories remain. |
 | Recovery settings, receipts and verified staging files | Repository passwords, API keys, local evidence and staged plaintext. A separate restic repository may become inaccessible without its password. |
 | Saved CLI copies and the offline recovery tool | Local rollback options and their evidence |
@@ -161,6 +169,14 @@ sudo tailscale serve status
 If a check is unavailable, record that part as unknown. Ask the service
 owner to inspect partial changes before requesting a fresh review. A CLI
 rollback helper cannot verify removal or restore deleted service data.
+
+For example, Docker can stop an Agent before the command to remove it
+fails. Preserve the stopped container, network, credentials, saved review
+and journal. Check the container ID, mounts and network members with the
+owner. A stopped container can still hold a volume. If the installation
+no longer matches its setup and removal records, Stacksmith can refuse
+a new review. Have the owner reconcile the remaining resources manually.
+Neither a reinstall nor `--reconciled` resumes service removal or erasure.
 
 For [independently reconciled CLI removal](release.md#reconcile-interrupted-work-before-removal),
 keep the earlier interrupted ID separate from the **new removal ID**. If
