@@ -46,7 +46,7 @@ func TestInstalledRecoveryHelperCompatibility(t *testing.T) {
 	current := fmt.Sprintf("%x", sha256.Sum256(scripts.Recovery))
 	// A release can leave either tool installed indefinitely. The next
 	// migration must exercise this revision too, not only the first bridge.
-	const reviewed = "791747fbafc0d47c6b5c06738ff37821a8945faa6f5255ffb71cb9eec2c7e440"
+	const reviewed = "417041d7dc90a57e5301e9e178744a82628e6caabfd3209c74df205d4d7fd8ca"
 	if current != reviewed {
 		t.Fatal("review the changed tool and test migration from every shipped revision in the native fixtures")
 	}

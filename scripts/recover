@@ -38,6 +38,7 @@ command = "sudo stacksmith-recover"
 # source and digest are checked against the updater in both native CI jobs.
 previous_tools = {"4e9b766893f7e73aa8f0e04e9d0124f636c4eb03b85f7fc6015d57971c75a520"}
 no_deadline = "0001-01-01T00:00:00Z"
+missing_selection = "An update was started but its recovery record is missing."
 
 
 def check(ok, reason="The retained review and operation records disagree."):
@@ -287,12 +288,25 @@ def install(reviewed=None):
         os.close(directory)
 
 
-def journal_prefix():
+def unselected_reviews():
+    # With no current selection, only unused previews are expected. Check
+    # both sources of a start before a new pointer can hide a lost one.
+    keys = set()
+    for info in saved_reviews():
+        key = info["id"]
+        verified_review(key)
+        check(not protected(plans / (key + ".used"), optional=True), missing_selection)
+        keys.add(key)
+    return keys
+
+
+def journal_prefix(unselected=()):
     size, sha = 0, hashlib.sha256()
     if protected(log, optional=True):
         with log.open("rb") as f:
             while line := f.readline(maximum + 1):
-                document(line)
+                record = document(line)
+                check(record.get("id") not in unselected, missing_selection)
                 size += len(line)
                 sha.update(line)
     return dict(size=size, digest=sha.hexdigest())
@@ -393,6 +407,7 @@ def arm(key, *, prepared=False):
     check(digest(live, True) == info["before"] and not protected(plans / (key + ".used"), optional=True))
     # Preserve the earlier selection before moving the pointer. A fresh
     # review of an unchanged CLI must not discard an interrupted attempt.
+    unselected = ()
     if protected(current, optional=True):
         prior = read(current)
         previous = verified_review(prior["id"])
@@ -408,7 +423,9 @@ def arm(key, *, prepared=False):
             if not protected(saved, optional=True):
                 publish(saved, encode(prior))
             check(read(saved) == prior)
-    pointer = dict(id=key, machine=machine(), journal=journal_prefix(), settings=compatibility(),
+    else:
+        unselected = unselected_reviews()
+    pointer = dict(id=key, machine=machine(), journal=journal_prefix(unselected), settings=compatibility(),
                    serviceSettings=service_settings(),
                    markers=hashlib.sha256(encode(other_markers(key))).hexdigest(), prepared=prepared)
     publish(current, encode(pointer), replace=True)
@@ -755,14 +772,11 @@ def main(args):
             check_lock(lock)
             return
         if not protected(current, optional=True):
-            copies = list(saved_reviews())
-            if not copies:
+            unselected = unselected_reviews()
+            if not unselected:
                 print("No update review retained here. Check the original approval and operation journal.")
                 sys.exit(2)
-            for info in copies:
-                verified_review(info["id"])
-                check(not protected(plans / (info["id"] + ".used"), optional=True),
-                      "An update was started but its recovery record is missing.")
+            journal_prefix(unselected)
             print("A review is saved. No update selected for recovery.")
             print("If you expected a replacement, check the installed file and journal before using the CLI.")
             sys.exit(2)

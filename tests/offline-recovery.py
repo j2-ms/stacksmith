@@ -466,6 +466,36 @@ def first_failures(case, tag):
     case.assertEqual(identity(live), previous)
 
 
+def missing_selection(case, first, second):
+    # A lost pointer must not let the next update hide an earlier attempt,
+    # even when just the journal remains to identify the start.
+    pointer = reviews / "current"
+    marker = state / "plans" / (first + ".used")
+    original = identity(live)
+    receipts = journal.read_bytes()
+    start, _ = receipts.splitlines(keepends=True)
+    pointer.rename(reviews / "held")
+    try:
+        case.assertIn("recovery record is missing", run(case, code=1))
+        journal.write_bytes(b"")
+        case.assertIn("recovery record is missing", run(case, code=1))
+        journal.write_bytes(start)
+        for marker_present in (True, False):
+            if not marker_present:
+                marker.rename(reviews / "held-marker")
+            case.assertIn("recovery record is missing", run(case, code=1))
+            refusal = case.cli("apply", "--plan", second, ok=False)
+            case.assertIn("offline recovery", refusal["error"]["message"])
+            case.assertFalse(pointer.exists() or (state / "plans" / (second + ".used")).exists())
+            case.assertEqual(journal.read_bytes(), start)
+            case.assertEqual(identity(live), original)
+    finally:
+        if (reviews / "held-marker").exists():
+            (reviews / "held-marker").rename(marker)
+        journal.write_bytes(receipts)
+        (reviews / "held").rename(pointer)
+
+
 def subsequent(case, old, new, successor):
     result = case.install()
     case.assertIn("sudo stacksmith-recover", result.stdout)
@@ -495,16 +525,11 @@ def subsequent(case, old, new, successor):
     case.assertEqual(preview["current"], old)
     case.cli("apply", "--plan", first)
     case.check_live(new)
-    pointer = reviews / "current"
-    pointer.rename(reviews / "held")
-    try:
-        case.assertIn("recovery record is missing", run(case, code=1))
-    finally:
-        (reviews / "held").rename(pointer)
     first_copy = identity(case.prev)
     first_evidence = identity(reviews / (first + ".v2"))
     case.publish(successor, release_id=77)
     second = case.cli("update", "cli", "--plan")["id"]
+    missing_selection(case, first, second)
     row = verify_review(case, second)
     case.assertIn(first, run(case), "a new preview must not select a new recovery point")
     case.assertEqual(row["tag"], successor)
