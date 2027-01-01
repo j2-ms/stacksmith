@@ -62,3 +62,23 @@ func TestPartial(t *testing.T) {
 		t.Fatal("incomplete inventory accepted")
 	}
 }
+
+func TestAllChecksBaselinesForComponentsNoLongerPresent(t *testing.T) {
+	s := discovery.Snapshot{Host: "cedar", Docker: true, Containers: []discovery.Container{{Kind: "agent"}}}
+	check := func(name string) (Baseline, error) {
+		if name == "portainer" {
+			return Baseline{Host: s.Host, Component: name, Containers: []discovery.Container{{Kind: name}}}, nil
+		}
+		return Baseline{}, os.ErrNotExist
+	}
+	if names, incomplete := Candidates(s); incomplete || len(names) != 1 || names[0] != "agent" {
+		t.Fatal(names, incomplete)
+	}
+	if c, err := prepare(s, "all", check); err == nil || !strings.Contains(err.Error(), "portainer baseline differs") ||
+		len(c.Impact.Review()) != 0 || len(c.Impact.Result()) != 0 {
+		t.Fatal("missing Portainer must block the default review", err, c)
+	}
+	if c, err := prepare(s, "agent", check); err != nil || len(c.Items) != 1 || c.Items[0].Component != "agent" {
+		t.Fatal("an explicit component stays independent", err, c)
+	}
+}

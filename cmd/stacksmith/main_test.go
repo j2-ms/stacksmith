@@ -143,7 +143,7 @@ func TestBareCommandPrintsVersionAndHelpWithoutInspecting(t *testing.T) {
 		}
 		commands := []string{"setup", "status", "doctor", "uninstall", "--help --verbose"}
 		if width >= 44 {
-			commands = append(commands, "update", "upgrade", "resume")
+			commands = append(commands, "update", "upgrade --plan", "resume")
 		}
 		for _, command := range commands {
 			if !strings.Contains(b.String(), "\n  stacksmith "+command) {
@@ -191,9 +191,10 @@ func TestVerboseHelpShowsEffectsAndRecognizedCommands(t *testing.T) {
 		text := strings.Join(strings.Fields(out.String()), " ")
 		for _, fact := range []string{
 			"setup Start or continue setup on this host", "adopt Record a baseline",
-			"upgrade Check managed services for updates", "maintenance Check, pause or resume",
-			"update Check the installed CLI for a signed update", "apply --plan ID Start a reviewed change without another prompt",
-			"--inventory FILE Use this inventory instead of " + defaultInventory, "--verbose Show full details",
+			"upgrade --plan Preview service restarts and downtime", "maintenance Check, pause or resume",
+			"update Install the latest signed stable CLI", "sudo stacksmith apply --plan ID Start the change without another prompt",
+			"sudo stacksmith work Read private reviews", "sudo stacksmith rollout status", "sudo stacksmith-recover",
+			"--inventory FILE Use this inventory instead of " + defaultInventory, "--verbose Show checks and troubleshooting details",
 		} {
 			if !strings.Contains(text, fact) {
 				t.Fatalf("%d columns: missing %q", width, fact)

@@ -1,0 +1,323 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"runtime"
+	"strings"
+	"testing"
+)
+
+func helpText(t *testing.T, width int, args ...string) string {
+	t.Helper()
+	o, err := parse(append(args, "-h"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := (printer{out: &out, width: width, ascii: true}).commandHelp(o); err != nil {
+		t.Fatal(args, err)
+	}
+	return out.String()
+}
+
+func TestStableUpdateHelpShowsConsequencesBeforeTheExample(t *testing.T) {
+	for _, width := range []int{20, 44, 80} {
+		for _, line := range []string{"update", "update cli", "plan update cli"} {
+			got := helpText(t, width, strings.Fields(line)...)
+			plain := strings.Join(strings.Fields(got), " ")
+			at := -1
+			for _, fact := range []string{"stacksmith -v", "v0.4.0 or earlier", "service maintenance", "v0.5.0 or v0.6.0", "prepare recovery", "v0.7.0 or later"} {
+				i := strings.Index(plain, fact)
+				if i <= at {
+					t.Fatalf("%q at %d columns: missing or misplaced %q in %s", line, width, fact, got)
+				}
+				at = i
+			}
+			if !strings.Contains(got, "\nstacksmith -v\n") || !strings.Contains(got, "\nsudo stacksmith-recover\n") || !strings.Contains(plain, "keep running") {
+				t.Fatal(line, got)
+			}
+			if strings.HasPrefix(line, "plan ") {
+				if !strings.Contains(got, "\nsudo stacksmith plan update cli\n") || strings.Contains(got, "\nstacksmith update\n") {
+					t.Fatal(got)
+				}
+				continue
+			}
+			preview := strings.Index(plain, "stacksmith update cli --plan")
+			notice := strings.Index(plain, "without another prompt")
+			if notice <= at || preview <= notice || line == "update" && strings.Index(got, "\nstacksmith update\n") <= strings.Index(got, "\nstacksmith update cli --plan\n") {
+				t.Fatal(line, got)
+			}
+		}
+		for _, task := range []string{"work", "resume"} {
+			got := helpText(t, width, task)
+			check := strings.Index(got, "\nsudo stacksmith-recover\n")
+			if check < 0 || check >= strings.Index(got, "stacksmith "+task+"\n") || strings.Contains(got, "stacksmith-recover restore") {
+				t.Fatal(task, got)
+			}
+		}
+		got := helpText(t, width, "upgrade")
+		if !strings.Contains(got, "\nstacksmith upgrade --plan\n") || strings.Contains(got, "\nstacksmith upgrade\n") ||
+			!strings.Contains(strings.Join(strings.Fields(got), " "), "less than 24 hours old") {
+			t.Fatal(got)
+		}
+	}
+}
+
+func TestLocalHelpKeepsExplicitChoices(t *testing.T) {
+	for _, flags := range []string{"--candidate v2.0.0 --tag v1.2.3", "--tag v1.2.3 --candidate v2.0.0"} {
+		for _, line := range []string{"help update cli " + flags, "update cli " + flags + " --help"} {
+			var out, diag bytes.Buffer
+			if code := execute(t.Context(), strings.Fields(line), &out, &diag); code != 1 || out.Len() != 0 || diag.Len() == 0 {
+				t.Fatal(line, code, out.String(), diag.String())
+			}
+		}
+	}
+	const file = "/srv/operator's files/settings.yml"
+	const catalogue = "/srv/team's apps"
+	const sha = "ac03a8b40560ef6838467b5db25240201deadbee"
+	for _, tc := range []struct {
+		args  []string
+		want  string
+		avoid string
+	}{
+		{[]string{"init", "combined", "--config", file}, "stacksmith init combined --config " + quoteArg(file, false) + " --plan", "--setup"},
+		{[]string{"init", "server", "--check"}, "stacksmith init server --check", "--setup"},
+		{[]string{"init", "server", "--setup"}, "stacksmith init server --setup", "--check"},
+		{[]string{"join", "admin.orchard.test", "--config", file}, "stacksmith join admin.orchard.test --config " + quoteArg(file, false) + " --plan", "join SERVER"},
+		{[]string{"adopt", "--component", "applications", "--plan"}, "sudo stacksmith plan adopt --component applications", "--component maintenance"},
+		{[]string{"maintenance", "update-server"}, "stacksmith maintenance update-server --plan", "stacksmith update server --plan"},
+		{[]string{"prepare", "ledger", "--catalog", catalogue, "--catalog", "/apps", "--plan"}, "sudo stacksmith plan prepare ledger --catalog " + quoteArg(catalogue, false) + " --catalog /apps", "paperless"},
+		{[]string{"verify", "ledger", "--catalog", catalogue, "--verbose"}, "sudo stacksmith verify ledger --catalog " + quoteArg(catalogue, false), "paperless"},
+		{[]string{"secrets", "list", "ledger", "--catalog", catalogue}, "stacksmith secrets list ledger --catalog " + quoteArg(catalogue, runtime.GOOS == "windows"), "paperless"},
+		{[]string{"catalog", "search", "journal", "--catalog", catalogue}, "stacksmith catalog search journal --catalog " + quoteArg(catalogue, runtime.GOOS == "windows"), "paper"},
+		{[]string{"backup", "ledger"}, "stacksmith backup ledger --plan", "portainer --plan"},
+		{[]string{"restore", "ledger@" + strings.Repeat("a", 64)}, "stacksmith restore ledger@SNAPSHOT --plan", strings.Repeat("a", 64)},
+		{[]string{"rollout", "start:cedar", "--inventory", file}, "sudo stacksmith rollout start:cedar --inventory " + quoteArg(file, false), "spark"},
+		{[]string{"update", "cli", "--candidate", "v1.2.3"}, "stacksmith update cli --candidate v1.2.3 --plan", "\nstacksmith update\n"},
+		{[]string{"update", "cli", "--tag", "v1.2.3", "--commit", sha, "--plan"}, "sudo stacksmith plan update cli --tag v1.2.3 --commit " + sha, "\nstacksmith update\n"},
+	} {
+		for _, width := range []int{20, 44, 80} {
+			got := helpText(t, width, tc.args...)
+			if !strings.Contains(got, "\n"+tc.want+"\n") || strings.Contains(got, tc.avoid) {
+				t.Fatalf("%q at %d columns: want %q, avoid %q in %s", tc.args, width, tc.want, tc.avoid, got)
+			}
+		}
+	}
+}
+
+func TestVerifyHelpDistinguishesExistingFilesFromHostHealth(t *testing.T) {
+	for _, width := range []int{20, 44, 80} {
+		for _, flags := range [][]string{nil, {"--verbose"}} {
+			got := helpText(t, width, append([]string{"verify"}, flags...)...)
+			for _, want := range []string{"\nstacksmith verify\n", "\nsudo stacksmith verify APP\n"} {
+				if strings.Count(got, want) != 1 {
+					t.Fatalf("%d columns: missing or repeated %q in %s", width, want, got)
+				}
+			}
+			plain := strings.Join(strings.Fields(got), " ")
+			if !strings.Contains(plain, "host health") || !strings.Contains(plain, "existing files") {
+				t.Fatal(got)
+			}
+			for _, args := range [][]string{{"verify", "ledger"}, {"verify", "--catalog", "/apps"}} {
+				got = helpText(t, width, append(args, flags...)...)
+				if !strings.Contains(got, "\nsudo stacksmith verify ") || strings.Contains(got, "paperless") ||
+					strings.Contains(got, "\nstacksmith verify\n") || strings.Contains(got, "host health") {
+					t.Fatal(args, got)
+				}
+			}
+		}
+	}
+}
+
+func TestWorkHelpSeparatesInspectionFromChanges(t *testing.T) {
+	for _, width := range []int{20, 44, 80} {
+		for _, tc := range []struct{ task, need, avoid string }{
+			{"resume", "view NUMBER", "work discard"},
+			{"resume --verbose", "Local checks start when you choose a task", "work discard"},
+			{"work", "sudo stacksmith work ID", "work discard"},
+			{"work ID", "sudo stacksmith work ID", "work discard"},
+			{"work --verbose", "Never replay an uncertain change", "apply --plan"},
+			{"work discard", "discards the unused review immediately", "apply --plan"},
+			{"work removal", "saves no plan and removes nothing", "uninstall cli"},
+		} {
+			got := helpText(t, width, strings.Fields(tc.task)...)
+			plain := strings.Join(strings.Fields(got), " ")
+			if strings.Count(plain, tc.need) != 1 || strings.Contains(plain, tc.avoid) {
+				t.Fatalf("%q at %d columns: need %q once, avoid %q in %s", tc.task, width, tc.need, tc.avoid, got)
+			}
+		}
+	}
+}
+
+func TestHelpNeverCopiesAnApproval(t *testing.T) {
+	id := strings.Repeat("a", 64)
+	for _, line := range []string{
+		"apply --plan " + id, "apply --plan " + id + " --host cedar",
+		"apply --plan " + id + " --erase private-host", "rollout approve:" + id,
+		"rollout discard:" + id, "work discard " + id, "work " + id, "uninstall cli --reconciled " + id,
+	} {
+		for _, args := range [][]string{strings.Fields(line + " -h"), strings.Fields("help " + line)} {
+			var out, diag bytes.Buffer
+			code := execute(t.Context(), args, &out, &diag)
+			got := out.String()
+			if code != 0 || diag.Len() != 0 || strings.Contains(got, id) || strings.Contains(got, "private-host") || !strings.Contains(got, "ID") {
+				t.Fatalf("%s: exit %d, stdout %s, stderr %s", line, code, got, diag.String())
+			}
+			if strings.Contains(line, "--erase") {
+				warning, example := strings.Index(got, "Permanent data loss"), strings.Index(got, "\nsudo stacksmith apply --plan ID --erase HOST\n")
+				if warning < 0 || example <= warning || strings.Contains(got, "--host") {
+					t.Fatal(got)
+				}
+			}
+		}
+	}
+}
+
+func TestInvalidHelpSelectionFailsPrivately(t *testing.T) {
+	for _, args := range [][]string{
+		{"help", "rollout start"},
+		{"rollout start", "--help"},
+		{"help", "rollout start", "action:sensitive-marker"},
+		{"help", "rollout", "start:sensitive-marker:ID"},
+		{"help", "verify", ""},
+		{"help", "status", "sensitive-marker@node", "--fleet"},
+		{"help", "status", "--host", "sensitive-marker@node"},
+		{"help", "status", "--host", "sensitive-marker", "--fleet"},
+		{"help", "inventory", "--inventory", "https://sensitive-marker/path"},
+		{"help", "catalog", "search", "sensitive-marker\nterm"},
+		{"help", "prepare", "sensitive-marker\nname"},
+		{"help", "upgrade", "--config", "sensitive-marker.yml"},
+		{"help", "init", "server", "--config", "/srv/sensitive-marker\nfile"},
+		{"help", "join", "sensitive-marker@node"},
+		{"help", "apply", "--erase", "sensitive-marker\nhost"},
+		{"help", "uninstall", "services", "--purge"},
+		{"help", "init", "server", "--setup", "--host", "cedar"},
+		{"help", "update", "cli", "--candidate", "sensitive-marker-token"},
+		{"help", "update", "cli", "--tag", "sensitive-marker-release"},
+	} {
+		for _, machine := range []bool{false, true} {
+			var out, diag bytes.Buffer
+			cmd := args
+			if machine {
+				cmd = append(cmd, "--json")
+			}
+			code := execute(t.Context(), cmd, &out, &diag)
+			if code != 1 || machine && (diag.Len() != 0 || !json.Valid(out.Bytes()) || bytes.Count(out.Bytes(), []byte{'\n'}) != 1) ||
+				!machine && (out.Len() != 0 || diag.Len() == 0) || strings.Contains(out.String()+diag.String(), "sensitive-marker") {
+				t.Fatalf("%q: exit %d, stdout %s, stderr %s", args, code, out.String(), diag.String())
+			}
+		}
+	}
+}
+
+func TestCommandHelpAliasesAndMachineOutput(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	for name := range topics {
+		for _, flags := range []string{"", " --verbose"} {
+			read := func(line string) string {
+				t.Helper()
+				var out, diag bytes.Buffer
+				if code := execute(t.Context(), strings.Fields(line+flags+" --ascii"), &out, &diag); code != 0 || diag.Len() != 0 || out.Len() == 0 {
+					t.Fatalf("%s: exit %d, stdout %q, stderr %q", line, code, out.String(), diag.String())
+				}
+				return out.String()
+			}
+			want := read(name + " --help")
+			if read(name+" -h") != want || read("help "+name) != want || read("-h "+name) != want {
+				t.Errorf("help aliases disagree for %q", name+flags)
+			}
+			var got string
+			doc := read(name + " --help --json")
+			if json.Unmarshal([]byte(doc), &got) != nil || strings.Count(doc, "\n") != 1 || got != want {
+				t.Errorf("%s: want the same offline help in one JSON string, got %s", name, doc)
+			}
+		}
+	}
+}
+
+func TestCorrectionKeepsSafeChoicesAndOnlySuggestsHelp(t *testing.T) {
+	for _, tc := range []struct{ line, suggestion string }{
+		{"upgarde --help", "stacksmith upgrade --help"},
+		{"help updat --plan", "stacksmith update --help --plan"},
+		{"update clii --candidate v2.1.0", "stacksmith update cli --help --candidate v2.1.0"},
+		{"help update clii --tag v2.1.0 --commit " + strings.Repeat("b", 40), "stacksmith update cli --help --tag v2.1.0 --commit " + strings.Repeat("b", 40)},
+		{"help init sever --setup", "stacksmith init server --help --setup"},
+		{"help init sever --check", "stacksmith init server --help --check"},
+		{"help jon admin.orchard.test", "stacksmith join admin.orchard.test --help"},
+		{"help plan prepare ledger --catalog /apps --host cedar --inventory hosts.yml --bad", "stacksmith plan prepare ledger --help --catalog /apps --host cedar --inventory hosts.yml"},
+		{"verify ledger --catalog /apps --bad", "stacksmith verify ledger --help --catalog /apps"},
+		{"secrets lits ledger --catalog /apps", "stacksmith secrets list ledger --help --catalog /apps"},
+		{"help adopt --component applications --plan --bad", "stacksmith plan adopt --component applications --help"},
+		{"help restore ledger@" + strings.Repeat("a", 64) + " --bad", "stacksmith restore ledger@SNAPSHOT --help"},
+		{"help rollout start:cedar --host wrong --inventory hosts.yml", "stacksmith rollout start:cedar --help --inventory hosts.yml"},
+		{"help init sever --config /etc/review.yml", "stacksmith init server --help --config /etc/review.yml"},
+		{"help catalgo list --catalog /apps --host cedar --inventory private.yml", "stacksmith catalog list --help --catalog /apps --host cedar --inventory private.yml"},
+		{"help exprot --coverage --host cedar", "stacksmith export --help --coverage --host cedar --inventory fleet.yml"},
+		{"help statuz --inventory selected.yml", "stacksmith status --help --inventory selected.yml"},
+		{"help uninstall alll --purge", "stacksmith uninstall all --help --purge"},
+		{"help rollout aprove:" + strings.Repeat("a", 64), "stacksmith rollout approve --help"},
+	} {
+		var out, diag bytes.Buffer
+		if code := execute(t.Context(), strings.Fields(tc.line), &out, &diag); code != 1 || out.Len() != 0 ||
+			!strings.Contains(diag.String(), "\n"+tc.suggestion+"\n") || strings.Contains(diag.String(), strings.Repeat("a", 64)) {
+			t.Errorf("%s: exit %d, stdout %q, stderr %q", tc.line, code, out.String(), diag.String())
+			continue
+		}
+		diag.Reset()
+		if code := execute(t.Context(), strings.Fields(tc.suggestion)[1:], &out, &diag); code != 0 || diag.Len() != 0 || out.Len() == 0 {
+			t.Errorf("invalid correction: %s, exit %d, stdout %q, stderr %q", tc.suggestion, code, out.String(), diag.String())
+		}
+	}
+}
+
+func TestUsageErrorsKeepOneRelevantNextStep(t *testing.T) {
+	for _, tc := range []struct{ line, want, avoid string }{
+		{"status --bad", "stacksmith status --help", "see --help"},
+		{"plan apply --help", "stacksmith plan --help", "See stacksmith"},
+		{"help update server --tag v1.0.0 --inventory selected.yml", "stacksmith inventory check --inventory selected.yml", "stacksmith update server"},
+		{"update server --tag v1.0.0 --inventory fleet.yml", "stacksmith inventory check --inventory fleet.yml", "stacksmith update server"},
+		{"help update server --tag v1.0.0 --host cedar --inventory hosts.yml", "stacksmith plan update server --host cedar --inventory hosts.yml", "stacksmith update server"},
+		{"status --host first --host second", "Duplicate option", "--host first"},
+		{"update cli --candidate v1.2.3 --candidate v2.0.0", "Duplicate option", "v1.2.3"},
+		{"help update clii --candidate v2.0.0 --tag v1.2.3", "stacksmith update cli --help", "v1.2.3"},
+		{"status --tag v1.2.3", "Only update cli accepts", "stacksmith update cli"},
+	} {
+		var out, diag bytes.Buffer
+		code := execute(t.Context(), strings.Fields(tc.line), &out, &diag)
+		if code != 1 || out.Len() != 0 || strings.Count(diag.String(), tc.want) != 1 ||
+			strings.Contains(diag.String(), tc.avoid) || strings.Count(diag.String(), "--help") > 1 {
+			t.Errorf("%s: exit %d, stdout %q, stderr %q", tc.line, code, out.String(), diag.String())
+		}
+	}
+	var out, diag bytes.Buffer
+	code := execute(t.Context(), []string{"status", "--bad", "--json"}, &out, &diag)
+	if code != 1 || diag.Len() != 0 || !json.Valid(out.Bytes()) || !strings.Contains(out.String(), "unknown option; see --help") {
+		t.Fatal(code, out.String(), diag.String())
+	}
+}
+
+func TestUsageHintsWithholdPrivatePathsAndOperationalErrors(t *testing.T) {
+	var out bytes.Buffer
+	p := printer{out: &out, width: 20, ascii: true, executable: func() string { return "/private/client" }}
+	o, err := parse(strings.Fields("brief --host cedar --inventory private.yml --bad"))
+	if err == nil {
+		t.Fatal("accepted unknown flag")
+	}
+	p.failure(o, err)
+	if strings.Contains(out.String(), "private") || !strings.Contains(out.String(), "\nbrief --help\n") {
+		t.Fatal(out.String())
+	}
+	for _, tc := range []struct{ task, message string }{
+		{"rollout status", "expected a private root-owned /etc/stacksmith/rollout.json"},
+		{"backup ledger", "use a dedicated local restic repository or mounted backup volume"},
+		{"init server", "unexpected management socket mount"},
+	} {
+		out.Reset()
+		p.failure(options{args: strings.Fields(tc.task)}, errors.New(tc.message))
+		if out.Len() == 0 || strings.Contains(out.String(), "--help") {
+			t.Error(tc.task, out.String())
+		}
+	}
+}

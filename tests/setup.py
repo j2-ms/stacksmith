@@ -320,7 +320,7 @@ class Setup(ServerFixture):
         with self.terminal(command=("apply", "--plan", plan_path.stem)) as term:
             term.finish(1)
             error = " ".join(term.transcript[term.stderr].decode().split())
-            for expected in ("Apply stopped before dispatch.", "Wake sleeping devices", "stacksmith resume"):
+            for expected in ("Change did not start.", "Wake sleeping devices", "stacksmith resume"):
                 self.assertIn(expected, error)
             self.assertNotIn("review was interrupted", error)
             self.assertNotIn(b"> ", term.transcript[term.stdout])
@@ -499,7 +499,7 @@ class Setup(ServerFixture):
             self.assertEqual(saved[key], other[key])
         identities = [p.stat().st_ino for p in (CONFIG, TOKEN)]
         with self.terminal() as term:
-            term.expect("Both private inputs")
+            term.expect("Reusing the private settings")
             self.expect_plan(term)
             term.finish()
         self.assertEqual([p.stat().st_ino for p in (CONFIG, TOKEN)], identities)
@@ -614,7 +614,7 @@ class Setup(ServerFixture):
                     if command == ("setup",) and CONFIG.exists():
                         term.expect("Settings saved.")
                     elif CONFIG.exists():
-                        term.expect("Both private inputs")
+                        term.expect("Reusing the private settings")
                     else:
                         self.config(term)
                         self.prompt(term, ASK_TOKEN, SECRET)
@@ -786,10 +786,16 @@ class Setup(ServerFixture):
             term.finish()
             interactive = term.transcript[term.stdout].decode().replace("\r", "")
         for output in (redirected, interactive):
-            self.assertIn("Single-use plan ID\n", output)
-            plan_id = output.split("Single-use plan ID\n")[1].splitlines()[0]
+            self.assertIn("Review installation", output)
+            self.assertNotIn("Single-use plan ID", output)
+            line, = [line for line in output.splitlines() if "apply --plan" in line]
+            plan_id = line.split()[-1]
             self.assertRegex(plan_id, r"^[0-9a-f]{64}$")
             self.assertIn(f"\nsudo stacksmith apply --plan {plan_id}\n", output)
+            self.assertEqual(output.count(plan_id), 1)
+            plan = json.loads((STATE / "plans" / f"{plan_id}.json").read_text())
+            self.assertEqual(plan["request"]["target"], "server")
+            self.assertFalse((STATE / "plans" / f"{plan_id}.used").exists())
             self.assertNotIn("Type install", output)
             self.assertNotIn("> ", output)
 
@@ -847,7 +853,7 @@ class Setup(ServerFixture):
             term.finish()
         self.assertIn(IP, CONFIG.read_text())
         with self.terminal(command=combined) as term:
-            term.expect("Both private inputs")
+            term.expect("Reusing the private settings")
             self.expect_plan(term, role="combined")
             term.finish()
             self.assertNotIn(b"(hidden)", term.transcript[term.stdout])
@@ -860,7 +866,9 @@ class Setup(ServerFixture):
         with self.terminal(command=("init",), config=settings) as term:
             choices = self.prompt(term, str(settings), "filter")
             self.assertNotIn("Filter (f)", choices)
-            self.prompt(term, "Combined", "combined")
+            self.assertIn("Combined", choices)
+            retry = self.prompt(term, "Role name or letter", "combined")
+            self.assertNotIn(str(settings), retry)
             plan = self.expect_plan(term, role="combined")
             self.assertEqual(plan["request"]["config"], str(settings))
             term.expect("Settings saved on")

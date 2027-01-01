@@ -76,7 +76,7 @@ func (o options) operatorArgs(guided bool) ([]string, error) {
 	valid := false
 	switch cmd {
 	case "work":
-		valid = guided && plain && (target == "" || target == "removal")
+		valid = guided && plain && target == ""
 	case "adopt":
 		valid = adopt.ValidComponent(target)
 	case "prepare":
@@ -224,7 +224,7 @@ func protectedTask(ctx context.Context, args []string, out, errOut io.Writer) in
 	p.guided = mode == "guided"
 	diag := p
 	diag.out = errOut
-	ctx = progress.With(ctx, func(phase string) { diag.field("Working", phase) })
+	ctx = diag.progress(ctx, o.verbose)
 	g := newGuide(ctx, os.Stdin, p, diag, o)
 	g.direct, g.child = !p.guided, true
 	if selection != "-" {
@@ -248,30 +248,25 @@ func protectedTask(ctx context.Context, args []string, out, errOut io.Writer) in
 
 func (g *guide) access(o options) (bool, error) {
 	cmd, target := o.localCommand()
-	if !o.localChange() && !(cmd == "work" && !g.direct && (target == "" || target == "removal")) {
+	if !o.localChange() && !(cmd == "work" && !g.direct && target == "") {
 		return false, nil
 	}
 	if cmd == "update" && target == "cli" && o.tag == "" && !g.child {
-		host, err := discovery.LocalHostname()
-		if err != nil {
-			return true, err
-		}
-		if !o.verbose {
-			progress.Step(g.ctx, "Checking the published stable version of Stacksmith")
-		}
+		finish := progress.Wait(g.ctx, "Checking for a newer Stacksmith release")
 		c, err := cliupdate.CheckStable(g.ctx, version)
+		finish()
 		if errors.Is(err, cliupdate.ErrLatest) {
-			g.p.title(host + g.p.sep() + "Stacksmith " + version)
-			g.p.text("You're running the latest stable version of Stacksmith.")
-			g.p.text("This compares versions only. It does not verify the installed file.")
+			g.p.title("Stacksmith " + version + " is the latest stable version.")
+			if o.verbose {
+				g.p.text("Compared versions only. The installed file was not checked against the signed release.")
+			}
 			return true, nil
 		}
 		if err != nil {
 			return true, err
 		}
 		g.binding = plan.Digest(c)
-		g.p.title(host + g.p.sep() + "Stacksmith " + version + " to " + c.Tag)
-		g.p.text("Finish pending work and check compatibility first.")
+		g.release = c.Tag
 	}
 	if !g.child && os.Geteuid() != 0 {
 		return true, g.requestAccess(o)
@@ -314,10 +309,10 @@ func (g *guide) requestAccess(o options) error {
 	switch {
 	case cmd == "uninstall" && o.purge:
 		reason = "inventory the private data you would lose"
-	case cmd == "work" && target == "removal":
-		reason = "check what still needs this CLI"
+	case cmd == "uninstall":
+		reason = "check what depends on Stacksmith"
 	case cmd == "work":
-		reason = "read private work and receipts"
+		reason = "read saved work and results"
 	case cmd == "join":
 		reason = "check the configured Portainer Server"
 	case o.setup:
@@ -327,24 +322,26 @@ func (g *guide) requestAccess(o options) error {
 	case cmd == "update" && target == "cli" && o.tag != "":
 		reason = "verify " + o.tag + " against your chosen commit"
 	case cmd == "update" && target == "cli":
-		reason = "verify the signed update"
+		reason = "verify Stacksmith " + g.release
+		if o.offerDecision() {
+			reason = "install Stacksmith " + g.release
+		}
 	case cmd == "upgrade":
 		reason = "check for service updates"
 	}
 	var notice bytes.Buffer
 	p := g.p
 	p.out = &notice
-	if o.setup || cmd == "join" && target == "" {
+	switch {
+	case o.firstHost:
+		p.text("I need sudo to check saved work and local services on " + host + ". Nothing will be installed yet.")
+	case o.setup || cmd == "join" && target == "":
 		p.text("I need sudo to finish checking " + host + ". Nothing will be installed yet.")
-	} else {
+	default:
 		p.text("I need sudo on " + host + " to " + reason + ".")
-		p.text("Signing in does not approve a change.")
 	}
-	// Rediscovery already explained the read-only check before asking.
-	if !o.firstHost {
-		if _, err := notice.WriteTo(g.p.out); err != nil {
-			return err
-		}
+	if _, err := notice.WriteTo(g.p.out); err != nil {
+		return err
 	}
 	if g.fresh == nil || g.fresh() != nil || g.ctx.Err() != nil {
 		return errors.New("The terminal is no longer available. The task did not start.")
@@ -364,7 +361,7 @@ func (g *guide) requestAccess(o options) error {
 	// Discard input left behind by authentication before returning to the
 	// original account, even if access was denied. A dead terminal ends it.
 	if !g.direct && g.fresh() != nil {
-		g.diag.warn("Lost the administrator session. Check saved work and the journal on " + host + " before continuing.")
+		g.diag.interruptedSession(host, o)
 		return applyFailed
 	}
 	if err == nil {
@@ -381,8 +378,26 @@ func (g *guide) requestAccess(o options) error {
 		}
 	}
 	if g.ctx.Err() != nil || command.ProcessState != nil && command.ProcessState.ExitCode() < 0 {
-		g.diag.warn("Administrator session interrupted. Check saved work and the operation journal on " + host + " before trying anything else.")
+		g.diag.interruptedSession(host, o)
 		return applyFailed
 	}
 	return errors.New("Could not confirm administrator access or completion. If sudo declined the request, ask an administrator on this host. If a change started, check saved work before continuing.")
+}
+
+func (p printer) interruptedSession(host string, o options) {
+	cmd, target := o.localCommand()
+	switch {
+	case cmd == "update" && target == "cli":
+		p.warn("Update interrupted. Check " + host + " offline before continuing.")
+		p.raw("sudo stacksmith-recover")
+	case cmd == "uninstall":
+		p.warn("Removal interrupted on " + host + ". Do not replay it.")
+		if o.purge {
+			target = "purge"
+		}
+		p.offlineRemoval(target, "")
+	default:
+		p.warn("Session interrupted. Check saved work on " + host + " before continuing.")
+		p.raw(sudoCLI + "work")
+	}
 }

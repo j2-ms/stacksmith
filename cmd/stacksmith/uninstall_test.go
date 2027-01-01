@@ -57,7 +57,7 @@ func TestRemovalRequiresASeparateFreshDecision(t *testing.T) {
 	} {
 		t.Run(tc.target, func(t *testing.T) {
 			x := plan.New(time.Now(), plan.Request{Action: "uninstall", Target: tc.target}, discovery.Snapshot{Host: "Cedar"}, nil,
-				plan.Impact{Changes: []string{"Review target here"}})
+				plan.Impact{Changes: []string{"Review target here"}}.WithReview("Review target here"))
 			var out bytes.Buffer
 			g := simulatedTask(t, &out, tc.answer+"\n", freshAnswer{"Review target here", "y\n" + tc.answer + "\n"},
 				freshAnswer{"Type " + tc.answer, "remove\n" + tc.answer + "\n"},
@@ -74,13 +74,10 @@ func TestRemovalRequiresASeparateFreshDecision(t *testing.T) {
 				t.Fatal(code, calls, out.String())
 			}
 			text := out.String()
-			for _, line := range []string{"Single-use plan ID\n" + x.ID + "\n", "sudo grep -F " + x.ID + " /var/lib/stacksmith/operations.jsonl"} {
-				if !strings.Contains(text, line) {
-					t.Fatal("missing offline check", line, text)
-				}
-			}
 			if strings.Contains(text, "apply --plan") || strings.Contains(text, "stacksmith-recover") ||
-				(strings.Contains(text, "ls -ld /usr/local/bin/stacksmith")) != (tc.target != "services") {
+				strings.Contains(text, x.ID) || strings.Contains(text, "sudo grep") || strings.Contains(text, "ls -ld") ||
+				strings.Count(text, "Type "+tc.answer+" to continue.") != 3 ||
+				strings.Contains(text, control.ErasureDirectory(x.ID)+"/receipt.json") != (tc.target == "purge") {
 				t.Fatal(text)
 			}
 		})
@@ -97,8 +94,8 @@ func TestDeferredReconciledRemovalDistinguishesOldAndNewIDs(t *testing.T) {
 		t.Fatal(code, out.String())
 	}
 	text := out.String()
-	for _, line := range []string{"Review the new removal with the owner", "sudo stacksmith work " + x.ID, "sudo stacksmith work discard " + x.ID, "sudo stacksmith apply --plan " + x.ID} {
-		if !strings.Contains(text, line) {
+	for _, line := range []string{"Review the interruptions with the owner", "with work ID", "work discard ID", "sudo stacksmith apply --plan " + x.ID} {
+		if !strings.Contains(strings.Join(strings.Fields(text), " "), line) || strings.Count(text, x.ID) != 1 {
 			t.Fatal(line, text)
 		}
 	}

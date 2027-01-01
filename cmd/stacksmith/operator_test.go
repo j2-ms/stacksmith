@@ -89,7 +89,7 @@ func TestOperatorHandoffForwardsOnlyOneCanonicalTask(t *testing.T) {
 		{"join", "admin.mydomain.test", "--config", config},
 		{"prepare", "demo", "--catalog", roots[0]},
 		{"init", "combined", "--setup"},
-		{"work", "removal"},
+		{"work"}, {"uninstall"}, {"uninstall", "cli"},
 	} {
 		o, err := parse(input)
 		if err != nil {

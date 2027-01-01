@@ -340,18 +340,17 @@ esac
             case.assertNotIn(b"> ", term.transcript[term.stdout])
     terminal = runpy.run_path("/fixture/terminal.py")["Terminal"]
     env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "TERM": "dumb"}
-    for answer, code in (("\n", 0), ("y\n", 1)):
-        with terminal([live, "setup"], env, 44, uid=65534) as term:
-            case.assertIn("Check it with sudo? [y/N]", term.question())
-            term.send(answer)
-            term.finish(code)
-            if code:
-                case.assertIn("sudo program is missing", " ".join(term.transcript[term.stderr].decode().split()))
+    # setup already requests the local check. Missing sudo must stop it
+    # before a Server contact decision or any attempt to read private files.
+    with terminal([live, "setup"], env, 44, uid=65534) as term:
+        term.finish(1)
+        case.assertNotIn(b"> ", term.transcript[term.stdout])
+        case.assertIn("sudo program is missing", " ".join(term.transcript[term.stderr].decode().split()))
     case.assertEqual(calls, [])
     for width in (20, 44, 80):
         with case.terminal([live, "setup"], width=width) as term:
             prompt = term.question()
-            for part in (host, name, "Agent is already running", "Resume managing it here? [y/N]"):
+            for part in (host, "Agent is already running", "once over HTTPS", f"Check {name}? [y/N]"):
                 case.assertIn(part, prompt)
             case.assertIn("without credentials", prompt)
             case.assertNotIn("Environment Wizard", prompt)

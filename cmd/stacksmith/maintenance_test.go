@@ -139,9 +139,74 @@ func TestPauseTaskAndReceipt(t *testing.T) {
 	var out bytes.Buffer
 	p := printer{out: &out, width: 44}
 	p.receipt(control.Receipt{Host: "compute", Action: "maintenance", Target: "disable", Status: "applied"}, options{})
-	for _, want := range []string{"stacksmith-maintenance.timer", "disabled at boot", "no next run", "missed run", sudoCLI + "status"} {
+	for _, want := range []string{"Scheduled maintenance is paused", "Disabled at boot", "no next run", "Active work can still finish", "missed run"} {
 		if !strings.Contains(strings.Join(strings.Fields(out.String()), " "), want) {
 			t.Fatal(want, out.String())
+		}
+	}
+	if strings.Contains(out.String(), sudoCLI) || strings.Contains(out.String(), "stacksmith-maintenance.timer") {
+		t.Fatal("unneeded work after a confirmed pause", out.String())
+	}
+}
+
+func TestMaintenanceKeepsVisibleRisksAndAnExplicitChoice(t *testing.T) {
+	s := discovery.Snapshot{Host: "cedar", Docker: true, Role: "agent", Maintenance: discovery.Maintenance{
+		Installed: true, ConfigKnown: true, TimerKnown: true, NextRunKnown: true, TimerState: "active",
+		Active: true, Enabled: true, TimerFileState: "enabled", ServiceState: "activating", ServiceResult: "exit-code",
+		Pending: []string{"agent"},
+	}, Issues: []string{"maintenance.journal-unreadable"}}
+	for _, width := range []int{20, 44, 80} {
+		for _, verbose := range []bool{false, true} {
+			var out bytes.Buffer
+			g := simulatedTask(t, &out, "resume\npause\n")
+			g.p.width, g.defaults.verbose = width, verbose
+			checks := 0
+			g.run = func(_ context.Context, o options) (any, int, error) {
+				if !slices.Equal(o.args, []string{"status"}) || checks != 0 {
+					t.Fatal("unexpected follow-up", o)
+				}
+				checks++
+				return s, 2, nil
+			}
+			args, err := g.scheduleTask()
+			plain := strings.Join(strings.Fields(out.String()), " ")
+			if err != nil || !slices.Equal(args, []string{"maintenance", "disable"}) ||
+				strings.Contains(plain, "Type resume") || !strings.Contains(plain, "Choose pause") ||
+				strings.Contains(plain, "Automatic Server updates are off.") != verbose {
+				t.Fatal(args, err, out.String())
+			}
+			for _, part := range []string{"Pending maintenance on agent", "rollback containers", "Recovery status unknown",
+				"Last maintenance service result: exit-code", "A running update can continue"} {
+				if strings.Count(plain, part) != 1 {
+					t.Fatal(part, out.String())
+				}
+			}
+		}
+	}
+}
+
+func TestMaintenanceWithoutATimerEndsWithASafePreview(t *testing.T) {
+	for _, width := range []int{20, 44, 80} {
+		s := discovery.Snapshot{Host: "cedar", Docker: true, Role: "agent",
+			Maintenance: discovery.Maintenance{TimerKnown: true, NextRunKnown: true, TimerState: "absent", ServiceState: "absent"}}
+		for _, pending := range []bool{false, true} {
+			var out bytes.Buffer
+			g := simulatedTask(t, &out, "install\nyes\n")
+			g.p.width = width
+			if pending {
+				s.Maintenance.Pending = []string{"agent"}
+			}
+			g.run = func(_ context.Context, o options) (any, int, error) {
+				if !slices.Equal(o.args, []string{"status"}) {
+					t.Fatal("unexpected follow-up", o)
+				}
+				return s, 0, nil
+			}
+			if code := g.startTask(options{args: []string{"maintenance"}}, false); code != 0 ||
+				strings.Contains(out.String(), "\nsudo stacksmith maintenance install --plan\n") == pending ||
+				strings.Contains(out.String(), "> ") || strings.Contains(out.String(), "apply --plan") {
+				t.Fatal(code, out.String())
+			}
 		}
 	}
 }

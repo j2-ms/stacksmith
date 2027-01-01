@@ -14,9 +14,9 @@ import (
 )
 
 func (g *guide) browserAccess(s *base.Setup, peers []discovery.Device) error {
-	g.p.title("Who can reach sign-in and the API?")
+	g.p.heading("Which devices can reach sign-in and the API?")
 	if len(peers) == 0 {
-		g.p.text("No unambiguous online peers visible. Use the browser's Tailscale IPv4.")
+		g.p.text("No verified device names available. Check your browser device's Tailscale IPv4 before entering it.")
 	} else {
 		g.p.text("Online Tailscale devices")
 		var choices []string
@@ -24,7 +24,7 @@ func (g *guide) browserAccess(s *base.Setup, peers []discovery.Device) error {
 			choices = append(choices, fmt.Sprintf("%d. %s", i+1, d.Name))
 		}
 		g.p.deviceRows(choices)
-		g.p.text("Choose names, numbers or individual Tailscale IPv4s, separated by commas.")
+		g.p.text("Choose names or numbers, separated by commas. For other devices, verify and enter each Tailscale IPv4.")
 	}
 	g.p.text("For a restricted TCP forward, type loopback.")
 	initial := deviceAnswer(s, peers)
@@ -56,8 +56,12 @@ func (g *guide) browserAccess(s *base.Setup, peers []discovery.Device) error {
 				break
 			}
 			g.diag.warn(fmt.Sprintf("Choice %d of %d. %s", bad.index+1, len(parts), err))
-			g.p.text("The other choices stay. Type - to remove this one or b to replace the list.")
+			g.p.text("Keep the others. Type - to remove this device or b to replace the list.")
 			replacement, err := g.read("Replacement device")
+			for err == nil && strings.Contains(replacement, ",") {
+				g.diag.warn("Enter just one replacement.")
+				replacement, err = g.read("Replacement device")
+			}
 			if errors.Is(err, back) {
 				break
 			}
@@ -66,8 +70,6 @@ func (g *guide) browserAccess(s *base.Setup, peers []discovery.Device) error {
 			}
 			if replacement == "-" {
 				parts = slices.Delete(parts, bad.index, bad.index+1)
-			} else if strings.Contains(replacement, ",") {
-				g.diag.warn("Enter just one replacement.")
 			} else {
 				parts[bad.index] = replacement
 			}
@@ -122,6 +124,9 @@ func chooseDevices(s *base.Setup, peers []discovery.Device, answer string) error
 				idx = n - 1
 			}
 			if idx < 0 || idx >= len(peers) {
+				if len(peers) == 0 {
+					return badChoice{i, errors.New("Enter the device's Tailscale IPv4. No verified names are available.")}
+				}
 				return badChoice{i, errors.New("Choose a listed device or enter its Tailscale IPv4.")}
 			}
 			value = peers[idx].Address
@@ -148,8 +153,8 @@ func chooseDevices(s *base.Setup, peers []discovery.Device, answer string) error
 
 func (g *guide) backupAccess(s *base.Setup) error {
 	yes, err := g.confirm(cli.Question{
-		Review:  cli.Section{Text: []string{"Local backups and Server upgrades need access to the Portainer API."}},
-		Prompt:  "Also let local processes reach sign-in and the API?",
+		Review:  cli.Section{Text: []string{"Local backups and Server upgrades need the Portainer API."}},
+		Prompt:  "Let local processes reach sign-in and the API?",
 		OnEnter: "keep local access to status only",
 	})
 	if err != nil {

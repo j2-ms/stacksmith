@@ -402,3 +402,33 @@ func TestJournalKeepsConflictsLocalAndChecksCancellation(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestInterruptedRemovalReviewAccountsForEveryReconciliation(t *testing.T) {
+	p, marker := savedWork()
+	h := removalHistory{Reviewed: map[string]Receipt{p.ID: marker}}
+	impact := (cliupdate.Removal{Digest: strings.Repeat("b", 64)}).Impact()
+	reviewed := h.reconciliation(impact, []string{p.ID})
+	lines := strings.Join(reviewed.Review(), "\n")
+	if strings.Count(lines, p.ID) != 1 || strings.Contains(lines, strings.Repeat("b", 64)) || !strings.Contains(lines, "independently") ||
+		!strings.Contains(lines, "Interrupted uninstall cli on compute") || !strings.Contains(lines, "Hand off") {
+		t.Fatal(lines)
+	}
+	if !strings.Contains(strings.Join(reviewed.Verification, " "), p.ID) || reviewed.Review() == nil {
+		t.Fatal(reviewed)
+	}
+	reviewed.Verification = append(reviewed.Verification, "new risk")
+	if reviewed.Review() != nil {
+		t.Fatal("summary survived an unreviewed change")
+	}
+}
+
+func TestMissingErasureReceiptKeepsOriginalFailure(t *testing.T) {
+	err := applyFailure(Receipt{Action: "uninstall", Target: "purge"}, progress.Failure("Could not confirm container removal"))
+	err.withRecordError(errors.New("private path"))
+	for _, text := range []string{err.Error(), err.Detail()} {
+		if strings.Contains(text, "private path") || !strings.Contains(text, "Could not confirm container removal") ||
+			!strings.Contains(text, "independent removal receipt is unconfirmed") {
+			t.Fatal(text)
+		}
+	}
+}

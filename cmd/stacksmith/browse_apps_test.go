@@ -12,6 +12,39 @@ import (
 	"github.com/j2-ms/stacksmith/internal/catalog"
 )
 
+func TestCatalogueOpensHereAndKeepsTheSelection(t *testing.T) {
+	t.Chdir(appCatalogue(t, demoInputs+demoSecret))
+	for _, verbose := range []bool{false, true} {
+		for _, width := range []int{20, 44, 80} {
+			var out, diag bytes.Buffer
+			g := newGuide(t.Context(), strings.NewReader("8\n1\n\n"),
+				printer{out: &out, width: width}, printer{out: &diag, width: width}, options{})
+			var reads []string
+			g.run = func(ctx context.Context, o options) (any, int, error) {
+				cmd := strings.Join(o.args, " ")
+				if cmd != "catalog list" && cmd != "secrets list demo" || o.verbose != verbose || o.all || o.host != "" {
+					t.Fatalf("unexpected follow-up: %+v", o)
+				}
+				reads = append(reads, cmd)
+				return dispatch(ctx, o)
+			}
+			code := g.startTask(options{args: []string{"catalog"}, verbose: verbose}, true)
+			plain := strings.Join(strings.Fields(out.String()), " ")
+			if code != 0 || !slices.Equal(reads, []string{"catalog list", "secrets list demo"}) ||
+				!strings.Contains(strings.Join(strings.Fields(diag.String()), " "), "Choose a listed") || strings.Count(plain, "1 app") != 1 ||
+				strings.Count(plain, "1 demo (private)") != 2 || strings.Count(plain, "DEMO_TOKEN") != 1 ||
+				strings.Count(plain, "DEMO_USER") != 1 || strings.Contains(plain, "Backup method") != verbose {
+				t.Fatal(code, reads, out.String(), diag.String())
+			}
+			for _, hidden := range []string{"Absolute catalogue path", "PRIVATE_", "sudo ", "Review file preparation", "demo - Demo"} {
+				if strings.Contains(plain, hidden) {
+					t.Fatal(hidden, out.String())
+				}
+			}
+		}
+	}
+}
+
 func TestCatalogueUsesTheListedSource(t *testing.T) {
 	// These are mock entries. Keep all six on one page even when the
 	// Windows test runner supplies a very long temporary directory.

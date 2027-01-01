@@ -22,8 +22,10 @@ func (g *guide) confirmJoin(o *options) error {
 		return err
 	}
 	if o.config == "" && base.AgentInputsMissing() {
-		g.p.text("Checking this host for the Agent. No Server contact yet.")
-		g.p.text("The Agent needs Docker Engine 28 or later with storage at /var/lib/docker.")
+		g.p.text("Checking " + host + " for the Portainer Agent.")
+		if o.verbose {
+			g.p.text("The Agent needs Docker Engine 28 or later with storage at /var/lib/docker.")
+		}
 		s, err := g.setupInputs("join")
 		if err != nil {
 			if errors.Is(err, back) || errors.Is(err, quit) {
@@ -59,19 +61,18 @@ func (g *guide) reviewJoin(o *options, host string, settings base.JoinSettings) 
 		return base.ErrAgentForwarding
 	}
 	review := cli.Section{
-		Title:  "Connect " + host + " to Portainer",
-		Fields: []cli.Field{{Label: "Server", Value: settings.Server}},
-		Text:   []string{"An installed Agent would let this Server administer Docker on " + host + "."},
+		Title: "Connect " + host + " to Portainer",
+		Text:  []string{"The Agent would let this Server administer Docker on " + host + "."},
 	}
 	if settings.Routing {
-		review.Text = append(review.Text, "The installation also includes Traefik for local apps.")
+		review.Text = append(review.Text, "Setup includes Traefik for local apps.")
 	}
-	review.Text = append(review.Text, "This checks HTTPS without credentials. You decide separately whether to install. No forwarding will be enabled.")
+	review.Text = append(review.Text, "This checks HTTPS without credentials and can save a plan. Installation needs separate approval. No forwarding will be enabled.")
 	if o.config != "" || o.verbose {
 		review.Steps = []cli.NextStep{{Title: "Selected Agent settings", Literal: path}}
 	}
 	yes, err := g.confirm(cli.Question{
-		Review: review, Prompt: "Check " + settings.Server + "?", OnEnter: "go back without contacting the Server",
+		Review: review, Prompt: "Check " + settings.Server + "?", OnEnter: "stop without contacting the Server",
 	})
 	if err != nil || !yes {
 		g.p.text("No Server contacted. No Agent installed.")
@@ -93,8 +94,8 @@ func (p printer) bootstrapReceipt(x control.Receipt, o options) {
 	switch {
 	case x.Action == "init" && x.Target == "filter":
 		p.title(x.Host + p.sep() + "The Docker filter is ready.")
-		p.text("Existing containers still use their original mounts.")
-		p.text("Before switching Traefik, review the separate handoff and remove raw Docker socket access. Use the filter socket")
+		p.text("Existing containers keep their original mounts.")
+		p.text("Before switching Traefik, review the handoff. Replace direct Docker socket access with this filter socket")
 		p.raw("/run/stacksmith/docker.sock")
 		if o.host == "" {
 			p.raw(bootstrapGuide + "filter-only-and-partial-failures")
@@ -105,7 +106,7 @@ func (p printer) bootstrapReceipt(x control.Receipt, o options) {
 		case next.LoginURL == "":
 			p.text("Use the HTTPS address and access method in the approved Server plan. Check any required private forward and your access policy first.")
 		case next.Loopback:
-			p.text("Login is local to " + base.AdminListener + ". For remote sign-in, verify your restricted TCP forward first.")
+			p.text("For remote sign-in, verify the restricted TCP forward to " + base.AdminListener + " first.")
 		case len(next.Browsers) > 0 && len(next.Browsers) <= 3:
 			p.text("Open on " + strings.Join(next.Browsers, " or "))
 		default:
@@ -115,9 +116,9 @@ func (p printer) bootstrapReceipt(x control.Receipt, o options) {
 			p.raw(next.LoginURL)
 		}
 		if next.PasswordEntered {
-			p.text("In your browser, sign in as admin with your temporary password.")
+			p.text("Sign in as admin with your temporary password.")
 		} else {
-			p.text("In your browser, sign in as admin. Read the initial password privately with administrator access on " + x.Host)
+			p.text("Sign in as admin. Read the temporary password privately as root on " + x.Host)
 			p.raw("/etc/stacksmith/core/admin-password")
 		}
 		if x.Target == "server" {
@@ -126,7 +127,7 @@ func (p printer) bootstrapReceipt(x control.Receipt, o options) {
 		p.text("Change the password under My account. Sign in again.")
 		p.text("Keep the old password file mounted.")
 		if x.Target == "server" {
-			p.text("On Home, open local.")
+			p.heading("On Home, open local.")
 		}
 	case x.Action == "join":
 		p.title("Agent installed on " + x.Host)
@@ -134,22 +135,27 @@ func (p printer) bootstrapReceipt(x control.Receipt, o options) {
 		case next.AgentAddress == "":
 			p.text("Check forwarding on " + x.Host + " against the approved plan. Verify that only the reviewed Server can reach the Agent before registration.")
 		case next.Forwarded:
-			p.text("Tailscale forwarding was checked locally. Verify that only the reviewed Server can connect.")
+			p.text("Tailscale forwarding passed its local check. Verify that only the reviewed Server can connect.")
 		default:
 			p.text("127.0.0.1:9001 only. No forwarding added.")
-			p.text("Allow only the reviewed Server to connect.")
+			p.text("Set up a private route for this Server only")
 			p.raw(bootstrapGuide + "register-the-agent")
 		}
 	}
-	if x.Action == "join" || x.Target == "combined" {
-		p.raw("")
+	if x.Target == "combined" && next.AgentAddress != "" && !o.verbose {
+		p.heading("Check Home for the local Agent first.")
+		p.text("Add it only once. Skip deployment commands.")
+		p.text("Name it " + x.Host + ". Use this Environment URL")
+		p.raw(next.AgentAddress)
+		p.text("Connect, then open " + x.Host + " on Home.")
+	} else if x.Action == "join" || x.Target == "combined" {
 		if x.Action == "join" {
-			p.title("Sign in to " + x.Target + ".")
+			p.heading("Sign in to " + x.Target)
 		} else {
-			p.title("Connect the Agent")
+			p.heading("Connect the Agent")
 		}
 		p.text("Check Home first. If an expected environment is missing, stop and check with its owner.")
-		p.text("New? Add Environments > Docker Standalone > Start Wizard > More options > Agent.")
+		p.text("For a new environment, choose Add Environments > Docker Standalone > Start Wizard > More options > Agent.")
 		p.text("Skip deployment commands. Name it " + x.Host + ".")
 		switch {
 		case next.AgentAddress != "":
@@ -172,14 +178,17 @@ func (p printer) bootstrapReceipt(x control.Receipt, o options) {
 		}
 		return
 	}
-	if x.Target == "filter" {
-		p.next("Check local health", o.command("doctor")...)
-	} else {
-		p.command(o.command("doctor")...)
-	}
 	if x.Action == "init" && x.Target != "filter" {
-		p.text("Test allowed, denied and revoked devices")
-		p.raw(accessGuide)
+		if x.Target == "server" || o.verbose {
+			p.heading("Test allowed, denied and revoked devices")
+			p.raw(accessGuide)
+		} else {
+			p.raw("")
+			p.text("Test allowed, denied and revoked access.")
+		}
+	}
+	if x.Target == "filter" || o.verbose {
+		p.next("Check local health", o.command("doctor")...)
 	}
 }
 
@@ -187,12 +196,12 @@ const bootstrapGuide = "https://github.com/j2-ms/stacksmith/blob/main/docs/boots
 const accessGuide = bootstrapGuide + "check-access-from-another-device"
 
 func (p printer) verifyDockerHost(host string) {
-	p.text("Host > Details > Hostname must match " + host + ".")
+	p.text("Host > Details > Hostname must be " + host + ".")
 	p.text("Check Containers for the expected workloads.")
 	p.raw("")
 	p.warn("If the environment is missing or the hostname differs, stop before deploying.")
 }
 
 func (p printer) environmentWizard() {
-	p.text("If Portainer shows the Environment Wizard, wait for Docker to connect and choose Get Started. If you're on Home, skip this step.")
+	p.text("Environment Wizard? Wait for Docker to connect, then choose Get Started.")
 }

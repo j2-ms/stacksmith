@@ -94,9 +94,8 @@ func TestDeferredRemovalCanBeResumedByNumber(t *testing.T) {
 	var out bytes.Buffer
 	// A queued "remove" at the original review, at the record and after a
 	// generic "yes" must never substitute for the final deliberate answer.
-	g := simulatedTask(t, &out, "y\nremove\n",
-		freshAnswer{"Are external callers", "y\nremove\n"},
-		freshAnswer{x.ID, "\n"})
+	g := simulatedTask(t, &out, "y\nremove\n", freshAnswer{x.ID, "\n"})
+	g.direct = true
 	var calls []string
 	g.run = func(_ context.Context, o options) (any, int, error) {
 		call := strings.Join(o.args, " ")
@@ -105,8 +104,6 @@ func TestDeferredRemovalCanBeResumedByNumber(t *testing.T) {
 			t.Fatal("unexpected scope", o)
 		}
 		switch call {
-		case "work removal":
-			return control.RemovalReport{Host: x.Host, State: "present", LocalChecksPassed: true, ExternalReview: []string{"Hand off external jobs"}}, 0, nil
 		case "uninstall cli":
 			return x, 0, nil
 		case "work":
@@ -131,13 +128,12 @@ func TestDeferredRemovalCanBeResumedByNumber(t *testing.T) {
 		calls = append(calls, "recheck")
 		return x, nil
 	}
-	want := []string{"work removal", "uninstall cli", "work", "work " + x.ID, "recheck", "apply"}
-	if code := startGuideTask(t, g, "uninstall cli", false); code != 0 || !slices.Equal(calls, want[:2]) {
-		t.Fatal(code, calls, out.String())
+	want := []string{"uninstall cli", "work", "work " + x.ID, "recheck", "apply"}
+	if err := g.perform(options{args: []string{"uninstall", "cli"}}); err != nil || !slices.Equal(calls, want[:1]) {
+		t.Fatal(err, calls, out.String())
 	}
 	var resumed bytes.Buffer
 	resume := simulatedTask(t, &resumed, "1\ny\nremove\n",
-		freshAnswer{"Recheck on compute? [y/N]", "yes\nremove\n"},
 		freshAnswer{"Type remove", "yes\nremove\n"},
 		freshAnswer{"Type remove", "remove\n"})
 	resume.run, resume.recheck = g.run, g.recheck
@@ -148,13 +144,12 @@ func TestDeferredRemovalCanBeResumedByNumber(t *testing.T) {
 		t.Fatal("expected one impact review", resumed.String())
 	}
 	out.Write(resumed.Bytes())
-	if strings.Contains(out.String(), "apply --plan") {
+	if strings.Contains(out.String(), "apply --plan") || strings.Contains(out.String(), "Recheck on") || strings.Contains(out.String(), "Are external callers") {
 		t.Fatal(out.String())
 	}
 	text := strings.Join(strings.Fields(out.String()), " ")
-	for _, part := range []string{"Read only. Nothing saved or removed.", "Hand off external jobs", "Are external callers", "Review Stacksmith removal",
-		"Saved the review for Stacksmith removal", "No change started.", "stacksmith resume", "Saved work", "Selected: Stacksmith removal", "Type details for the saved review.",
-		"Recheck on compute? [y/N]", "Review Stacksmith removal", "Remove only the local executable", "Type remove", "Removed the CLI only"} {
+	for _, part := range []string{"Review Stacksmith removal", "Saved the review for Stacksmith removal", "No change started.",
+		"stacksmith resume", "Saved work", "Review Stacksmith removal", "Remove only the local executable", "Type remove", "Removed the CLI only"} {
 		var found bool
 		_, text, found = strings.Cut(text, part)
 		if !found {
@@ -169,8 +164,8 @@ func TestConcurrentResumeSessionsKeepTheirRowsAndRejectConsumedWork(t *testing.T
 	// Both operators see an unused record, in different positions. The
 	// second finishes it as the first begins a read-only recheck.
 	var first, second bytes.Buffer
-	a := simulatedTask(t, &first, "2\n", freshAnswer{"Recheck on", "y\n"})
-	b := simulatedTask(t, &second, "1\n", freshAnswer{"Recheck on", "yes\ny\n"}, freshAnswer{x.ID, "yes\n"})
+	a := simulatedTask(t, &first, "2\n")
+	b := simulatedTask(t, &second, "1\nyes\n", freshAnswer{x.ID, "yes\n"})
 	reads, checks, applies := 0, 0, 0
 	a.run = func(_ context.Context, o options) (any, int, error) {
 		if slices.Equal(o.args, []string{"work", x.ID}) && o.id == "" {
@@ -203,7 +198,7 @@ func TestConcurrentResumeSessionsKeepTheirRowsAndRejectConsumedWork(t *testing.T
 	b.recheck = a.recheck
 	if err := a.chooseWork(savedList(alternate, selected)); !errors.Is(err, applyFailed) || reads != 2 || checks != 2 || applies != 1 ||
 		!strings.Contains(first.String(), "already consumed") || strings.Contains(first.String(), "Single-use plan ID") ||
-		!strings.Contains(second.String(), "stacksmith doctor") {
+		!strings.Contains(second.String(), "Saved and verified maintenance baseline") {
 		t.Fatal(err, reads, checks, applies, first.String(), second.String())
 	}
 }
@@ -292,7 +287,7 @@ func TestSavedWorkRechecksBeforeTakingFreshInput(t *testing.T) {
 				expected = nil
 			}
 			var out bytes.Buffer
-			g := simulatedTask(t, &out, "1\nyes\n", append([]freshAnswer{{"Recheck on", "y\nyes\n"}}, answer...)...)
+			g := simulatedTask(t, &out, "1\nyes\n", answer...)
 			g.run = func(_ context.Context, o options) (any, int, error) {
 				if !slices.Equal(o.args, []string{"work", x.ID}) || o.id != "" {
 					t.Fatal(o)
@@ -318,6 +313,7 @@ func TestSavedWorkRechecksBeforeTakingFreshInput(t *testing.T) {
 				return x, nil
 			}
 			if err := g.chooseWork(savedList(savedItem(x))); !errors.Is(err, expected) || rechecks != 1 ||
+				strings.Contains(out.String(), "Recheck on") ||
 				strings.Contains(out.String(), "Single-use plan ID") != (len(answer) > 0) ||
 				strings.Contains(out.String(), "match the saved plan") ||
 				strings.Contains(out.String(), "Saved the review") != (len(answer) > 0) {
@@ -328,7 +324,7 @@ func TestSavedWorkRechecksBeforeTakingFreshInput(t *testing.T) {
 }
 
 func TestResumeRequiresFreshPermissionBeforeRecheck(t *testing.T) {
-	x := testPlan()
+	x := plan.New(time.Now(), plan.Request{Action: "upgrade"}, discovery.Snapshot{Host: "cedar"}, nil, testPlan().Impact)
 	for _, tc := range []struct {
 		name    string
 		answers []freshAnswer
@@ -366,9 +362,82 @@ func TestResumeRequiresFreshPermissionBeforeRecheck(t *testing.T) {
 	}
 }
 
+func TestResumeRechecksLocalTasksAndAsksBeforeAdditionalAccess(t *testing.T) {
+	for _, tc := range []struct{ action, target, extra string }{
+		{"adopt", "maintenance", ""},
+		{"init", "filter", ""},
+		{"init", "server", "DNS"},
+		{"init", "combined", "DNS"},
+		{"join", "hub.orchard.test", "hub.orchard.test over HTTPS without credentials"},
+		{"prepare", "demo", "selected catalogue"},
+		{"upgrade", "", "image registry"},
+		{"update", "", ""},
+		{"update", "cli", "download the release and signatures from GitHub"},
+		{"update", "server", "Portainer over HTTPS"},
+		{"maintenance", "install", ""},
+		{"maintenance", "enable", ""},
+		{"maintenance", "disable", ""},
+		{"maintenance", "update", ""},
+		{"maintenance", "update-server", "Portainer over HTTPS"},
+		{"backup", "portainer", "Portainer over HTTPS"},
+		{"backup", "ledger", ""},
+		{"restore", "ledger", ""},
+		{"recover", "ledger@" + strings.Repeat("c", 64), ""},
+		{"egress", "init", ""},
+		{"egress", "verify", ""},
+		{"uninstall", "cli", ""},
+		{"uninstall", "services", ""},
+		{"uninstall", "all", ""},
+		{"uninstall", "purge", ""},
+	} {
+		t.Run(tc.action+" "+tc.target, func(t *testing.T) {
+			request := plan.Request{Action: tc.action, Target: tc.target}
+			x := plan.New(time.Now(), request, discovery.Snapshot{Host: "cedar"}, nil, testPlan().Impact)
+			item := savedItem(x)
+			question, word := decisionPrompt(x)
+			prompt := "[y/N]"
+			if word != "" {
+				prompt = "Type " + word
+			}
+			if tc.extra != "" {
+				prompt = "Recheck on cedar?"
+			}
+			for _, verbose := range []bool{false, true} {
+				var out bytes.Buffer
+				// No queued text can authorize a new connection or a change.
+				g := simulatedTask(t, &out, "1\ny\n"+word+"\n", freshAnswer{prompt, "\n"})
+				g.defaults.verbose = verbose
+				g.run = func(_ context.Context, o options) (any, int, error) {
+					if !slices.Equal(o.args, []string{"work", x.ID}) || o.id != "" {
+						t.Fatal("unexpected change", o)
+					}
+					return savedList(item), 0, nil
+				}
+				checked := 0
+				g.recheck = func(_ context.Context, id, _ string) (plan.Plan, error) {
+					if tc.extra != "" || id != x.ID {
+						t.Fatal("unexpected recheck", id)
+					}
+					checked++
+					return x, nil
+				}
+				if err := g.chooseWork(savedList(item)); err != nil {
+					t.Fatal(err, out.String())
+				}
+				text := strings.Join(strings.Fields(out.String()), " ")
+				if strings.Count(out.String(), "> ") != 2 || strings.Contains(text, "Recheck on") != (tc.extra != "") ||
+					tc.extra == "" && (checked != 1 || !strings.Contains(text, question)) ||
+					tc.extra != "" && (!strings.Contains(text, tc.extra) || strings.Contains(text, x.ID) || strings.Contains(text, "Original plan")) {
+					t.Fatal(verbose, checked, out.String())
+				}
+			}
+		})
+	}
+}
+
 func TestLegacyDetailsDoNotExtendTheRecheckWindow(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		x := legacyReview(testPlan())
+		x := legacyReview(plan.New(time.Now(), plan.Request{Action: "upgrade"}, discovery.Snapshot{Host: "cedar"}, nil, testPlan().Impact))
 		var out bytes.Buffer
 		g := simulatedTask(t, &out, "1\n",
 			freshAnswer{"Recheck on", "details\ny\n"},
@@ -399,39 +468,21 @@ func TestLegacyDetailsDoNotExtendTheRecheckWindow(t *testing.T) {
 }
 
 func TestRemovalDependencyChecksCannotAccidentallySaveAPlan(t *testing.T) {
-	for _, name := range []string{"blocked", "unavailable", "cancel", "invalid"} {
+	for _, name := range []string{"blocked", "unavailable", "clear"} {
 		t.Run(name, func(t *testing.T) {
 			x := control.RemovalReport{Host: "compute", State: "present", ExternalReview: []string{"fleet callers"}}
-			var answers []freshAnswer
 			switch name {
 			case "blocked":
 				x.Blockers = []string{"filter socket"}
 			case "unavailable":
 				x.Unavailable = []string{"unreadable maintenance journal"}
-			case "cancel":
-				answers = []freshAnswer{{"Are external callers", "\n"}}
-			case "invalid":
-				answers = []freshAnswer{{"Are external callers", "not sure\ny\n"}, {"Are external callers", "\n"}}
 			}
 			x.LocalChecksPassed = x.Clear()
 			var out bytes.Buffer
-			g := simulatedTask(t, &out, "y\nremove\n", answers...)
-			checked := 0
-			g.run = func(_ context.Context, o options) (any, int, error) {
-				if !slices.Equal(o.args, []string{"work", "removal"}) || o.id != "" {
-					t.Fatal(o)
-				}
-				checked++
-				return x, 0, nil
-			}
-			if code := startGuideTask(t, g, "uninstall cli", false); code != 0 || checked != 1 ||
-				strings.Count(out.String(), "Read only. Nothing saved or removed.") != 1 || strings.Contains(out.String(), "Are external callers") != x.Clear() {
-				t.Fatal(code, checked, out.String())
-			}
-			// The work removal report never asks the operator to save a plan.
-			out.Reset()
+			g := simulatedTask(t, &out, "y\nremove\n")
 			g.p.render(x, options{args: []string{"work", "removal"}}, 0)
 			if strings.Contains(out.String(), "Are external callers") || strings.Contains(out.String(), "> ") ||
+				strings.Count(out.String(), "Read only. Nothing saved or removed.") != 1 ||
 				!strings.Contains(out.String(), "fleet callers") ||
 				strings.Contains(out.String(), "Confirmed blockers") != (name == "blocked") ||
 				strings.Contains(out.String(), "Unavailable evidence") != (name == "unavailable") {

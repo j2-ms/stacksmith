@@ -44,17 +44,21 @@ func TestTrialDeclarationCoversSavedReviewFormat(t *testing.T) {
 
 func TestInstalledRecoveryHelperCompatibility(t *testing.T) {
 	current := fmt.Sprintf("%x", sha256.Sum256(scripts.Recovery))
-	// A release can leave either tool installed indefinitely. The next
-	// migration must exercise this revision too, not only the first bridge.
-	const reviewed = "417041d7dc90a57e5301e9e178744a82628e6caabfd3209c74df205d4d7fd8ca"
+	// Any shipped tool can remain installed indefinitely after an update
+	// or rollback. Exercise every migration against the native fixtures.
+	const reviewed = "d4246ccd01189b02a85b3e3f63b6370a14200d9dc6223ce79d7b87d3dbee7242"
 	if current != reviewed {
 		t.Fatal("review the changed tool and test migration from every shipped revision in the native fixtures")
 	}
-	if current == originalTool || !KnownRecoveryTool(current) || !KnownRecoveryTool(originalTool) ||
-		!strings.Contains(string(scripts.Recovery), `"`+originalTool+`"`) {
-		t.Fatal("the signed installer and updater must recognize the reviewed predecessor")
+	if !KnownRecoveryTool(current) || originalTool == v070Tool {
+		t.Fatal("the updater must recognize the current helper and two distinct predecessors")
 	}
-	for _, other := range []string{"", "v1", strings.Repeat("f", 64), current + "0", originalTool[:63]} {
+	for _, prior := range []string{originalTool, v070Tool} {
+		if current == prior || !KnownRecoveryTool(prior) || !strings.Contains(string(scripts.Recovery), `"`+prior+`"`) {
+			t.Fatalf("the signed installer and updater must recognize the reviewed predecessor %s", prior)
+		}
+	}
+	for _, other := range []string{"", "v1", strings.Repeat("f", 64), current + "0", originalTool[:63], v070Tool[:63], strings.ToUpper(v070Tool)} {
 		if KnownRecoveryTool(other) {
 			t.Fatal("unrecognized recovery tool accepted")
 		}
@@ -121,9 +125,10 @@ func TestTrialBindsInstallationAndInventoryAndKeepsOfflineEvidence(t *testing.T)
 	c.Trial = &Trial{Installation: Installation{Digest: c.Before, Inode: 14},
 		StableCommit: strings.Repeat("f", 40), Inventory: strings.Repeat("d", 64)}
 	review := c.Impact()
-	if !strings.Contains(review.Downtime, "new CLI calls fail") || len(review.Restarts) != 0 || review.Review() != nil {
+	if !strings.Contains(review.Downtime, "new CLI calls fail") || len(review.Restarts) != 0 || len(review.Review()) == 0 {
 		t.Fatal("missing trial availability risk or unexpected restart", review)
 	}
+	checkDecision(t, c, review, "One-time prerelease", c.Commit, "Docker filter", "fail", "compatibility", "only the executable", "sudo stacksmith-recover")
 	summary := strings.Join(review.Changes, " ") + " " + review.Recovery + " " + strings.Join(review.Verification, " ")
 	for _, expected := range []string{"One-time prerelease", c.Current, c.Tag, c.Commit, c.Before, c.After, c.Trial.Inventory,
 		"Docker filter, observer and other jobs", "next CLI call", "after rollback",
@@ -153,7 +158,7 @@ func TestNewRecoveryToolRequiresItsOwnEvidence(t *testing.T) {
 	installed := c.Impact()
 	c.needsRecoveryTool = true
 	missing := c.Impact()
-	if plan.Digest(installed) == plan.Digest(missing) || len(installed.Review()) == 0 || len(missing.Review()) != 0 ||
+	if plan.Digest(installed) == plan.Digest(missing) || len(installed.Review()) == 0 || !strings.Contains(strings.Join(missing.Review(), " "), "Also install stacksmith-recover") ||
 		!strings.Contains(installed.Recovery, "sudo stacksmith-recover export") ||
 		strings.Contains(missing.Recovery, "sudo stacksmith-recover export") ||
 		!strings.Contains(strings.Join(missing.Changes, " "), binary+"-recover") ||
@@ -162,9 +167,9 @@ func TestNewRecoveryToolRequiresItsOwnEvidence(t *testing.T) {
 	}
 	c.previousTool = originalTool
 	replacement := c.Impact()
-	if plan.Digest(missing) == plan.Digest(replacement) || len(replacement.Review()) != 0 ||
+	if plan.Digest(missing) == plan.Digest(replacement) || !strings.Contains(strings.Join(replacement.Review(), " "), "Also replace stacksmith-recover") ||
 		strings.Contains(replacement.Recovery, "sudo stacksmith-recover export") {
-		t.Fatal("replacing an earlier tool requires a new full review")
+		t.Fatal("replacing an earlier tool requires a separate choice")
 	}
 	for _, item := range []string{binary + "-recover.previous-" + originalTool, embeddedTool(), "before the CLI"} {
 		if !strings.Contains(strings.Join(replacement.Changes, " "), item) {
@@ -197,14 +202,13 @@ func TestPublishedUpdatesOnlyMoveForward(t *testing.T) {
 	}
 }
 
-func TestStrictUpdatesKeepFullReview(t *testing.T) {
+func TestStrictUpdatesKeepPolicyAndEvidence(t *testing.T) {
 	const commit = "0123456789012345678901234567890123456789"
 	pinned := Change{
 		Current: "v1.0.0", Tag: "v1.1.0", Commit: commit, PinnedReleaseID: "42",
 		Before: strings.Repeat("a", 64), After: strings.Repeat("b", 64), Manifest: strings.Repeat("c", 64),
 	}
-	// The same verified binaries qualify for a short review when the
-	// publisher selected the release. A strict pin records its ID separately.
+	// A strict pin records its ID separately and retains its approval policy.
 	stable := pinned
 	stable.ReleaseID, stable.TagObject, stable.PinnedReleaseID = pinned.PinnedReleaseID, commit, ""
 	if len(stable.Impact().Review()) == 0 {
@@ -216,9 +220,7 @@ func TestStrictUpdatesKeepFullReview(t *testing.T) {
 	} {
 		pinned.Current = tc.current
 		impact := pinned.Impact()
-		if impact.Review() != nil {
-			t.Errorf("%s received a short review", tc.policy)
-		}
+		checkDecision(t, pinned, impact, tc.policy, commit, "Docker filter", "settings and data", "sudo stacksmith-recover")
 		changes := strings.Join(impact.Changes, " ")
 		lead, _, _ := strings.Cut(changes, "Source commit")
 		for _, item := range []string{pinned.Tag, "Docker filter", "next CLI call", "settings and data", "sudo stacksmith-recover"} {
@@ -250,16 +252,71 @@ func TestPinnedReviewExplainsWhatTheSelectedCLIWillRead(t *testing.T) {
 				Before: strings.Repeat("a", 64), After: strings.Repeat("b", 64)}
 			impact := c.Impact()
 			lead, evidence, ok := strings.Cut(strings.Join(impact.Changes, " "), "Source commit")
-			if !ok || impact.Review() != nil || !strings.HasSuffix(evidence, "Current SHA-256 "+c.Before+" Proposed SHA-256 "+c.After) {
+			if !ok || len(impact.Review()) == 0 || !strings.HasSuffix(evidence, "Current SHA-256 "+c.Before+" Proposed SHA-256 "+c.After) {
 				t.Fatal("lost the full review or offline evidence", impact)
 			}
 			for _, warning := range []string{tc.tag + " cannot read the v2 review saved for this change", "Keep the records", "compatible CLI"} {
-				if strings.Contains(lead, warning) != tc.incompatible {
+				if strings.Contains(lead, warning) != tc.incompatible || strings.Contains(strings.Join(impact.Review(), " "), warning) != tc.incompatible {
 					t.Errorf("incorrect saved work warning %q in %s", warning, lead)
 				}
 			}
-			if strings.Contains(lead, "uncertainty and block first-update preparation") != tc.bridge {
+			if strings.Contains(lead, "uncertainty and block first-update preparation") != tc.bridge || strings.Contains(strings.Join(impact.Review(), " "), "block first-update preparation") != tc.bridge {
 				t.Errorf("incorrect first-update advice in %s", lead)
+			}
+		})
+	}
+}
+
+func checkDecision(t *testing.T, c Change, impact plan.Impact, required ...string) {
+	t.Helper()
+	text := strings.Join(impact.Review(), " ")
+	for _, need := range required {
+		if !strings.Contains(text, need) {
+			t.Errorf("missing %q before the decision: %s", need, text)
+		}
+	}
+	for _, raw := range []string{c.Before, c.After, c.Previous(), "SHA-256", "export"} {
+		if strings.Contains(text, raw) {
+			t.Errorf("unrequested audit evidence %q: %s", raw, text)
+		}
+	}
+}
+
+func TestRoutineOnlyAfterMatchingStableAndHelperChecks(t *testing.T) {
+	c := Change{Current: "v1.2.3", Tag: "v1.2.4", Commit: strings.Repeat("a", 40),
+		ReleaseID: "42", TagObject: strings.Repeat("b", 40), Before: strings.Repeat("c", 64)}
+	ctx := WithSelection(t.Context(), plan.Digest(c))
+	if c.Routine(ctx) {
+		t.Fatal("a public comparison cannot authorize replacement")
+	}
+	c.After, c.Manifest, c.payload = strings.Repeat("d", 64), strings.Repeat("e", 64), []byte("verified")
+	if c.Routine(ctx) {
+		t.Fatal("missing helper check")
+	}
+	c.helperVerified = true
+	if !c.Routine(ctx) || c.Routine(t.Context()) {
+		t.Fatal("an exact selection must be present")
+	}
+	for name, change := range map[string]func(*Change){
+		"current version": func(c *Change) { c.Current = c.Tag },
+		"downgrade":       func(c *Change) { c.Current = "v2.0.0" },
+		"reissued":        func(c *Change) { c.ReleaseID = "43" },
+		"moved":           func(c *Change) { c.TagObject = strings.Repeat("f", 40) },
+		"installation":    func(c *Change) { c.Before = strings.Repeat("f", 64) },
+		"commit":          func(c *Change) { c.Commit = strings.Repeat("f", 40) },
+		"same bytes":      func(c *Change) { c.After = c.Before },
+		"unsigned":        func(c *Change) { c.Manifest = "" },
+		"missing payload": func(c *Change) { c.payload = nil },
+		"pinned":          func(c *Change) { c.PinnedReleaseID = c.ReleaseID },
+		"trial":           func(c *Change) { c.Trial = &Trial{} },
+		"missing tool":    func(c *Change) { c.needsRecoveryTool = true },
+		"older tool":      func(c *Change) { c.previousTool = originalTool },
+	} {
+		t.Run(name, func(t *testing.T) {
+			other := c
+			change(&other)
+			if other.Routine(ctx) {
+				t.Fatal("an extra effect or change to the selected release cannot be automatic")
 			}
 		})
 	}

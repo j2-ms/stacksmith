@@ -77,8 +77,9 @@ func TestFocusedHelp(t *testing.T) {
 	for name, topic := range topics {
 		args := append(strings.Fields(name), "--help")
 		var out, diag bytes.Buffer
-		if code := execute(t.Context(), args, &out, &diag); code != 0 || diag.Len() != 0 || !strings.Contains(out.String(), topic.example) ||
-			!strings.Contains(out.String(), "Example\n") || !strings.Contains(strings.Join(strings.Fields(out.String()), " "), topic.effect) {
+		base, _, _ := strings.Cut(topic.example, " --plan")
+		if code := execute(t.Context(), args, &out, &diag); code != 0 || diag.Len() != 0 || !strings.Contains(out.String(), "stacksmith "+base) ||
+			!strings.Contains(strings.Join(strings.Fields(out.String()), " "), topic.effect) {
 			t.Errorf("%q: %d %s %s", name, code, out.String(), diag.String())
 		}
 	}
@@ -98,7 +99,7 @@ func TestFocusedHelp(t *testing.T) {
 }
 
 func TestLinuxHelpKeepsWorkstationExecutableOutOfPrivilegedCommands(t *testing.T) {
-	for name, topic := range topics {
+	for name := range topics {
 		var out bytes.Buffer
 		p := printer{out: &out, width: 44, executable: func() string { return "./workstation" }}
 		if err := p.help(strings.Fields(name), false); err != nil {
@@ -108,12 +109,14 @@ func TestLinuxHelpKeepsWorkstationExecutableOutOfPrivilegedCommands(t *testing.T
 		if strings.Contains(s, "/usr/local/bin/stacksmith ") || strings.Contains(s, "sudo ./workstation") {
 			t.Fatal(s)
 		}
-		// Some commands also work over SSH without local administrative access.
-		if name == "socket-filter" || name == "apply" || name == "plan" || name == "verify" || name == "init server" || name == "init combined" || !strings.HasPrefix(topic.example, "sudo ") {
-			continue
+		for _, line := range strings.Split(s, "\n") {
+			if strings.HasPrefix(line, "sudo ") && !strings.HasPrefix(line, "sudo stacksmith ") && !strings.HasPrefix(line, "sudo stacksmith-recover") {
+				t.Fatalf("%s suggested an unexpected privileged command: %s", name, line)
+			}
 		}
-		if strings.Contains(s, "./workstation") || !strings.Contains(s, "sudo stacksmith "+topic.usage+"\n") {
-			t.Fatal(s)
+		command, _, _ := strings.Cut(name, " ")
+		if slices.Contains([]string{"work", "rollout", "apply", "plan"}, command) && !strings.Contains(s, "\nsudo stacksmith "+command) {
+			t.Fatalf("%s needs administrator access: %s", name, s)
 		}
 	}
 }
@@ -353,7 +356,7 @@ func TestReviewAndFreshDecision(t *testing.T) {
 		}
 		g.run = func(ctx context.Context, o options) (any, int, error) {
 			if slices.Equal(o.args, []string{"status"}) {
-				return discovery.Snapshot{Host: "test-host", Docker: true, Maintenance: discovery.Maintenance{
+				return discovery.Snapshot{Host: "test-host", Docker: true, Containers: []discovery.Container{{Kind: "agent"}}, Maintenance: discovery.Maintenance{
 					Installed: true, TimerKnown: true, ConfigKnown: true, ScriptSHA256: strings.Repeat("a", 64),
 				}}, 0, nil
 			}
@@ -381,7 +384,7 @@ func TestReviewAndFreshDecision(t *testing.T) {
 				t.Errorf("%s missing %q", out.String(), want)
 			}
 		}
-		if !strings.Contains(diag.String(), "Try again") || tc.applied && !strings.Contains(diag.String(), "/var/lib/stacksmith/operations.jsonl") || !tc.applied && !strings.Contains(out.String(), "Saved the review") {
+		if !strings.Contains(diag.String(), "Try again") || tc.applied && (!strings.Contains(diag.String(), sudoCLI+"work "+x.ID) || !strings.Contains(diag.String(), "Do not replay")) || !tc.applied && !strings.Contains(out.String(), "Saved the review") {
 			t.Fatal(out.String(), diag.String())
 		}
 	}

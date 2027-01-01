@@ -13,7 +13,7 @@ if [[ $mode == install ]] ||
       die 'unsafe recovery staging directory'
     fi
   fi
-  phase 'Preparing offline CLI recovery'
+  phase 'Preparing stacksmith-recover'
   (
     set -C
     cat > ./stacksmith-recover <<'STACKSMITH_RECOVERY'
@@ -21,5 +21,12 @@ if [[ $mode == install ]] ||
 STACKSMITH_RECOVERY
     /bin/bash -p ./stacksmith-recover --install
   )
-  printf 'Offline check after an update, even if Stacksmith cannot start\nsudo stacksmith-recover\n'
+  printf 'Check an interrupted update offline\nsudo stacksmith-recover\n'
+elif [[ $mode == verify || $mode == download ]]; then
+  if $all; then
+    printf 'Verified all signed assets for Stacksmith %s.\n' "$tag"
+  else
+    printf 'Verified Stacksmith %s for Linux amd64 and arm64.\n' "$tag"
+  fi
+  printf 'Source commit\n%s\n' "$commit"
 fi

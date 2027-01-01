@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/j2-ms/cli"
+	"github.com/j2-ms/stacksmith/internal/progress"
 )
 
 // Display names only. SSH, services and changes to the installed file use
@@ -87,6 +89,16 @@ func (p printer) renderer() cli.Renderer {
 	return cli.Renderer{Width: p.width, Terminal: p.terminal || p.color, ASCII: p.ascii}
 }
 
+// All terminal paths share the same progress policy, including apply,
+// which does not pass through the interactive guide. Pipes have no listener.
+func (p printer) progress(ctx context.Context, verbose bool) context.Context {
+	ctx = progress.With(ctx, func(phase string) { p.text(phase + "...") })
+	if !verbose {
+		return progress.StepsOnly(ctx)
+	}
+	return ctx
+}
+
 func (p printer) sections(sections ...cli.Section) {
 	io.WriteString(p.out, p.renderer().Render(sections...))
 }
@@ -95,6 +107,11 @@ func (p printer) sep() string { return ": " }
 
 func (p printer) text(s string)  { p.sections(cli.Section{Text: []string{s}}) }
 func (p printer) title(s string) { p.sections(cli.Section{Title: s}) }
+// heading starts a new section after earlier output. Use title for the first line.
+func (p printer) heading(s string) {
+	p.raw("")
+	p.title(s)
+}
 func (p printer) warn(s string)  { p.field("Warning", s) }
 func (p printer) field(label, value string) {
 	p.sections(cli.Section{Fields: []cli.Field{{Label: label, Value: value}}})

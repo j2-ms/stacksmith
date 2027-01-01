@@ -9,6 +9,12 @@ import (
 
 const invalidVerified = "Cannot confirm the verified Agents. Check the saved rollout and host journals before acting."
 
+// ReviewError directs the operator back to saved coordinator progress.
+// Reading that record never contacts an Agent or retries an approval.
+type ReviewError string
+
+func (e ReviewError) Error() string { return string(e) }
+
 // ValidSaved recognizes the persisted v1 format. A status projection may
 // suppress an approval ID and must never stand in for the saved record.
 func (p Progress) ValidSaved() bool {

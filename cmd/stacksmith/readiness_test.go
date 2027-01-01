@@ -82,7 +82,7 @@ func TestRoleSelectionStartsWithOneReadOnlyHostCheck(t *testing.T) {
 			}
 			text := strings.Join(strings.Fields(out.String()), " ")
 			if !strings.Contains(text, "Server readiness") || !strings.Contains(text, "No plan saved") ||
-				!strings.Contains(text, "Type a role name") || strings.Contains(text, "Filter (f)") != (tc.config == "") ||
+				!strings.Contains(text, "Role name or letter") || strings.Contains(text, "Filter (f)") != (tc.config == "") ||
 				tc.blocked && (!strings.Contains(text, "Keep this deployment") || strings.Contains(text, "Server (s)")) {
 				t.Fatal(text)
 			}
@@ -92,7 +92,7 @@ func TestRoleSelectionStartsWithOneReadOnlyHostCheck(t *testing.T) {
 
 func TestBlockedSetupWithoutAnyRoleStopsBeforePrompt(t *testing.T) {
 	for _, tc := range []struct{ id, path string }{
-		{"docker.inventory", filepath.Join(t.TempDir(), "settings.yml")},
+		{"docker.inventory", filepath.Join(t.TempDir(), "my settings.yml")},
 		{"docker.config", ""},
 	} {
 		var out, diag bytes.Buffer
@@ -108,10 +108,28 @@ func TestBlockedSetupWithoutAnyRoleStopsBeforePrompt(t *testing.T) {
 			}}, 2, nil
 		}
 		code := g.startTask(options{args: []string{"init"}, config: tc.path}, false)
-		if code != 1 || checks != 1 || strings.Contains(out.String(), "> ") || strings.Contains(out.String(), "role name") ||
-			!strings.Contains(diag.String(), "Keep this deployment.") || !strings.Contains(diag.String(), "\nstacksmith status\n") {
+		retry := "stacksmith init"
+		if tc.path != "" {
+			retry += " --config '" + tc.path + "'"
+		}
+		if code != 1 || checks != 1 || strings.Contains(out.String(), "> ") || strings.Contains(out.String(), "Role name") ||
+			!strings.Contains(diag.String(), "Keep this deployment.") || !strings.Contains(diag.String(), "\nstacksmith status\n") ||
+			!strings.Contains(diag.String(), "\n"+retry+"\n") || strings.Contains(diag.String(), "\nstacksmith setup\n") {
 			t.Fatal(code, checks, out.String(), diag.String())
 		}
+	}
+}
+
+func TestInitRefusesAnInvalidSettingsPathBeforeInspection(t *testing.T) {
+	var out bytes.Buffer
+	p := printer{out: &out, width: 44}
+	g := newGuide(t.Context(), strings.NewReader("s\n"), p, p, options{config: "relative.yml"})
+	g.run = func(_ context.Context, o options) (any, int, error) {
+		t.Fatal("checked the host for an invalid request", o)
+		return nil, 1, nil
+	}
+	if _, err := g.chooseSetup(); err == nil || !strings.Contains(err.Error(), "absolute path") || out.Len() != 0 {
+		t.Fatal(err, out.String())
 	}
 }
 
@@ -167,6 +185,42 @@ func TestSetupReadinessStaysVisibleAtTheRolePrompt(t *testing.T) {
 			if rowsUsed(out.String(), width) > 24 || !strings.Contains(text, "No plan saved.") ||
 				!strings.Contains(text, "Enter cancels.") || strings.Contains(text, "Combined") != wantRole {
 				t.Fatal("role prompt lost the result or offered an invalid role", width, out.String())
+			}
+		}
+	}
+}
+
+func TestInitShowsAllFindingsInPlaceWithoutRepeatingChecks(t *testing.T) {
+	for _, width := range []int{20, 44, 80} {
+		for _, verbose := range []bool{false, true} {
+			var out bytes.Buffer
+			p := printer{out: &out, width: width, guided: true, ascii: true}
+			input := "typo\nf\n"
+			if !verbose {
+				input = "details\n" + input
+			}
+			g := newGuide(t.Context(), strings.NewReader(input), p, p, options{verbose: verbose})
+			calls := 0
+			g.run = func(_ context.Context, o options) (any, int, error) {
+				calls++
+				if !o.check || !slices.Equal(o.args, []string{"init", "server"}) {
+					t.Fatal("expected a local readiness check", o)
+				}
+				return base.Readiness{Host: "cedar", Checks: []base.ReadinessCheck{
+					{Status: "clear", Resource: "Docker inventory"},
+					{Status: "unchecked", Resource: "Tailscale Serve", Message: "Check Serve access."},
+					{Status: "blocked", Resource: "Portainer data", Message: "Keep the existing volume."},
+					{Status: "blocked", Resource: "TCP 443", Message: "Identify the owner."},
+				}}, 2, nil
+			}
+			role, err := g.chooseSetup()
+			plain := strings.Join(strings.Fields(out.String()), " ")
+			if err != nil || calls != 1 || !slices.Equal(role, []string{"init", "filter"}) ||
+				strings.Contains(plain, "Combined") || strings.Contains(plain, "Type details") == verbose ||
+				strings.Contains(plain, "Docker inventory") != verbose || strings.Count(plain, "TCP 443") != 1 ||
+				!strings.Contains(plain, "Check Serve access.") || !strings.Contains(plain, "Keep the existing volume.") ||
+				strings.Index(plain, "Portainer data") > strings.Index(plain, "Tailscale Serve") {
+				t.Fatal(width, verbose, role, calls, err, out.String())
 			}
 		}
 	}

@@ -402,7 +402,7 @@ func (c Change) Finish(ctx context.Context, id string, prior, start []byte) erro
 	if c.Target != "purge" || !plan.ValidID.MatchString(id) || !absent(cliupdate.InstalledPath) || len(start) == 0 {
 		return errDrift
 	}
-	progress.Step(ctx, "Checking the remaining recovery records before erasing local history")
+	progress.Report(ctx, "Verifying removal before clearing local history")
 	const journal = state.Home + "/operations.jsonl"
 	decision := state.Home + "/plans/" + id
 	var saved plan.Plan

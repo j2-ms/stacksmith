@@ -106,7 +106,7 @@ and keep managing your services as you do now.
 ### Find a task
 
 Run `stacksmith` for the version and common tasks. Add `--help` to a
-command for examples. Use `--verbose` for full details.
+command for examples. Use `--verbose` to see checks and troubleshooting details.
 
 ```sh
 stacksmith setup --help
@@ -132,16 +132,27 @@ Tailscale networking can still provide private browser and Agent access.
 
 ### Update or remove the CLI
 
+If you’re unsure which version is installed, run `stacksmith -v` on the
+Linux host. **On v0.4.0 or earlier, bare `update` runs service
+maintenance.** Use the [older instructions](docs/release.md#update-the-cli).
+
 **On v0.5.0 or v0.6.0**, [prepare the first update](docs/release.md#prepare-the-first-update)
 even if you saved an installer. Wait for **Recovery ready** and save the
 review privately. Select that update in `stacksmith resume` before its
-15-minute deadline. For v0.4.0 or earlier, see the instructions below.
+15-minute deadline.
 
 **With v0.7.0 or later installed**, updates prepare recovery automatically.
 [Check for breaking changes](docs/release.md#before-upgrading) and finish
 pending work first. After a disconnect, run **`sudo stacksmith-recover`**
 on the same host. It checks the files and journal offline. Restoring the
 previous CLI is a separate decision.
+
+**With this build installed**, running `stacksmith update` in a terminal
+requests the latest signed stable CLI. A routine update proceeds without
+another question. Stacksmith checks the new version and keeps the previous
+copy. It asks before adding or replacing the recovery tool or invalidating
+saved work. The v0.7.0 and v0.7.1 updaters still ask on every update.
+To look first without installing, use `stacksmith update cli --plan`.
 
 | Goal | Command or guide |
 | --- | --- |
@@ -152,9 +163,8 @@ previous CLI is a separate decision.
 | Recover or remove the CLI | [Rollback](docs/release.md#interruption-and-rollback) · [Removal](docs/release.md#uninstall-the-cli) · [Reinstall](docs/release.md#verify-removal-and-reinstall) |
 
 If the CLI or managed services are current, the interactive check ends
-there. For a change, review the effects and recovery before answering.
-Type `details` where offered for the full evidence. Use `--verbose` for
-individual checks or `--plan` on an explicit change for a saved preview.
+there. Type `details` where offered for the full evidence. For a saved
+preview of service restarts, use `stacksmith upgrade --plan`.
 
 **On v0.4.0 or earlier**, [save the recovery tool](docs/release.md#save-the-recovery-tool)
 and the review details first. Bare `update` meant service maintenance.
@@ -183,15 +193,16 @@ with an independently approved tag and full commit. The separate
 
 ### Prepare an application
 
-Use a reviewed checkout of the catalogue at a revision with [service descriptors](internal/catalog/README.md). The CLI reads local files and never runs catalogue hooks. Run `stacksmith catalog` to search, then type the app number to see its inputs. On Linux, you can review private file preparation for a new deployment. Repeat `--catalog` to search multiple sources. Use one source when an app ID is ambiguous.
+Run `stacksmith catalog` in a reviewed checkout with [service descriptors](internal/catalog/README.md). Search and choose an app number to see its inputs. The CLI reads files without running catalogue hooks. Outside the checkout, use an absolute path. Repeat `--catalog` to search multiple sources, then choose one if the app ID is ambiguous.
 
 ```sh
 stacksmith catalog search paper --catalog /srv/catalogue
 stacksmith secrets list paperless --catalog /srv/catalogue
-sudo stacksmith prepare paperless --catalog /srv/catalogue --plan
 ```
 
-For an existing project, [record a baseline](docs/operators.md#baseline-a-host) and preserve credentials and volumes during migration. For a fresh application, review and apply the plan, then run `sudo stacksmith verify paperless --catalog /srv/catalogue`. Pass the private handoff and remaining settings to Portainer securely. Stacksmith leaves application deployment to Portainer.
+**Existing installation** — Run the same `secrets list` check on Linux against the same revision. Compare the inputs, directories and requirements. If the older CLI cannot read them, stop. For files already prepared on that host, use `sudo stacksmith verify paperless --catalog /srv/catalogue`. Preserve existing credentials and volumes during migration.
+
+**New app** — Preview file creation with `sudo stacksmith prepare paperless --catalog /srv/catalogue --plan`. After approval, Stacksmith verifies the files. Give Portainer the private settings and remaining inputs securely. Check deployment and runtime health in Portainer.
 
 ### Operator guide
 

@@ -56,14 +56,14 @@ func (c Change) FollowUp() FollowUp {
 	if c.Target == "verify" {
 		return FollowUp{Probe: c.Probe}
 	}
-	outcome := "Created the Iron Proxy files. Keep an encrypted backup of the full directory."
+	outcome := "Created the Iron Proxy files. Keep an encrypted backup of the directory."
 	if c.Existing != "" {
-		outcome = "Checked the existing Iron Proxy files. The certificate authority and policy are unchanged."
+		outcome = "Iron Proxy files verified. Certificate authority and policy unchanged."
 	}
 	return FollowUp{Deployment: []string{
-		outcome, "Deployment stays in Portainer. Check the container user mapping before using these settings.",
+		outcome, "Check the container user and group before deploying in Portainer.",
 		"IRON_PROXY_CONFIG_DIR=" + root, fmt.Sprintf("IRON_PROXY_UID=%d", c.UID), fmt.Sprintf("IRON_PROXY_GID=%d", c.GID),
-		"Once the proxy is healthy, review the test destinations", "sudo stacksmith egress verify --plan",
+		"When the proxy is healthy, review the test destinations", "sudo stacksmith egress verify --plan",
 	}}
 }
 

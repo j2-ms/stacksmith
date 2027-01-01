@@ -6,7 +6,9 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/j2-ms/stacksmith/internal/plan"
 	"github.com/j2-ms/stacksmith/internal/rollout"
 )
 
@@ -51,10 +53,10 @@ func TestSavedRolloutGuidance(t *testing.T) {
 	for _, tc := range []struct {
 		scope, pending, want, action string
 	}{
-		{"unknown", "", "Cannot check the saved scope", ""},
+		{"unknown", "", "cannot check inventory and settings", ""},
 		{"mismatch", "worker", "Select the original inventory", ""},
-		{"matched", "", "Expired. Stage for fresh review", "next"},
-		{"matched", "worker", "Verify without replay", "resume"},
+		{"matched", "", "Review a fresh batch", "next"},
+		{"matched", "worker", "verify without repeating the change", "resume"},
 	} {
 		x := rollout.Progress{Status: "approval-required", Canary: "worker", Scope: tc.scope, Pending: tc.pending, Expired: true, Next: "rollout approve:stale"}
 		if x.Pending != "" {
@@ -69,7 +71,7 @@ func TestSavedRolloutGuidance(t *testing.T) {
 		s := strings.Join(strings.Fields(buf.String()), " ")
 		if !strings.Contains(s, "Saved Agent rollout") || !strings.Contains(s, "Selected inventory fleet.yml") ||
 			!strings.Contains(s, tc.want) || strings.Contains(s, "approve:") || strings.Contains(s, "approval-required") ||
-			tc.pending != "" && !strings.Contains(s, "Unconfirmed apply on worker") {
+			tc.pending != "" && !strings.Contains(s, "Change unconfirmed on worker") {
 			t.Fatal(s)
 		}
 		if tc.action == "" && strings.Contains(s, "stacksmith rollout") ||
@@ -124,5 +126,129 @@ func TestStopBetweenVerifiedBatches(t *testing.T) {
 		if strings.Contains(buf.String(), "discard:") || strings.Contains(buf.String(), "rollout next") {
 			t.Fatal(buf.String())
 		}
+	}
+}
+
+func rolloutPreview(t *testing.T) rollout.Progress {
+	t.Helper()
+	var x rollout.Progress
+	err := json.Unmarshal([]byte(`{"schemaVersion":1,"status":"approval-required","version":"2.99.2","canary":"spark",
+		"batch":[{"host":"spark","endpoint":3,"previousImage":"portainer/agent:2.99.1"}],
+		"impact":"Agent replacement may briefly interrupt management. Applications and timers remain untouched. Verify each agent from Portainer before advancing."}`), &x)
+	if err != nil {
+		t.Fatal(err)
+	}
+	x.Binding = plan.Digest("inventory")
+	x.Executable = plan.Digest("coordinator")
+	x.Batch[0].PlanID = plan.Digest("Agent plan")
+	x.Batch[0].PreviousID = plan.Digest("Agent container")
+	x.Approval = plan.Digest(x)
+	x.Next = "rollout approve:stale"
+	return x
+}
+
+func TestRolloutReviewAndLostReply(t *testing.T) {
+	for _, width := range []int{20, 44, 80} {
+		for _, verbose := range []bool{false, true} {
+			x := rolloutPreview(t)
+			o := options{args: []string{"rollout", "status"}, inventory: "private fleet.yml", verbose: verbose}
+			x.Scope = "matched"
+			before := plan.Digest(x)
+			got := inspectionScreen(t, width, o, x, 0)
+			text := strings.Join(strings.Fields(got), " ")
+			for _, want := range []string{"review this batch", "No hosts contacted", "Server version: 2.99.2",
+				"spark (first Agent), environment 3", "portainer/agent:2.99.1", "interrupt management",
+				"Applications and timers remain untouched", "without another prompt", "stop this rollout without contacting Agents"} {
+				if !strings.Contains(text, want) {
+					t.Fatal(want, got)
+				}
+			}
+			for _, action := range []string{"approve", "discard"} {
+				command := "\nsudo stacksmith rollout " + action + ":" + x.Approval + " --inventory 'private fleet.yml'\n"
+				if strings.Count(got, command) != 1 {
+					t.Fatal(got)
+				}
+			}
+			if strings.Contains(got, x.Batch[0].PlanID) != verbose || strings.Contains(got, x.Batch[0].PreviousID) != verbose ||
+				strings.Contains(got, "approval-required") || strings.Contains(got, "stale") || strings.Contains(got, x.Binding) ||
+				strings.Contains(got, x.Executable) || plan.Digest(x) != before {
+				t.Fatal(got)
+			}
+			x.Status, x.Approval, x.Pending = "verification-required", "", "spark"
+			got = inspectionScreen(t, width, o, x, 0)
+			text = strings.Join(strings.Fields(got), " ")
+			if strings.Count(got, x.Batch[0].PlanID) != 1 || strings.Contains(got, "approve:") ||
+				strings.Contains(got, "discard:") || strings.Contains(got, "rollout next") || strings.Contains(got, "interrupt management") {
+				t.Fatal(got)
+			}
+			for _, want := range []string{"Change unconfirmed on spark", "Do not repeat it", "sudo stacksmith work " + x.Batch[0].PlanID,
+				"/var/lib/stacksmith/operations.jsonl", "verify without repeating", "sudo stacksmith rollout resume --inventory 'private fleet.yml'"} {
+				var ok bool
+				if _, text, ok = strings.Cut(text, want); !ok {
+					t.Fatal(want, got)
+				}
+			}
+		}
+	}
+}
+
+func TestRolloutFinishedAndChangedCoordinator(t *testing.T) {
+	o := options{args: []string{"rollout", "status"}, inventory: "selected.yml"}
+	x := rolloutPreview(t)
+	x.Scope, x.ReviewChanged = "matched", true
+	got := inspectionScreen(t, 44, o, x, 0)
+	if strings.Contains(got, x.Approval) || !strings.Contains(got, "coordinator changed") || !strings.Contains(got, "rollout next") {
+		t.Fatal(got)
+	}
+	x.Batch, x.Approval, x.ReviewChanged = nil, "", false
+	if err := json.Unmarshal([]byte(`{"verified":[{"host":"spark","checked":"2027-01-02T04:05:06Z"}]}`), &x); err != nil {
+		t.Fatal(err)
+	}
+	x.Verified[0].PlanID, x.Verified[0].ContainerID = plan.Digest("first"), plan.Digest("container")
+	for _, status := range []string{"complete", "discarded"} {
+		x.Status = status
+		for _, verbose := range []bool{false, true} {
+			o.verbose = verbose
+			got = inspectionScreen(t, 44, o, x, 0)
+			if strings.Contains(got, "interrupt management") || strings.Contains(got, "rollout next") ||
+				strings.Contains(got, "approve:") || strings.Contains(got, "discard:") || !strings.Contains(got, "spark") ||
+				strings.Contains(got, x.Verified[0].PlanID) != verbose || strings.Contains(got, x.Verified[0].ContainerID) != verbose ||
+				strings.Contains(got, "04:05:06 UTC") != verbose || strings.Contains(got, "work --verbose") != (status == "discarded") {
+				t.Fatal(got)
+			}
+		}
+	}
+}
+
+func TestRolloutFlagsAnExpiredOrChangedReviewBeforeDisplayingApproval(t *testing.T) {
+	o := options{args: []string{"rollout", "status"}, inventory: "fleet.yml"}
+	for _, change := range []string{"deadline", "binding", "host", "inventory"} {
+		x := rolloutPreview(t)
+		x.Scope = "matched"
+		switch change {
+		case "deadline":
+			x.Batch[0].Expires = time.Now().Add(-time.Hour)
+		case "binding":
+			x.Binding = plan.Digest("other")
+		case "host":
+			x.Batch[0].Host = "other"
+		case "inventory":
+			o.inventory = "https://PRIVATE.test/path"
+		}
+		got := inspectionScreen(t, 20, o, x, 0)
+		if strings.Contains(got, x.Approval) || strings.Contains(got, "approve:") || strings.Contains(got, "discard:") ||
+			strings.Contains(got, "PRIVATE") || strings.Contains(got, "rollout next") != (change == "deadline") {
+			t.Fatal(got)
+		}
+	}
+}
+
+func TestRolloutStaleDecisionPointsToSavedProgress(t *testing.T) {
+	var out bytes.Buffer
+	o := options{args: []string{"rollout", "approve:" + plan.Digest("stale")}, inventory: "same fleet.yml"}
+	(printer{out: &out, width: 20, ascii: true}).failure(o, rollout.ReviewError("Batch expired. Review a fresh batch."))
+	if !strings.Contains(out.String(), "\nsudo stacksmith rollout status --inventory 'same fleet.yml'\n") ||
+		strings.Contains(out.String(), "approve:") || strings.Contains(out.String(), "rollout next") || strings.Contains(out.String(), "--help") {
+		t.Fatal(out.String())
 	}
 }

@@ -82,6 +82,9 @@ func TestFleetOutputAgreesWithExit(t *testing.T) {
 				t.Fatalf("%v exited %d: %s %s", cmd, exit, out.String(), diag.String())
 			}
 			if !asJSON {
+				if strings.Contains(args, "--host ") && (strings.Contains(out.String(), "Requests:") || strings.Contains(out.String(), "Fleet:")) {
+					t.Fatalf("fleet totals obscured the single host result: %s", out.String())
+				}
 				for _, want := range texts {
 					if !strings.Contains(out.String(), want) {
 						t.Fatalf("%v missing %q: %s", cmd, want, out.String())
@@ -118,8 +121,8 @@ func TestFleetOutputAgreesWithExit(t *testing.T) {
 	t.Setenv("STACKSMITH_TEST_ROW_beta", `2{"schemaVersion":1,"observedAt":"2026-01-01T01:00:00Z","role":"unknown","completeDockerInventory":false,"containers":0,"checks":{"unverified":{"inventory.docker":1}}}`)
 	t.Setenv("STACKSMITH_TEST_ROW_gamma", strings.Replace(good, "agent", "PRIVATE", 1))
 	run("brief --fleet", 1, []int{0, 2, 1}, "1 failed, 1 partial, 1 succeeded", "2 containers seen", "Docker inventory unavailable", "Incompatible health summary")
-	run("brief --host beta", 2, []int{2}, "0 failed, 1 partial, 0 succeeded")
-	run("brief --host gamma", 1, []int{1}, "1 failed, 0 partial, 0 succeeded")
+	run("brief --host beta", 2, []int{2}, "beta: Health summary: unknown", "1 unverified", "Docker inventory unavailable")
+	run("brief --host gamma", 1, []int{1}, "gamma: Failed", "Incompatible health summary")
 
 	t.Run("partial exports identify hosts only in human diagnostics", func(t *testing.T) {
 		for name, code := range map[string]string{"alpha": "0", "beta": "2", "gamma": "2"} {
@@ -160,8 +163,8 @@ func TestFleetOutputAgreesWithExit(t *testing.T) {
 	t.Setenv("STACKSMITH_TEST_ROW_alpha", "0"+string(app))
 	t.Setenv("STACKSMITH_TEST_ROW_beta", "0"+strings.Replace(string(app), "demo", "PRIVATE", 1))
 	t.Setenv("STACKSMITH_TEST_ROW_gamma", "0"+strings.Replace(string(app), "/srv/catalogue", "/PRIVATE", 1))
-	run("verify demo --catalog /srv/catalogue --fleet", 1, []int{0, 1, 1}, "2 failed, 0 partial, 1 succeeded", "Verified private handoff", "DEMO_DIR", "Deployment and runtime health unchecked")
-	run("verify --catalog /srv/catalogue demo --host alpha", 0, []int{0}, "0 failed, 0 partial, 1 succeeded", "owner 1000:1001")
+	run("verify demo --catalog /srv/catalogue --fleet", 1, []int{0, 1, 1}, "2 failed, 0 partial, 1 succeeded", "Verified private settings file", "DEMO_DIR", "Deployment and runtime health unchecked")
+	run("verify --catalog /srv/catalogue demo --host alpha", 0, []int{0}, "alpha", "Verified private settings file", "owner 1000:1001")
 	t.Setenv("STACKSMITH_TEST_ROW_beta", `1{"schemaVersion":1,"error":{"code":"operation.failed","message":"PRIVATE"}}`)
 	run("verify demo --host beta", 1, []int{1}, "Application files unverified", "Deployment and runtime health unchecked.")
 	empty, err := catalog.Describe([]string{appCatalogue(t, demoInputs)}, "demo", "/var/lib/stacksmith/services")
@@ -171,5 +174,5 @@ func TestFleetOutputAgreesWithExit(t *testing.T) {
 	empty.Entry.Root = "/srv/catalogue"
 	app, _ = json.Marshal(empty)
 	t.Setenv("STACKSMITH_TEST_ROW_alpha", "0"+string(app))
-	run("verify demo --host alpha", 0, []int{0}, "No managed files declared", "Operator inputs", "Deployment and runtime health unchecked.")
+	run("verify demo --host alpha", 0, []int{0}, "No managed files declared", "Supply privately in Portainer", "Deployment and runtime health unchecked.")
 }

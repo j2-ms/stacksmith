@@ -43,11 +43,13 @@ func prepareApplication(s discovery.Snapshot, p catalog.Preparation) (operation,
 	// Explicit previews and scripts still get the same full, reusable impact.
 	switch {
 	case len(p.Changes) == 0 && p.FileStatus == catalog.FilesNone && p.Handoff == "":
-		lines := []string{"No managed files declared. Deploy through Portainer."}
+		lines := []string{"No managed files declared."}
 		if inputs != "" {
 			lines = append(lines, inputs)
+		} else {
+			lines = append(lines, "Deploy through Portainer.")
 		}
-		i = i.WithResult(lines...)
+		i = i.WithResult(append(lines, "Deployment and runtime health unchecked.")...)
 	case len(p.Changes) == 0 && p.FileStatus == catalog.FilesVerified && p.Handoff != "":
 		lines := []string{
 			"Existing files and permissions verified.", p.Handoff,

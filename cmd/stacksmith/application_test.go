@@ -64,8 +64,8 @@ func TestCatalogueScope(t *testing.T) {
 		want                      []string
 	}{
 		{"directory", demoDirectory, "proposed", []string{"DEMO_DIR", "owner 1000:1001", path}},
-		{"inputs", demoInputs, "none", []string{"Operator inputs", "DEMO_USER"}},
-		{"mixed", demoDirectory + demoInputs + demoSecret, "proposed", []string{"DEMO_DIR", "DEMO_USER", "Generated secret names", "DEMO_TOKEN", path}},
+		{"inputs", demoInputs, "none", []string{"Supply privately in Portainer", "DEMO_USER"}},
+		{"mixed", demoDirectory + demoInputs + demoSecret, "proposed", []string{"DEMO_DIR", "DEMO_USER", "Secrets Stacksmith generates", "DEMO_TOKEN", path}},
 		{"empty", "", "none", []string{"No variables declared"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -91,8 +91,8 @@ func TestCatalogueScope(t *testing.T) {
 						t.Fatalf("missing %s in %s", want, s)
 					}
 				}
-				if tc.scope == "none" && (!strings.Contains(s, "No managed files") || strings.Contains(s, "handoff")) ||
-					tc.scope == "proposed" && (!strings.Contains(s, "Proposed private handoff") || !strings.Contains(s, "Host files unchecked")) {
+				if tc.scope == "none" && (!strings.Contains(s, "No managed files") || strings.Contains(s, "settings file")) ||
+					tc.scope == "proposed" && (!strings.Contains(s, "Proposed private settings file") || !strings.Contains(s, "Host files unchecked")) {
 					t.Fatal(s)
 				}
 				out.Reset()
@@ -176,14 +176,44 @@ func TestPreparationReceiptKeepsLocalInstructionsOutOfJSON(t *testing.T) {
 				t.Fatal(out.String())
 			}
 			if status == catalog.FilesNone {
-				if strings.Contains(plain, "handoff") || strings.Contains(plain, "stacksmith verify") {
+				if strings.Contains(plain, "settings file") || strings.Contains(plain, "secrets.env") || strings.Contains(plain, "stacksmith verify") {
 					t.Fatal(out.String())
 				}
-			} else if !strings.Contains(plain, app.Handoff) ||
-				!strings.Contains(out.String(), "\nsudo stacksmith verify demo --catalog '/srv/reviewed apps'\n") {
-				t.Fatal(out.String())
+			} else {
+				if !strings.Contains(plain, app.Handoff) || strings.Contains(plain, "stacksmith verify") {
+					t.Fatal(out.String())
+				}
+				out.Reset()
+				(printer{out: &out, width: 44, ascii: true}).receipt(r, options{verbose: true})
+				if !strings.Contains(out.String(), "\nsudo stacksmith verify demo --catalog '/srv/reviewed apps'\n") {
+					t.Fatal(out.String())
+				}
 			}
 		})
+	}
+}
+
+func TestReadOnlyCatalogueCorrectionAndExistingFiles(t *testing.T) {
+	root := appCatalogue(t, demoDirectory+demoInputs)
+	t.Chdir(filepath.Dir(root))
+	var out, diag bytes.Buffer
+	code := execute(t.Context(), []string{"catalog", "search", "Page Scanner", "--catalog", filepath.Base(root)}, &out, &diag)
+	if code != 1 || out.Len() != 0 || !strings.Contains(diag.String(), "catalog search 'Page Scanner' --catalog "+quoteArg(root, runtime.GOOS == "windows")) {
+		t.Fatal(code, diag.String())
+	}
+	for _, cmd := range [][]string{{"prepare", "demo"}, {"verify", "demo"}, {"secrets", "list", "PRIVATE_INPUT"}} {
+		if args := (options{args: cmd, roots: []string{filepath.Base(root)}}).localCatalogueExample(); args != nil {
+			t.Fatal(args)
+		}
+	}
+	diag.Reset()
+	if code := execute(t.Context(), []string{"secrets", "list", "demo", "--catalog", root}, &out, &diag); code != 0 || diag.Len() != 0 {
+		t.Fatal(code, diag.String())
+	}
+	check := strings.Index(out.String(), "sudo stacksmith verify demo")
+	preview := strings.Index(out.String(), "sudo stacksmith prepare demo")
+	if check < 0 || check >= preview || runtime.GOOS != "linux" && !strings.Contains(out.String(), "\nstacksmith secrets list demo\n") {
+		t.Fatal(out.String())
 	}
 }
 

@@ -51,20 +51,34 @@ func (p printer) inventoryFailure(e inventoryError) {
 	}
 	switch e.problem {
 	case "Inventory file not found":
-		p.text("Check the path or create a private fleet file. By default Stacksmith looks for fleet.yml in the current directory.")
+		if e.path == defaultInventory {
+			p.text("Use --inventory FILE if your inventory is outside the current directory.")
+		} else {
+			p.text("Check the selected --inventory path.")
+		}
 	case "Inventory access denied", "Could not read inventory":
-		p.text("Check the file and read access with its owner. Keep the file private.")
+		p.text("Check read access with the file owner. Keep the file private.")
+		return
 	case "Unknown inventory host":
-		p.text("For --host use the exact Linux hostname under hosts. The SSH login or destination belongs in address.")
+		p.text("Use the exact hostname under hosts for --host. Put the SSH login in address.")
+		if safeInventoryPath(e.path) {
+			p.next("List inventory names without connecting", "stacksmith", "inventory", "check", "--inventory", e.path)
+			return
+		}
 	case "Invalid v1 fleet inventory":
-		p.text("Check the schema, hostnames, unique SSH addresses and roles. Keep the existing file while checking a proposal.")
+		p.text("Check the format, hostnames, unique SSH addresses and roles. Keep the original inventory.")
 	default:
-		p.text("Check the selected file and hostnames before continuing.")
+		if safeInventoryPath(e.path) {
+			p.next("Check the selected file without connecting", "stacksmith", "inventory", "check", "--inventory", e.path)
+		}
+		return
 	}
-	p.next("See a private example and how to check it offline", "stacksmith", "inventory", "--help")
-	if safeInventoryPath(e.path) && e.problem != "Inventory file not found" {
-		p.next("After reviewing the file, validate it without connecting", "stacksmith", "inventory", "check", "--inventory", e.path)
+	if e.path == "" {
+		// Brief hides both the selected path and custom executable paths.
+		p.briefNext("See an example", "stacksmith", "inventory", "--help")
+		return
 	}
+	p.next("See an example and check the file offline", "stacksmith", "inventory", "--help")
 }
 
 func (p printer) checkedInventory(inv fleet.Inventory, o options) {
@@ -72,7 +86,11 @@ func (p printer) checkedInventory(inv fleet.Inventory, o options) {
 	if safeInventoryPath(o.inventory) {
 		p.raw(o.inventory)
 	}
-	p.text(fmt.Sprintf("Entries%s%d. No connections made.", p.sep(), len(inv.Hosts)))
+	noun := "hosts"
+	if len(inv.Hosts) == 1 {
+		noun = "host"
+	}
+	p.text(fmt.Sprintf("%d %s. No connections made.", len(inv.Hosts), noun))
 	for _, name := range slices.Sorted(maps.Keys(inv.Hosts)) {
 		h := inv.Hosts[name]
 		p.field(name, h.Role)
@@ -83,7 +101,7 @@ func (p printer) checkedInventory(inv fleet.Inventory, o options) {
 			}
 		}
 	}
-	p.text("Confirm each address, host key and Portainer role independently before using this file.")
+	p.text("Verify SSH addresses, host keys and Portainer roles independently.")
 }
 
 func readInventory(path string) (fleet.Inventory, error) {
@@ -182,18 +200,20 @@ func (p printer) inventoryResult(inv fleet.Inventory, o options, code int, diag 
 
 func (p printer) exportAdvice(coverage fleet.Coverage, o options, code int) {
 	if coverage.Issue != "" {
-		p.warn("Observation only. This result cannot be used as a fleet inventory.")
+		p.warn("Cannot use this result as a fleet inventory. Keep the original file.")
 		switch coverage.Issue {
 		case "linux-required":
 			p.text("Run export on the Linux host or use --host NAME with a private inventory and an installed CLI.")
 		case "docker-unavailable":
 			p.text("Docker inventory unavailable. Have an administrator check Docker access on the Linux host.")
 		case "role-unknown":
-			p.text("Role unknown. Confirm Portainer Server or Agent is installed. An empty host has no role to export.")
+			p.text("Role unknown. Confirm Portainer Server or Agent is installed.")
 		default:
 			p.text("Check the hostname, SSH address, role and project names.")
 		}
-		p.next("See how to create a private inventory", "stacksmith", "inventory", "--help")
+		if coverage.Issue == "invalid-inventory" {
+			p.next("See a valid inventory", "stacksmith", "inventory", "--help")
+		}
 		return
 	}
 	if o.host != "" {

@@ -97,7 +97,7 @@ func Plan(ctx context.Context, e Evidence, target, current string) (Change, erro
 	if !ValidTarget(target) {
 		return Change{}, errOwnership
 	}
-	progress.Step(ctx, "Checking service ownership, schedules and other consumers on "+e.Host)
+	progress.Step(ctx, "Checking service ownership and dependencies on "+e.Host)
 	s, err := discovery.Collect(ctx)
 	if err != nil {
 		return Change{}, err
@@ -106,7 +106,7 @@ func Plan(ctx context.Context, e Evidence, target, current string) (Change, erro
 		return Change{}, errors.New("Check the independent maintenance lock and recovery records before removal.")
 	}
 	if target == "purge" {
-		progress.Step(ctx, "Checking the private files, saved executables, recovery records and mounted volumes")
+		progress.Report(ctx, "Checking private files, recovery records and volumes")
 	}
 	return inspect(ctx, e, s, target, current)
 }
@@ -171,7 +171,15 @@ func (c Change) steps(ctx context.Context) []step {
 			return stopUnit(ctx, *s.Filter, purge)
 		})
 	}
-	add("service retirement and retained volumes", func() error { return c.verify(ctx, false) })
+	add("service retirement and retained volumes", func() error {
+		if err := c.verify(ctx, false); err != nil {
+			return err
+		}
+		if purge {
+			progress.Step(ctx, "Erasing the reviewed data")
+		}
+		return nil
+	})
 	if purge {
 		for _, v := range s.Volumes {
 			add("erasure of "+v.Name, func() error { return c.removeVolume(ctx, v) })
@@ -216,6 +224,9 @@ func (c Change) Apply(ctx context.Context, id string) error {
 			!scheduled && len(fresh.Maintenance) != len(c.Maintenance) {
 			return progress.Failure(errDrift.Error())
 		}
+		if len(c.Record.Reviewed) > 0 {
+			progress.Step(ctx, "Stopping and removing the reviewed services")
+		}
 		if err := execute(ctx, c.steps(ctx)); err != nil {
 			return err
 		}
@@ -240,7 +251,7 @@ func (c Change) Apply(ctx context.Context, id string) error {
 		}
 		return nil
 	}
-	progress.Step(ctx, "Checking remaining CLI dependencies before removing the executable")
+	progress.Report(ctx, "Checking remaining CLI dependencies")
 	if err := cliupdate.Removal(c.Installation).Apply(ctx); err != nil {
 		// Only this path confirms both ordinary service retirement and
 		// a stop before unlink. Never infer retained data after erasure.

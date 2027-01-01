@@ -164,7 +164,7 @@ func Run(ctx context.Context, inv Inventory, name string, args []string) ([]Resu
 			out = append(out, r)
 			continue
 		}
-		progress.Report(ctx, "Running "+args[0]+" over SSH on "+n)
+		progress.Step(ctx, "Running "+args[0]+" over SSH on "+n)
 		e := cmd.Wait()
 		cause := t.Err()
 		cancel()

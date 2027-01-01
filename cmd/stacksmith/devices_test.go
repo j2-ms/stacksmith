@@ -147,7 +147,7 @@ func TestCorrectOnlyOneDeviceAtATime(t *testing.T) {
 		g := newGuide(t.Context(), strings.NewReader(tc.answer), p, p, options{})
 		s := &base.Setup{Address: "100.64.0.1"}
 		if err := g.browserAccess(s, peers); err != nil || deviceAnswer(s, peers) != tc.want ||
-			!strings.Contains(out.String(), "Choice 2 of ") || !strings.Contains(out.String(), "Replacement device") ||
+			strings.Count(out.String(), "Choice 2 of ") != 1 || !strings.Contains(out.String(), "Replacement device") ||
 			strings.Contains(out.String(), "private-") {
 			t.Fatalf("unexpected correction: %v %s", err, out.String())
 		}
@@ -188,6 +188,7 @@ func TestBrowserAccessWithoutAnInventory(t *testing.T) {
 	p := printer{out: &out, width: 44}
 	g := newGuide(t.Context(), strings.NewReader("desk\n100.64.0.2\n"), p, p, options{})
 	if err := g.browserAccess(s, nil); err != nil || !strings.Contains(out.String(), "IPv4") ||
+		strings.Contains(out.String(), "listed device") ||
 		len(s.Config.Devices) != 0 || deviceAnswer(s, nil) != "100.64.0.2" {
 		t.Fatal("when peer data is unavailable, require an explicit address and leave it unbound")
 	}

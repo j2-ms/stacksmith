@@ -50,11 +50,9 @@ func (r Removal) Impact() plan.Impact {
 		},
 	}
 	return i.WithReview(
-		"Local checks passed. Hand off fleet calls, external jobs and custom services first.",
 		"Remove only this CLI path", binary,
-		i.Downtime,
-		"Settings, credentials, data, schedules, backups and journals stay in place.",
+		"Hand off SSH and fleet callers, external jobs and custom services first.",
+		"Services keep running. Settings, credentials, volumes and history stay here.",
 		"Reinstall a compatible signed CLI to use the saved work again.",
-		"Save this evidence privately before removal.", "Installed SHA-256", r.Digest,
 	)
 }

@@ -87,8 +87,7 @@ sys.exit(1 if mode in ("denied", "queued") else 0)
     case.publish(old)
     with terminal([live, "update"], env, 80, uid=uid) as term:
         term.finish()
-        case.assertIn(b"latest stable version of Stacksmith", term.transcript[term.stdout])
-        case.assertIn(b"does not verify the installed file", term.transcript[term.stdout])
+        case.assertEqual(term.transcript[term.stdout].decode().strip(), f"Stacksmith {old} is the latest stable version.")
         case.assertNotIn(b"Administrator access", term.transcript[term.stdout])
     # The old process must not report equality after a concurrent
     # replacement, even if the newly installed bytes match exactly.
@@ -107,7 +106,7 @@ sys.exit(1 if mode in ("denied", "queued") else 0)
         hold.unlink()
         term.finish(1)
         case.assertIn(b"changed during the check", term.transcript[term.stderr])
-        case.assertNotIn(b"latest stable version of Stacksmith", term.transcript[term.stdout])
+        case.assertNotIn(b"latest stable version", term.transcript[term.stdout])
     case.publish("v0.4.0")
     with terminal([live, "update"], env, 80, uid=uid) as term:
         term.finish(1)
@@ -150,9 +149,10 @@ sys.exit(1 if mode in ("denied", "queued") else 0)
     for sign_in, code in (("denied", 1), ("cached", 0), ("password", 0)):
         mode.write_text(sign_in)
         with terminal([live, "update"], env, 80, uid=uid) as term:
-            notice = term.expect("Signing in does not approve a change.")
-            case.assertIn(socket.gethostname(), notice)
-            case.assertIn(f"{old} to {new}", notice)
+            notice = term.expect(f"to install Stacksmith {new}.")
+            case.assertIn("sudo on " + socket.gethostname(), notice)
+            case.assertNotIn("approval", notice)
+            case.assertNotIn("plan", notice)
             if sign_in == "password":
                 term.expect("Simulated system sign-in", error=True)
                 case.assertFalse(termios.tcgetattr(term.stdout)[3] & termios.ECHO)
@@ -187,9 +187,8 @@ sys.exit(1 if mode in ("denied", "queued") else 0)
     # terminal input must not trigger another attempt or select a record.
     requests = (api / "requests").read_bytes()
     with terminal([live, "resume", "--verbose"], env, 80, uid=uid) as term:
-        notice = term.expect("Signing in does not approve a change.")
-        case.assertIn(socket.gethostname(), notice)
-        case.assertIn("private work", notice)
+        notice = term.expect("to read saved work and results.")
+        case.assertIn("sudo on " + socket.gethostname(), notice)
         term.expect("Simulated denial", error=True)
         term.send("\n1\ny\ny\n")
         term.finish(1)
@@ -213,8 +212,8 @@ sys.exit(1 if mode in ("denied", "queued") else 0)
         term.finish(1)
     case.assertEqual(len(calls.read_text().splitlines()), 6)
     case.assertFalse(state.exists())
-    # Even a verified handoff cannot supply approval. Reject stale identity,
-    # then let one fresh terminal decision reach exactly the reviewed plan.
+    # Reject stale identity or release selection. Only an explicit routine
+    # request with fresh matching evidence can continue without a question.
     changed = command.copy()
     changed[3] = "0"*64
     with terminal(changed, env, 80) as term:
@@ -246,9 +245,12 @@ sys.exit(1 if mode in ("denied", "queued") else 0)
     case.assertFalse(list(state.glob("plans/*.json")))
     case.publish(new)
     with terminal(command, env, 80) as term:
-        plan, _ = case.expect_decision(term)
-        term.send("y\n")
         term.finish()
-        case.assertIn(b"stacksmith --version", term.transcript[term.stdout])
+        result = term.transcript[term.stdout].decode()
+        case.assertIn(f"Stacksmith {new} installed.", result)
+        case.assertNotIn("stacksmith --version", result)
+        case.assertNotIn("> ", result)
+        term.record("sudo child, matching helper")
+        plan, = [p.stem for p in state.glob("plans/*.json")]
     case.check_live(new)
     case.assertEqual([p.stem for p in state.glob("plans/*.used")], [plan])

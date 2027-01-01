@@ -29,7 +29,7 @@ type guide struct {
 	fresh                     func() error
 	direct                    bool
 	local, child, workstation bool
-	binding                   string
+	binding, release          string
 	recheck                   func(context.Context, string, string) (plan.Plan, error)
 	backup                    *backupStep
 }
@@ -184,21 +184,9 @@ func (g *guide) application() ([]string, error) {
 		if err != nil {
 			return nil, err
 		}
-		g.p.text("Enter uses this directory")
-		g.p.raw(cwd)
-		root, err := g.ask(question{"Absolute catalogue path", "", func(s string) error {
-			if s == "" {
-				s = cwd
-			}
-			return catalog.CheckCheckout(s)
-		}})
-		if err != nil {
-			return nil, err
-		}
-		if root == "" {
-			root = cwd
-		}
-		roots = []string{root}
+		// Read the current checkout just once. The browser offers another
+		// folder if this one has no apps.
+		roots = []string{cwd}
 	}
 	return withRoots([]string{"catalog", "list"}, roots), nil
 }
@@ -224,7 +212,9 @@ func (g *guide) task(args []string) error {
 	if (cmd == "init" || cmd == "join") && o.config == "" && !o.setup && !o.check {
 		o.config = g.defaults.config
 	}
-	g.p.raw("")
+	if cmd != "work" && cmd != "uninstall" && cmd != "catalog" {
+		g.p.raw("")
+	}
 	return g.perform(o)
 }
 
@@ -235,9 +225,6 @@ func (g *guide) perform(o options) error {
 	g = &taskGuide
 	if g.ctx.Err() != nil {
 		return g.ctx.Err()
-	}
-	if !o.verbose && (o.localChange() || len(o.args) != 0 && o.args[0] == "work") {
-		g.ctx = progress.StepsOnly(g.ctx)
 	}
 	if o.localChange() {
 		cmd, target := o.localCommand()
@@ -292,22 +279,24 @@ func (g *guide) perform(o options) error {
 	o.interactive = !g.direct || o.offerDecision()
 	if !o.verbose && o.localChange() {
 		cmd, target := o.localCommand()
-		phase := "Checking " + taskName(cmd, target)
+		phase := ""
 		switch {
 		case cmd == "upgrade" && g.backup != nil && g.backup.verified:
 			phase = "Checking for service updates after the backup"
 		case cmd == "upgrade":
 			phase = "Checking managed services for updates"
-		case cmd == "update" && target == "cli":
-			phase = "Downloading and verifying the CLI update"
 		case cmd == "uninstall":
-			phase = "Checking for services that need the CLI"
+			if target == "cli" {
+				phase = "Checking what depends on Stacksmith"
+			}
 		case cmd == "join":
 			phase = "Checking the connection to Portainer"
-		case cmd == "maintenance":
+		case cmd == "maintenance" && target != "update" && target != "update-server":
 			phase = "Checking scheduled maintenance"
 		}
-		progress.Step(g.ctx, phase)
+		if phase != "" {
+			progress.Step(g.ctx, phase)
+		}
 	}
 	result, code, err := g.run(g.ctx, o)
 	if err != nil {
@@ -338,6 +327,8 @@ func (g *guide) perform(o options) error {
 		return g.taskError(o, err)
 	}
 	switch x := result.(type) {
+	case verifiedUpdate:
+		return g.installRequested(o, x.Plan)
 	case plan.Plan:
 		if g.direct && !o.offerDecision() {
 			g.p.review(x, o)
@@ -354,13 +345,16 @@ func (g *guide) perform(o options) error {
 			return g.chooseWork(x)
 		}
 	case control.RemovalReport:
-		return g.checkRemoval(x)
+		return g.chooseRemoval(x)
 	}
 	g.p.render(result, o, code)
 	return nil
 }
 
 func newGuide(ctx context.Context, in io.Reader, p, diag printer, defaults options) *guide {
+	if !defaults.verbose {
+		ctx = progress.StepsOnly(ctx)
+	}
 	g := &guide{ctx: ctx, input: bufio.NewReader(in), p: p, diag: diag, defaults: defaults, run: dispatch, local: in == os.Stdin && runtime.GOOS == "linux", recheck: control.Recheck}
 	g.fresh = g.freshDecision
 	return g

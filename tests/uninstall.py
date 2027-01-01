@@ -5,12 +5,15 @@ import json
 import os
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+import re
 import shutil
+import signal
 import socket
 from socketserver import UnixStreamServer
 import subprocess
 import sys
 import threading
+import time
 import unittest
 from unittest.mock import patch
 
@@ -109,6 +112,19 @@ class Uninstall(ServerFixture):
         self.assertEqual(result.stderr, "")
         self.assertEqual(result.stdout.count("\n"), 1)
         return json.loads(result.stdout)
+
+    def removal_record(self, key, name="review"):
+        directory = Path("/root/stacksmith-removal-" + key[:16])
+        file = directory / (name + ".json")
+        for path, mode in ((directory, 0o700), (file, 0o600)):
+            info = path.lstat()
+            self.assertEqual((info.st_uid, info.st_mode & 0o7777), (0, mode))
+            self.assertFalse(path.is_symlink())
+        body = file.read_text()
+        self.assertNotIn(PRIVATE, body)
+        record = json.loads(body)
+        self.assertEqual(record.get("review", record)["id"], key)
+        return record
 
     def saved_review(self, request, changes=(), preserves=(), recovery=""):
         # Match the original field order and Go's RFC3339 timestamp precision.
@@ -421,10 +437,11 @@ class Uninstall(ServerFixture):
         env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "TERM": "dumb", "LANG": "C.UTF-8"}
         with Terminal([CLI, "resume", "--verbose"], env, 44) as terminal:
             choices = terminal.question()
-            self.assertLess(choices.index(review["id"]), choices.index(ordinary["id"]))
-            terminal.send("1\n")
+            self.assertNotIn(review["id"], choices)
+            self.assertNotIn(ordinary["id"], choices)
+            terminal.send("view 1\n")
             self.assertIn(review["id"], terminal.question())
-            terminal.send("y\n")
+            terminal.send("1\n")
             decision = terminal.question()
             self.assertIn("erase " + review["host"], decision)
             self.assertNotIn(PRIVATE, decision)
@@ -562,7 +579,15 @@ class Uninstall(ServerFixture):
         # Simulate a successful Docker exit with the volume still listed.
         self.respond("docker", {"volume rm " + data["Name"]: "echo unconfirmed >> actions"})
         args = ("apply", "--plan", review["id"], "--erase", review["host"])
-        self.command(*args, code=1)
+        failure = self.run_cli(*args, code=1)
+        self.assertFalse(failure.stdout)
+        self.assertIn("Confirmed erasure of " + VOLUMES[0], " ".join(failure.stderr.split()))
+        self.assertIn("Could not confirm erasure of " + data["Name"], " ".join(failure.stderr.split()))
+        self.assertNotIn("stacksmith work ", failure.stderr)
+        self.assertIn("/root/stacksmith-removal-" + review["id"][:16], failure.stderr)
+        partial = self.removal_record(review["id"], "receipt")
+        self.assertEqual(partial["status"], "failed")
+        self.assertIn("Confirmed erasure of " + VOLUMES[0], partial["detail"])
         actions = (MOCK / "actions").read_text().splitlines()
         self.assertEqual(actions[-2:], ["erase " + VOLUMES[0], "unconfirmed"])
         self.assertEqual((MOCK / "volumes").read_text().split(), [data["Name"]])
@@ -733,6 +758,144 @@ class Uninstall(ServerFixture):
         self.command("apply", "--plan", all_services["id"], code=1)
         self.assertTrue(CLI.exists())
 
+    def check_purge_conversation(self, width, color=False, verbose=False, pipe=False):
+        setup_id, units, _ = self.installed_server()
+        env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "TERM": "xterm-256color", "LANG": "C.UTF-8"}
+        if not color:
+            env["NO_COLOR"] = ""
+
+        def run(*args):
+            flags = ["--verbose"] if verbose else []
+            if pipe:
+                response = self.run_cli(*args, *flags)
+                self.assertFalse(response.stderr)
+                return response.stdout, ""
+            with Terminal([CLI, *args, *flags], env, width) as terminal:
+                terminal.finish()
+                out, err = (s.decode().replace("\r", "") for s in terminal.transcript.values())
+                self.assertEqual("\x1b[" in out, color)
+                self.assertNotIn("> ", out)
+                self.assertNotIn(PRIVATE, out + err)
+                terminal.record("purge " + ("preview" if args == PURGE else "apply")
+                                + (" color" if color else " plain") + (" verbose" if verbose else ""), PRIVATE)
+                return tuple(re.sub(r"\x1b\[[0-9;]*m", "", s) for s in (out, err))
+
+        before, _ = run(*PURGE)
+        self.assertFalse((MOCK / "actions").exists())
+        for title in ("Stops and removes", "Permanent loss", "Keeps", "Hand off first", "Save first", "Warning:"):
+            self.assertIn("\n\n" + title, before)
+        compact = " ".join(before.split())
+        for visible in ("Portainer Server", "Traefik routing", "accounts, settings and database",
+                        "certificates and private keys", "local work history", "independent backups",
+                        "password separately", "off-host", "without another question"):
+            self.assertIn(visible, compact)
+        for noise in ("SHA-256", "Single-use", "Restarts", str(CORE / ".env"), str(ROOT / "cloudflare-token"),
+                      "stacksmith resume", setup_id):
+            self.assertNotIn(noise, before)
+        command = before.splitlines()[-1]
+        self.assertRegex(command, r"^sudo stacksmith apply --plan [a-f0-9]{64} --erase " + re.escape(socket.gethostname()) + "$")
+        key = command.split()[4]
+        self.assertEqual(before.count(key), 1)
+        self.assertEqual(before.count("apply --plan"), 1)
+        self.assertIn("without another question.", " ".join(before.split("Warning:")[-1].split()))
+        directory = Path("/root/stacksmith-removal-" + key[:16])
+        self.assertIn(str(directory), before.splitlines())
+        inventory = self.removal_record(key)
+        self.assertEqual(inventory["review"], json.loads((PLANS / (key + ".json")).read_bytes()))
+        self.assertEqual(inventory["resources"]["setupId"], setup_id)
+        self.assertEqual(set(inventory["dockerIds"].values()), {SERVER_ID, ROUTER_ID, NETWORK_ID})
+        self.assertEqual({r["name"] for r in inventory["resources"]["volumes"]}, set(VOLUMES))
+        for path in (ROOT / "cloudflare-token", CORE / ".env", JOURNAL, PLANS / (setup_id + ".used"), CLI, *units):
+            self.assertIn(str(path), inventory["paths"])
+        self.assertEqual(list(directory.iterdir()), [directory / "review.json"])
+        after, phases = run(*command.split()[2:])
+        self.assertIn("Removed Stacksmith and erased the reviewed local data.", " ".join(after.split()))
+        self.assertEqual(after.count("Removed Stacksmith"), 1)
+        self.assertIn(str(directory / "receipt.json"), after.splitlines())
+        self.assertNotIn(key, after + phases)
+        self.assertNotIn("applied", after)
+        self.assertNotIn("stacksmith work", after)
+        self.assertFalse(CLI.exists() or JOURNAL.exists())
+        self.assertFalse(list(PLANS.glob("*")))
+        self.assertEqual(inventory, self.removal_record(key))
+        self.assertEqual(self.removal_record(key, "started")["status"], "started")
+        self.assertEqual(self.removal_record(key, "receipt")["status"], "applied")
+        if not pipe:
+            self.assertLessEqual(phases.count("..."), 9 if verbose else 3)
+            self.assertIn("Stopping and removing", phases)
+            self.assertIn("Erasing the reviewed data", phases)
+
+    def test_purge_conversation_narrow(self):
+        self.check_purge_conversation(44)
+
+    def test_purge_conversation_narrow_color(self):
+        self.check_purge_conversation(44, color=True)
+
+    def test_purge_conversation_ordinary(self):
+        self.check_purge_conversation(80)
+
+    def test_purge_conversation_ordinary_color(self):
+        self.check_purge_conversation(80, color=True)
+
+    def test_purge_conversation_verbose(self):
+        self.check_purge_conversation(44, verbose=True)
+
+    def test_purge_conversation_pipe(self):
+        self.check_purge_conversation(80, pipe=True)
+
+    def test_purge_refuses_changed_or_incomplete_inventory(self):
+        self.joined_agent()
+        review = self.command(*PURGE)
+        key = review["id"]
+        directory = Path("/root/stacksmith-removal-" + key[:16])
+        saved = directory / "review.json"
+        original = saved.read_bytes()
+        args = ("apply", "--plan", key, "--erase", review["host"])
+        for change in ("permissions", "changed", "started", "receipt", "missing"):
+            with self.subTest(change=change):
+                if change == "permissions":
+                    saved.chmod(0o644)
+                elif change == "changed":
+                    saved.write_bytes(original.replace(b"agent-secret", b"other-file"))
+                elif change == "missing":
+                    saved.unlink()
+                else:
+                    private(directory / (change + ".json"), "{}")
+                failure = self.command(*args, code=1)
+                self.assertIn("private removal record", failure["error"]["message"])
+                self.assertFalse((MOCK / "actions").exists() or (PLANS / (key + ".used")).exists())
+                saved.touch(mode=0o600)
+                saved.chmod(0o600)
+                saved.write_bytes(original)
+                if change in ("started", "receipt"):
+                    (directory / (change + ".json")).unlink()
+        self.assertEqual(self.command(*args)["status"], "applied")
+
+    def test_interrupted_purge_has_independent_evidence_and_no_replay(self):
+        self.joined_agent()
+        review = self.command(*PURGE)
+        key = review["id"]
+        args = ("apply", "--plan", key, "--erase", review["host"])
+        self.respond("docker", {"container rm " + AGENT_ID: "touch removing; exec sleep 30"})
+        env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "TERM": "dumb"}
+        with Terminal([CLI, *args], env, 44) as term:
+            deadline = time.monotonic() + 10
+            while not (MOCK / "removing").exists() and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertTrue((MOCK / "removing").exists())
+            self.assertEqual(self.removal_record(key, "started")["status"], "started")
+            term.process.send_signal(signal.SIGHUP)
+            term.finish(1)
+            term.record("purge interrupted after stop", PRIVATE)
+            text = " ".join(term.transcript[term.stderr].decode().split())
+            self.assertIn("Could not confirm removal of portainer_agent", text)
+            self.assertIn("/root/stacksmith-removal-" + key[:16], text)
+            self.assertNotIn("erased the reviewed", text)
+        self.assertEqual(self.removal_record(key, "receipt")["status"], "failed")
+        self.assertTrue((ROOT / "agent-secret").exists())
+        self.command(*args, code=1)
+        self.assertEqual((MOCK / "actions").read_text().splitlines(), ["stop portainer_agent"])
+
     def test_purge_is_exact_and_separate(self):
         self.write_inputs()
         host = socket.gethostname()
@@ -746,7 +909,9 @@ class Uninstall(ServerFixture):
         with Terminal([CLI, "uninstall", "all", "--purge"], env, 40) as terminal:
             review = " ".join(terminal.question().split())
             self.assertIn("erase " + host, review)
-            self.assertIn(str(token), review)
+            self.assertIn("settings and credentials", review)
+            self.assertNotIn(str(token), review)
+            self.assertIn("/root/stacksmith-removal-", review)
             self.assertNotIn(PRIVATE, review)
             self.assertNotIn("apply --plan", review)
             terminal.send("yes\n")
@@ -756,6 +921,7 @@ class Uninstall(ServerFixture):
         self.assertFalse(JOURNAL.exists())
         self.assertTrue(CLI.exists() and token.exists())
         draft, = PLANS.glob("*.json")
+        self.assertIn(str(token), self.removal_record(draft.stem)["paths"])
         self.command("work", "discard", draft.stem)
         app = STATE / "services/notes"
         app.mkdir(parents=True)

@@ -6,20 +6,19 @@ import (
 
 	"github.com/j2-ms/stacksmith/internal/base"
 	"github.com/j2-ms/stacksmith/internal/control"
-	"github.com/j2-ms/stacksmith/internal/plan"
 )
 
 // Lead with what happened. Show a new command only when both the evidence
 // and the original selection allow it. A saved record never repeats a task.
 func (p printer) taskOutcome(item control.WorkItem, host string, complete bool) {
-	if item.Recovery != nil {
-		return
-	}
-	p.componentResults(item.Components)
 	if item.Host != "" && item.Host != host {
 		p.warn("This record belongs to another host. Check its history there.")
 		return
 	}
+	if hasRecoveryOutcome(item) {
+		return
+	}
+	p.componentResults(item.Components)
 	switch item.Status {
 	case "failed", "uncertain":
 		if item.StoppedBefore == "" {
@@ -41,12 +40,16 @@ func (p printer) taskOutcome(item control.WorkItem, host string, complete bool) 
 			}
 			return
 		}
-		p.raw(sudoCLI + "doctor")
-		if plan.ValidID.MatchString(item.ID) {
-			p.command("sudo", installedCLI, "work", item.ID)
+		if item.Action == "update" && item.Target == "cli" {
+			p.text("Check the installed file offline before running Stacksmith again")
+			p.raw("sudo stacksmith-recover")
+			return
+		}
+		if item.Action != "" {
+			p.next("Check the current host", installedCLI, "doctor")
 		}
 	case "applied":
-		p.text("The final receipt confirms this change. Check the result on the host.")
+		p.text("The final receipt confirms this change.")
 		if !complete {
 			return
 		}
@@ -63,6 +66,12 @@ func (p printer) taskOutcome(item control.WorkItem, host string, complete bool) 
 			if setupChoice(item) {
 				p.text("To find your sign-in and check the existing installation")
 				p.shell("stacksmith setup")
+			}
+		case "update", "upgrade", "maintenance":
+			if item.Action == "update" && item.Target == "cli" {
+				p.next("Check which version is installed now", installedCLI, "version")
+			} else {
+				p.next("Check the services now", installedCLI, "status")
 			}
 		}
 	case "expired", "superseded":

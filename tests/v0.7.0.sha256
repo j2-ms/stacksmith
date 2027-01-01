@@ -1,0 +1,6 @@
+# Published assets at https://github.com/j2-ms/stacksmith/releases/tag/v0.7.0
+fbb1caeeb93bd9ff47dcef1598780937399b588b73f6796c8b930964bd8dc163  install.sh
+cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30  LICENSE
+9fa28485900f2864902cb847b6db4b54fb693dbfeca31e6595d0591c12229cfd  NOTICE
+3654bcfb98fafc8bd9707ce34aff8f83c7464b91e9e24afccb2d94dbfe07c709  stacksmith-linux-amd64
+082e962db88214bf9dbf785df31552abd60f1051f672988e3e99e11bd0a7e223  stacksmith-linux-arm64

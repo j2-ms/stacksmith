@@ -82,20 +82,24 @@ func TestReinstallNeedsFreshPermissionToContactTheExistingServer(t *testing.T) {
 				})
 				text := strings.Join(strings.Fields(out.String()), " ")
 				if !errors.Is(err, tc.err) || checked != tc.check || !strings.Contains(text, "is already running on cedar.") ||
-					!strings.Contains(text, "Resume managing it here? [y/N]") || strings.Contains(text, "apply --plan") ||
+					!strings.Contains(text, "Check "+name+"? [y/N]") || !strings.Contains(text, "once over HTTPS without credentials") ||
+					strings.Contains(text, "apply --plan") || strings.Contains(text, "stacksmith doctor") ||
 					strings.Contains(text, "answered over HTTPS") != tc.check ||
 					strings.Contains(text, "No Server contacted") == tc.check ||
 					strings.Contains(text, "https://"+name) != (tc.check && role != "agent") ||
 					strings.Contains(text, bootstrapGuide+"complete-sign-in") != (tc.check && role != "agent") ||
-					strings.Contains(text, "the temporary password you set or the one Stacksmith generated") != (tc.check && role != "agent") ||
-					strings.Contains(text, "local Docker environment") != (tc.check && role == "server") ||
+					strings.Contains(text, "Use admin and the temporary password.") != (tc.check && role != "agent") ||
+					strings.Contains(text, "your existing account") != (tc.check && role != "agent") ||
+					strings.Contains(text, "On Home, open local.") != (tc.check && role == "server") ||
 					strings.Contains(text, bootstrapGuide+"register-the-agent") != (tc.check && role != "server") ||
 					strings.Contains(text, "Never add it twice.") != (tc.check && role != "server") ||
-					strings.Contains(text, "Hostname must match cedar.") != tc.check ||
+					strings.Contains(text, "portainer_agent:9001") != (tc.check && role == "combined") ||
+					strings.Contains(text, "private route to the Agent") != (tc.check && role == "agent") ||
+					strings.Contains(text, "Hostname must be cedar.") != tc.check ||
 					tc.check && login != "" && !strings.Contains(out.String(), "\n"+login+"\n") {
 					t.Fatal(role, width, tc, err, out.String())
 				}
-				if tc.check && role != "combined" && width >= 44 {
+				if tc.check && width >= 44 {
 					_, result, ok := strings.Cut(out.String(), "cedar: Portainer")
 					if !ok {
 						t.Fatal("missing result", out.String())

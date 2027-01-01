@@ -35,7 +35,7 @@ func TestAgentContactNeedsFreshAnswer(t *testing.T) {
 		g.fresh = func() error {
 			fresh++
 			review := strings.Join(strings.Fields(out.String()), " ")
-			for _, want := range []string{name, o.config, "administer Docker on compute", "without credentials", "separately whether to install", "[y/N]"} {
+			for _, want := range []string{name, o.config, "administer Docker on compute", "without credentials", "save a plan", "separate approval", "No forwarding", "[y/N]"} {
 				if !strings.Contains(review, want) {
 					t.Fatal("incomplete decision", review)
 				}
@@ -79,7 +79,7 @@ func TestBootstrapReceiptsGuideOnlyTheInstalledRole(t *testing.T) {
 			[]string{"100.64.0.3:9001", "only the reviewed Server", "expected workloads"},
 			[]string{"core/admin-password", "No forwarding added"}},
 		{"filter", "", false,
-			[]string{"/run/stacksmith/docker.sock", "original mounts", "separate handoff"},
+			[]string{"/run/stacksmith/docker.sock", "original mounts", "review the handoff"},
 			[]string{"core/admin-password", "Sign in"}},
 	} {
 		c := base.Change{Target: tc.role, Address: "100.64.0.3", Credential: secret,
@@ -108,11 +108,24 @@ func TestBootstrapReceiptsGuideOnlyTheInstalledRole(t *testing.T) {
 					t.Fatal("unrelated or private information", tc.role, width)
 				}
 			}
-			if !strings.Contains(out.String(), "\nstacksmith doctor\n") {
-				t.Fatal("missing safe check", out.String())
+			if strings.Contains(out.String(), "\nstacksmith doctor\n") != (tc.role == "filter") {
+				t.Fatal("the first task after installation should fit the role", out.String())
 			}
-			if tc.role == "join" && width >= 44 {
+			if width >= 44 {
 				checkReceiptRows(t, out.String(), width)
+			}
+			out.Reset()
+			p.guided = false
+			p.receipt(x, options{verbose: true})
+			full := strings.Join(strings.Fields(out.String()), " ")
+			register := tc.role == "join" || tc.role == "combined"
+			serverSetup := tc.role == "server" || tc.role == "combined"
+			if strings.Contains(full, secret) || strings.Count(out.String(), "\nstacksmith doctor\n") != 1 ||
+				strings.Contains(full, "Start Wizard") != register ||
+				strings.Contains(full, "Environment Wizard") != (tc.role == "server") ||
+				strings.Contains(full, accessGuide) != serverSetup ||
+				strings.Contains(full, "temporary password") != serverSetup {
+				t.Fatal(tc.role, "unexpected details", out.String())
 			}
 		}
 		data, err := json.Marshal(x)
@@ -142,14 +155,14 @@ func TestGuidedFirstLoginFinishesAtTheIntendedHost(t *testing.T) {
 		render := out.String()
 		text := strings.Join(strings.Fields(render), " ")
 		for _, step := range []string{"cedar: Portainer answered over HTTPS", "Open on fern or kite", "https://admin.orchard.test",
-			"sign in as admin with your temporary password.", "Environment Wizard", "Get Started", "My account", "Sign in again.", "old password",
-			"On Home, open local.", "Host > Details", "Hostname must match cedar", "Containers", "If the environment is missing or the hostname differs, stop before deploying.",
-			"stacksmith doctor", accessGuide} {
+			"Sign in as admin with your temporary password.", "Environment Wizard", "Get Started", "My account", "Sign in again.", "old password",
+			"On Home, open local.", "Host > Details", "Hostname must be cedar", "Containers", "If the environment is missing or the hostname differs, stop before deploying.",
+			accessGuide} {
 			if !strings.Contains(text, step) {
 				t.Fatalf("missing %q in %s", step, render)
 			}
 		}
-		if strings.Contains(text, id) || strings.Contains(text, "core/admin-password") || !strings.Contains(render, "\n\nWarning: If the environment") {
+		if strings.Contains(text, id) || strings.Contains(text, "core/admin-password") || strings.Contains(text, "stacksmith doctor") || !strings.Contains(render, "\n\nWarning: If the environment") {
 			t.Fatal("private setup should lead to sign-in and a separate stop condition", render)
 		}
 		checkReceiptRows(t, render, width)
@@ -214,7 +227,7 @@ func TestRemoteBootstrapReceiptDoesNotGuessAccess(t *testing.T) {
 			strings.Contains(text, "local Agent address in the approved plan") != (tc.role == "combined") ||
 			strings.Contains(text, "Check Home first. If an expected environment is missing, stop") != register ||
 			strings.Contains(text, "Add Environments > Docker Standalone > Start Wizard > More options > Agent") != register ||
-			strings.Contains(text, "Hostname must match compute") != (register || serverSetup) ||
+			strings.Contains(text, "Hostname must be compute") != (register || serverSetup) ||
 			strings.Contains(text, "/run/stacksmith/docker.sock") != (tc.role == "filter") ||
 			!strings.Contains(text, "new SSH connection") ||
 			!strings.Contains(out.String(), "\nstacksmith doctor --host compute --inventory 'selected hosts.yml'\n") {

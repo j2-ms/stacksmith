@@ -82,9 +82,9 @@ func TestReturningToPrivateBackupAndStagingAttempts(t *testing.T) {
 		{"backup", "fixture", "applied", recovery.Evidence{State: recovery.SavedReceipt, FollowUp: recovery.FollowUp{Snapshot: snap, Receipt: dir + snap + ".json", Checksum: checksum}},
 			[]string{"Matching backup receipt", dir + snap + ".json", "off-host", "password separately"}},
 		{"restore", "fixture", "applied", recovery.Evidence{State: recovery.CompleteArchive, FollowUp: f},
-			[]string{"restore rehearsal for fixture", archive, marker, checksum, "Integrity alone cannot prove recovery", "check the restored data", "remove this private plaintext copy"}},
+			[]string{"restore rehearsal for fixture", archive, marker, checksum, "Stop on any mismatch", "Import only in isolation", "Check the restored data", "removing the private plaintext copy"}},
 		{"recover", "fixture@" + snap, "uncertain", recovery.Evidence{State: recovery.CompleteArchive, FollowUp: f},
-			[]string{"recovery on a replacement host", "operation remains unresolved", "Do not replay", archive, marker, checksum, "independent backup receipt", "Import only in isolation"}},
+			[]string{"recovery on a replacement host", "operation remains unresolved", "Do not replay", archive, marker, checksum, "independent backup receipt", "Do not import or delete"}},
 		{"restore", "fixture", "failed", recovery.Evidence{State: recovery.IncompletePlaintext, FollowUp: recovery.FollowUp{Snapshot: snap, Receipt: marker, Archive: archive}, Problem: "Plaintext present without VERIFIED.json."},
 			[]string{"Incomplete staging attempt", "without VERIFIED.json", archive, marker, "Do not import or delete"}},
 		{"restore", "fixture", "applied", recovery.Evidence{State: recovery.Unknown, FollowUp: recovery.FollowUp{Snapshot: snap}, Problem: "Check the original host."},
@@ -92,7 +92,7 @@ func TestReturningToPrivateBackupAndStagingAttempts(t *testing.T) {
 	} {
 		item := control.WorkItem{ID: strings.Repeat("b", 64), Host: "cedar", Action: tc.action, Target: tc.target, Status: tc.status, Recovery: &tc.e}
 		work := control.WorkReport{Host: item.Host, Items: []control.WorkItem{item}}
-		for _, width := range []int{44, 80} {
+		for _, width := range []int{20, 44, 80} {
 			var out bytes.Buffer
 			p := printer{out: &out, width: width, ascii: true}
 			p.workReport(work, false, true)
@@ -103,7 +103,7 @@ func TestReturningToPrivateBackupAndStagingAttempts(t *testing.T) {
 			p.workReport(work, true, false)
 			plain := strings.Join(strings.Fields(out.String()), " ")
 			if !strings.Contains(out.String(), "\n"+snap+"\n") || strings.Contains(plain, "stacksmith apply") || strings.Contains(plain, "[y/N]") ||
-				(tc.e.State != recovery.CompleteArchive && strings.Contains(plain, "Import only in isolation")) {
+				((tc.e.State != recovery.CompleteArchive || tc.status != "applied") && strings.Contains(plain, "Import only in isolation")) {
 				t.Fatal(tc.action, out.String())
 			}
 			for _, part := range tc.want {
@@ -167,6 +167,7 @@ func TestProtectionReviewPathsAndExistingProxy(t *testing.T) {
 		g := simulatedTask(t, &out, "")
 		g.p.width = width
 		if g.directReview(x) != 0 || !strings.Contains(out.String(), "\nsudo stacksmith egress verify --plan\n") ||
+			!strings.Contains(out.String(), "\nIRON_PROXY_CONFIG_DIR=") ||
 			strings.Contains(out.String(), x.ID) || strings.Contains(out.String(), "[y/N]") {
 			t.Fatal(out.String())
 		}
@@ -178,7 +179,7 @@ func TestProtectionResultsStayLocal(t *testing.T) {
 	const stage = dir + "restore-aaaaaaaaaaaa-321645/"
 	snap := strings.Repeat("a", 64)
 	checksum := strings.Repeat("c", 64)
-	backup := recovery.FollowUp{Snapshot: snap, Receipt: dir + snap + ".json"}
+	backup := recovery.FollowUp{Snapshot: snap, Checksum: checksum, Receipt: dir + snap + ".json"}
 	staged := recovery.FollowUp{Snapshot: snap, Checksum: checksum, Archive: stage + "portainer.tar.gz", Receipt: stage + "VERIFIED.json"}
 	init := egress.Change{Target: "init", UID: 987, GID: 988}
 	probe := egress.Change{Target: "verify", Probe: egress.Probe{Host: "example.com", Allowed: "/open", Denied: "/closed"}}
@@ -206,13 +207,15 @@ func TestProtectionResultsStayLocal(t *testing.T) {
 		if err != nil || err2 != nil || !bytes.Equal(want, got) {
 			t.Fatalf("local result changed the machine receipt: %s", got)
 		}
-		for _, width := range []int{44, 80} {
+		for _, width := range []int{20, 44, 80} {
 			var b bytes.Buffer
 			p := printer{out: &b, width: width, ascii: true}
 			p.success(r, options{})
 			text := b.String()
 			t.Logf("%s %s at %d columns: %d rows", r.Action, r.Target, width, rowsUsed(text, width))
-			if rowsUsed(text, width) > 23 || strings.Contains(text, "stacksmith doctor") || strings.Contains(text, r.ID) {
+			if width >= 44 && rowsUsed(text, width) > 23 || strings.Contains(text, "stacksmith doctor") || strings.Contains(text, r.ID) ||
+				!strings.Contains(text, r.Host) || r.Action != "egress" && !strings.Contains(text, "portainer") ||
+				r.Action == "backup" && strings.Contains(text, checksum) {
 				t.Fatal(text)
 			}
 			for _, part := range tc.want {
@@ -221,8 +224,21 @@ func TestProtectionResultsStayLocal(t *testing.T) {
 				}
 			}
 			b.Reset()
-			p.receipt(plain, options{})
-			if strings.Contains(b.String(), "sudo stacksmith") || strings.Contains(b.String(), dir) || strings.Contains(b.String(), "https://") {
+			p.receipt(r, options{verbose: true})
+			switch r.Action {
+			case "backup":
+				if !strings.Contains(b.String(), "\n"+checksum+"\n") {
+					t.Fatal("missing local archive checksum", b.String())
+				}
+			case "restore", "recover":
+				if !strings.Contains(strings.Join(strings.Fields(b.String()), " "), "Target, Snapshot and Checksum") ||
+					!strings.Contains(b.String(), "\n"+checksum+"\n") {
+					t.Fatal("unclear comparison with independent receipt", b.String())
+				}
+			}
+			b.Reset()
+			p.receipt(plain, options{verbose: true})
+			if strings.Contains(b.String(), "sudo stacksmith") || strings.Contains(b.String(), dir) || strings.Contains(b.String(), "https://") || strings.Contains(b.String(), checksum) {
 				t.Fatal("inferred local details from a machine receipt", b.String())
 			}
 		}

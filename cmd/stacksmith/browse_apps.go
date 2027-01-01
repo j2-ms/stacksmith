@@ -2,7 +2,6 @@ package main
 
 import (
 	"errors"
-	"fmt"
 	"runtime"
 	"slices"
 	"strconv"
@@ -18,20 +17,41 @@ func (g *guide) browseApps(entries []catalog.Entry, o options) error {
 	query, showList := "", true
 	for {
 		filtered := catalog.Filter(entries, query)
+		chooseFolder := len(entries) == 0 && len(g.defaults.roots) == 0
+		prompt := "App number or search term. Enter finishes."
 		if showList {
 			g.p.catalogue(filtered, o, query)
 		} else {
-			g.p.text("Same list. Type * for all apps.")
+			g.p.text("Same list. Type * to reload all apps.")
+		}
+		if chooseFolder {
+			prompt = "Absolute catalogue path or * to reload. Enter finishes."
+		} else if len(filtered) == 0 {
+			prompt = "Search or type * to reload. Enter finishes."
 		}
 		showList = true
-		answer, err := g.readLine("App number or search term. Enter finishes.")
+		answer, err := g.readLine(prompt)
 		if err != nil || answer == "" {
 			return err
 		}
 		index, err := strconv.Atoi(answer)
-		if err != nil {
-			result, _, err := g.run(g.ctx, o)
+		if err != nil || len(filtered) == 0 {
+			next := o
+			if chooseFolder && answer != "*" {
+				if !safeAbsolutePath(answer) {
+					g.diag.warn("Try again with an absolute catalogue path.")
+					continue
+				}
+				next.roots = []string{answer}
+			}
+			result, _, err := g.run(g.ctx, next)
 			if err != nil {
+				if g.ctx.Err() != nil {
+					return g.ctx.Err()
+				}
+				if chooseFolder && g.diag.applicationError(next, err) {
+					continue
+				}
 				g.diag.warn("Cannot reload the selected catalogue. Check the original path. The previous list is unchanged.")
 				continue
 			}
@@ -39,14 +59,15 @@ func (g *guide) browseApps(entries []catalog.Entry, o options) error {
 			if !ok {
 				return catalog.ErrChanged
 			}
-			entries, query = fresh, answer
-			if query == "*" {
+			o, entries, query = next, fresh, answer
+			if chooseFolder || query == "*" {
 				query = ""
 			}
 			continue
 		}
 		if index < 1 || index > len(filtered) {
 			g.diag.warn("Choose a listed number or search again.")
+			showList = false
 			continue
 		}
 		e := filtered[index-1]
@@ -70,7 +91,7 @@ func (g *guide) browseApps(entries []catalog.Entry, o options) error {
 }
 
 func (g *guide) appInputs(selected catalog.Entry, index int) error {
-	o := options{args: []string{"secrets", "list", selected.ID}, roots: []string{selected.Root}}
+	o := options{args: []string{"secrets", "list", selected.ID}, roots: []string{selected.Root}, verbose: g.defaults.verbose}
 	x, _, err := g.run(g.ctx, o)
 	if g.ctx.Err() != nil {
 		return g.ctx.Err()
@@ -80,7 +101,7 @@ func (g *guide) appInputs(selected catalog.Entry, index int) error {
 		return catalog.ErrChanged
 	}
 	canPrepare := !g.workstation && runtime.GOOS == "linux" && info.FileStatus == catalog.FilesProposed
-	g.p.title(fmt.Sprintf("%d  %s", index, selected.ID))
+	g.p.title(appLabel(selected, index))
 	g.p.preparation(info, o)
 	if !canPrepare {
 		if info.FileStatus == catalog.FilesProposed {

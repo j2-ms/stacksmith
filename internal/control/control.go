@@ -151,14 +151,7 @@ func build(ctx context.Context, now time.Time, r plan.Request, current, version 
 			if err := errors.Join(historyErr, installationErr); err != nil {
 				return p, op, err
 			}
-			impact := c.Impact()
-			if len(r.Reconciled) > 0 {
-				impact.Verification = append(impact.Verification, "Approval confirms independent reconciliation for this removal only. Earlier outcomes remain unconfirmed in the journal.")
-				for _, id := range r.Reconciled {
-					marker := history.Reviewed[id]
-					impact.Verification = append(impact.Verification, fmt.Sprintf("Interrupted %s %s on %s at %s", marker.Action, marker.Target, marker.Host, marker.Time.Format(time.RFC3339)), id)
-				}
-			}
+			impact := history.reconciliation(c.Impact(), r.Reconciled)
 			op = operation{impact, []any{c, history}, func() error { return c.Apply(ctx) }}
 		} else {
 			// Resolve only a fresh, unpinned request. A saved approval always
@@ -168,7 +161,8 @@ func build(ctx context.Context, now time.Time, r plan.Request, current, version 
 			} else if err := cliupdate.Validate(r.Tag, r.Commit); err != nil {
 				return p, op, err
 			}
-			if err := updateReady(ctx, host, r); err != nil {
+			h := inspectHistory(ctx, host, "")
+			if err := h.checkUpdate(r, state.Read); err != nil {
 				return p, op, err
 			}
 			c, err := cliupdate.Plan(ctx, r, version)
@@ -176,7 +170,7 @@ func build(ctx context.Context, now time.Time, r plan.Request, current, version 
 				return p, op, err
 			}
 			r.Tag, r.Commit = c.Tag, c.Commit
-			op = operation{c.Impact(), &c, func() error { return c.Apply(ctx) }}
+			op = h.replacement(c, current, ctx)
 		}
 	} else {
 		if r.Tag != "" || r.Commit != "" || r.PublishedStable {
@@ -262,34 +256,65 @@ func (h history) checkUpdate(r plan.Request, read func(string) ([]byte, error)) 
 	return nil
 }
 
+// Keep the fresh local observation separate from the saved proposal. Replacing
+// the CLI invalidates unused reviews, even when the services are untouched.
+// Recompute the decision at apply time, excluding only this exact review.
+type replacement struct {
+	*cliupdate.Change
+	otherWork bool
+}
+
+func (h history) replacement(c cliupdate.Change, current string, ctx context.Context) operation {
+	impact := c.Impact()
+	warning := ""
+	switch {
+	case h.State != "present" || h.Incomplete():
+		warning = "An earlier change is unconfirmed. Check its outcome before updating."
+	case slices.ContainsFunc(h.Items, func(w WorkItem) bool { return w.ID != current && w.Status == "unused" }):
+		warning = "Other saved changes will need a new review after this update."
+	}
+	if lines := impact.Review(); warning != "" && len(lines) != 0 {
+		impact = impact.WithReview(append([]string{warning}, lines...)...)
+	}
+	return operation{impact, &replacement{&c, warning != ""}, func() error { return c.Apply(ctx) }}
+}
+
+func (op operation) routineUpdate(ctx context.Context, p plan.Plan) bool {
+	c, ok := op.inputs.(*replacement)
+	r := p.Request
+	return ok && !c.otherWork && r.Action == "update" && r.Target == "cli" && r.PublishedStable &&
+		!r.Candidate && r.Tag == c.Tag && r.Commit == c.Commit && r.Config == "" && len(r.Catalogs) == 0 && r.CatalogDigest == "" &&
+		len(r.Reconciled) == 0 && c.Routine(ctx) && plan.Digest(c.Impact()) == plan.Digest(p.Impact)
+}
+
 // Stage always saves an explicit preview. An interactive task can finish
 // during inspection, but only with affirmative evidence from its planner.
-func Stage(ctx context.Context, r plan.Request, version string, interactive bool) (plan.Plan, error) {
+func Stage(ctx context.Context, r plan.Request, version string, interactive bool) (plan.Plan, bool, error) {
 	var p plan.Plan
 	if e := authorized(); e != nil {
-		return p, e
+		return p, false, e
 	}
 	unlock, e := state.Lock()
 	if e != nil {
-		return p, e
+		return p, false, e
 	}
 	defer unlock()
 	if e = state.PrivateDir(plans); e != nil {
-		return p, e
+		return p, false, e
 	}
 	journal, _, e := loadJournal(ctx, "")
 	if e != nil {
-		return p, e
+		return p, false, e
 	}
-	p, _, e = build(ctx, time.Now(), r, "", version)
+	p, op, e := build(ctx, time.Now(), r, "", version)
 	if e != nil {
-		return p, e
+		return p, false, e
 	}
 	if ctx.Err() != nil {
-		return p, ctx.Err()
+		return p, false, ctx.Err()
 	}
 	if interactive && len(p.Impact.Result()) != 0 {
-		return p, nil
+		return p, false, nil
 	}
 	p = operationsByScope(journal).bind(p)
 	// Keep a second, independently exportable copy of the exact review
@@ -297,7 +322,7 @@ func Stage(ctx context.Context, r plan.Request, version string, interactive bool
 	if r.Action == "update" && r.Target == "cli" {
 		const reviews = state.Home + "/cli-recovery"
 		if e = state.PrivateDir(reviews); e != nil {
-			return p, errors.New("Cannot prepare offline recovery. Check the private recovery directory before updating.")
+			return p, false, errors.New("Cannot prepare offline recovery. Check the private recovery directory before updating.")
 		}
 		// Keep v2 reviews out of the original helper's *.json export.
 		// It must still check an earlier update until migration is approved.
@@ -306,10 +331,18 @@ func Stage(ctx context.Context, r plan.Request, version string, interactive bool
 			suffix = ".v2"
 		}
 		if e = state.WriteJSON(reviews+"/"+p.ID+suffix, p); e != nil {
-			return p, errors.New("Cannot save the recovery review. Check private storage before updating.")
+			return p, false, errors.New("Cannot save the recovery review. Check private storage before updating.")
 		}
 	}
-	return p, state.WriteJSON(plans+"/"+p.ID+".json", p)
+	if removing, ok := op.inputs.(*retirement); ok && removing.Change.Target == "purge" {
+		if e = removalInventory(p, removing.Change).save(); e != nil {
+			return p, false, e
+		}
+	}
+	if e = state.WriteJSON(plans+"/"+p.ID+".json", p); e != nil {
+		return p, false, e
+	}
+	return p, interactive && op.routineUpdate(ctx, p), nil
 }
 
 type Receipt struct {
@@ -385,6 +418,7 @@ type ApplyError struct {
 	Dispatched    bool
 	StoppedBefore string
 	step          string
+	detail        string
 	cause         error
 }
 
@@ -405,26 +439,58 @@ func (e *ApplyError) Error() string {
 	return fmt.Sprintf("%s. %s Check %s and %s before further action. Do not replay.", step, outcome, e.Host, journalPath)
 }
 
+// Detail is the safe, human-facing result of a stopped operation. A CLI
+// replacement or removal may need an independent check. Let the caller
+// choose the right one without printing the journal advice twice.
+func (e *ApplyError) Detail() string {
+	detail := e.detail
+	if detail == "" {
+		detail = e.step
+	}
+	if reason := stopExplanation(e.StoppedBefore); reason != "" {
+		if e.StoppedBefore == "dispatch" {
+			return reason
+		}
+		if detail == "" || detail == "The host may have changed" && e.StoppedBefore == "rename" {
+			return reason
+		}
+		return strings.TrimSuffix(detail, ".") + ". " + reason
+	}
+	if !e.Dispatched {
+		return strings.TrimSuffix(detail, ".") + ". No host action started."
+	}
+	if detail == "" {
+		return "The host may have changed."
+	}
+	return detail
+}
+
 func applyFailure(r Receipt, err error) *ApplyError {
 	step := "Apply failed during " + r.Action
+	detail := "The host may have changed"
 	switch {
 	case r.StoppedBefore == "dispatch":
 		step = "Interrupted before dispatch"
 	case errors.Is(err, context.Canceled):
 		step = "Interrupted during " + r.Action
+		detail = "Interrupted. The host may have changed"
 	case errors.Is(err, context.DeadlineExceeded):
 		step = "Timed out during " + r.Action
+		detail = "Timed out. The host may have changed"
 	default:
 		if message, ok := errors.AsType[progress.Failure](err); ok {
-			step += ". " + message.Error()
+			detail = message.Error()
+			step += ". " + detail
 		} else if r.Action == "prepare" {
-			step += ". Preserve existing credentials, volumes and any private files"
+			detail = "Preserve existing credentials, volumes and any private files"
+			step += ". " + detail
 		}
 	}
 	if r.Target == "all" && r.StoppedBefore == "unlink" {
 		step = retainedAfterRetirement + " " + step
+		detail = retainedAfterRetirement + " " + detail
 	}
-	return &ApplyError{Host: r.Host, Dispatched: r.StoppedBefore != "dispatch", StoppedBefore: r.StoppedBefore, step: step, cause: err}
+	return &ApplyError{Host: r.Host, Dispatched: r.StoppedBefore != "dispatch", StoppedBefore: r.StoppedBefore, step: step, detail: detail, cause: err}
 }
 
 // Recheck reloads the exact plan selected for resumption. Reading work or
@@ -479,7 +545,9 @@ func revalidate(ctx context.Context, id, version string) (plan.Plan, operation, 
 	if p.History != operations.history(p.Request.Action, p.Request.Target) {
 		return p, operation{}, errors.New("Another operation superseded this review. Check the host and operation history before proceeding.")
 	}
-	progress.Report(ctx, "Rechecking "+p.Request.Action+" on "+p.Host)
+	if p.Request.Action != "update" || p.Request.Target != "cli" {
+		progress.Report(ctx, "Checking for changes on "+p.Host+" since the review")
+	}
 	fresh, op, e := build(ctx, p.Created, p.Request, id, version)
 	if e != nil {
 		return p, operation{}, e
@@ -489,6 +557,13 @@ func revalidate(ctx context.Context, id, version string) (plan.Plan, operation, 
 	if e = p.Verify(approvedAt, id, fresh); e != nil {
 		return p, operation{}, e
 	}
+	// Both resume and apply need the independent inventory. Don't offer
+	// an erasure decision if the evidence would disappear with the host.
+	if removing, ok := op.inputs.(*retirement); ok && removing.Change.Target == "purge" {
+		if e = removalInventory(fresh, removing.Change).check(); e != nil {
+			return p, operation{}, e
+		}
+	}
 	if ctx.Err() != nil {
 		return p, operation{}, ctx.Err()
 	}
@@ -497,7 +572,10 @@ func revalidate(ctx context.Context, id, version string) (plan.Plan, operation, 
 	return fresh, op, nil
 }
 
-func Apply(ctx context.Context, id, version string) (Receipt, error) {
+// Apply runs an exact, explicitly authorized ID. An immediate stable update
+// has the narrower authority of the originating request. Recheck that limit
+// under the lock before even preparing recovery.
+func Apply(ctx context.Context, id, version string, requestedUpdate bool) (Receipt, error) {
 	var rec Receipt
 	if e := authorized(); e != nil {
 		return rec, e
@@ -518,10 +596,13 @@ func Apply(ctx context.Context, id, version string) (Receipt, error) {
 	if e != nil {
 		return rec, e
 	}
+	if requestedUpdate && !op.routineUpdate(ctx, p) {
+		return rec, errors.New("The update now affects other work. Check saved work before updating Stacksmith.")
+	}
 	if e = checkErasure(ctx, p); e != nil {
 		return rec, e
 	}
-	if c, ok := op.inputs.(*cliupdate.Change); ok {
+	if c, ok := op.inputs.(*replacement); ok {
 		if e = c.PrepareRecovery(ctx, p.ID); e != nil {
 			return rec, e
 		}
@@ -542,35 +623,52 @@ func Apply(ctx context.Context, id, version string) (Receipt, error) {
 	if app, ok := op.inputs.(catalog.Preparation); ok {
 		rec.Application = &app
 	}
-	if c, ok := op.inputs.(*cliupdate.Change); ok {
+	if c, ok := op.inputs.(*replacement); ok {
 		rec.Tag, rec.Commit, rec.Previous = c.Tag, c.Commit, c.Previous()
 	}
 	removing, _ := op.inputs.(*retirement)
 	if removing != nil {
 		rec.Retirement = &removing.Change.Record
 	}
+	erasing := removing != nil && removing.Change.Target == "purge"
 	if e = state.WriteJSON(plans+"/"+id+".used", rec); e != nil {
-		return rec, &ApplyError{Host: rec.Host, step: "Could not confirm the consumed marker", cause: e}
+		return rec, &ApplyError{Host: rec.Host, step: "Could not confirm that this review was marked as used", cause: e}
 	}
 	if e = state.Audit(rec); e != nil {
 		return rec, &ApplyError{Host: rec.Host, step: "Could not confirm the journal start", cause: e}
 	}
-	progress.Report(ctx, "Applying "+rec.Action+" on "+rec.Host)
+	if erasing {
+		if e = rec.recordErasure(nil); e != nil {
+			return rec, &ApplyError{Host: rec.Host, step: "Could not save the independent start record", cause: e}
+		}
+	}
 	started := rec
 	err := rec.dispatch(ctx, op.run)
 	rec.Components = results
-	if err == nil && removing != nil && removing.Change.Target == "purge" {
+	if err == nil && erasing {
 		// Never recreate erased history or claim completion in a journal
 		// whose removal has not yet succeeded. Return the receipt directly.
 		start, e := json.Marshal(started)
 		if e == nil {
 			e = removing.Change.Finish(ctx, id, removing.History.JournalDigest, start)
 		}
+		rec.Time = time.Now().UTC()
 		if e != nil {
 			rec.Status = "failed"
-			return rec, &ApplyError{Host: rec.Host, Dispatched: true, step: "CLI removed but erasure of local history is unconfirmed. Compare the remaining files with your private review", cause: e}
+			failure := &ApplyError{Host: rec.Host, Dispatched: true, step: "CLI removed but erasure of local history is unconfirmed. Compare the remaining files with your private review", cause: e}
+			failure.withRecordError(rec.recordErasure(failure))
+			return rec, failure
+		}
+		if e = rec.recordErasure(nil); e != nil {
+			return rec, &ApplyError{Host: rec.Host, Dispatched: true, step: "Erasure finished but the independent receipt could not be confirmed", cause: e}
 		}
 		return rec, nil
+	}
+	var recordErr error
+	if erasing {
+		// A failed removal can leave the CLI unavailable even with a journal.
+		// Preserve both results without masking the first failed step.
+		recordErr = rec.recordErasure(applyFailure(rec, err))
 	}
 	if e = state.Audit(rec); e != nil {
 		step := "Could not confirm the final " + rec.Status + " receipt"
@@ -578,10 +676,14 @@ func Apply(ctx context.Context, id, version string) (Receipt, error) {
 			step = applyFailure(rec, err).step + ". " + step
 		}
 		// Without a confirmed final receipt the history still needs review.
-		return rec, &ApplyError{Host: rec.Host, Dispatched: rec.StoppedBefore != "dispatch", step: step, cause: errors.Join(err, e)}
+		failure := &ApplyError{Host: rec.Host, Dispatched: rec.StoppedBefore != "dispatch", step: step, cause: errors.Join(err, e)}
+		failure.withRecordError(recordErr)
+		return rec, failure
 	}
 	if err != nil {
-		return rec, applyFailure(rec, err)
+		failure := applyFailure(rec, err)
+		failure.withRecordError(recordErr)
+		return rec, failure
 	}
 	switch c := op.inputs.(type) {
 	case *recovery.Change:

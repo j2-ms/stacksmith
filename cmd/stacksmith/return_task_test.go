@@ -45,7 +45,7 @@ func TestInspectSameMinuteChoicesAndReturnToOriginalList(t *testing.T) {
 		}
 		for _, width := range []int{44, 80} {
 			var out bytes.Buffer
-			g := simulatedTask(t, &out, "view 2\n1\n", freshAnswer{"Recheck on cedar?", "back\n2\n"}, freshAnswer{"Recheck on cedar?", "\n"})
+			g := simulatedTask(t, &out, "view 2\nlist\n1\n", freshAnswer{"Recheck on cedar?", "back\n2\n"}, freshAnswer{"Recheck on cedar?", "\n"})
 			g.p.width = width
 			var opened []string
 			g.run = func(_ context.Context, o options) (any, int, error) {
@@ -66,7 +66,8 @@ func TestInspectSameMinuteChoicesAndReturnToOriginalList(t *testing.T) {
 			}
 			first, _, ok := strings.Cut(out.String(), "Enter a record")
 			if !ok || !strings.Contains(first, "History") || strings.Contains(first, a.ID) || strings.Contains(first, b.ID) ||
-				strings.Count(out.String(), "Enter a record") != 3 || strings.Contains(out.String(), "apply --plan") || list.Items[0].ID != previous.ID {
+				strings.Count(out.String(), "Enter a record") != 4 || strings.Count(out.String(), "Ready to review") != 3 ||
+				strings.Contains(out.String(), "apply --plan") || strings.Contains(out.String(), "work discard") || list.Items[0].ID != previous.ID {
 				t.Fatal(task, "a read changed the choices or invited an apply", out.String())
 			}
 			for _, item := range []control.WorkItem{a, b} {
@@ -111,7 +112,12 @@ func TestReturnProvidesOnlyTheOriginalSafeNextStep(t *testing.T) {
 		}
 		item.Status, item.Journal, item.CatalogMatches = "uncertain", "started", true
 		if got := render(false); strings.Contains(got, "stacksmith verify") || strings.Contains(got, "apply --plan") ||
-			!strings.Contains(got, "sudo stacksmith work "+item.ID) || !strings.Contains(strings.Join(strings.Fields(got), " "), "journal confirms a start") {
+			strings.Contains(got, "work "+item.ID) || !strings.Contains(got, "stacksmith doctor") || !strings.Contains(strings.Join(strings.Fields(got), " "), "journal confirms a start") {
+			t.Fatal(got)
+		}
+		item.Action, item.Target = "update", "cli"
+		if got := render(false); !strings.Contains(got, "\nsudo stacksmith-recover\n") ||
+			strings.Contains(got, "stacksmith doctor") || strings.Contains(got, "stacksmith version") {
 			t.Fatal(got)
 		}
 		item.Action, item.Target = "uninstall", "all"

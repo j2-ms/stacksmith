@@ -25,7 +25,6 @@ import (
 	"github.com/j2-ms/stacksmith/internal/filter"
 	"github.com/j2-ms/stacksmith/internal/fleet"
 	"github.com/j2-ms/stacksmith/internal/plan"
-	"github.com/j2-ms/stacksmith/internal/progress"
 	"github.com/j2-ms/stacksmith/internal/rollout"
 )
 
@@ -42,6 +41,7 @@ type options struct {
 	asJSON, all, preview, verbose, ascii bool
 	check, setup, firstHost, candidate   bool
 	interactive, purge, coverage         bool
+	inventorySet, requestedUpdate        bool
 	id, config, inventory, host          string
 	tag, commit, erase                   string
 }
@@ -56,6 +56,12 @@ func parse(args []string) (options, error) {
 				return o, errors.New("duplicate option")
 			}
 			seen[a] = true
+			// Never reuse a conflicting release in an example, even after
+			// an unrelated parse failure or an early help request.
+			if seen["--candidate"] && (seen["--tag"] || seen["--commit"]) {
+				o.tag = ""
+				return o, cliupdate.ErrCandidateSyntax
+			}
 		}
 		switch a {
 		case "--json", "--ascii", "--verbose":
@@ -103,6 +109,7 @@ func parse(args []string) (options, error) {
 				continue
 			case "--inventory":
 				o.inventory = v
+				o.inventorySet = true
 				continue
 			case "--host":
 				o.host = v
@@ -120,7 +127,14 @@ func parse(args []string) (options, error) {
 			o.remote = append(o.remote, a, v)
 		case "--plan":
 			o.remote = append(o.remote, a)
-			if len(o.args) > 0 && o.args[0] == "apply" {
+			if len(o.args) > 0 && o.args[0] == "apply" || slices.Equal(o.args, []string{"help", "apply"}) {
+				if slices.Contains(args, "-h") || slices.Contains(args, "--help") || o.args[0] == "help" {
+					// Help is offline. A missing or abbreviated example ID cannot authorize anything.
+					if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
+						i++
+					}
+					continue
+				}
 				i++
 				if i >= len(args) || !plan.ValidID.MatchString(args[i]) {
 					return o, errors.New("apply requires the full 64-character plan ID")
@@ -203,7 +217,7 @@ func parse(args []string) (options, error) {
 	if err := o.validateScope(command); err != nil {
 		return o, err
 	}
-	if o.candidate && (!slices.Equal(command, []string{"update", "cli"}) || seen["--tag"] || seen["--commit"] ||
+	if o.candidate && (!slices.Equal(command, []string{"update", "cli"}) ||
 		cliupdate.ValidateCandidate(o.tag) != nil) {
 		return o, cliupdate.ErrCandidateSyntax
 	}
@@ -291,7 +305,7 @@ func execute(ctx context.Context, args []string, out, errOut io.Writer) int {
 	diag := p
 	diag.out = errOut
 	if interactive {
-		ctx = progress.With(ctx, func(phase string) { diag.field("Working", phase) })
+		ctx = diag.progress(ctx, o.verbose)
 	}
 	if err == nil && len(o.args) == 0 {
 		switch {
@@ -444,7 +458,7 @@ func dispatch(ctx context.Context, o options) (any, int, error) {
 			}
 		}
 		if err != nil && x.Pending != "" {
-			return nil, 1, fmt.Errorf("%w. %w", err, errRolloutPending)
+			return nil, 1, fmt.Errorf("%s %w", explanation(err.Error()), errRolloutPending)
 		}
 		return x, 0, err
 	}
@@ -529,9 +543,15 @@ func dispatch(ctx context.Context, o options) (any, int, error) {
 		if o.erase != "" {
 			ctx = control.WithErasure(ctx, o.id, o.erase)
 		}
-		r, e := control.Apply(ctx, o.id, version)
+		r, e := control.Apply(ctx, o.id, version, o.requestedUpdate)
 		if _, attempted := errors.AsType[*control.ApplyError](e); e != nil && !attempted {
-			return nil, 1, fmt.Errorf("Apply stopped before dispatch. %w", e)
+			if o.asJSON {
+				return nil, 1, fmt.Errorf("Apply stopped before dispatch. %w", e)
+			}
+			if errors.Is(e, cliupdate.ErrRecoverySetup) {
+				return nil, 1, e
+			}
+			return nil, 1, fmt.Errorf("Change did not start. %w", e)
 		}
 		return r, 0, e
 	case "status", "discover", "export", "doctor", "verify", "brief":
@@ -592,7 +612,10 @@ func dispatch(ctx context.Context, o options) (any, int, error) {
 			}
 			r.Catalogs = o.roots
 		}
-		p, e := control.Stage(ctx, r, version, o.interactive)
+		p, routine, e := control.Stage(ctx, r, version, o.interactive)
+		if routine && e == nil {
+			return verifiedUpdate{p}, 0, nil
+		}
 		return p, 0, e
 	}
 	return nil, 1, errors.New("unknown command")

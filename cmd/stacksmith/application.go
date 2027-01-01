@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -15,15 +16,15 @@ import (
 func (p printer) appHelp(name string) {
 	switch name {
 	case "catalog", "catalog list", "catalog search", "secrets":
-		p.text("Select the folder containing APP/stacksmith.yml, APP/docker-compose.yml and APP/.env.example. Use the lowercase directory name as the app ID.")
-		p.text("For a duplicate ID, compare the sources and keep one --catalog path.")
+		p.text("Select the folder containing APP/stacksmith.yml, APP/docker-compose.yml and APP/.env.example. The lowercase folder name is the app ID.")
+		p.text("If an ID appears twice, choose one --catalog path.")
 	case "prepare":
-		p.text("If the files already pass their checks or the app needs none, an interactive review can finish without a change. Use secrets list APP to see the inputs you still need to supply in Portainer.")
-		p.text("For a remote preview, use --plan with --host NAME and the reviewed catalogue path on that Linux host.")
+		p.text("If files pass their checks or the app needs none, the interactive check ends there. Use secrets list APP to find remaining inputs.")
+		p.text("For a remote preview, add --host NAME and use that host's --catalog path.")
 	case "verify":
-		p.text("On the Linux Docker host, check the files using the same catalogue you used to prepare them.")
+		p.text("On the Linux host, use the original catalogue")
 		p.raw(sudoCLI + "verify paperless --catalog /srv/catalogue")
-		p.text("If files are missing, check for an existing deployment before preparing anything. Preserve its credentials and volumes.")
+		p.text("If files are missing, check for an existing deployment. Preserve its credentials and volumes.")
 	}
 }
 
@@ -43,6 +44,11 @@ func (p printer) applicationError(o options, err error) bool {
 	}
 	switch {
 	case errors.Is(err, catalog.ErrPath):
+		if args := o.localCatalogueExample(); len(args) != 0 {
+			p.text("Use an absolute catalogue path")
+			p.command(args...)
+			return true
+		}
 		p.text("Use an absolute path to the catalogue folder. Remove any trailing separator and . or .. components.")
 		return true
 	case errors.Is(err, catalog.ErrHostRequired) && cmd == "verify" && len(o.args) == 2 && appID.MatchString(o.args[1]):
@@ -52,7 +58,7 @@ func (p printer) applicationError(o options, err error) bool {
 	case errors.Is(err, catalog.ErrInvalidID):
 		p.text("Use the exact lowercase app ID from the catalogue.")
 	case errors.Is(err, catalog.ErrNotFound):
-		p.text("No app with that ID in the selected catalogue sources.")
+		p.text("No app with that ID in the selected catalogues.")
 	case errors.Is(err, catalog.ErrAmbiguous) && len(o.args) > 1 && appID.MatchString(o.args[len(o.args)-1]):
 		// Do not repeat an accidental duplicate in the suggested search.
 		var roots []string
@@ -64,7 +70,7 @@ func (p printer) applicationError(o options, err error) bool {
 		if len(roots) != len(o.roots) {
 			p.text("A catalogue path is repeated. Pass each source once.")
 		} else {
-			p.text("More than one source contains this app ID. Compare them and keep one --catalog path.")
+			p.text("Several catalogues list this app ID. Choose one --catalog path.")
 		}
 		p.next("Find the sources", withRoots(o.command("catalog", "search", o.args[len(o.args)-1]), roots)...)
 		return true
@@ -82,7 +88,60 @@ func (p printer) applicationError(o options, err error) bool {
 	return true
 }
 
+// A correction is a local, read-only example. Never resolve .. across a
+// symlink or substitute a workstation path in a privileged or remote task.
+func (o options) localCatalogueExample() []string {
+	if o.host != "" || o.all || len(o.roots) == 0 || len(o.args) < 2 {
+		return nil
+	}
+	switch o.args[0] {
+	case "catalog":
+		if !(o.args[1] == "list" && len(o.args) == 2 ||
+			o.args[1] == "search" && len(o.args) == 3 && validArgument(o.args[2]) && !strings.Contains(o.args[2], "://")) {
+			return nil
+		}
+	case "secrets":
+		if len(o.args) != 3 || o.args[1] != "list" || !appID.MatchString(o.args[2]) {
+			return nil
+		}
+	default:
+		return nil
+	}
+	roots := slices.Clone(o.roots)
+	for i, root := range roots {
+		if !safeAbsolutePath(root) {
+			if !validArgument(root) || !filepath.IsLocal(root) || slices.Contains(strings.Split(filepath.ToSlash(root), "/"), "..") {
+				return nil
+			}
+			absolute, err := filepath.Abs(root)
+			if err != nil || !safeAbsolutePath(absolute) || catalog.CheckCheckout(absolute) != nil {
+				return nil
+			}
+			roots[i] = absolute
+		}
+	}
+	return withRoots(o.command(o.args...), roots)
+}
+
+func appLabel(e catalog.Entry, number int) string {
+	label := e.ID
+	if number != 0 {
+		label = fmt.Sprintf("%d %s", number, label)
+	}
+	if e.Name != "" && !strings.EqualFold(e.Name, e.ID) {
+		label += " - " + e.Name
+	}
+	if e.Access != "" {
+		label += " (" + e.Access + ")"
+	}
+	return label
+}
+
 func (p printer) catalogue(entries []catalog.Entry, o options, query string) {
+	if len(entries) == 0 {
+		p.emptyCatalogue(o, query)
+		return
+	}
 	title := fmt.Sprintf("%d apps", len(entries))
 	if len(entries) == 1 {
 		title = "1 app"
@@ -91,26 +150,26 @@ func (p printer) catalogue(entries []catalog.Entry, o options, query string) {
 		title += p.sep() + query
 	}
 	p.title(title)
-	if len(entries) == 0 {
-		p.emptyCatalogue(o, query)
-		return
-	}
 	counts := map[string]int{}
 	for _, e := range entries {
 		counts[e.ID]++
 	}
 	remote := o.host != "" || o.all
+	// A local single-source listing needs its path only once. For a single
+	// non-interactive result the suggested command already includes it.
+	if o.verbose && len(o.roots) <= 1 && !remote && (p.guided || len(entries) > 1) {
+		p.raw(entries[0].Root)
+	}
 	for i, e := range entries {
-		line := e.ID + p.sep() + e.Name + p.sep() + e.Access
+		number := 0
 		if p.guided {
-			line = fmt.Sprintf("%d  %s", i+1, line)
+			number = i + 1
 		}
-		p.text(line)
-		if counts[e.ID] > 1 || o.verbose || len(o.roots) > 1 {
-			p.raw(e.Root)
-		}
+		p.text(appLabel(e, number))
 		if !p.guided && counts[e.ID] > 1 && !remote {
 			p.command("stacksmith", "secrets", "list", e.ID, "--catalog", e.Root)
+		} else if counts[e.ID] > 1 || len(o.roots) > 1 || o.verbose && remote {
+			p.raw(e.Root)
 		}
 	}
 	if p.guided {
@@ -120,14 +179,14 @@ func (p printer) catalogue(entries []catalog.Entry, o options, query string) {
 		return
 	}
 	if len(counts) != len(entries) {
-		p.text("Duplicate app IDs. Select one reviewed source with --catalog.")
+		p.text("For duplicate app IDs, choose one --catalog path.")
 	} else if remote {
 		p.text("Use secrets list APP with the same host and catalogue to see the inputs.")
 	} else {
 		e := entries[0]
-		label := "See the inputs for " + e.ID
+		label := "See the required inputs"
 		if len(entries) > 1 {
-			label = "Example for " + e.ID + ". Choose any listed app ID."
+			label = "Use a listed ID to see its inputs. For example"
 		}
 		p.next(label, "stacksmith", "secrets", "list", e.ID, "--catalog", e.Root)
 	}
@@ -135,7 +194,7 @@ func (p printer) catalogue(entries []catalog.Entry, o options, query string) {
 
 func (p printer) emptyCatalogue(o options, query string) {
 	if query != "" {
-		p.text("No matching apps. Search again or type * for all apps.")
+		p.text("No matching apps.")
 		return
 	}
 	if len(o.args) == 3 && o.args[1] == "search" {
@@ -145,7 +204,11 @@ func (p printer) emptyCatalogue(o options, query string) {
 		}
 		return
 	}
-	p.text("No matching apps. Use a separate catalogue checkout containing APP/stacksmith.yml.")
+	if p.guided {
+		p.text("No matching apps. Choose the folder containing APP/stacksmith.yml.")
+	} else {
+		p.text("Choose the folder containing APP/stacksmith.yml.")
+	}
 	roots := o.roots
 	if len(roots) == 0 && o.host == "" && !o.all {
 		if cwd, err := os.Getwd(); err == nil {
@@ -153,25 +216,24 @@ func (p printer) emptyCatalogue(o options, query string) {
 		}
 	}
 	if len(roots) > 0 {
-		p.text("Checked here")
+		p.text("Checked")
 		for _, root := range roots {
 			p.raw(root)
 		}
 	}
-	if p.guided {
-		p.text("Type * to reload. To change folders, finish and run catalog again.")
-	}
 }
 
 func (p printer) preparation(x catalog.Preparation, o options) {
-	p.title(x.Entry.Name + p.sep() + x.Entry.Access)
+	if !p.guided {
+		p.title(appLabel(x.Entry, 0))
+	}
 	switch x.FileStatus {
 	case catalog.FilesNone:
-		p.text("No managed files declared. Skip file preparation.")
+		p.text("No managed files declared.")
 	case catalog.FilesProposed:
 		p.text("Catalogue only. Host files unchecked.")
 	case catalog.FilesVerified:
-		p.text("Managed files verified.")
+		p.text("Files and permissions verified.")
 	default:
 		p.warn("File checks unconfirmed.")
 	}
@@ -181,34 +243,39 @@ func (p printer) preparation(x catalog.Preparation, o options) {
 	if len(x.Entry.Requires) > 0 {
 		p.text("Needs " + strings.Join(x.Entry.Requires, ", "))
 	}
-	p.text("Catalogue backup method" + p.sep() + x.Entry.Backup)
+	if o.verbose && x.Entry.Backup != "" {
+		p.field("Backup method", x.Entry.Backup)
+	}
 	p.operatorInputs(x.Inputs)
 	if len(x.Secrets) > 0 {
-		p.text("Generated secret names")
+		if x.FileStatus == catalog.FilesVerified {
+			p.text("Generated secrets")
+		} else {
+			p.text("Secrets Stacksmith generates")
+		}
 		p.text(strings.Join(x.Secrets, ", "))
 	}
 	if len(x.DirectoryVariables) > 0 {
-		p.text("Directory variables")
 		for _, d := range x.DirectoryVariables {
 			p.text(fmt.Sprintf("%s%sowner %d:%d (0700)", d.Variable, p.sep(), d.UID, d.GID))
 			p.raw(d.Path)
 		}
 	} else if len(x.Directories) > 0 {
-		p.text("Directory paths. This CLI did not report variable names or owners.")
+		p.text("The installed CLI omitted directory variables and owners.")
 		for _, target := range x.Directories {
 			p.raw(target)
 		}
 	}
 	if x.Handoff != "" {
 		if x.FileStatus == catalog.FilesVerified {
-			p.text("Verified private handoff (0600)")
+			p.text("Verified private settings file (0600)")
 		} else {
-			p.text("Proposed private handoff (0600)")
+			p.text("Proposed private settings file (0600)")
 		}
 		p.raw(x.Handoff)
 	}
 	if len(x.Secrets)+len(x.Inputs)+len(x.Directories) == 0 {
-		p.text("No variables declared. Check the application guide.")
+		p.text("No variables declared. Check the app guide.")
 	}
 	p.text("Deployment and runtime health unchecked.")
 	switch x.FileStatus {
@@ -218,35 +285,38 @@ func (p printer) preparation(x catalog.Preparation, o options) {
 		if p.guided {
 			return // The catalogue offers the next step in place.
 		}
-		p.text("Prepare files only for a new app. Keep existing credentials and volumes when migrating. Portainer deploys the app.")
+		p.text("Keep existing credentials and volumes when migrating.")
 		switch {
 		case o.host != "" || o.all:
-			p.text("Review file preparation on that Linux host with the same catalogue.")
+			p.text("On that host, use verify APP to check existing files or prepare APP --plan to preview new files. Use the same catalogue.")
 		case runtime.GOOS == "linux":
-			p.next("Preview file preparation", "sudo", installedCLI, "prepare", x.Entry.ID, "--catalog", x.Entry.Root, "--plan")
+			p.next("Check existing files", "sudo", installedCLI, "verify", x.Entry.ID, "--catalog", x.Entry.Root)
+			p.next("Preview files for a new app", "sudo", installedCLI, "prepare", x.Entry.ID, "--catalog", x.Entry.Root, "--plan")
 		default:
-			p.next("From the same reviewed checkout on the Linux Docker host", "sudo", installedCLI, "prepare", x.Entry.ID, "--plan")
+			p.heading("On the Linux Docker host")
+			p.text("Check that the installed CLI reads the same catalogue. From the same revision")
+			p.linuxExample(false, "secrets", "list", x.Entry.ID)
+			p.text("Check existing files without saving a preview")
+			p.linuxExample(true, "verify", x.Entry.ID)
+			p.text("Preview files for a new app")
+			p.linuxExample(true, "prepare", x.Entry.ID, "--plan")
 		}
 	}
 }
 
 func (p printer) operatorInputs(names []string) {
 	if len(names) > 0 {
-		p.text("Operator inputs (values unchecked)")
+		p.text("Supply privately in Portainer (values unchecked)")
 		p.text(strings.Join(names, ", "))
 	}
 }
 
 func (p printer) portainerInputs(app catalog.Preparation) {
 	switch {
-	case app.Handoff != "" && len(app.Inputs) > 0:
-		p.text("For a new app, load secrets.env privately in Portainer and add the operator inputs.")
 	case app.Handoff != "":
 		p.text("For a new app, load secrets.env privately in Portainer.")
-	case len(app.Inputs) > 0:
-		p.text("Supply the operator inputs privately in Portainer.")
-	default:
-		p.text("Portainer handles deployment.")
+	case len(app.Inputs) == 0:
+		p.text("Deploy through Portainer.")
 	}
 }
 
@@ -275,7 +345,7 @@ func (p printer) prepared(x control.Receipt, o options) {
 		p.text("Use the reviewed catalogue to check any managed files on that host.")
 	}
 	p.text("Deployment and runtime health unchecked.")
-	if len(roots) > 0 && o.host == "" && !o.all {
+	if len(roots) > 0 && o.host == "" && !o.all && (o.verbose || app == nil) {
 		p.next("To check the files again", withRoots([]string{"sudo", installedCLI, "verify", x.Target}, roots)...)
 	}
 }

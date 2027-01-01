@@ -157,21 +157,26 @@ func TestPlainCommandsDoNotEnterInteractiveTasks(t *testing.T) {
 }
 
 func TestEmptyCatalogueUsesSelectedCheckout(t *testing.T) {
+	t.Chdir(t.TempDir())
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
 	root := t.TempDir()
 	for _, workstation := range []bool{false, true} {
 		var out bytes.Buffer
 		p := printer{out: &out, width: 44}
 		g := newGuide(t.Context(), strings.NewReader(root+"\n\n"), p, p, options{})
-		reads := 0
+		var reads []string
 		g.run = func(_ context.Context, o options) (any, int, error) {
-			reads++
-			if !slices.Equal(o.args, []string{"catalog", "list"}) || !slices.Equal(o.roots, []string{root}) || o.all || o.host != "" {
+			if !slices.Equal(o.args, []string{"catalog", "list"}) || len(o.roots) != 1 || o.all || o.host != "" {
 				t.Fatal("unexpected catalogue scope", o)
 			}
+			reads = append(reads, o.roots[0])
 			return []catalog.Entry{}, 0, nil
 		}
-		if exit := startGuideTask(t, g, "catalog", workstation); exit != 0 || reads != 1 ||
-			!strings.Contains(out.String(), "0 apps") || strings.Contains(out.String(), "Number for inputs") {
+		if exit := startGuideTask(t, g, "catalog", workstation); exit != 0 || !slices.Equal(reads, []string{cwd, root}) ||
+			!strings.Contains(out.String(), "No matching apps") || !strings.Contains(out.String(), root) || strings.Contains(out.String(), "App number") {
 			t.Fatal(exit, reads, out.String())
 		}
 	}

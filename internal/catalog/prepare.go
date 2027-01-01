@@ -164,7 +164,7 @@ func (p Preparation) fileChanges(dir string) (full, short []string) {
 		full, short = append(full, change), append(short, change)
 	}
 	full = append(full, "Save private Portainer handoff "+p.Handoff+" (0600)")
-	short = append(short, "Save and check private handoff (0600) "+p.Handoff)
+	short = append(short, "Save and check private settings (0600) "+p.Handoff)
 	return full, short
 }
 

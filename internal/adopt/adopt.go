@@ -64,7 +64,7 @@ func read(k string) (Baseline, error) {
 	}
 	err = json.Unmarshal(data, &b)
 	if err != nil || b.Component != k {
-		return b, errors.New("invalid baseline for " + k)
+		return b, errors.New("Cannot verify the saved " + k + " baseline. Preserve it for review.")
 	}
 	return b, nil
 }
@@ -75,12 +75,12 @@ func ValidComponent(target string) bool {
 func maintenanceProblem(s discovery.Snapshot) error {
 	for _, id := range s.Issues {
 		if strings.HasPrefix(id, "maintenance.") {
-			return errors.New("maintenance observation incomplete, resolve before adopting it")
+			return errors.New("Maintenance checks are incomplete. Check the timer and private files before recording it.")
 		}
 	}
 	m := s.Maintenance
 	if m.Installed && (!m.ConfigKnown || !m.TimerKnown || m.ScriptSHA256 == "") {
-		return errors.New("maintenance installation has unknown provenance")
+		return errors.New("Cannot identify the installed updater. Check its settings, timer and script with the owner.")
 	}
 	return nil
 }
@@ -108,10 +108,10 @@ func Prepare(s discovery.Snapshot, target string) (Change, error) { return prepa
 func prepare(s discovery.Snapshot, target string, lookup func(string) (Baseline, error)) (Change, error) {
 	c := Change{Impact: plan.Impact{Changes: []string{}, Preserves: []string{"Credentials, listeners, workloads, volumes and maintenance schedules"}, Restarts: []string{}, Downtime: "None", Recovery: "Only new local baselines are written. Original owners retain control.", Verification: []string{"Compare each recorded component with local inventory"}}}
 	if !s.Docker {
-		return c, errors.New("complete Docker inventory required")
+		return c, errors.New("Cannot check all containers. Verify Docker access on this host.")
 	}
 	if !ValidComponent(target) {
-		return c, errors.New("unknown adoption component")
+		return c, errors.New("Choose portainer, agent, traefik, maintenance, applications or all.")
 	}
 	found := false
 	var review []string
@@ -129,7 +129,7 @@ func prepare(s discovery.Snapshot, target string, lookup func(string) (Baseline,
 		if err == nil {
 			found = true
 			if !reflect.DeepEqual(prev, b) {
-				return c, errors.New("existing " + k + " baseline differs; review drift first")
+				return c, errors.New("The saved " + k + " baseline differs from this host. Review the changes with its owner. Nothing was overwritten.")
 			}
 			c.Impact.Preserves = append(c.Impact.Preserves, k+" baseline")
 			review = append(review, "Existing "+k+" baseline matches.")
@@ -146,7 +146,7 @@ func prepare(s discovery.Snapshot, target string, lookup func(string) (Baseline,
 		c.Impact.Changes = append(c.Impact.Changes, "Record "+k+" baseline")
 	}
 	if !found {
-		return c, errors.New("no matching infrastructure to adopt")
+		return c, errors.New("No matching components found. Check this host's inventory before recording a baseline.")
 	}
 	if len(c.Items) == 0 && len(review) != 0 {
 		c.Impact = c.Impact.WithResult(review...)
@@ -170,7 +170,7 @@ func Apply(c Change) error {
 		}
 		old, err := read(b.Component)
 		if err != nil || !reflect.DeepEqual(old, b) {
-			return progress.Failure("Cannot verify adoption of " + b.Component)
+			return progress.Failure("Cannot verify the new " + b.Component + " baseline")
 		}
 	}
 	return nil

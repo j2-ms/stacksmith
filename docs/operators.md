@@ -173,11 +173,13 @@ be confirmed prevents a merged proposal.
 
 ## Review a local change
 
-On Linux, [verify the installation](release.md#first-install) and [confirm that sudo selects it](release.md#find-the-active-copy). Interactive tasks can use system sudo to request administrator access. Signing in grants access. You decide separately whether to start a change. [Guided Server setup](bootstrap.md#guided-server-setup) also asks before saving private settings.
+On Linux, [verify the installation](release.md#first-install) and [confirm that sudo selects it](release.md#find-the-active-copy). Sudo grants administrator access. It authorizes no change by itself. [Guided Server setup](bootstrap.md#guided-server-setup) asks separately before saving private settings and starting services.
+
+With this build installed, the **interactive request** `stacksmith update` or `stacksmith update cli` authorizes one routine, verified stable CLI replacement on this host. Stacksmith checks the same release, installation, recovery tool and scope again under the host lock. A different release or changed scope stops the update. Installing or replacing a recovery tool, affecting other saved work, pinning a release or trying a candidate requires a separate decision. Previews, resumed changes, pipes, remote commands and JSON requests never get this authorization. See [update the CLI](release.md#update-the-cli) before using an older installation.
 
 When the requested state is verified, the interactive command can finish immediately. For example, an up-to-date service check shows the installed versions and exits. There is no approval or new work record. An incomplete check still needs attention.
 
-When a decision is needed, review the host, proposed changes, downtime and recovery. Type `details` at the question to see the full evidence, including paths, hashes and the exact ID. Use `--verbose` from the start for individual checks and full reviews. Take as long as needed. Service timeouts and backup freshness are separate checks.
+When a decision is needed, review the host, proposed changes, downtime and recovery. Type `details` where offered for the full evidence, including paths and hashes. Use `--verbose` to see individual checks. Take as long as needed. Service timeouts and backup freshness are separate checks.
 
 **Enter** or **n** postpones a reviewed change. To start now, answer **y** at `[y/N]` or type the exact word shown for a higher-impact change. For a saved preview even when everything is current, use `--plan`. **`apply --plan ID` starts the approved change without another prompt.**
 
@@ -195,7 +197,7 @@ sudo stacksmith doctor
 sudo stacksmith plan adopt --component maintenance
 ```
 
-In a Linux terminal, `stacksmith adopt` lists detected components. Choose `portainer`, `agent`, `traefik`, `maintenance` or `applications` as applicable. When all checks are available, the default covers all recognized components. Check existing owners, storage, images, listeners and active work. Matching baselines need no approval.
+In a Linux terminal, `stacksmith adopt` checks detected components. A single complete match goes straight to review. Otherwise choose `portainer`, `agent`, `traefik`, `maintenance` or `applications` as applicable. When all checks are available, the default covers all recognized components. Check existing owners, storage, images, listeners and active work. Matching baselines need no approval.
 
 If maintenance checks are incomplete, choose a single listed component or press Enter to cancel and check `sudo stacksmith status`. If your account cannot inspect Docker, Stacksmith offers to check again with sudo before reviewing all components. With no matching inventory it saves nothing.
 

@@ -95,6 +95,22 @@ class Terminal:
         if actual != code:
             raise AssertionError((actual, code, self.transcript))
 
+    def record(self, task, *private):
+        """Only opt-in synthetic sessions, after all safety assertions pass."""
+        if self.process.poll() is None or self.open_fds:
+            raise AssertionError("record only a completed fixture run")
+        result = {"task": task, "width": self.width, "exit": self.process.returncode}
+        for name, fd in (("out", self.stdout), ("err", self.stderr)):
+            text = self.transcript[fd].decode().replace("\r", "")
+            if any(secret in text for secret in (*private, "example.invalid", "synthetic-answer")):
+                raise AssertionError("private fixture data in terminal output")
+            text = text.replace(os.uname().nodename, "cedar")
+            text = re.sub(r"\b[a-f0-9]{64}\b", "<digest-or-id>", text)
+            result[name] = re.sub(r"\b[a-f0-9]{40}\b", "<commit>", text)
+        # JSON keeps controls and newlines out of the CI log. The widths,
+        # separate streams and prompt order can be compared across runs.
+        print("Stacksmith session", json.dumps(result), flush=True)
+
     def __enter__(self):
         return self
 
@@ -461,7 +477,9 @@ sys.exit(2)
                 self.assertNotIn("SECOND_USER", apps)
                 term.send("9\n")
                 term.expect("Choose a listed", error=True)
-                self.assertIn("2 demo", term.question())
+                retry = term.question()
+                self.assertIn("Same list", retry)
+                self.assertNotIn("2 demo", retry)
                 term.send("2\n")
                 detail = term.question()
                 for part in (str(second), "demo/docker-compose.yml", "SECOND_USER", "2 demo"):
@@ -485,12 +503,15 @@ sys.exit(2)
                         term.send("relative\n")
                         term.expect("Try again", error=True)
                         self.assertIn("Absolute catalogue path", term.question())
-                        term.send("\n")
+                        term.send("*\n")
                     self.assertIn("No matching apps", term.question())
                     self.catalogue_app(root, "archive", "ARCHIVE_USER")
                     self.catalogue_app(root, "notes", "NOTES_USER", managed=True)
                     self.catalogue_app(root, "queue", "QUEUE_USER", managed=True)
                     before = self.catalogue_state(root)
+                    if not flags:
+                        term.send("*\n")
+                        self.assertIn("3 apps", term.question())
                     term.send("DaTaBaSe\n")
                     matches = term.question()
                     for part in ("2 apps", "1 notes", "2 queue"):
@@ -591,7 +612,7 @@ sys.exit(2)
                     filtered = term.question()
                     self.assertIn("2 apps: database", filtered)
                     self.assertIn(str(first), filtered)
-                    self.assertIn(f"2 demo: Demo: private {second}", filtered)
+                    self.assertIn(f"2 demo (private) {second}", filtered)
                     term.send("2\n")
                     review = term.question()
                     for part in (str(second), "SECOND_USER", "DB_PASSWORD", "Review file preparation? [y/N]",
@@ -618,18 +639,18 @@ sys.exit(2)
                         term.expect("changed", error=True)
                         unchanged = term.question()
                         self.assertIn("2 apps: database", unchanged)
-                        self.assertIn("2 demo: Demo", unchanged)
+                        self.assertIn("2 demo (private)", unchanged)
                         self.assertIn(str(second), unchanged)
                     term.send("database\n")
                     if change == "removed checkout":
                         term.expect("Cannot reload", error=True)
                     reloaded = term.question()
                     if change == "edit":
-                        self.assertIn("2 demo: Revised", reloaded)
+                        self.assertIn("2 demo - Revised", reloaded)
                         term.send("2\n")
                         self.assertIn("SECOND_USER", term.question())
                         term.send("\n")
-                        self.assertIn("2 demo: Revised", term.question())
+                        self.assertIn("2 demo - Revised", term.question())
                     elif change == "missing":
                         self.assertIn("1 demo", reloaded)
                         self.assertNotIn("2 demo", reloaded)
@@ -692,7 +713,8 @@ sys.exit(2)
                     flags = ["--catalog", root] if supplied else []
                     with Terminal([self.cli, "catalog", *flags], env, 20, cwd=work) as term:
                         prompt = term.question()
-                        self.assertIn("1 demo" if supplied else "Absolute catalogue path", prompt)
+                        self.assertIn("1 demo", prompt)
+                        self.assertNotIn("Absolute catalogue path", prompt)
                         if action == "signal":
                             term.process.send_signal(signal.SIGINT)
                         else:
@@ -716,7 +738,8 @@ sys.exit(2)
             # interrupted rows. Progress stays on stderr.
             term.expect("Interrupted during SSH.", timeout=4)
             term.finish(1)
-            self.assertIn(b"1 failed, 0 partial, 0 succeeded", term.transcript[term.stdout])
+            self.assertIn(b"busy: Failed", term.transcript[term.stdout])
+            self.assertNotIn(b"Requests:", term.transcript[term.stdout])
             self.assertNotIn(b"Interrupted", term.transcript[term.stderr])
         self.assertEqual(len(self.log.read_text().splitlines()), 1)
 
@@ -777,6 +800,11 @@ sys.exit(2)
                 row, = json.loads(result.stdout)
                 self.assertEqual(row["exitCode"], 1)
                 self.assertNotIn("output", row)
+                self.assertNotIn("a" * 64, result.stdout)
+            else:
+                self.assertIn("\nsudo stacksmith work " + "a" * 64 + "\n", result.stdout)
+                self.assertNotIn("apply --plan", result.stdout)
+                self.assertNotIn("Requests:", result.stdout)
             self.assertIn("outcome uncertain", result.stdout)
             self.assertIn("/var/lib/stacksmith/operations.jsonl", result.stdout)
             self.assertIn("Do not replay", result.stdout)
@@ -826,6 +854,7 @@ sys.exit(2)
             self.assertEqual(result.returncode, 1)
             self.assertIn("unexpected plan", result.stdout)
             self.assertNotIn(saved["id"], result.stdout)
+            self.assertNotIn("apply --plan", result.stdout)
             if flags:
                 row, = json.loads(result.stdout)
                 self.assertEqual(row["exitCode"], 1)

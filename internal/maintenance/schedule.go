@@ -36,7 +36,7 @@ func pauseState(s discovery.Snapshot) error {
 	}
 	for _, issue := range s.Issues {
 		if strings.HasPrefix(issue, "maintenance.") && issue != "maintenance.journal-unreadable" {
-			return errors.New("Incomplete maintenance identity. Review status and preserve the installation.")
+			return errors.New("Cannot verify this installation. Check maintenance in status before changing the schedule.")
 		}
 	}
 	return nil
@@ -51,34 +51,34 @@ func ScheduleChoice(s discovery.Snapshot) (action, reason string) {
 		case s.MaintenanceBlocker() != nil:
 			return "", "Check recovery and the private maintenance records with the administrator before installing anything."
 		case len(m.History) > 0 || m.ServiceResult != "" && m.ServiceResult != "success":
-			return "", "No timer found. Review retained maintenance history with its owner before installing an updater."
+			return "", "Review earlier maintenance with its owner before installing an updater."
 		case !s.Docker || !slices.Contains([]string{"server", "agent", "combined"}, s.Role):
 			return "", "No timer found. Check Docker access and the Server or Agent on this host before installing an updater."
 		}
 		return "install", "No timer found. A one-time service upgrade does not need a schedule."
 	}
 	if slices.Contains(s.Issues, "maintenance.config-unreadable") || slices.Contains(s.Issues, "maintenance.script-unreadable") {
-		return "", "Cannot read the private maintenance settings. Have an administrator recheck status on this host."
+		return "", "An administrator needs to check the private updater files."
 	}
 	if err := pauseState(s); err != nil {
 		return "", err.Error()
 	}
 	switch {
 	case !m.Disabled():
-		return "disable", "A pause leaves active work running. Stacksmith must verify the timer and its owner first."
+		return "disable", "Pausing affects only this timer. Stacksmith checks its owner first."
 	case slices.Contains(s.Issues, "maintenance.journal-unreadable"):
-		return "", "Recovery status is unknown. Have an administrator check the private maintenance journal before resuming."
+		return "", "Wait for the administrator to confirm recovery before resuming."
 	case m.ServiceRunning() || m.ServiceState == "failed" || len(m.Pending) > 0 || m.ServiceResult != "" && m.ServiceResult != "success" ||
 		slices.ContainsFunc(s.Containers, func(c discovery.Container) bool { return c.Name == "portainer_agent__stacksmith_previous" }):
 		return "", "Check active work and recovery with the owner before resuming."
 	case LegacyTimer(m):
 		return "", "Only the legacy owner can resume this schedule."
 	case m.PortainerAutoUpdate:
-		return "", "This policy cannot be resumed here. Review the settings with the owner."
+		return "", "Stacksmith cannot resume automatic Server updates. Review this schedule with the owner."
 	case !s.Docker || !slices.Contains([]string{"server", "agent", "combined"}, s.Role):
 		return "", "Have an administrator check Docker and the installed Server or Agent before resuming."
 	case m.ScriptSHA256 != "" && m.ScriptSHA256 != sum(script(s.Role != "server", "", "")):
 		return "", "Check the updater and the current Server or Agent role with the owner before resuming."
 	}
-	return "enable", "Only a verified Core timer can resume. Stacksmith will check private settings and recovery. A missed run may start immediately."
+	return "enable", "Stacksmith checks the timer, private settings and recovery before resuming. A missed run may start immediately."
 }

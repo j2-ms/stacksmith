@@ -15,6 +15,7 @@ import (
 	"github.com/j2-ms/stacksmith/internal/discovery"
 	"github.com/j2-ms/stacksmith/internal/fleet"
 	"github.com/j2-ms/stacksmith/internal/plan"
+	"github.com/j2-ms/stacksmith/internal/progress"
 )
 
 type harness struct {
@@ -202,6 +203,55 @@ func TestRolloutDrift(t *testing.T) {
 		})
 	}
 }
+
+func TestAgentReviewExplainsTheFirstBlockingCheck(t *testing.T) {
+	for _, tc := range []struct {
+		name, want string
+		change     func(*discovery.Snapshot)
+	}{
+		{"schema", "Linux host", func(s *discovery.Snapshot) { s.SchemaVersion = 2 }},
+		{"identity", "Linux host", func(s *discovery.Snapshot) { s.Host = "PRIVATE" }},
+		{"platform", "Linux host", func(s *discovery.Snapshot) { s.OS = "windows" }},
+		{"inventory", "Docker inventory incomplete", func(s *discovery.Snapshot) { s.Docker = false }},
+		{"role", "standalone Agent", func(s *discovery.Snapshot) { s.Role = "combined" }},
+		{"updater", "maintenance settings", func(s *discovery.Snapshot) { s.Maintenance.Installed = false }},
+		{"config", "maintenance settings", func(s *discovery.Snapshot) { s.Maintenance.ConfigKnown = false }},
+		{"core", "standalone Agent", func(s *discovery.Snapshot) { s.Maintenance.Core = true }},
+		{"pending", "Preserve the journal", func(s *discovery.Snapshot) { s.Maintenance.Pending = []string{"PRIVATE"} }},
+		{"Server", "Server address", func(s *discovery.Snapshot) { s.Maintenance.StatusURL = "https://PRIVATE.test/api/status" }},
+		{"timer unknown", "Check systemd", func(s *discovery.Snapshot) { s.Maintenance.TimerKnown = false }},
+		{"at boot", "disabled at boot", func(s *discovery.Snapshot) { s.Maintenance.Enabled = true }},
+		{"running", "inactive", func(s *discovery.Snapshot) { s.Maintenance.Active = true }},
+		{"policy", "Automatic Server updates", func(s *discovery.Snapshot) { s.Maintenance.PortainerAutoUpdate = true }},
+		{"maintenance", "Maintenance checks incomplete", func(s *discovery.Snapshot) { s.Issues = []string{"maintenance.PRIVATE"} }},
+		{"state", "healthy standalone Agent", func(s *discovery.Snapshot) { s.Containers[0].State = "exited" }},
+		{"rollback", "check recovery", func(s *discovery.Snapshot) { s.Containers[0].Name = "portainer_agent__stacksmith_previous" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			s := h.snapshots["alpha"]
+			tc.change(&s)
+			h.snapshots["alpha"] = s
+			if err := h.step("start:alpha"); err == nil || !strings.Contains(err.Error(), tc.want) ||
+				!strings.Contains(err.Error(), "alpha") || strings.Contains(err.Error(), "PRIVATE") ||
+				h.calls != 1 || len(h.plans) != 0 || len(h.applied) != 0 || h.stored.Status != "" {
+				t.Fatal(err, h.calls, h.plans, h.applied, h.stored.Status)
+			}
+		})
+	}
+}
+
+func TestReturnToSavedRolloutOnAStaleDecision(t *testing.T) {
+	h := newHarness(t)
+	h.must(t, "start:alpha")
+	before, calls := plan.Digest(h.stored), h.calls
+	for _, request := range []string{"start:bravo", "resume", "approve:" + plan.Digest("old"), "discard:" + plan.Digest("old")} {
+		err := h.step(request)
+		if _, ok := errors.AsType[ReviewError](err); !ok || h.calls != calls || len(h.applied) != 0 || plan.Digest(h.stored) != before {
+			t.Fatal(request, err, h.calls, h.applied)
+		}
+	}
+}
 func TestRejectUntrustedTargets(t *testing.T) {
 	h := newHarness(t)
 	for _, target := range []string{"start", "start:core", "start:", "start:bad", "approve:all", "next"} {
@@ -250,7 +300,8 @@ func TestManagementProof(t *testing.T) {
 		}
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(data))}, nil
 	})}}
-	ctx := context.Background()
+	var phases []string
+	ctx := progress.With(t.Context(), func(s string) { phases = append(phases, s) })
 	if v, err := m.status(ctx); err != nil || v != "2.99.2" {
 		t.Fatal(v, err)
 	}
@@ -261,5 +312,12 @@ func TestManagementProof(t *testing.T) {
 	a.ID = "different"
 	if m.check(ctx, 3, a) == nil {
 		t.Fatal("wrong remote agent accepted")
+	}
+	if !slices.Equal(phases, []string{"Checking the Portainer Server version",
+		"Checking Agent access in Portainer environment 3", "Checking Agent access in Portainer environment 3"}) {
+		t.Fatal(phases)
+	}
+	if _, err := m.status(progress.StepsOnly(ctx)); err != nil || len(phases) != 3 {
+		t.Fatal("quick checks reported as long waits", err, phases)
 	}
 }

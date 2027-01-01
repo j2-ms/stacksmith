@@ -254,6 +254,27 @@ sys.exit(1)
                 self.assertNotIn("sudo", text)
         self.assertEqual(len(calls.read_text().splitlines()), 1)
 
+        # On a return visit the operator already asked to find saved work.
+        # Explain the local check and pass only setup to sudo. A refused
+        # request must leave both private files and the service state alone.
+        self.write_inputs()
+        before = {path: path.stat().st_ino for path in ROOT.iterdir()}
+        with terminal([CLI, "setup"], env, 44, uid=uid) as term:
+            term.finish(1)
+            text = " ".join(term.transcript[term.stdout].decode().split())
+            for part in ("sudo", socket.gethostname(), "saved work"):
+                self.assertIn(part, text)
+            self.assertNotIn("> ", text)
+            self.assertNotIn(PRIVATE, text)
+        self.assertEqual(before, {path: path.stat().st_ino for path in ROOT.iterdir()})
+        self.assertFalse(STATE.exists())
+        args = ["setup", "--ascii"]
+        binding = [socket.gethostname(), installation, "direct", "-", args]
+        identity = hashlib.sha256(json.dumps(binding, separators=(",", ":")).encode()).hexdigest()
+        check = [str(CLI), "--local-task", "direct", identity, "-", *args]
+        self.assertEqual([json.loads(line) for line in calls.read_text().splitlines()],
+                         [["--", *protected], ["--", *check]])
+
     def check(self, code=0):
         result = self.run_cli("init", "server", "--check", "--json", code=code)
         report = json.loads(result.stdout)
@@ -288,6 +309,21 @@ sys.exit(1)
             result = self.run_cli("init", "server", "--check", code=2)
             for name in [*VOLUMES, NETWORK, "127.0.0.2:8082", IP + ":443", IP + ":80"]:
                 self.assertIn(name, result.stdout)
+            terminal = runpy.run_path("/fixture/terminal.py")["Terminal"]
+            env = {"TERM": "dumb", "PATH": "/usr/local/bin:/usr/bin:/bin"}
+            with terminal([CLI, "init"], env, 44) as term:
+                first = term.question()
+                self.assertIn("Type details", first)
+                self.assertNotIn("Combined", first)
+                (MOCK / "inventory-called").unlink()
+                term.send("details\n")
+                all_findings = term.question()
+                for name in [*VOLUMES, NETWORK, "127.0.0.2:8082", IP + ":443", IP + ":80"]:
+                    self.assertIn(name, all_findings)
+                self.assertNotIn("Combined", all_findings)
+                self.assertFalse((MOCK / "inventory-called").exists())
+                term.send("\n")
+                term.finish()
             # Doctor remains a health check, without readiness conflicts.
             self.assertIn("init server --check", self.run_cli("doctor").stdout)
             self.assertFalse(ROOT.exists() or STATE.exists())

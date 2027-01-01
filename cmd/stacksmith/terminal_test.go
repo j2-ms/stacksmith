@@ -48,8 +48,21 @@ func TestEveryHelpTopicStaysOfflineAtAllWidths(t *testing.T) {
 					t.Fatalf("%q: %v", name, err)
 				}
 				got := out.String()
-				if !strings.Contains(got, "Example\n") || strings.ContainsAny(got, "\x1b·") || strings.Contains(got, "[unsafe value omitted]") {
+				if !strings.Contains(got, "stacksmith ") || strings.ContainsAny(got, "\x1b·") || strings.Contains(got, "[unsafe value omitted]") {
 					t.Fatalf("%q at %d columns: %s", name, width, got)
+				}
+				commands := map[string]bool{}
+				for line := range strings.SplitSeq(got, "\n") {
+					if !strings.HasPrefix(line, "stacksmith ") && !strings.HasPrefix(line, "sudo stacksmith ") {
+						continue
+					}
+					if commands[line] {
+						t.Fatalf("%q repeated %q at %d columns: %s", name, line, width, got)
+					}
+					commands[line] = true
+				}
+				if len(commands) == 0 {
+					t.Fatalf("%q has no example at %d columns: %s", name, width, got)
 				}
 			}
 		}
@@ -195,7 +208,7 @@ func TestFirstUpdateHelpFollowsTheInstalledVersion(t *testing.T) {
 			got := strings.Join(strings.Fields(out.String()), " ")
 			for _, want := range []string{
 				"v0.5.0 or v0.6.0", "docs/release.md#prepare-the-first-update",
-				"save the full preview privately", "original tool cannot export a newer review",
+				"saves a private review on the host", "even if the recovery tool is missing or outdated",
 				"current tool installed", "sudo stacksmith-recover export",
 			} {
 				if !strings.Contains(got, want) {

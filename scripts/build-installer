@@ -5,6 +5,29 @@
 set -euo pipefail
 cd -- "$(dirname -- "$0")"
 awk '
+  # The pinned launcher keeps its own progress. Its signed child checks
+  # both binaries, but should not announce each file or a second result.
+  $0 == "verify_assets() {" {
+    if (++phases != 1) exit 1
+    print
+    print "  phase \"Checking the signed release for Linux amd64 and arm64\""
+    next
+  }
+  $0 == "      phase \"Downloading $item\"" ||
+  $0 == "  phase \"Verifying $file\"" ||
+  $0 == "  phase \047Checking Cosign against its pinned SHA-256\047" ||
+  $0 == "  phase \047Comparing both binaries with the signed checksum list\047" ||
+  $0 == "  phase \047Checking the verified native CLI version\047" ||
+  $0 == "  phase \047Installing the CLI without overwriting an existing path\047" {
+    skipped++
+    next
+  }
+  $0 == "  printf \047Verified Stacksmith Core %s, commit %s.\\n\047 \"$tag\" \"$commit\"" ||
+  $0 == "  printf \047Signed files and bundles: %s\\n\047 \"${files[*]}\"" ||
+  $0 == "  printf \047Exact SHA256SUMS match for Linux amd64 and arm64.\\n\047" {
+    summaries++
+    next
+  }
   # Only the signed installer reads new review formats. Preserve the exact
   # expiry and receipt checks for old reviews, including fractional seconds.
   # These edits are anchored to exact lines in the immutable launcher.
@@ -46,5 +69,8 @@ awk '
     }
   }
   { print }
-  END { if (hooks != 1 || !size || schemas != 1 || windows != 1 || starts != 1 || discards != 1) exit 1 }
+  END {
+    if (phases != 1 || skipped != 6 || summaries != 3) exit 1
+    if (hooks != 1 || !size || schemas != 1 || windows != 1 || starts != 1 || discards != 1) exit 1
+  }
 ' start

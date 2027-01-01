@@ -117,7 +117,7 @@ func newConfig(s discovery.Snapshot, urlData []byte) ([]byte, error) {
 	u, err := url.Parse(value)
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawPath != "" ||
 		(u.Path != "" && u.Path != "/" && u.Path != "/api/status") {
-		return nil, errors.New("status-url must identify the trusted Portainer HTTPS endpoint without credentials")
+		return nil, errors.New("Set status-url to the trusted Portainer HTTPS address without credentials.")
 	}
 	cfg := config{StatusURL: "https://" + u.Host + "/api/status"}
 	if s.Role == "server" || s.Role == "combined" {
@@ -170,54 +170,54 @@ func configFields(data []byte, fields map[string]any) bool {
 func prepare(s discovery.Snapshot, target string, cfgBytes []byte, verify func(string) (recovery.VerifiedBackup, error)) (Change, error) {
 	fail := func(message string) (Change, error) { return Change{}, errors.New(message) }
 	if s.OS != "linux" || !s.Docker || s.Role == "unknown" || s.Role == "" {
-		return fail("maintenance requires a complete Linux inventory and a recognized server or agent")
+		return fail("Check Docker access and identify the Portainer Server or Agent on this Linux host.")
 	}
 	m := s.Maintenance
 	if len(m.Pending) > 0 {
-		return fail("pending maintenance journal requires original recovery procedure")
+		return fail("Maintenance was interrupted. Keep the original journal and rollback containers. Resolve recovery with the owner first.")
 	}
 	if m.ServiceRunning() {
-		return fail("maintenance service running. Let it finish and review the outcome before continuing")
+		return fail("Maintenance is running. Wait for it to finish and check the result.")
 	}
 	for _, issue := range s.Issues {
 		if strings.HasPrefix(issue, "maintenance.") {
-			return fail("resolve incomplete maintenance discovery before making changes")
+			return fail("Maintenance checks are incomplete. Review status and the private updater files before making changes.")
 		}
 	}
 	if target == "install" && m.Installed {
 		return fail("Maintenance files already exist. Check this host with stacksmith status before changing the installation.")
 	}
 	if target != "install" && (!m.Installed || !m.ConfigKnown) {
-		return fail("existing maintenance configuration is required")
+		return fail("Cannot read the installed updater settings. Check maintenance on this host.")
 	}
 	cfg, valid := parseConfig(cfgBytes)
 	if !valid {
-		return fail("unsupported maintenance configuration")
+		return fail("Check the format of the installed updater settings.")
 	}
 	if target != "install" && cfg.StatusURL != m.StatusURL {
-		return fail("maintenance configuration changed since discovery")
+		return fail("The updater settings changed during inspection. Review them again.")
 	}
 	c := Change{Target: target, ConfigDigest: sum(cfgBytes), config: cfgBytes}
 	var server, proxy, agent *discovery.Container
 	for i := range s.Containers {
 		x := &s.Containers[i]
 		if x.Name == "portainer_agent__stacksmith_previous" {
-			return fail("resolve the previous agent transaction before continuing")
+			return fail("A previous Agent remains. Preserve it and check the recovery journal.")
 		}
 		switch x.Kind {
 		case "portainer":
 			if server != nil {
-				return fail("ambiguous server identity")
+				return fail("Multiple Portainer Servers found. Check which one belongs to this installation.")
 			}
 			server = x
 		case "traefik":
 			if proxy != nil {
-				return fail("ambiguous Traefik identity")
+				return fail("Multiple Traefik routers found. Check which one belongs to this installation.")
 			}
 			proxy = x
 		case "agent":
 			if agent != nil {
-				return fail("ambiguous agent identity")
+				return fail("Multiple Portainer Agents found. Check which one belongs to this installation.")
 			}
 			agent = x
 		}
@@ -225,7 +225,7 @@ func prepare(s discovery.Snapshot, target string, cfgBytes []byte, verify func(s
 	c.WithAgent = agent != nil
 	if agent != nil {
 		if agent.Name != "portainer_agent" || !agentVersion.MatchString(agent.Image) || agent.State != "running" || agent.Project != "" || len(agent.Volumes) > 0 {
-			return fail("agent must be a running standalone portainer_agent with a numeric version and bind mounts only")
+			return fail("Check that portainer_agent runs as a standalone container with a numeric version and only bind mounts.")
 		}
 		loopback := false
 		for _, p := range agent.Ports {
@@ -234,7 +234,7 @@ func prepare(s discovery.Snapshot, target string, cfgBytes []byte, verify func(s
 			}
 		}
 		if !loopback {
-			return fail("agent requires 127.0.0.1:9001 for updater health verification")
+			return fail("The updater needs the Agent health check at 127.0.0.1:9001. Check the private port mapping.")
 		}
 	}
 	if cfg.Core != nil {
@@ -244,16 +244,16 @@ func prepare(s discovery.Snapshot, target string, cfgBytes []byte, verify func(s
 		}{{server, "portainer", "portainer/portainer-ce:latest"}, {proxy, "traefik", "traefik:latest"}} {
 			x := entry.x
 			if x == nil || x.State != "running" || x.Project != cfg.Core.Project || x.Project == "" || x.Name != "stacksmith_"+entry.service || x.Service != entry.service || x.Image != entry.image || x.ConfigHash == "" {
-				return fail("running core service identity or Compose ownership is unclear")
+				return fail("Cannot identify the managed " + entry.service + " container. Check the running image and Compose project.")
 			}
 		}
 	} else if !c.WithAgent {
-		return fail("neither a managed core project nor a standalone agent was found")
+		return fail("No managed Compose project or standalone Agent found.")
 	}
 	c.ScriptDigest = sum(script(c.WithAgent, "", ""))
 	isLegacy := m.ScriptSHA256 == sum(lf(legacy))
 	if target != "install" && m.ScriptSHA256 != c.ScriptDigest && !isLegacy {
-		return fail("unrecognized maintenance script; preserve it and review the installation")
+		return fail("Unrecognized updater script. Preserve it and review the installation with the owner.")
 	}
 	c.Impact = plan.Impact{
 		Changes: []string{}, Preserves: []string{"application stacks and data", "existing Tailscale Serve configuration"},
@@ -263,7 +263,7 @@ func prepare(s discovery.Snapshot, target string, cfgBytes []byte, verify func(s
 	if version, ok := strings.CutPrefix(target, "agent-v"); ok {
 		if !ValidTarget(target) || cfg.Core != nil || s.Role != "agent" ||
 			!m.Disabled() || !c.WithAgent {
-			return fail("a rollout requires a numeric target, agent-only configuration and inactive, disabled maintenance timer")
+			return fail("An Agent rollout needs a numeric version, an Agent-only host and a timer that is inactive and disabled at boot.")
 		}
 		c.Impact.Changes = []string{"Require Portainer Server " + version + " before changing this agent"}
 		target = "update"
@@ -286,7 +286,7 @@ func prepare(s discovery.Snapshot, target string, cfgBytes []byte, verify func(s
 			return fail("Scheduled maintenance is already enabled. See stacksmith status for the next run.")
 		}
 		if isLegacy || !m.Disabled() || cfg.Core != nil && cfg.Core.PortainerAutoUpdate {
-			return fail("enable is limited to the inactive Core timer without server auto-updates")
+			return fail("Only a paused Stacksmith timer with automatic Server updates off can resume here.")
 		}
 		c.Impact.Changes = []string{"enable persistent daily systemd maintenance at 04:00 UTC plus up to 15 minutes; a missed run may start immediately"}
 		c.Impact.Verification = append(c.Impact.Verification, "check timer activation")
@@ -321,7 +321,7 @@ func prepare(s discovery.Snapshot, target string, cfgBytes []byte, verify func(s
 		}
 	case "update-server":
 		if cfg.Core == nil || !digest.MatchString(server.ImageID) || !plan.ValidID.MatchString(server.ID) {
-			return fail("server update requires a recognized core project and image ID")
+			return fail("Cannot confirm the Portainer Server image and Compose project. Check the running service.")
 		}
 		c.ServerImage = server.ImageID
 		c.ServerID = server.ID
@@ -330,7 +330,7 @@ func prepare(s discovery.Snapshot, target string, cfgBytes []byte, verify func(s
 			return Change{}, err
 		}
 		if !plan.ValidID.MatchString(proof.Digest) || !time.Now().Before(proof.Expires) {
-			return fail("Portainer update requires a recent verified backup for the running server image")
+			return fail("Check for a verified backup under 24 hours old for this running Portainer Server image.")
 		}
 		c.Receipt, c.backupExpires = proof.Digest, proof.Expires
 		c.Impact.Changes = []string{"pull Portainer CE latest and replace the server if the image changes"}
@@ -347,7 +347,7 @@ func prepare(s discovery.Snapshot, target string, cfgBytes []byte, verify func(s
 			"Apps, the CLI and scheduling stay in place.",
 		)
 	default:
-		return fail("unknown maintenance operation")
+		return fail("Choose maintenance install, enable, disable or update.")
 	}
 	if target == "update" || target == "update-server" {
 		c.Services = make(map[string][2]string)

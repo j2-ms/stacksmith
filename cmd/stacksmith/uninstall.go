@@ -5,6 +5,7 @@ import (
 	"errors"
 	"regexp"
 	"slices"
+	"strings"
 
 	"github.com/j2-ms/cli"
 	"github.com/j2-ms/stacksmith/internal/cliupdate"
@@ -85,21 +86,26 @@ func (g *guide) chooseRemoval(x control.RemovalReport) error {
 	var view bytes.Buffer
 	p := g.p
 	p.out = &view
-	p.removal(x)
-	p.raw("")
+	if !x.LocalChecksPassed || !x.Clear() {
+		p.title("CLI-only removal is blocked")
+		for _, reason := range slices.Concat(x.Blockers, x.Unavailable) {
+			p.detail(explanation(reason))
+		}
+		p.raw("")
+	}
 	choices := cli.Section{Title: "What do you want to review on " + x.Host + "?"}
 	if x.LocalChecksPassed && x.Clear() {
-		choices.Commands = append(choices.Commands, cli.Command{Text: "cli", Description: "Remove just the command."})
+		choices.Commands = append(choices.Commands, cli.Command{Text: "cli", Description: "Remove just the command. Keep services running."})
 	}
 	choices.Commands = append(choices.Commands,
-		cli.Command{Text: "services", Description: "Retire managed services and schedules. Keep the CLI."},
-		cli.Command{Text: "all", Description: "Retire managed services and schedules, then remove the CLI."},
+		cli.Command{Text: "services", Description: "Stop and remove managed services and schedules. Keep the CLI."},
+		cli.Command{Text: "all", Description: "Remove those services, schedules and the CLI."},
 	)
 	p.sections(choices)
 	p.text("All choices keep settings, credentials, volumes, backups and history.")
-	p.text("Check external jobs, other hosts and Portainer registrations with their owners before continuing.")
+	p.text("For a separate erasure review, cancel and use uninstall all --purge --plan.")
+	p.title("Type a choice. Enter cancels.")
 	for {
-		p.title("Type a choice to review it. Enter cancels.")
 		s, err := g.readDecision(&view)
 		if err != nil || s == "" {
 			return err
@@ -113,99 +119,122 @@ func (g *guide) chooseRemoval(x control.RemovalReport) error {
 		case "services", "all":
 			return g.task([]string{"uninstall", s})
 		default:
-			g.diag.warn("Type a choice from the list. Enter cancels.")
+			g.diag.warn("Choose from the list or press Enter to cancel.")
 		}
 	}
 }
 
-func (p printer) offlineRemoval(target, id string) {
-	p.title("If the terminal disconnects")
-	if target != "services" {
-		p.text("Check the exact installed path, then look for other shell copies.")
-		p.raw("ls -ld /usr/local/bin/stacksmith")
-		p.raw("type -a stacksmith")
+func (p printer) removalReview(x plan.Plan, lines []string) {
+	target := x.Request.Target
+	if target == "purge" {
+		p.title(x.Host + p.sep() + "Permanent removal. No undo.")
+	} else {
+		p.title(x.Host + p.sep() + "Review " + removalName(target))
+	}
+	for _, line := range lines {
+		if label, body, ok := strings.Cut(line, ": "); ok {
+			p.heading(label)
+			p.text(body)
+		} else {
+			p.detail(line)
+		}
 	}
 	if target == "purge" {
-		p.text("Keep the review privately off this host. Erasure removes local evidence last. Missing records alone cannot confirm completion.")
+		p.heading("Save first")
+		p.text("Test the backup and store its password separately. Secure the journal, recovery receipts and this inventory off-host.")
+		p.text("Private inventory and receipt stay here")
+		p.raw(control.ErasureDirectory(x.ID))
 	}
-	if plan.ValidID.MatchString(id) {
-		p.title("Single-use plan ID")
-		p.raw(id)
-		p.text("Look up this removal in the private journal. A start without a final result needs investigation.")
+}
+
+func (p printer) offlineRemoval(target, id string) {
+	if target == "purge" || target == "" {
+		p.heading("Check the private removal record")
+		if plan.ValidID.MatchString(id) {
+			p.raw(control.ErasureDirectory(id))
+		} else {
+			p.text("For erasure, match the host and review under /root/stacksmith-removal-*. Check the operation journal for other removals.")
+		}
+		p.text("Missing files or a missing journal cannot confirm erasure.")
+	} else if plan.ValidID.MatchString(id) {
+		p.heading("Check the journal on the original host")
 		p.raw("sudo grep -F " + id + " /var/lib/stacksmith/operations.jsonl")
+	} else {
+		p.text("Check the last confirmed step in the journal")
+		p.raw("/var/lib/stacksmith/operations.jsonl")
 	}
-	if target != "cli" {
-		p.text("Check the reviewed containers, networks, volumes and systemd units independently.")
-		p.raw(removalGuide)
+	if target != "services" {
+		p.raw("ls -ld " + cliupdate.InstalledPath)
 	}
+	p.raw(removalGuide + "#check-a-disconnect-without-stacksmith")
 }
 
 func (p printer) erasureDecision(x plan.Plan, o options) {
 	if p.guided || o.host != "" || o.all || !x.Matches(x.ID) || !eraseHost.MatchString(x.Host) {
 		return
 	}
-	p.warn("Permanent loss. Save independent backups and the review first. The next command authorizes erasure without another question.")
+	p.raw("")
+	p.warn("This command erases the reviewed data immediately without another question.")
 	p.command(o.command("apply", "--plan", x.ID, "--erase", x.Host)...)
 }
 
-func (p printer) removalReceipt(x control.Receipt) {
+func (p printer) removalReceipt(x control.Receipt, verbose bool) {
 	switch x.Target {
 	case "cli":
 		p.title(x.Host + p.sep() + "Removed the CLI only.")
-		p.text("No services stopped. Settings, schedules, backups and journals remain.")
+		p.text("Services, settings, schedules, backups and history remain.")
 	case "services":
-		p.title(x.Host + p.sep() + "Retired the reviewed services. The CLI remains.")
+		p.title(x.Host + p.sep() + "Removed the reviewed services. The CLI remains.")
 	case "all":
-		p.title(x.Host + p.sep() + "Retired the reviewed services and removed the CLI.")
+		p.title(x.Host + p.sep() + "Removed the reviewed services and CLI.")
 	case "purge":
-		p.title(x.Host + p.sep() + "Removed the CLI and erased the reviewed local data.")
-		p.text("Keep the private off-host review. The local journal has been erased.")
+		p.title(x.Host + p.sep() + "Removed Stacksmith and erased the reviewed local data.")
+		p.text("Private receipt")
+		p.raw(control.ErasureDirectory(x.ID) + "/receipt.json")
 	default:
 		p.warn("Check the removal scope and receipt on this host.")
 		return
 	}
-	if x.Target != "cli" {
-		if r := x.Retirement; r != nil {
-			if len(r.Reviewed) > 0 {
-				p.title("Confirmed retired")
-				for _, name := range r.Reviewed {
-					p.raw(name)
-				}
-			}
-			if len(r.Volumes) > 0 {
-				title := "Retained Docker volumes"
-				if x.Target == "purge" {
-					title = "Confirmed erased Docker volumes"
-				}
-				p.title(title)
-				for _, v := range r.Volumes {
-					p.raw(v.Name)
-				}
-			}
-		}
-		if x.Target != "purge" {
-			p.text("Retained private settings, volumes, backups and history.")
+	if x.Target == "services" || x.Target == "all" {
+		p.text("Settings, volumes, backups and history remain.")
+		if verbose {
 			p.raw("/etc/stacksmith")
 			p.raw("/var/lib/stacksmith")
 		}
-		p.text("Applications, independent backups and external records remain. Review DNS, credentials, observer readers and Portainer registration with their owners.")
-		p.raw(removalGuide)
 	}
-	if x.Target != "services" {
-		p.text("Check the installed path and other copies separately.")
-		p.raw("ls -ld " + cliupdate.InstalledPath)
-		p.raw("type -a stacksmith")
+	if r := x.Retirement; r != nil {
+		if verbose && len(r.Reviewed) > 0 {
+			p.field("Removed", strings.Join(r.Reviewed, ", "))
+		}
+		if verbose && len(r.Volumes) > 0 {
+			label := "Retained volumes"
+			if x.Target == "purge" {
+				label = "Erased volumes"
+			}
+			p.heading(label)
+			for _, v := range r.Volumes {
+				p.raw(v.Name)
+			}
+		}
+		if r.Role == "combined" || r.Role == "agent" {
+			p.text("Remove the Agent registration in Portainer and check shared credentials.")
+		}
+		if r.Role == "combined" || r.Role == "server" {
+			p.text("Review unused DNS records and revoke unused credentials with their providers.")
+		}
+		if r.Observer {
+			p.text("Revoke unused access to the health report.")
+		}
 	}
-	p.text("Removal ID")
-	p.raw(x.ID)
+	if verbose && x.Target != "purge" && plan.ValidID.MatchString(x.ID) {
+		p.text("Removal ID")
+		p.raw(x.ID)
+	}
 }
 
 func (p printer) deferredRemoval(x plan.Plan) {
-	p.text("The earlier interruptions still need independent review. Do not apply their IDs.")
-	p.text("Review the new removal with the owner")
-	p.raw(sudoCLI + "work " + x.ID)
-	p.text("Only after both of you confirm the handoff, this starts removal without another question")
+	p.text("Review the interruptions with the owner. Do not apply their IDs.")
+	p.text("Only after confirming the handoff, this starts removal without another question")
 	p.raw(sudoCLI + "apply --plan " + x.ID)
-	p.text("To abandon only this unused removal instead")
-	p.raw(sudoCLI + "work discard " + x.ID)
+	p.text("Use the new ID above with work ID to inspect it or work discard ID to abandon it.")
 }

@@ -3,13 +3,13 @@ package cliupdate
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/j2-ms/stacksmith/internal/plan"
-	"github.com/j2-ms/stacksmith/internal/progress"
 	"github.com/j2-ms/stacksmith/internal/state"
 	"github.com/j2-ms/stacksmith/scripts"
 )
@@ -45,7 +45,6 @@ func InspectRecoveryTool() (string, error) {
 // host lock. Never execute a proposed release's helper. Use the exact copy
 // embedded in this updater to install or migrate a reviewed predecessor.
 func (c *Change) PrepareRecovery(ctx context.Context, id string) error {
-	progress.Report(ctx, "Preparing offline recovery before replacement")
 	got, err := InspectRecoveryTool()
 	want := embeddedTool()
 	if c.needsRecoveryTool {
@@ -56,12 +55,15 @@ func (c *Change) PrepareRecovery(ctx context.Context, id string) error {
 	}
 	if c.needsRecoveryTool {
 		if err := installRecovery(ctx, got); err != nil {
-			return errors.New("Cannot confirm offline recovery. The CLI is unchanged. Check the recovery tool, retained copies, Python 3.10 and free space in /usr/local/bin.")
+			return fmt.Errorf("%w Check the recovery tool, retained copies, Python 3.10 and free space in /usr/local/bin.", ErrRecoverySetup)
 		}
 	}
 	c.reviewID = id
 	if !c.checkRecovery(ctx, "--arm") {
-		return errors.New("Cannot confirm offline recovery. The CLI is unchanged. Have the administrator check stacksmith-recover and the private review on this host.")
+		if c.needsRecoveryTool {
+			return fmt.Errorf("%w Check stacksmith-recover and the private review on this host.", ErrRecoverySetup)
+		}
+		return errors.New("Cannot confirm offline recovery. Check stacksmith-recover and the private review on this host.")
 	}
 	return nil
 }

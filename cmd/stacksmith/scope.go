@@ -72,7 +72,7 @@ func (o *options) validateScope(args []string) error {
 		}
 	case "version":
 		if target != "" || o.host != "" || o.all {
-			return errors.New("Version shows this copy of Stacksmith. Use stacksmith --version without a target.")
+			return errors.New("Version shows this copy of Stacksmith. Use stacksmith -v without a target.")
 		}
 	case "rollout":
 		if err := rolloutAction(target); err != nil {

@@ -25,7 +25,7 @@ func TestSelectedHelpKeepsTheTaskAndInventory(t *testing.T) {
 		{"help plan adopt --host cedar", "plan adopt --host cedar"},
 		{"help plan adopt --component applications --host cedar", "plan adopt --component applications --host cedar"},
 		{"adopt --component traefik --plan --fleet --help", "plan adopt --component traefik --fleet"},
-		{"help plan restore paperless@SNAPSHOT --host cedar", "plan restore APP@SNAPSHOT --host cedar"},
+		{"help plan restore paperless@SNAPSHOT --host cedar", "plan restore paperless@SNAPSHOT --host cedar"},
 	} {
 		o, err := parse(append(strings.Fields(tc.request), "--inventory", file))
 		if err != nil {

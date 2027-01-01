@@ -1,8 +1,8 @@
 package main
 
 import (
-	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/j2-ms/cli"
@@ -60,7 +60,7 @@ func checkName(f discovery.Finding, host string) string {
 	if name == "" {
 		name = "Unrecognized check"
 	}
-	if f.Resource != "" && (f.Resource != host || strings.HasPrefix(f.ID, "container.")) {
+	if f.Resource != "" && (f.Resource != host || f.ID == "maintenance.pending" || strings.HasPrefix(f.ID, "container.")) {
 		name += ": " + f.Resource
 	}
 	return name
@@ -70,27 +70,22 @@ func (r report) evidence(f discovery.Finding) string {
 	if problem := r.problem(f); problem != "" {
 		return problem
 	}
-	if f.Status == "unverified" && r.workstation() {
-		return "Check this on the Linux host."
-	}
 	if f.Status == "unverified" {
 		switch f.ID {
 		case "adoption.baseline":
-			return "The baseline or current inventory was unavailable. Ask the administrator to check both before relying on a comparison."
+			return "Ask the administrator to check the saved baseline and current inventory."
 		case "inventory.docker":
-			return "The total is unknown. Check Docker access before setup or adoption."
+			return "Wait for a complete inventory before setup or recording a baseline."
 		case "maintenance.journal-unreadable":
-			return "The journal could not be read. An update may be unfinished. Ask the administrator to check for interrupted maintenance before upgrading."
+			return "An update may be unfinished. Have an administrator check the journal before upgrading."
 		case "maintenance.timer-unknown", "maintenance.service-unknown":
-			return coverageGap(f.ID) + " Check the systemd units before changing the schedule."
+			return "Check the systemd units before changing the schedule."
 		case "maintenance.config-invalid", "maintenance.config-unreadable", "maintenance.script-unreadable":
 			return coverageGap(f.ID) + " Ask the administrator to verify the updater before running it."
 		case "tailscale.serve-unknown", "tailscale.address-invalid", "tailscale.status-unknown":
-			return coverageGap(f.ID) + " Check Tailscale on this host before relying on private access."
+			return "Check Tailscale on this host before relying on private access."
 		case "traefik.dashboard":
-			return "Dashboard access controls could not be confirmed. Check the middleware and external access policy with the owner."
-		case "docker.unavailable", "docker.list-incomplete", "docker.inspect-incomplete", "docker.metadata-incomplete", "docker.inventory-changed":
-			return coverageGap(f.ID) + " Check the Docker service and repeat the inventory."
+			return "Check the middleware and external access policy with the owner."
 		}
 		if gap := coverageGap(f.ID); gap != "" {
 			return gap
@@ -105,14 +100,19 @@ func (r report) evidence(f discovery.Finding) string {
 	return "No supporting details reported. Check this resource on the host."
 }
 
-// Supply every counted observation, including passes. Repeated findings
-// identify each affected resource, but need a common explanation only once.
+// Supply every counted observation, including passes. Add evidence to its
+// own row so a long report never separates a problem from its explanation.
 // Never reorder or mutate the structured report supplied to scripts.
 func (p printer) findings(r report, o options) bool {
-	host := p.observationHeading(o, r.Host, "Health and access")
 	if r.workstation() {
-		p.warn("Local host checks require Linux.")
+		p.observationHeading(o, r.Host, "Local host checks require Linux.")
+		return false
 	}
+	host := p.observationHeading(o, r.Host, "Health and access")
+	return p.healthChecks(r, o, host)
+}
+
+func (p printer) healthChecks(r report, o options, host string) bool {
 	if len(r.Findings) == 0 {
 		p.warn("No checks reported. Docker inventory unknown. Check the host directly.")
 		return false
@@ -138,8 +138,17 @@ func (p printer) findings(r report, o options) bool {
 	var checks []cli.Check
 	var recommendations []string
 	var inventory string
+	var needsReview bool
 	var lastID, lastStatus, lastDetail string
+	if o.verbose {
+		counts := make(map[string]int)
+		for _, f := range findings {
+			counts[f.Status]++
+		}
+		p.counts(counts)
+	}
 	for _, f := range findings {
+		needsReview = needsReview || f.Status != "passed"
 		if f.ID == "inventory.docker" {
 			inventory = f.Status
 		}
@@ -148,15 +157,35 @@ func (p printer) findings(r report, o options) bool {
 		if state := conditions[f.Resource]; f.ID == "container.health" && state != "" {
 			name += ": " + state
 			detail = "Check its logs."
-		} else if !o.verbose && f.Status != "passed" {
+		} else if f.Status != "passed" || o.verbose && f.ID != "inventory.docker" {
 			detail = r.evidence(f)
 		}
 		// Only adjacent identical observations can share an explanation.
 		// A different state between two failures changes what "above" means.
 		repeated := lastID == f.ID && lastStatus == f.Status && lastDetail == detail
 		lastID, lastStatus, lastDetail = f.ID, f.Status, detail
-		if repeated || o.verbose {
+		if repeated {
 			detail = ""
+		}
+		if o.verbose {
+			// A check ID must survive copying from even a 20-column SSH
+			// window. Wrapping it inside the check name can change the ID.
+			if !repeated {
+				p.raw("")
+			}
+			p.title(explanationLabel(f.Status) + " " + name)
+			id := "Check ID: " + f.ID
+			if f.Severity != "" {
+				id += " (" + f.Severity + ")"
+			}
+			p.raw(id)
+			if detail != "" {
+				p.text(detail)
+			}
+			continue
+		}
+		if checkNames[f.ID] == "" {
+			name += " (" + f.ID + ")"
 		}
 		if f.Status == "recommendation" {
 			if detail != "" {
@@ -169,25 +198,9 @@ func (p printer) findings(r report, o options) bool {
 	}
 	p.sections(cli.Section{Checks: checks})
 	if len(recommendations) > 0 {
-		title := fmt.Sprintf("%d recommendations", len(recommendations))
-		if len(recommendations) == 1 {
-			title = "1 recommendation"
-		}
-		p.raw("")
-		p.sections(cli.Section{Title: title, Text: recommendations})
-	}
-	if o.verbose {
-		p.raw("")
-		p.title("Evidence on " + host)
-		for _, f := range findings {
-			scope := f.Resource
-			if scope == "" {
-				scope = host
-			}
-			p.raw(f.ID)
-			p.field("Scope", scope)
-			p.field("Result", strings.TrimSpace(f.Status+" "+f.Severity))
-			p.text(r.evidence(f))
+		p.heading(checkCount("recommendation", len(recommendations)))
+		for _, item := range recommendations {
+			p.text(item)
 		}
 	}
 	if r.snapshot != nil {
@@ -209,18 +222,35 @@ func (p printer) findings(r report, o options) bool {
 	} else if inventory != "passed" {
 		p.warn("No Docker inventory evidence was reported. Check status on " + host + ".")
 	}
-	if !r.workstation() {
-		p.text("Check browser sign-in and any authenticated Agent connection in Portainer separately.")
+	return needsReview && !o.verbose
+}
+
+func checkCount(status string, n int) string {
+	if status == "recommendation" && n != 1 {
+		status += "s"
 	}
-	return !o.verbose
+	return strconv.Itoa(n) + " " + status
+}
+
+func explanationLabel(status string) string {
+	switch status {
+	case "failed":
+		return "Failed"
+	case "passed":
+		return "Passed"
+	case "recommendation":
+		return "Recommendation"
+	default:
+		return "Unverified"
+	}
 }
 
 // A brief stays shareable without copying a private inventory path into
 // stdout. Keep the selection and explain when to provide that path again.
 func (p printer) investigateBrief(o options, connection string) {
-	task, label := "doctor", "Investigate the counts"
+	task, label := "doctor", "Identify affected resources"
 	if !o.verbose {
-		task, label = "brief", "Check counts again"
+		task, label = "brief", "Show counts by check"
 	} else {
 		p.text("Doctor names resources. Review its output before sharing.")
 	}
@@ -234,7 +264,10 @@ func (p printer) investigateBrief(o options, connection string) {
 		p.text("Replace FILE with the same private inventory path.")
 		args = append(args, "--inventory", "FILE")
 	}
-	label += connection
+	p.briefNext(label+connection, args...)
+}
+
+func (p printer) briefNext(label string, args ...string) {
 	// A custom executable path may name the operator or the directory
 	// containing the inventory. In that case show only the arguments.
 	if p.executable != nil {

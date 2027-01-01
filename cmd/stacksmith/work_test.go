@@ -20,7 +20,7 @@ func TestWorkRejectsRemoteAndChangeOptions(t *testing.T) {
 	cases := []string{
 		"work --host probe --inventory should-not-open.yml", "work --fleet", "work removal --host probe",
 		"work --catalog /private", "work --config /private", "work --plan", "work short",
-		"work removal extra", "work --reconciled " + strings.Repeat("b", 64),
+		"work removal extra", "work discard", "work --reconciled " + strings.Repeat("b", 64),
 	}
 	if runtime.GOOS != "linux" || os.Geteuid() != 0 {
 		cases = append(cases, "work", "work removal")
@@ -104,7 +104,7 @@ func TestResumeUsesListedIDAndCannotApplyBySelection(t *testing.T) {
 			}
 			text := out.String()
 			if strings.Count(text, "compute: Saved work") != 1 || !strings.Contains(text, "Enter a record number") ||
-				!strings.Contains(strings.Join(strings.Fields(text), " "), "Ready to review (nothing started)") || strings.Contains(text, "Saved work (read only)") {
+				!strings.Contains(text, "Ready to review") || strings.Contains(text, "Saved work (read only)") {
 				t.Fatal("resume must identify the host and explain how to open a record", text)
 			}
 			if strings.Contains(text, "\n"+id+"\n") != strings.Contains(tc.input, "details") || strings.Contains(text, "apply --plan") || strings.Contains(text, "Decision") ||
@@ -140,10 +140,50 @@ func TestResumeVerboseIncludesOlderWorkInOneReport(t *testing.T) {
 			t.Fatal(code, out.String())
 		}
 		text := out.String()
-		if strings.Contains(text, recent.ID) != all || strings.Count(text, "> ") != 1 ||
-			!strings.Contains(text, "routine service update") || strings.Contains(text, older.ID) != all ||
+		if strings.Contains(text, recent.ID) || strings.Count(text, "> ") != 1 ||
+			!strings.Contains(text, "routine service update") || strings.Contains(text, older.ID) ||
+			strings.Contains(text, "2. ") != all || strings.Contains(text, "expired") != all ||
+			strings.Contains(text, recent.Created.UTC().Format("15:04:05")) != all ||
 			strings.Contains(text, "Approval expiry") != all || strings.Contains(text, "resume --verbose") == all {
 			t.Fatal(command, text)
+		}
+	}
+}
+
+func TestWorkEvidenceIsAvailableWithoutInvitingUnsafeActions(t *testing.T) {
+	_, x := stableReviewFixture(t)
+	item := savedItem(x)
+	item.Explanation = "Apply rechecks the host, executable and inputs. If any have changed, review a fresh plan."
+	for _, width := range []int{20, 44, 80} {
+		for _, state := range []string{"ready", "foreign", "blocked", "started", "missing plan", "failed", "applied", "discarded", "uncertain"} {
+			record := savedList(item)
+			current := &record.Items[0]
+			switch state {
+			case "foreign":
+				current.Host = "old-host"
+			case "blocked":
+				record.Unavailable = []string{"Journal unavailable"}
+			case "started":
+				current.Marker, current.Journal = "present", "started"
+			case "missing plan":
+				current.Impact = nil
+			case "ready":
+			default:
+				current.Status, current.Explanation = state, ""
+			}
+			var out bytes.Buffer
+			p := printer{out: &out, width: width, ascii: true}
+			p.render(record, options{args: []string{"work", item.ID}}, 0)
+			text := strings.Join(strings.Fields(out.String()), " ")
+			outcome, _, original := strings.Cut(text, "Original plan")
+			if !strings.Contains(text, item.ID) || !strings.Contains(text, "Journal") || strings.Contains(text, "apply --plan") ||
+				original != (state != "missing plan") ||
+				strings.Contains(text, "work discard "+item.ID) != (state == "ready") ||
+				strings.Contains(text, "stacksmith resume") != (state == "ready") ||
+				strings.Contains(outcome, "sudo stacksmith-recover") != (state == "failed" || state == "uncertain") ||
+				strings.Contains(outcome, "stacksmith version") != (state == "applied") {
+				t.Fatal(state, out.String())
+			}
 		}
 	}
 }

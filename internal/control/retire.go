@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/j2-ms/stacksmith/internal/cliupdate"
+	"github.com/j2-ms/stacksmith/internal/plan"
 	"github.com/j2-ms/stacksmith/internal/progress"
 	"github.com/j2-ms/stacksmith/internal/rollout"
 	"github.com/j2-ms/stacksmith/internal/state"
@@ -19,6 +22,31 @@ type removalHistory struct {
 	JournalDigest []byte
 	Reviewed      map[string]Receipt
 	work          WorkReport
+}
+
+// Include the exact interrupted operations in both the evidence and the
+// decision. Removing the CLI never resolves an earlier uncertain outcome.
+func (h removalHistory) reconciliation(impact plan.Impact, ids []string) plan.Impact {
+	lines := impact.Review()
+	if len(ids) == 0 {
+		return impact
+	}
+	impact.Verification = append(impact.Verification, "Approval confirms independent reconciliation for this removal only. Earlier outcomes remain unconfirmed in the journal.")
+	if len(lines) != 0 {
+		lines = append(lines, "Check first: Confirm the outcome of each interruption independently. Removal leaves the journal unconfirmed.")
+	}
+	for _, id := range ids {
+		marker := h.Reviewed[id]
+		summary := fmt.Sprintf("Interrupted %s %s on %s at %s", marker.Action, marker.Target, marker.Host, marker.Time.Format(time.RFC3339))
+		impact.Verification = append(impact.Verification, summary, id)
+		if len(lines) != 0 {
+			lines = append(lines, summary, id)
+		}
+	}
+	if len(lines) == 0 {
+		return impact
+	}
+	return impact.WithReview(lines...)
 }
 
 type RemovalReport struct {

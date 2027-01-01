@@ -11,7 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/j2-ms/cli"
 	"github.com/j2-ms/stacksmith/internal/base"
 	"github.com/j2-ms/stacksmith/internal/control"
 	"github.com/j2-ms/stacksmith/internal/plan"
@@ -21,6 +20,9 @@ import (
 // Keep private history local even when the caller supplies fleet options.
 func work(ctx context.Context, o options) (any, int, error) {
 	discard := len(o.args) == 3 && o.args[1] == "discard"
+	if len(o.args) == 2 && o.args[1] == "discard" {
+		return nil, 1, errors.New("Use work discard with the full ID from sudo stacksmith work --verbose.")
+	}
 	if len(o.args) > 2 && !discard || o.all || o.host != "" || o.config != "" || len(o.roots) != 0 || o.preview {
 		return nil, 1, errors.New("use work [ID | removal | discard ID] on the local Linux host")
 	}
@@ -124,6 +126,10 @@ func (p printer) workSources(item control.WorkItem) {
 		roots = item.Catalogs
 	}
 	p.planSources(config, roots)
+	p.workPin(item)
+}
+
+func (p printer) workPin(item control.WorkItem) {
 	if item.Action == "update" && item.Target == "cli" && !item.PublishedStable && !item.Candidate && item.Source.Commit != "" {
 		p.text("Pinned commit")
 		p.raw(item.Source.Commit)
@@ -146,7 +152,8 @@ func (p printer) workReport(x control.WorkReport, detail, verbose bool) {
 		p.warn(issue)
 	}
 	if len(x.Items) == 0 && len(x.Unavailable) == 0 {
-		p.text("No work records found here. If you expected a record, check for missing or moved state before acting.")
+		p.text("No saved work here. If you expected a record, locate it before making changes.")
+		return
 	}
 	day := ""
 	group := -1
@@ -156,44 +163,54 @@ func (p printer) workReport(x control.WorkReport, detail, verbose bool) {
 		if !detail && p.guided {
 			if rank := workGroup(item, x.Host, blocked); rank != group {
 				group, day = rank, ""
-				p.title([]string{"Ready to review (nothing started)", "Check before continuing", "History"}[group])
+				p.heading([]string{"Ready to review", "Check before continuing", "History"}[group])
 			}
 			if item.Status == "unused" && group == 0 {
 				label = ""
 			}
 		}
-		if verbose {
-			p.raw("")
-		} else {
+		if !detail {
 			date := "Saved time unknown"
 			if !item.Created.IsZero() {
 				when := item.Created.UTC()
 				date = "Saved " + when.Format("2 Jan 2006 UTC")
-				label = strings.TrimSpace(when.Format("15:04") + " " + label)
+				format := "15:04"
+				if verbose {
+					format = "15:04:05"
+				}
+				label = strings.TrimSpace(when.Format(format) + " " + label)
 			}
 			if date != day {
+				if day != "" || !p.guided {
+					p.raw("")
+				}
 				day = date
-				p.title(day)
+				p.text(day)
 			}
 		}
-		if !detail && (p.guided || verbose) {
-			label = fmt.Sprintf("%d. %s", i+1, label)
-		}
-		if item.Host != "" && (verbose || item.Host != x.Host) {
-			label += p.sep() + item.Host
+		if item.Host != "" && item.Host != x.Host {
+			label = strings.TrimSpace(label + " " + item.Host)
 		}
 		if item.Action != "" {
-			label += p.sep() + savedTaskName(item)
+			if label != "" {
+				label += p.sep()
+			}
+			label += savedTaskName(item)
+		}
+		if !detail && p.guided {
+			label = fmt.Sprintf("%d. %s", i+1, label)
 		}
 		if item.Status == "uncertain" || item.Status == "failed" {
 			p.warn(label)
 		} else {
 			p.text(label)
 		}
-		if verbose || !p.guided && (item.Status == "failed" || item.Status == "uncertain" || item.Status == "unused") {
+		if detail && verbose || !p.guided && (verbose || item.Status == "failed" || item.Status == "uncertain" || item.Status == "unused") {
 			p.raw(item.ID)
 		}
-		if !detail {
+		if detail && verbose && item.Impact != nil {
+			p.workPin(item)
+		} else {
 			p.workSources(item)
 		}
 		if (verbose || detail) && (item.Action == "restore" || item.Action == "recover") {
@@ -202,15 +219,15 @@ func (p printer) workReport(x control.WorkReport, detail, verbose bool) {
 				p.raw(snapshot)
 			}
 		}
-		if verbose && !item.Created.IsZero() {
+		if detail && !item.Created.IsZero() {
 			p.text("Saved " + item.Created.Format(time.RFC3339))
-			if !item.Expires.IsZero() {
-				p.text("Approval expiry " + item.Expires.Format(time.RFC3339))
-			}
+		}
+		if verbose && !item.Expires.IsZero() {
+			p.text("Approval expiry " + item.Expires.Format(time.RFC3339))
 		} else if item.Status == "unused" && !item.Expires.IsZero() {
 			p.text("Expires " + item.Expires.UTC().Format("2 Jan 15:04:05 UTC"))
 		}
-		if item.Explanation != "" && (verbose || item.Status != "unused") {
+		if item.Explanation != "" && (detail || item.Status != "unused" && item.Status != "discarded") {
 			if item.Status == "uncertain" || item.Status == "failed" {
 				p.warn(item.Explanation)
 			} else {
@@ -219,10 +236,14 @@ func (p printer) workReport(x control.WorkReport, detail, verbose bool) {
 		}
 		if detail {
 			p.taskOutcome(item, x.Host, !blocked)
-			p.recoveryEvidence(item)
+			if item.Host == x.Host {
+				p.recoveryEvidence(item)
+			}
 		}
 		if detail && verbose {
-			p.text("Consumed marker " + item.Marker + p.sep() + "journal " + item.Journal)
+			p.heading("Operation history")
+			p.field("Used marker", item.Marker)
+			p.field("Journal", item.Journal)
 			if !item.Started.IsZero() {
 				p.text("Marker time " + item.Started.Format(time.RFC3339))
 			}
@@ -230,16 +251,18 @@ func (p printer) workReport(x control.WorkReport, detail, verbose bool) {
 				p.text("Final receipt " + item.Finished.Format(time.RFC3339))
 			}
 			if item.Impact != nil {
-				p.raw("")
-				p.title("Original plan")
+				p.heading("Original plan")
 				p.impact(plan.Request{Action: item.Action, Target: item.Target, Config: item.Config, Catalogs: item.Catalogs}, *item.Impact)
 			}
-			if item.Status == "unused" && !blocked {
-				p.text("Review the task before deciding. Reading it starts nothing.")
+			if !p.guided && item.Status == "unused" && !blocked && item.Host == x.Host &&
+				item.Marker == "absent" && item.Journal == "absent" && item.Impact != nil && plan.ValidID.MatchString(item.ID) {
 				if item.Action == "maintenance" && strings.HasPrefix(item.Target, "agent-v") {
 					p.warn("Check the Agent rollout on its coordinator first. Finish or withdraw the batch there before discarding a host review.")
+				} else {
+					p.heading("To recheck this task")
+					p.shell("stacksmith resume")
 				}
-				p.text("To discard only this unused review and keep its settings")
+				p.text("To discard just this review and keep its settings")
 				p.command("sudo", installedCLI, "work", "discard", item.ID)
 			}
 		}
@@ -255,16 +278,17 @@ func (p printer) workReport(x control.WorkReport, detail, verbose bool) {
 			p.text(fmt.Sprintf("%d older records omitted.", x.Omitted))
 		}
 	}
-	if x.Omitted > 0 || !detail && !verbose && !p.guided && len(x.Items) > 0 {
-		p.text("Show all records with full IDs and times")
-		if p.guided {
-			p.shell("stacksmith resume --verbose")
-		} else {
-			p.raw(sudoCLI + "work --verbose")
-		}
+	if p.guided && x.Omitted > 0 {
+		p.shell("stacksmith resume --verbose")
 	}
 	if !detail && !p.guided && len(x.Items) > 0 {
-		p.text("Use work ID for a saved plan and receipt. The host may have changed.")
+		p.raw("")
+		if !verbose || x.Omitted > 0 {
+			p.text("Show all records with full IDs and times")
+			p.raw(sudoCLI + "work --verbose")
+		}
+		p.text("Check one review and its outcome")
+		p.raw(sudoCLI + "work ID")
 	}
 }
 
@@ -276,15 +300,14 @@ func (p printer) missingState() {
 
 func (p printer) removal(x control.RemovalReport) {
 	p.title(x.Host + p.sep() + "CLI removal checks")
-	p.text("Removal stops calls to this CLI. Services keep running. Settings, credentials, volumes and journals stay here.")
 	p.text("Read only. Nothing saved or removed.")
 	if x.State == "absent" {
 		p.missingState()
 	}
 	if x.LocalChecksPassed && x.Clear() {
-		p.text("No local blockers found. Stacksmith will check again before removal.")
+		p.text("No local blockers. Removal will check again.")
 	} else {
-		p.warn("Resolve blockers before removal.")
+		p.warn("Keep the CLI until these checks pass.")
 	}
 	for _, section := range []struct {
 		name  string
@@ -297,17 +320,13 @@ func (p printer) removal(x control.RemovalReport) {
 		if len(section.items) == 0 {
 			continue
 		}
-		p.raw("")
-		p.title(section.name)
+		p.heading(section.name)
 		for _, reason := range section.items {
 			p.detail(explanation(reason))
 		}
 	}
 	if !x.LocalChecksPassed || !x.Clear() {
-		p.text("Keep the CLI installed. After resolving these findings, check again")
-		p.raw(sudoCLI + "work removal")
-		p.text("To review retiring managed services and their dependencies first")
-		p.raw("stacksmith uninstall services --plan")
+		p.next("To review service removal first", "stacksmith", "uninstall", "services", "--plan")
 	}
 }
 
@@ -323,26 +342,32 @@ func (g *guide) chooseWork(x control.WorkReport) error {
 	if len(x.Items) == 0 {
 		return nil
 	}
+	prompt := "Enter a record number to continue, or view NUMBER to inspect it. Enter stops."
 	for {
-		s, err := g.readLine("Enter a record number, or type view NUMBER to read and return. Enter stops.")
+		s, err := g.read(prompt)
 		if err != nil || s == "" {
 			return err
 		}
+		if s == "list" {
+			p.workReport(x, false, g.defaults.verbose)
+			continue
+		}
 		s, view := strings.CutPrefix(s, "view ")
+		s = strings.TrimSpace(s)
 		n, err := strconv.Atoi(s)
 		if err != nil || n < 1 || n > len(x.Items) || strconv.Itoa(n) != s {
 			g.diag.warn("Use a number from the list.")
 			continue
 		}
-		if view {
-			err = g.inspectChoice(x, x.Items[n-1], true)
-		} else {
-			err = g.openWork(x, x.Items[n-1])
+		err = g.inspectChoice(x, x.Items[n-1], view)
+		if errors.Is(err, back) {
+			p.workReport(x, false, g.defaults.verbose)
+			continue
 		}
-		if !errors.Is(err, back) && (!view || err != nil) {
+		if !view || err != nil {
 			return err
 		}
-		p.workReport(x, false, g.defaults.verbose)
+		prompt = "Enter a record number, view NUMBER or list. Enter stops."
 	}
 }
 
@@ -367,12 +392,13 @@ func (g *guide) inspectChoice(list control.WorkReport, item control.WorkItem, re
 		return applyFailed
 	}
 	current := detail.Items[0]
+	p := g.p
+	p.guided = true
 	if readOnly {
-		g.p.workReport(detail, true, true)
+		p.workReport(detail, true, true)
 		return nil
 	}
 	var view bytes.Buffer
-	p := g.p
 	p.out = &view
 	switch {
 	case current.Action == "maintenance" && strings.HasPrefix(current.Target, "agent-v"):
@@ -390,38 +416,69 @@ func (g *guide) inspectChoice(list control.WorkReport, item control.WorkItem, re
 		current.Action != item.Action || current.Target != item.Target || current.Marker != "absent" || current.Journal != "absent":
 		p.warn("Check the host and its journal before continuing.")
 	default:
-		if g.defaults.verbose {
-			p.workReport(detail, true, true)
-		} else {
-			p.title("Selected" + p.sep() + savedTaskName(current))
-			p.workSources(current)
+		if recheckNotice(current) == "" {
+			return g.recheckPlan(current)
 		}
+		p.title("Selected" + p.sep() + savedTaskName(current))
+		p.workSources(current)
 		return g.offerRecheck(&view, current, len(list.Items) > 1)
 	}
-	g.p.workReport(detail, true, g.defaults.verbose)
+	p.out = g.p.out
+	p.workReport(detail, true, g.defaults.verbose)
 	_, err = view.WriteTo(g.p.out)
 	return err
 }
 
+// Selecting a record requests a fresh local check. Ask separately before
+// contacting other systems or reopening an operator-selected file.
+func recheckNotice(item control.WorkItem) string {
+	switch item.Action {
+	case "update":
+		switch item.Target {
+		case "cli":
+			return "I'll download the release and signatures from GitHub for verification."
+		case "server":
+			return "I'll check Portainer over HTTPS and verify its backup."
+		case "":
+			return ""
+		}
+	case "upgrade":
+		return "I'll check the image registry and, if needed, Portainer over HTTPS and its backup."
+	case "join":
+		return "I'll check " + item.Target + " over HTTPS without credentials."
+	case "init":
+		if item.Target == "filter" {
+			return ""
+		}
+		return "I'll check the saved Server settings and look up its DNS address."
+	case "prepare":
+		return "I'll read the selected catalogue and check its files."
+	case "maintenance":
+		if item.Target == "update-server" {
+			return "I'll check Portainer over HTTPS and verify its backup."
+		}
+		return ""
+	case "backup":
+		if item.Target == "portainer" {
+			return "I'll check Portainer over HTTPS and read the local backup settings."
+		}
+		return ""
+	case "adopt", "uninstall", "restore", "recover", "egress":
+		return ""
+	}
+	return "Rechecking this task can contact services."
+}
+
 func (g *guide) offerRecheck(view *bytes.Buffer, item control.WorkItem, canReturn bool) error {
 	p := g.p
-	p.out = view
+	p.out, p.guided = view, true
+	p.text(recheckNotice(item))
+	p.text("The change needs separate approval.")
 	for {
 		if now := time.Now(); !reviewOpen(item, now) {
 			g.diag.warn("This plan is outside its approval window. No recheck or change started. Review a new plan.")
 			return g.recheckProblem(item)
 		}
-		switch {
-		case item.Action == "update" && item.Target == "cli":
-			p.text("I'll check the release and signatures on GitHub.")
-		case item.Action == "join":
-			p.text("I'll check " + item.Target + " over HTTPS without credentials.")
-		case item.Action == "uninstall":
-			p.text("I'll check local dependencies and saved work again.")
-		default:
-			p.text("Rechecking can contact services.")
-		}
-		p.text("You decide separately about the change.")
 		if item.Impact != nil {
 			p.text("Type details for the saved review.")
 		}
@@ -503,15 +560,24 @@ func (g *guide) recheckPlan(item control.WorkItem) error {
 		return err
 	}
 	if len(x.Impact.Result()) != 0 {
-		g.p.text("Nothing needed approval. The review is still available.")
+		g.p.text("The unused review is still available.")
 	}
 	return nil
 }
 
 func (g *guide) recheckProblem(item control.WorkItem) error {
-	if item.Action == "join" || item.Action == "init" && (item.Target == "server" || item.Target == "combined") {
-		g.diag.text("Keep the settings. Check the saved work before trying again.")
+	setup := setupChoice(item)
+	if setup {
+		g.diag.text("Keep the settings. Check the saved review before trying again.")
+	} else {
+		g.diag.text("Check this review on " + item.Host + " before trying again.")
+	}
+	if plan.ValidID.MatchString(item.ID) {
+		g.diag.command("sudo", installedCLI, "work", item.ID)
+	} else {
 		g.diag.raw(sudoCLI + "work")
+	}
+	if setup {
 		if item.Config != "" {
 			g.diag.text("Check the original settings before reviewing again")
 			if validArgument(item.Config) && validArgument(item.Target) {
@@ -521,37 +587,6 @@ func (g *guide) recheckProblem(item control.WorkItem) error {
 			g.diag.text("To return to setup")
 			g.diag.shell("stacksmith setup")
 		}
-	} else {
-		g.diag.text("Check saved work on " + item.Host + " before trying again.")
-		g.diag.raw(sudoCLI + "work")
 	}
 	return applyFailed
-}
-
-// Only an interactive uninstall can offer to stage removal. The read-only
-// work removal command renders the same evidence without this decision.
-func (g *guide) checkRemoval(x control.RemovalReport) error {
-	if slices.Equal(g.defaults.args, []string{"uninstall"}) {
-		return g.chooseRemoval(x)
-	}
-	if !x.LocalChecksPassed || !x.Clear() {
-		g.p.removal(x)
-		return nil
-	}
-	var view bytes.Buffer
-	p := g.p
-	p.out = &view
-	p.removal(x)
-	if _, err := view.WriteTo(g.p.out); err != nil {
-		return err
-	}
-	yes, err := g.confirm(cli.Question{
-		Review:  cli.Section{Text: []string{"Yes saves a review for removing the CLI on " + x.Host + ". No files will be removed yet."}},
-		Prompt:  "Are external callers ready for removal?",
-		OnEnter: "cancel without saving a review",
-	})
-	if err != nil || !yes {
-		return err
-	}
-	return g.task([]string{"uninstall", "cli"})
 }

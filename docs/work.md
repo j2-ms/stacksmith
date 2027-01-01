@@ -22,16 +22,19 @@ If you saved more than one review for the same role and destination with
 the default settings, `setup` offers the latest one. Run `stacksmith resume`
 to compare earlier choices or open a different review.
 
-In `resume`, select a number to open a task. Type `view 2` to inspect the
-second record and return to the list. Your numbers stay bound to the
-original entries. Enter stops. Your system may ask for sudo access to
-read these private records. Keep paths, identifiers and approvals private.
+In `resume`, type `view 2` to inspect the second record without rechecking
+it. Type `list` to see the same numbers again. Each number stays bound to
+the original record. Enter stops. Use `stacksmith resume --verbose` to
+include older records and times down to the second.
+
+Your system may ask for sudo access to read these private records.
+Keep paths, identifiers and approvals private.
 
 ## Resume an unused plan
 
-1. Confirm the host and original settings. Type `details` to see the full review. Answer **y** to recheck it. This can contact services or download signed files. The change still needs a separate decision.
-2. Take the time you need. For a change, check the effects and recovery, then answer the question if authorized. Enter keeps your choices for later. A local Server installation asks for a temporary password in private. Enter without a password cancels.
-3. Stacksmith checks everything again under the host lock. A changed executable, device, input, host or effect can require a new review. An unavailable service can time out. A required backup still needs to match and be recent. Neither condition sets a time limit for your decision.
+1. Check the host and task. Enter its number to recheck it. Local checks start immediately. Before checking another service, downloading signed files or reopening selected settings or catalogues, Stacksmith explains what it needs and asks first. At that question, `details` shows the saved review.
+2. Review the current effects and recovery. Type `details` for the full plan. Only approve the change if authorized. Enter keeps your choices for later. A local Server installation asks for a temporary password in private. Enter without a password cancels.
+3. Stacksmith checks the plan again under the host lock. A changed executable, device, input, host or effect can require a new review. An unavailable service can time out. A required backup still needs to match and be recent. Neither condition sets a time limit for your decision.
 
 A **plan** records the proposed change and the original observations. It
 gives no permission to act. **Approval** lets Stacksmith attempt that
@@ -85,7 +88,13 @@ sudo stacksmith work removal
 
 Run `sudo stacksmith work removal` for a read-only check. The report separates known blockers, unavailable evidence and callers you must review with their owners. It checks saved work, rollout progress, the installed CLI, filter and observer dependencies, and maintenance journals. An ordinary unused review does not block removal. An open Agent rollout review belongs to the coordinator. Finish or withdraw the batch there, then discard the unused host review before replacing or removing the CLI. Check [removal choices and retained data](uninstall.md) before proceeding. A missing receipt needs [independent reconciliation](release.md#reconcile-interrupted-work-before-removal).
 
-`stacksmith uninstall cli` checks the same dependencies. After moving any external callers, answer **y** to review removal. Enter at this first question exits without saving anything. Record the digest and ID off-host, then type `remove` to remove the CLI or press Enter to defer. Use `stacksmith resume` to return to an ordinary removal. An unresolved earlier outcome needs [independent reconciliation](release.md#reconcile-interrupted-work-before-removal) and can block resumption.
+`stacksmith uninstall cli` checks the same dependencies and saves a review.
+Hand off external callers before removal. Type `details` to read the full
+review and keep the digest and ID off-host. Type `remove` to remove the CLI
+or press Enter to defer. In `stacksmith resume`, selecting that review checks
+dependencies again before asking for `remove`. An unresolved earlier outcome
+needs [independent reconciliation](release.md#reconcile-interrupted-work-before-removal)
+and can block resumption.
 
 Hand off fleet calls, external jobs and custom services even when local checks pass. A [removal preview and approval](release.md#uninstall-the-cli) still require their own checks.
 

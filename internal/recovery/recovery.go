@@ -437,7 +437,7 @@ func (c *Change) Apply(ctx context.Context, operation string) error {
 	if err = publish(dir, r); err != nil {
 		return progress.Failure("Could not confirm the latest backup receipt. Preserve the snapshot and compare the private receipts before proceeding")
 	}
-	c.FollowUp = FollowUp{Snapshot: r.Snapshot, Receipt: path}
+	c.FollowUp = FollowUp{Snapshot: r.Snapshot, Checksum: r.Checksum, Receipt: path}
 	return nil
 }
 

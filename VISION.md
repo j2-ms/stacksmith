@@ -48,7 +48,7 @@ must never silently expose Portainer or change who can reach it. The
 
 Running `stacksmith` shows me the version and the most useful commands.
 I can read the help, copy a command and return to the same shell. I use
-`--help` for a task and `--verbose` for the full report. I should only have
+`--help` for a task and `--verbose` to see what was checked. I should only have
 to answer a question when the answer affects the work.
 
 ## Coming back
@@ -62,6 +62,9 @@ I can see which host I’m on, what Stacksmith verified and what still needs
 attention. On a host that already runs services, I can record a baseline
 without changing who manages them. I can update the CLI without touching
 my services, or upgrade services after reviewing downtime and recovery.
+When I ask for the current stable CLI, that request authorizes the routine
+replacement. If it would affect other work or change the recovery tool,
+I decide whether to proceed. I can always ask for a preview first.
 After an interruption I can find the last confirmed step before I decide
 what to do next.
 

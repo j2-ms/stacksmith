@@ -2,10 +2,6 @@ package main
 
 import (
 	"errors"
-	"os"
-	"slices"
-
-	"github.com/j2-ms/stacksmith/internal/discovery"
 )
 
 // A guided task has a specific decision to make. Requests for help,
@@ -16,9 +12,6 @@ func (o options) guidedTask() bool {
 	}
 	if o.all || len(o.args) == 0 {
 		return false
-	}
-	if slices.Equal(o.args, []string{"uninstall", "cli"}) {
-		return len(o.reconciled) == 0
 	}
 	if len(o.args) == 1 {
 		switch o.args[0] {
@@ -38,18 +31,6 @@ func (g *guide) startTask(o options, workstation bool) int {
 		return 1
 	}
 	g.p.guided, g.diag.guided = true, true
-	location, access := "Linux host", "Standard user"
-	if workstation {
-		location, access = "Operator workstation", "Read only"
-	} else if os.Geteuid() == 0 {
-		access = "Administrator"
-	}
-	host, hostErr := discovery.LocalHostname()
-	if hostErr != nil {
-		host = "Name unknown"
-	}
-	g.p.greeting(location)
-	g.p.text(host + g.p.sep() + access)
 	if !o.guidedTask() || workstation && o.args[0] != "catalog" ||
 		o.config != "" && o.args[0] != "init" || len(o.roots) > 0 && o.args[0] != "catalog" {
 		g.diag.warn("Check the command and its options. Run host changes in a Linux terminal.")
@@ -70,10 +51,7 @@ func (g *guide) startTask(o options, workstation bool) int {
 	case "resume":
 		args = []string{"work"}
 	case "uninstall":
-		args = []string{"work", "removal"}
-		if len(o.args) == 1 {
-			args = []string{"uninstall"}
-		}
+		args = []string{"uninstall"}
 	default:
 		return 1
 	}

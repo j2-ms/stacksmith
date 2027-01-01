@@ -16,6 +16,7 @@ import (
 
 	"github.com/j2-ms/stacksmith/internal/discovery"
 	"github.com/j2-ms/stacksmith/internal/fleet"
+	"github.com/j2-ms/stacksmith/internal/progress"
 	"github.com/j2-ms/stacksmith/internal/state"
 )
 
@@ -69,12 +70,18 @@ func (m management) get(ctx context.Context, path string, auth bool, out any) er
 }
 
 func (m management) status(ctx context.Context) (string, error) {
+	const phase = "Checking the Portainer Server version"
+	progress.Report(ctx, phase)
+	defer progress.Wait(ctx, phase)()
 	var s struct{ Version string }
 	err := m.get(ctx, "/api/status", false, &s)
 	return s.Version, err
 }
 
 func (m management) check(ctx context.Context, id int, a discovery.Container) error {
+	phase := fmt.Sprintf("Checking Agent access in Portainer environment %d", id)
+	progress.Report(ctx, phase)
+	defer progress.Wait(ctx, phase)()
 	var rows []struct {
 		ID, Image, ImageID, State string
 		Names                     []string
