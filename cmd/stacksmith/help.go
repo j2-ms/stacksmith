@@ -90,7 +90,7 @@ var topics = map[string]topic{
 		"adopt"},
 	"setup": {
 		"Set up Portainer",
-		"Use a private terminal with sudo and Tailscale. After a disconnect or reinstall, return here to check existing services and reuse saved settings.",
+		"Connect the Linux host and your browser device to Tailscale first. Use a private terminal with sudo. After a disconnect or reinstall, return here to check existing services and reuse saved settings.",
 		"setup"},
 	"init": {
 		"Choose what to install",
@@ -216,7 +216,7 @@ var topics = map[string]topic{
 		"rollout approve:ID"},
 	"rollout discard": {
 		"Stop an Agent rollout",
-		"Use the discard ID from rollout status to stop between batches or withdraw an unused batch. Verified Agents stay in place. Save individual host IDs with rollout status --verbose first.",
+		"Use the discard ID from rollout status to stop between batches or withdraw an unused batch. Verified Agents stay in place. Unused reviews stay on the Agent hosts.",
 		"rollout discard:ID"},
 	"rollout resume": {
 		"Verify an interrupted rollout",
@@ -495,7 +495,9 @@ func (o options) checkHelpSelection(task []string, name string, preview, remote 
 		if len(task) == 3 && (!validArgument(task[2]) || strings.Contains(task[2], "://") || remote && !fleet.ValidArgument(task[2])) {
 			return errors.New("Choose a search term that works on the selected host.")
 		}
-	case "setup", "upgrade", "update", "maintenance", "uninstall", "resume", "apply", "licenses", "socket-filter":
+	case "maintenance":
+		return errors.New(scheduleHelp)
+	case "setup", "upgrade", "update", "uninstall", "resume", "apply", "licenses", "socket-filter":
 		return errors.New("Check the action and omit extra arguments.")
 	}
 	o.args, o.preview = task, preview
@@ -814,6 +816,11 @@ func (p printer) taskAdvice(o options, name string, task []string, preview bool)
 		}
 	case "maintenance", "status":
 		if !preview {
+			if o.verbose {
+				p.heading("After an overnight run")
+				p.text("The last result belongs to a previous attempt. Check the service for work still running. The next run and scheduling at boot can differ.")
+				p.text("Pausing the timer leaves running work alone. Resuming can start a missed run immediately.")
+			}
 			p.heading("Preview restarts on the Linux host")
 			p.text("All managed services, including Portainer Server")
 			p.raw("stacksmith upgrade --plan")
@@ -883,7 +890,7 @@ func (p printer) taskAdvice(o options, name string, task []string, preview bool)
 	case "rollout":
 		p.text("Use next to stage another batch, resume to verify a pending host, or discard:ID to stop between batches.")
 	case "rollout discard":
-		p.text("To discard individual previews, use work discard ID on each original host.")
+		p.text("On each Agent, compare unused reviews in sudo stacksmith work --verbose with the coordinator journal. Use work discard ID only for an exact match.")
 	case "export":
 		p.exportHelp()
 	case "inventory":
@@ -911,7 +918,7 @@ func (p printer) taskAdvice(o options, name string, task []string, preview bool)
 
 func (p printer) setupHelp(verbose bool) {
 	p.heading("Run Portainer here")
-	p.text("Have Docker with Compose, systemd, a hostname and a Cloudflare DNS token ready. Setup checks this host before asking for credentials. Saving settings and starting services are separate decisions.")
+	p.text("Have Docker with Compose, systemd and a Cloudflare DNS token ready. You point the hostname at the address setup shows. Saving settings and starting services are separate decisions.")
 	if verbose {
 		p.text("Point the Portainer hostname at the Tailscale IPv4 shown by setup. Use an A record or a CNAME. Choose DNS only in Cloudflare.")
 		p.text("Have a certificate contact email ready. Restrict the token to your zone with Zone / Zone / Read and Zone / DNS / Edit. Enter it only at the hidden prompt.")

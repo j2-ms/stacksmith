@@ -115,7 +115,7 @@ func TestStopBetweenVerifiedBatches(t *testing.T) {
 		}
 		p.rollout(x, o)
 		message := strings.Join(strings.Fields(buf.String()), " ")
-		if strings.Contains(message, "host plan IDs") {
+		if strings.Contains(message, "host plan IDs") || strings.Contains(message, "Unused reviews") {
 			t.Fatal("no unused reviews remain", buf.String())
 		}
 		for _, want := range []string{"stop this rollout", "Verified Agents stay in place", "rollout next --inventory 'private fleet.yml'", "rollout discard:" + id + " --inventory 'private fleet.yml'"} {
@@ -132,7 +132,18 @@ func TestStopBetweenVerifiedBatches(t *testing.T) {
 	}
 }
 
-func TestRolloutShowsRemainingPlanIDsBeforeReplacingOrStoppingABatch(t *testing.T) {
+func checkRolloutPlanID(t *testing.T, got, id string, visible bool) {
+	t.Helper()
+	want := 0
+	if visible {
+		want = 1
+	}
+	if strings.Count(got, id) != want || visible && !strings.Contains(got, "Host plan ID: "+id) {
+		t.Fatalf("expected %d host plan IDs for %s: %s", want, id, got)
+	}
+}
+
+func TestRolloutFreshBatchKeepsPlanIDsInVerboseOutput(t *testing.T) {
 	for _, state := range []string{"expired", "changed coordinator", "after resume", "saved after resume"} {
 		x := rolloutPreview(t)
 		stale := x.Approval
@@ -159,16 +170,19 @@ func TestRolloutShowsRemainingPlanIDsBeforeReplacingOrStoppingABatch(t *testing.
 				o := options{args: []string{"rollout", "status"}, inventory: "selected.yml", verbose: verbose}
 				got := inspectionScreen(t, width, o, x, 0)
 				text := strings.Join(strings.Fields(got), " ")
-				id := "Host plan ID: " + x.Batch[0].PlanID
-				if strings.Count(got, id) != 1 || strings.Contains(got, stale) || strings.Contains(got, "approve:") ||
+				checkRolloutPlanID(t, got, x.Batch[0].PlanID, verbose)
+				if len(x.Verified) > 0 {
+					checkRolloutPlanID(t, got, x.Verified[0].PlanID, verbose)
+				}
+				if strings.Contains(text, "Save the remaining") || strings.Contains(got, stale) || strings.Contains(got, "approve:") ||
 					strings.Contains(got, x.Batch[0].PreviousID) != verbose || plan.Digest(x) != before {
 					t.Fatal(state, width, got)
 				}
 				last := "sudo stacksmith " + x.Discard + " --inventory selected.yml"
 				if state == "after resume" {
-					last = "sudo stacksmith rollout status --verbose --inventory selected.yml"
+					last = "sudo stacksmith rollout status --inventory selected.yml"
 				}
-				for _, part := range []string{id, "Save the remaining host plan IDs", "Unused reviews stay on the Agent hosts",
+				for _, part := range []string{"Unused reviews stay on the Agent hosts",
 					"sudo stacksmith rollout next --inventory selected.yml", last} {
 					var ok bool
 					if _, text, ok = strings.Cut(text, part); !ok {
@@ -209,7 +223,8 @@ func TestRolloutReviewAndLostReply(t *testing.T) {
 			text := strings.Join(strings.Fields(got), " ")
 			for _, want := range []string{"review this batch", "No hosts contacted", "Server version: 2.99.2",
 				"spark (first Agent), environment 3", "portainer/agent:2.99.1", "interrupt management",
-				"Applications and timers remain untouched", "without another prompt", "stop this rollout without contacting Agents"} {
+				"Applications and timers remain untouched", "After independent approval", "without another prompt",
+				"stop this rollout without contacting Agents", "Unused reviews stay on the Agent hosts"} {
 				if !strings.Contains(text, want) {
 					t.Fatal(want, got)
 				}
@@ -220,13 +235,18 @@ func TestRolloutReviewAndLostReply(t *testing.T) {
 					t.Fatal(got)
 				}
 			}
-			if strings.Contains(got, x.Batch[0].PlanID) != verbose || strings.Contains(got, x.Batch[0].PreviousID) != verbose ||
+			checkRolloutPlanID(t, got, x.Batch[0].PlanID, verbose)
+			if strings.Contains(text, "save the host plan IDs") || strings.Contains(got, x.Batch[0].PreviousID) != verbose ||
 				strings.Contains(got, "approval-required") || strings.Contains(got, "stale") || strings.Contains(got, x.Binding) ||
 				strings.Contains(got, x.Executable) || plan.Digest(x) != before {
 				t.Fatal(got)
 			}
 			x.Status, x.Approval, x.Pending = "verification-required", "", "spark"
+			other := x.Batch[0]
+			other.Host, other.PlanID = "second", plan.Digest("second")
+			x.Batch = append(x.Batch, other)
 			got = inspectionScreen(t, width, o, x, 0)
+			checkRolloutPlanID(t, got, other.PlanID, true)
 			text = strings.Join(strings.Fields(got), " ")
 			if strings.Count(got, x.Batch[0].PlanID) != 1 || strings.Contains(got, "approve:") ||
 				strings.Contains(got, "discard:") || strings.Contains(got, "rollout next") || strings.Contains(got, "interrupt management") {
@@ -261,11 +281,36 @@ func TestRolloutFinishedAndChangedCoordinator(t *testing.T) {
 		for _, verbose := range []bool{false, true} {
 			o.verbose = verbose
 			got = inspectionScreen(t, 44, o, x, 0)
+			checkRolloutPlanID(t, got, x.Verified[0].PlanID, verbose)
 			if strings.Contains(got, "interrupt management") || strings.Contains(got, "rollout next") ||
 				strings.Contains(got, "approve:") || strings.Contains(got, "discard:") || !strings.Contains(got, "spark") ||
-				strings.Contains(got, x.Verified[0].PlanID) != verbose || strings.Contains(got, x.Verified[0].ContainerID) != verbose ||
+				strings.Contains(got, x.Verified[0].ContainerID) != verbose ||
 				strings.Contains(got, "04:05:06 UTC") != verbose || strings.Contains(got, "work --verbose") != (status == "discarded") {
 				t.Fatal(got)
+			}
+		}
+	}
+}
+
+func TestRolloutStoppedGuidesHostReviewChecks(t *testing.T) {
+	for _, scope := range []string{"", "matched"} {
+		x := rollout.Progress{Status: "discarded", Scope: scope}
+		for _, width := range []int{20, 44, 80} {
+			for _, verbose := range []bool{false, true} {
+				o := options{inventory: "fleet.yml", verbose: verbose}
+				got := inspectionScreen(t, width, o, x, 0)
+				if strings.Contains(got, "work discard") || strings.Contains(got, "sudo stacksmith rollout") {
+					t.Fatal(got)
+				}
+				text := strings.Join(strings.Fields(got), " ")
+				for _, part := range []string{"rollout stopped", "Verified Agents stay in place", "unused reviews on each Agent host",
+					"sudo stacksmith work --verbose", "host and full plan ID", "coordinator journal",
+					"/var/lib/stacksmith/operations.jsonl", "Leave unmatched reviews alone"} {
+					var ok bool
+					if _, text, ok = strings.Cut(text, part); !ok {
+						t.Fatal(part, got)
+					}
+				}
 			}
 		}
 	}
@@ -287,6 +332,7 @@ func TestRolloutFlagsAnExpiredOrChangedReviewBeforeDisplayingApproval(t *testing
 			o.inventory = "https://PRIVATE.test/path"
 		}
 		got := inspectionScreen(t, 20, o, x, 0)
+		checkRolloutPlanID(t, got, x.Batch[0].PlanID, change == "binding" || change == "host")
 		if strings.Contains(got, x.Approval) || strings.Contains(got, "approve:") || strings.Contains(got, "discard:") ||
 			strings.Contains(got, "PRIVATE") || strings.Contains(got, "rollout next") != (change == "deadline") {
 			t.Fatal(got)

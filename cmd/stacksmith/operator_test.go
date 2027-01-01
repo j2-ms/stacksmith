@@ -159,3 +159,18 @@ func TestUnconfirmedReceiptNeverClaimsSuccess(t *testing.T) {
 		}
 	}
 }
+
+func TestInterruptedResumeDoesNotAssumeCLIStillUsable(t *testing.T) {
+	for _, width := range []int{20, 44, 80} {
+		var out bytes.Buffer
+		p := printer{out: &out, width: width, ascii: true}
+		p.interruptedSession("cedar", options{args: []string{"work"}})
+		text := strings.Join(strings.Fields(out.String()), " ")
+		for _, step := range []string{"cedar", "Do not replay", "CLI update", "sudo stacksmith-recover", "removal", removalCheckGuide, "other work", "sudo stacksmith work"} {
+			var found bool
+			if _, text, found = strings.Cut(text, step); !found {
+				t.Fatal(step, out.String())
+			}
+		}
+	}
+}

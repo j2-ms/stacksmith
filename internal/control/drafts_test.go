@@ -11,6 +11,37 @@ import (
 	"github.com/j2-ms/stacksmith/internal/plan"
 )
 
+func TestWorkDetailRecognizesOtherInterruptionsWithoutChangingItsStatus(t *testing.T) {
+	empty := journalRecord{}
+	started := journalRecord{start: &Receipt{Status: "started"}}
+	finished := journalRecord{start: started.start, final: &Receipt{Status: "failed"}}
+	for _, tc := range []struct {
+		files workFiles
+		entry journalRecord
+		want  bool
+	}{
+		{workFiles{plan: true}, empty, false},
+		{workFiles{plan: true, discarded: true}, empty, false},
+		{workFiles{plan: true, used: true}, finished, false},
+		{workFiles{plan: true, used: true}, empty, true},
+		{workFiles{plan: true, used: true}, started, true},
+		{workFiles{plan: true}, finished, true},
+		{workFiles{}, finished, true},
+		{workFiles{plan: true, used: true, discarded: true}, finished, true},
+		{workFiles{plan: true}, journalRecord{conflict: true}, true},
+	} {
+		if tc.files.incomplete(tc.entry) != tc.want {
+			t.Fatal(tc)
+		}
+	}
+	report := WorkReport{Host: "cedar", Items: []WorkItem{{Status: "unused"}}}
+	before := line(t, report)
+	report.OtherWorkIncomplete = true
+	if report.Incomplete() || line(t, report) != before {
+		t.Fatal("other work affected the selected status or JSON")
+	}
+}
+
 func TestCompetingReviewsFollowOperationsNotTheClock(t *testing.T) {
 	created := time.Date(2026, 12, 25, 17, 0, 0, 0, time.UTC)
 	s := discovery.Snapshot{Host: "cedar"}

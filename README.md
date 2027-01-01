@@ -132,6 +132,11 @@ Tailscale networking can still provide private browser and Agent access.
 
 ### Update or remove the CLI
 
+**Disconnected during a CLI update?** Run **`sudo stacksmith-recover`**
+on the original host before starting the CLI. [Check the files and
+journal offline](docs/release.md#interruption-and-rollback). Restoring
+the previous version is a separate decision.
+
 If you’re unsure which version is installed, run `stacksmith -v` on the
 Linux host (`stacksmith --version` on clients without `-v`).
 **On v0.4.0 or earlier, bare `update` runs service
@@ -144,9 +149,7 @@ review privately. Select that update in `stacksmith resume` before its
 
 **With v0.7.0 or later installed**, updates prepare recovery automatically.
 [Check for breaking changes](docs/release.md#before-upgrading) and finish
-pending work first. After a disconnect, run **`sudo stacksmith-recover`**
-on the same host. It checks the files and journal offline. Restoring the
-previous CLI is a separate decision.
+pending work first.
 
 **With this build installed**, running `stacksmith update` in a terminal
 requests the latest signed stable CLI. A routine update proceeds without

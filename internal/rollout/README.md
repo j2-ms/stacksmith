@@ -110,9 +110,9 @@ IDs, individual host plan IDs and verification times with your records.
 The coordinator only offers approval for the current batch. If a host
 change is unconfirmed, [check that host first](#recovery).
 
-If a fresh batch is needed, save any remaining host plan IDs shown before
-running `rollout next` or stopping the rollout. Either action removes the
-old IDs from coordinator progress. Unused reviews stay on the Agent hosts.
+Replacing a batch or stopping the rollout removes the old batch from
+current progress. Unused reviews stay on the Agent hosts.
+[Check them against the coordinator journal](#check-unused-reviews).
 
 With `--json`, read `scope` and `next` together. The saved `status` describes
 the last recorded step. Only a `matched` scope can offer an action. An
@@ -128,11 +128,10 @@ stop here. A pending host always needs [verification](#recovery) first.
 
 ## Stop a rollout
 
-On the trusted coordinator, check the same inventory and record the host
-plan IDs privately before stopping.
+On the trusted coordinator, check the saved rollout with the same inventory.
 
 ```sh
-sudo stacksmith rollout status --verbose --inventory /etc/stacksmith/fleet.yml
+sudo stacksmith rollout status --inventory /etc/stacksmith/fleet.yml
 ```
 
 Use the full ID in the displayed `rollout discard` command. For an unused
@@ -150,12 +149,23 @@ Stopping works even if the Server or an Agent is offline. It closes the
 rollout on the coordinator and keeps verified progress. Agents already
 updated stay in place. No host is contacted.
 
-Unused host reviews can remain, including after an interrupted batch.
-Before replacing or removing the CLI on those hosts, have each owner check
-`sudo stacksmith work --verbose` locally and compare the full IDs. Inspect
-each review with `sudo stacksmith work ID`. Withdraw only an unused review
-from this rollout with `sudo stacksmith work discard ID` on that host.
-Never discard or repeat an unconfirmed attempt.
+## Check unused reviews
+
+Before replacing or removing the CLI on an Agent host, finish or stop
+the rollout on the coordinator. Have the host owner run
+`sudo stacksmith work --verbose` locally and inspect each candidate with
+`sudo stacksmith work ID`.
+
+Each successful save appends a `rollout` entry to the coordinator's
+private journal at `/var/lib/stacksmith/operations.jsonl`. Find this
+rollout's earlier batch, since the stop entry clears it. Match the
+hostname and full host plan ID to the same `host` and `planId` pair in
+`progress.batch`. An interrupted review or failed save can leave a host
+review without a matching journal entry.
+
+Withdraw only a confirmed unused review from this rollout with
+`sudo stacksmith work discard ID` on the original Agent host. Leave
+unmatched reviews alone. Never discard or repeat an unconfirmed attempt.
 
 ## Recovery
 

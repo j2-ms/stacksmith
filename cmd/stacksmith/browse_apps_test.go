@@ -33,10 +33,12 @@ func TestCatalogueOpensHereAndKeepsTheSelection(t *testing.T) {
 			if code != 0 || !slices.Equal(reads, []string{"catalog list", "secrets list demo"}) ||
 				!strings.Contains(strings.Join(strings.Fields(diag.String()), " "), "Choose a listed") || strings.Count(plain, "1 app") != 1 ||
 				strings.Count(plain, "1 demo (private)") != 2 || strings.Count(plain, "DEMO_TOKEN") != 1 ||
-				strings.Count(plain, "DEMO_USER") != 1 || strings.Contains(plain, "Backup method") != verbose {
+				strings.Count(plain, "DEMO_USER") != 1 || strings.Contains(plain, "Backup method") != verbose ||
+				strings.Count(plain, "sudo ") != 2 || !strings.Contains(plain, "On the Linux Docker host") ||
+				!strings.Contains(plain, "sudo stacksmith verify demo") || !strings.Contains(plain, "sudo stacksmith prepare demo --plan") {
 				t.Fatal(code, reads, out.String(), diag.String())
 			}
-			for _, hidden := range []string{"Absolute catalogue path", "PRIVATE_", "sudo ", "Review file preparation", "demo - Demo"} {
+			for _, hidden := range []string{"Absolute catalogue path", "PRIVATE_", "Review file preparation", "demo - Demo"} {
 				if strings.Contains(plain, hidden) {
 					t.Fatal(hidden, out.String())
 				}
@@ -101,7 +103,10 @@ func TestCatalogueChangesExplainHowToReload(t *testing.T) {
 	err := g.browseApps([]catalog.Entry{entry}, optionsForList)
 	if err != nil || calls != 3 || !strings.Contains(strings.Join(strings.Fields(diag.String()), " "), "type * to reload") ||
 		strings.Count(out.String(), "DEMO_USER") != 1 || !strings.Contains(out.String(), "Linux Docker host") ||
-		strings.Contains(out.String(), "sudo ") || strings.Contains(out.String(), "Review file preparation?") {
+		!strings.Contains(out.String(), "Missing files") || !strings.Contains(out.String(), "stacksmith resume") ||
+		!strings.Contains(out.String(), "\nsudo stacksmith verify demo\n") ||
+		!strings.Contains(out.String(), "\nsudo stacksmith prepare demo --plan\n") ||
+		strings.Contains(out.String(), "Review file preparation?") {
 		t.Fatal(err, out.String(), diag.String())
 	}
 }

@@ -155,11 +155,21 @@ func (p printer) workReport(x control.WorkReport, detail, verbose bool) {
 		p.text("No saved work here. If you expected a record, locate it before making changes.")
 		return
 	}
+	uncertaintyShown := false
 	day := ""
 	group := -1
 	blocked := x.Incomplete()
+	if detail && !blocked && x.OtherWorkIncomplete {
+		p.warn("Check unfinished work and the operation journal before continuing.")
+		if !p.guided {
+			p.raw(sudoCLI + "work")
+		}
+	}
 	for i, item := range x.Items {
 		label := item.Status
+		if detail && item.Status == "applied" {
+			label = "applied (final receipt)"
+		}
 		if !detail && p.guided {
 			if rank := workGroup(item, x.Host, blocked); rank != group {
 				group, day = rank, ""
@@ -229,15 +239,23 @@ func (p printer) workReport(x control.WorkReport, detail, verbose bool) {
 		}
 		if item.Explanation != "" && (detail || item.Status != "unused" && item.Status != "discarded") {
 			if item.Status == "uncertain" || item.Status == "failed" {
-				p.warn(item.Explanation)
+				reason := item.Explanation
+				if detail && item.Host == x.Host {
+					reason = strings.TrimSuffix(reason, " Plan consumed. Do not replay.")
+				}
+				p.warn(reason)
 			} else {
 				p.text(item.Explanation)
 			}
 		}
 		if detail {
-			p.taskOutcome(item, x.Host, !blocked)
+			// A matching preparation can still be checked read-only. Setup
+			// and new reviews must wait for the rest of the host history.
+			verify := item.Status == "applied" && item.Action == "prepare"
+			p.taskOutcome(item, x.Host, !blocked && (!x.OtherWorkIncomplete || verify))
 			if item.Host == x.Host {
 				p.recoveryEvidence(item)
+				uncertaintyShown = item.Status == "uncertain"
 			}
 		}
 		if detail && verbose {
@@ -258,7 +276,9 @@ func (p printer) workReport(x control.WorkReport, detail, verbose bool) {
 				item.Marker == "absent" && item.Journal == "absent" && item.Impact != nil && plan.ValidID.MatchString(item.ID) {
 				if item.Action == "maintenance" && strings.HasPrefix(item.Target, "agent-v") {
 					p.warn("Check the Agent rollout on its coordinator first. Finish or withdraw the batch there before discarding a host review.")
-				} else {
+				} else if len(item.Source.Reconciled) > 0 {
+					p.text("Review the interruptions with the owner. Never replay their IDs.")
+				} else if !x.OtherWorkIncomplete {
 					p.heading("To recheck this task")
 					p.shell("stacksmith resume")
 				}
@@ -268,7 +288,9 @@ func (p printer) workReport(x control.WorkReport, detail, verbose bool) {
 		}
 	}
 	if x.Incomplete() {
-		p.warn("Check the host and operation journal. Do not replay uncertain work.")
+		if !uncertaintyShown {
+			p.warn("Check the host and operation journal. Do not replay uncertain work.")
+		}
 		p.raw("/var/lib/stacksmith/operations.jsonl")
 	}
 	if x.Omitted > 0 {
@@ -325,7 +347,7 @@ func (p printer) removal(x control.RemovalReport) {
 			p.detail(explanation(reason))
 		}
 	}
-	if !x.LocalChecksPassed || !x.Clear() {
+	if !x.ServicesBlocked && (!x.LocalChecksPassed || !x.Clear()) {
 		p.next("To review service removal first", "stacksmith", "uninstall", "services", "--plan")
 	}
 }
@@ -392,6 +414,9 @@ func (g *guide) inspectChoice(list control.WorkReport, item control.WorkItem, re
 		return applyFailed
 	}
 	current := detail.Items[0]
+	// A scoped lookup cannot validate the other plans in the original
+	// list. Keep any earlier uncertainty through both ways of opening it.
+	detail.OtherWorkIncomplete = detail.OtherWorkIncomplete || list.Incomplete()
 	p := g.p
 	p.guided = true
 	if readOnly {
@@ -409,7 +434,9 @@ func (g *guide) inspectChoice(list control.WorkReport, item control.WorkItem, re
 		}
 	case current.Status == "discarded" || current.Status == "superseded" || current.Status == "applied" || current.Status == "failed" || current.Status == "uncertain":
 		// The record itself explains what happened and what remains to check.
-	case list.Incomplete() || detail.Incomplete() || item.Status != "unused" || current.Status != "unused" ||
+	case detail.OtherWorkIncomplete || detail.Incomplete():
+		// The report explains why this task cannot be resumed.
+	case item.Status != "unused" || current.Status != "unused" ||
 		list.Host == "" || item.Host != list.Host || current.Host != list.Host || current.Impact == nil ||
 		!current.Created.Equal(item.Created) || !current.Expires.Equal(item.Expires) ||
 		current.Tag != item.Tag || current.Candidate != item.Candidate || current.PublishedStable != item.PublishedStable ||

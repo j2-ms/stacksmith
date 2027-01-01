@@ -744,7 +744,7 @@ func (p printer) rollout(x rollout.Progress, o options) {
 	if strings.HasPrefix(action, "approve:") {
 		p.text(x.Impact)
 	}
-	p.rolloutHosts(x, o.verbose, action == "" || action == "next")
+	p.rolloutHosts(x, o.verbose, action == "")
 	if action != "" {
 		p.rolloutAction(x, o, action)
 	}

@@ -802,7 +802,7 @@ class Uninstall(ServerFixture):
         self.assertEqual(before.count("apply --plan"), 1)
         self.assertIn("without another question.", " ".join(before.split("Warning:")[-1].split()))
         directory = Path("/root/stacksmith-removal-" + key[:16])
-        self.assertIn(str(directory), before.splitlines())
+        self.assertIn(str(directory / "review.json"), before.splitlines())
         inventory = self.removal_record(key)
         self.assertEqual(inventory["review"], json.loads((PLANS / (key + ".json")).read_bytes()))
         self.assertEqual(inventory["resources"]["setupId"], setup_id)
@@ -878,11 +878,18 @@ class Uninstall(ServerFixture):
 
     def test_interrupted_purge_has_independent_evidence_and_no_replay(self):
         self.joined_agent()
-        review = self.command(*PURGE)
-        key = review["id"]
-        args = ("apply", "--plan", key, "--erase", review["host"])
-        self.respond("docker", {"container rm " + AGENT_ID: "touch removing; exec sleep 30"})
         env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "TERM": "dumb"}
+        with Terminal([CLI, *PURGE], env, 44) as term:
+            term.finish()
+            term.record("Agent erasure preview before disconnect", PRIVATE)
+            preview = term.transcript[term.stdout].decode()
+            self.assertIn("Agent", preview)
+            command = preview.splitlines()[-1]
+            self.assertRegex(command, r"^sudo stacksmith apply --plan [a-f0-9]{64} --erase " + re.escape(socket.gethostname()) + "$")
+            args = command.split()[2:]
+        key = args[2]
+        self.assertIn("review.json", preview)
+        self.respond("docker", {"container rm " + AGENT_ID: "touch removing; exec sleep 30"})
         with Terminal([CLI, *args], env, 44) as term:
             deadline = time.monotonic() + 10
             while not (MOCK / "removing").exists() and time.monotonic() < deadline:
@@ -895,6 +902,7 @@ class Uninstall(ServerFixture):
             text = " ".join(term.transcript[term.stderr].decode().split())
             self.assertIn("Could not confirm removal of portainer_agent", text)
             self.assertIn("The container stopped.", text)
+            self.assertIn("Match receipt.json to review.json.", text)
             self.assertEqual(text.count("Do not replay"), 1)
             self.assertEqual(text.count("portainer_agent"), 1)
             self.assertIn("/root/stacksmith-removal-" + key[:16], text)

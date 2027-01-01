@@ -23,9 +23,13 @@ The suggested `secrets list` command includes the checkout path. To compare
 sources, repeat `--catalog` with each absolute path. If the same ID appears
 twice, select one source when reviewing the inputs.
 
-Workstations can browse local catalogues. To check an existing CLI, run
-`stacksmith secrets list APP` from the same reviewed revision on Linux.
-Compare its requirements, inputs, secret names and directories. If the
+On the Linux Docker host, check out the same reviewed catalogue revision
+you used on the workstation. In both catalogue folders run
+`stacksmith secrets list APP --verbose`. Compare the app file fingerprint
+for `stacksmith.yml`, `docker-compose.yml` and `.env.example`.
+This checks those three files only. A mismatch can mean a checkout
+changed the line endings. Compare the requirements, inputs, secret names
+and directories too. Earlier clients may omit the fingerprint. If the
 installed CLI cannot read the descriptor or gives a different result,
 stop and check the versions. This reads the catalogue without creating
 files or saving a preview. Use `sudo stacksmith verify APP` for files

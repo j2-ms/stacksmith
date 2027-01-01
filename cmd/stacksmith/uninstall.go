@@ -83,6 +83,13 @@ func (p printer) filterProblem(err error) bool {
 // why someone wants to review service retirement. Leave those choices
 // available, with their own ownership and consumer checks.
 func (g *guide) chooseRemoval(x control.RemovalReport) error {
+	if x.ServicesBlocked {
+		g.diag.title("Removal blocked on " + x.Host)
+		for _, reason := range slices.Concat(x.Blockers, x.Unavailable) {
+			g.diag.detail(explanation(reason))
+		}
+		return applyFailed
+	}
 	var view bytes.Buffer
 	p := g.p
 	p.out = &view
@@ -142,8 +149,8 @@ func (p printer) removalReview(x plan.Plan, lines []string) {
 	if target == "purge" {
 		p.heading("Save first")
 		p.text("Test the backup and store its password separately. Secure the journal, recovery receipts and this inventory off-host.")
-		p.text("Private inventory now, receipt after removal")
-		p.raw(control.ErasureDirectory(x.ID))
+		p.text("Private inventory now, receipt here after removal")
+		p.raw(control.ErasureDirectory(x.ID) + "/review.json")
 	}
 }
 
@@ -168,7 +175,7 @@ func (p printer) offlineRemoval(target, id string) {
 		} else {
 			p.text("For erasure, match the host and review under /root/stacksmith-removal-*. Check the operation journal for other removals.")
 		}
-		p.text("Match the receipt to the inventory. Missing files cannot confirm erasure.")
+		p.text("Match receipt.json to review.json. Missing files cannot confirm erasure.")
 	} else if plan.ValidID.MatchString(id) {
 		p.heading("Check the journal on the original host")
 		p.raw("sudo grep -F " + id + " /var/lib/stacksmith/operations.jsonl")

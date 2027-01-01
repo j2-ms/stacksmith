@@ -104,13 +104,17 @@ def run(case):
     try:
         systemctl.write_text("""#!/bin/sh
 umask 077
-echo '{"schemaVersion":1,"status":"approval-required"}' >/var/lib/stacksmith/rollout.json
+test -e /var/lib/stacksmith/rollout.json || echo '{"schemaVersion":1,"status":"approval-required"}' >/var/lib/stacksmith/rollout.json
 printf 'LoadState=not-found\\nActiveState=inactive\\n'
 """)
         systemctl.chmod(0o755)
         p = subprocess.run([live, "--json", "work", "removal"], capture_output=True, text=True, timeout=15)
         case.assertEqual((p.returncode, p.stderr), (2, ""), p)
         case.assertIn("unfinished rollout", " ".join(json.loads(p.stdout)["blockers"]))
+        checks, text = read("removal", code=2)
+        case.assertNotIn("servicesBlocked", checks)
+        case.assertIn("rollout status", " ".join(text.split()))
+        case.assertNotIn("uninstall services", text)
     finally:
         systemctl.unlink(missing_ok=True)
         manager.rmdir()

@@ -167,3 +167,99 @@ func TestBothWaysOfOpeningARecordKeepReadOnlyChecks(t *testing.T) {
 		}
 	}
 }
+
+func TestMixedWorkKeepsTheSelectedReceiptWithoutOfferingBlockedSteps(t *testing.T) {
+	other := control.WorkItem{ID: plan.Digest("other"), Host: "cedar", Status: "uncertain"}
+	for _, tc := range []struct{ action, target, status, want string }{
+		{"init", "server", "applied", "applied (final receipt)"},
+		{"init", "combined", "expired", "expired"},
+		{"join", "server.example.test", "superseded", "superseded"},
+		{"init", "server", "unused", "unused"},
+		{"uninstall", "all", "failed", "sudo grep -F"},
+		{"update", "cli", "failed", "sudo stacksmith-recover"},
+		{"prepare", "demo", "applied", "sudo stacksmith verify demo --catalog /srv/apps"},
+	} {
+		item := control.WorkItem{ID: plan.Digest(tc), Host: other.Host, Action: tc.action, Target: tc.target, Status: tc.status,
+			Marker: "absent", Journal: "absent", Created: time.Now(), Impact: &plan.Impact{}}
+		if tc.status == "applied" || tc.status == "failed" {
+			item.Marker, item.Journal = "present", tc.status
+		}
+		switch tc.action {
+		case "uninstall":
+			item.StoppedBefore = "unlink"
+		case "join":
+			item.Config = "/etc/custom.yml"
+		case "prepare":
+			item.CatalogMatches, item.Catalogs = true, []string{"/srv/apps"}
+		}
+		for _, mode := range []string{"number", "verbose", "view", "work", "new interruption"} {
+			var out bytes.Buffer
+			g := simulatedTask(t, &out, "")
+			g.defaults.verbose = mode == "verbose"
+			list, detail := savedList(item, other), savedList(item)
+			if mode == "work" || mode == "new interruption" {
+				list = savedList(item)
+				detail.OtherWorkIncomplete = true
+			}
+			g.run = func(_ context.Context, o options) (any, int, error) {
+				if !slices.Equal(o.args, []string{"work", item.ID}) {
+					t.Fatal("unexpected change", o)
+				}
+				return detail, 0, nil
+			}
+			g.recheck = func(context.Context, string, string) (plan.Plan, error) {
+				t.Fatal("rechecked despite incomplete history")
+				return plan.Plan{}, nil
+			}
+			if mode == "work" {
+				p := printer{out: &out, width: 80, ascii: true}
+				p.render(detail, options{args: []string{"work", item.ID}}, 0)
+			} else if err := g.inspectChoice(list, item, mode == "view"); err != nil {
+				t.Fatal(err, out.String())
+			}
+			screen := strings.Join(strings.Fields(out.String()), " ")
+			if !strings.Contains(screen, tc.want) || strings.Count(screen, "Check unfinished work") != 1 ||
+				strings.Contains(screen, "stacksmith setup") || strings.Contains(screen, "stacksmith resume") ||
+				strings.Contains(screen, "work removal") || strings.Contains(screen, "--plan") || strings.Contains(screen, "Recheck on") {
+				t.Fatal(tc, mode, out.String())
+			}
+		}
+	}
+}
+
+func TestWorkReconciledRemovalKeepsOnlyTheNewDiscardCommand(t *testing.T) {
+	item := control.WorkItem{ID: plan.Digest("removal"), Host: "cedar", Status: "unused", Action: "uninstall", Target: "cli",
+		Marker: "absent", Journal: "absent", Impact: &plan.Impact{Verification: []string{plan.Digest("interruption")}}}
+	item.Source.Reconciled = item.Impact.Verification
+	x := savedList(item)
+	x.OtherWorkIncomplete = true
+	var out bytes.Buffer
+	p := printer{out: &out, width: 44, ascii: true}
+	p.render(x, options{args: []string{"work", item.ID}}, 0)
+	screen := strings.Join(strings.Fields(out.String()), " ")
+	if !strings.Contains(screen, "Never replay their IDs") || !strings.Contains(screen, "work discard "+item.ID) ||
+		strings.Count(screen, "work discard") != 1 || strings.Contains(screen, "stacksmith resume") || strings.Contains(screen, "apply --plan") {
+		t.Fatal(out.String())
+	}
+}
+
+func TestInterruptedWorkExplainsReplayOnce(t *testing.T) {
+	for _, status := range []string{"failed", "uncertain"} {
+		item := control.WorkItem{Host: "cedar", ID: plan.Digest(status), Status: status, Marker: "present",
+			Journal: "started", Action: "update", Target: "cli"}
+		if status == "failed" {
+			item.Journal, item.StoppedBefore = "failed", "rename"
+			item.Explanation = "Stopped before replacement. Plan consumed. Do not replay."
+		}
+		for _, verbose := range []bool{false, true} {
+			var out bytes.Buffer
+			p := printer{out: &out, width: 44}
+			p.workReport(savedList(item), true, verbose)
+			text := strings.Join(strings.Fields(out.String()), " ")
+			if strings.Count(text, "Do not replay") != 1 || !strings.Contains(text, "sudo stacksmith-recover") ||
+				strings.Contains(text, "Plan consumed") || (status == "failed") != strings.Contains(text, "Stopped before replacement.") {
+				t.Fatal(text)
+			}
+		}
+	}
+}

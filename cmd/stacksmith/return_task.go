@@ -52,7 +52,6 @@ func (p printer) taskOutcome(item control.WorkItem, host string, complete bool) 
 			p.next("Check the current host", installedCLI, "doctor")
 		}
 	case "applied":
-		p.text("The final receipt confirms this change.")
 		if !complete {
 			return
 		}

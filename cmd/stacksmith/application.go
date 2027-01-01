@@ -11,6 +11,7 @@ import (
 
 	"github.com/j2-ms/stacksmith/internal/catalog"
 	"github.com/j2-ms/stacksmith/internal/control"
+	"github.com/j2-ms/stacksmith/internal/plan"
 )
 
 const missingAppFiles = "Missing files can mean the app was deployed another way. Keep its credentials and volumes."
@@ -252,6 +253,10 @@ func (p printer) preparation(x catalog.Preparation, o options) {
 	p.text("Source and Compose file")
 	p.raw(x.Entry.Root)
 	p.raw(x.Entry.ComposePath)
+	if o.verbose && plan.ValidID.MatchString(x.Entry.Digest) {
+		p.text("App file fingerprint for comparing checkouts")
+		p.raw(x.Entry.Digest)
+	}
 	if len(x.Entry.Requires) > 0 {
 		requires := slices.Clone(x.Entry.Requires)
 		for i, name := range requires {
@@ -306,23 +311,17 @@ func (p printer) preparation(x catalog.Preparation, o options) {
 		if p.guided {
 			return // The catalogue offers the next step in place.
 		}
-		p.text(missingAppFiles)
 		switch {
 		case o.host != "" || o.all:
+			p.text(missingAppFiles)
 			p.text("On that host, use resume for saved work or verify APP to check existing files. For a new app, use prepare APP --plan with the same catalogue.")
 		case runtime.GOOS == "linux":
+			p.text(missingAppFiles)
 			p.appReturnHelp()
 			p.next("Check existing files", "sudo", installedCLI, "verify", x.Entry.ID, "--catalog", x.Entry.Root)
 			p.next("Preview files for a new app", "sudo", installedCLI, "prepare", x.Entry.ID, "--catalog", x.Entry.Root, "--plan")
 		default:
-			p.heading("On the Linux Docker host")
-			p.appReturnHelp()
-			p.text("From the same checkout revision on Linux, compare inputs")
-			p.linuxExample(false, "secrets", "list", x.Entry.ID)
-			p.text("Check existing files")
-			p.linuxExample(true, "verify", x.Entry.ID)
-			p.text("Preview files for a new app")
-			p.linuxExample(true, "prepare", x.Entry.ID, "--plan")
+			p.linuxAppSteps(x.Entry.ID)
 		}
 	}
 }
@@ -332,6 +331,18 @@ func (p printer) operatorInputs(names []string) {
 		p.text("Supply privately in Portainer (values unchecked)")
 		p.text(strings.Join(names, ", "))
 	}
+}
+
+func (p printer) linuxAppSteps(id string) {
+	p.heading("On the Linux Docker host")
+	p.text(missingAppFiles)
+	p.appReturnHelp()
+	p.text("From the same reviewed checkout, compare app files and inputs")
+	p.linuxExample(false, "secrets", "list", id, "--verbose")
+	p.text("Check existing files")
+	p.linuxExample(true, "verify", id)
+	p.text("Preview files for a new app")
+	p.linuxExample(true, "prepare", id, "--plan")
 }
 
 func (p printer) portainerInputs(app catalog.Preparation) {

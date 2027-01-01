@@ -35,8 +35,8 @@ func rolloutTitle(x rollout.Progress, action string) string {
 	}
 }
 
-// Show any remaining host plan IDs before a fresh batch or a stop
-// removes them from coordinator progress. Keep Docker IDs in verbose output.
+// Keep host plan IDs visible when progress is blocked or uncertain.
+// The pending host's work command already includes its full ID.
 func (p printer) rolloutHosts(x rollout.Progress, verbose, showPlanIDs bool) {
 	for i, b := range x.Batch {
 		label := b.Host
@@ -88,8 +88,11 @@ func (p printer) rolloutHosts(x rollout.Progress, verbose, showPlanIDs bool) {
 func (p printer) rolloutAction(x rollout.Progress, o options, action string) {
 	if action == "status" {
 		if x.Status == "discarded" {
-			p.text("Verified Agents stay in place. Check unused reviews on each Agent host.")
+			p.text("Verified Agents stay in place. Check for unused reviews on each Agent host.")
 			p.raw(sudoCLI + "work --verbose")
+			p.text("Match the host and full plan ID to this rollout in the coordinator journal.")
+			p.raw("/var/lib/stacksmith/operations.jsonl")
+			p.text("Leave unmatched reviews alone.")
 		} else {
 			p.text("Confirm the environments in Portainer.")
 		}
@@ -101,16 +104,13 @@ func (p printer) rolloutAction(x rollout.Progress, o options, action string) {
 	}
 	switch {
 	case strings.HasPrefix(action, "approve:"):
-		if !o.verbose {
-			p.text("Before stopping, save the host plan IDs from rollout status --verbose.")
-		}
 		p.next("After independent approval, start replacements now without another prompt", o.command("rollout", action)...)
-		p.next("Or stop this rollout without contacting Agents", o.command("rollout", "discard:"+x.Approval)...)
+		p.next("Or stop this rollout without contacting Agents. Unused reviews stay on the Agent hosts", o.command("rollout", "discard:"+x.Approval)...)
 	case action == "resume":
 		p.next("On the coordinator, verify without repeating the change", o.command("rollout", action)...)
 	case action == "next":
 		if len(x.Batch) > 0 {
-			p.text("Save the remaining host plan IDs privately before continuing. Unused reviews stay on the Agent hosts.")
+			p.text("Unused reviews stay on the Agent hosts.")
 		}
 		label := "Review a fresh batch"
 		if x.Status == "verified" {
@@ -120,7 +120,7 @@ func (p printer) rolloutAction(x rollout.Progress, o options, action string) {
 		if id, ok := strings.CutPrefix(x.Discard, "rollout discard:"); ok && plan.ValidID.MatchString(id) {
 			p.next("Or stop this rollout without contacting Agents. Verified Agents stay in place", o.command("rollout", "discard:"+id)...)
 		} else if x.Scope == "" {
-			p.next("To stop here, check the saved rollout", o.command("rollout", "status", "--verbose")...)
+			p.next("To stop here, check the saved rollout", o.command("rollout", "status")...)
 		}
 	}
 }

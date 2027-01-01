@@ -80,11 +80,12 @@ def broken_cli(case, row):
         for expected in ("Installed file matches " + row["tag"], "Recovery copy matches " + row["current"],
                          "Metadata unchanged", "No later operation recorded", "Contents and data unchecked",
                          "service health unchecked", "settings and data before restoring",
-                         "Paths and hashes (keep private)", "sudo stacksmith-recover export"):
+                         "Match this host and full ID to the saved review", "private paths and hashes", "sudo stacksmith-recover export"):
             case.assertIn(expected, output)
         # Multiple previews can name the same pair of versions. Keep the
         # selected ID on screen and the exact file evidence in its export.
         case.assertEqual(output.count(row["id"]), 1)
+        case.assertLess(output.index("sudo stacksmith-recover export"), output.index("\nstacksmith -v\n"))
         case.assertLess(output.index("\nstacksmith -v\n"), output.index("sudo stacksmith-recover restore"))
         case.assertNotIn("stacksmith --version", output)
         for private in (row["before"], row["after"], row["previous"], row["commit"]):
@@ -179,8 +180,10 @@ def current_prepare(case, tag):
     # A fresh login can identify the same selection. Another preparation
     # must stop before a second decision or release lookup.
     fresh = run(case, code=2)
-    for item in ("no start recorded", "Recovery ready", plan.stem, row["expires"], "stacksmith resume"):
+    for item in ("no start recorded", "Recovery ready", plan.stem, row["expires"], "privately off this host",
+                 "sudo stacksmith-recover export", "stacksmith resume"):
         case.assertIn(item, fresh)
+    case.assertLess(fresh.index("sudo stacksmith-recover export"), fresh.index("stacksmith resume"))
     case.assertNotIn("stacksmith-recover restore", fresh)
     traffic = identity(requests)
     earlier = run(case, "prepare", code=1)
@@ -621,12 +624,17 @@ def subsequent(case, old, new, successor):
         case.assertEqual(empty.stdout, "")
         case.assertIn("No update review", empty.stderr)
         case.assertNotIn("Never replay", empty.stderr)
-    for args in (["export"], ["restore"], ["history", "a" * 64]):
+    for args, retry in (
+            (["export"], "export"), (["restore"], "restore"), (["history", "a" * 64], "history ID"),
+            (["prepare"], "prepare"),
+            (["prepare", "--candidate", "v1.2.3"], "prepare --candidate TAG"),
+            (["prepare", "--tag", "v1.2.3", "--commit", "a" * 40], "prepare --tag TAG --commit SHA")):
         denied = subprocess.run([helper, *args], user=65534, group=65534, text=True, capture_output=True, timeout=10)
         case.assertEqual(denied.returncode, 1)
         case.assertEqual(denied.stdout, "")
-        case.assertIn("sudo stacksmith-recover " + args[0], denied.stderr)
-        case.assertNotIn("a" * 64, denied.stderr)
+        case.assertEqual(denied.stderr.splitlines()[-1], "sudo stacksmith-recover " + retry)
+        case.assertNotIn("a" * 40, denied.stderr)
+        case.assertNotIn("v1.2.3", denied.stderr)
     for arg in ("--help", "-h", "help"):
         case.assertIn("sudo stacksmith-recover restore", run(case, arg))
     case.assertIn("stacksmith-recover --help", run(case, "resotre", code=2))

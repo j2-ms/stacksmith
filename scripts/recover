@@ -34,6 +34,8 @@ maximum = 8 << 20
 hex64 = re.compile("[0-9a-f]{64}")
 version = re.compile(r"v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)")
 command = "sudo stacksmith-recover"
+export_before_approval = "Before approval, save the matching row privately off this host\n" + command + " export"
+prepare_usage = "Use prepare for stable, --candidate TAG on v0.6.0 or --tag TAG --commit SHA."
 # The original first-update bridge and the helper shipped in v0.7.0.
 # Both native CI jobs check these exact copies against the updater.
 previous_tools = {
@@ -590,7 +592,9 @@ def inspect(*, proving=False, history=None, restoring=False):
             now = datetime.now(timezone.utc).replace(tzinfo=None)
             if (pointer["prepared"] and backup == before and
                     instant(info["created"])[0] <= now < instant(info["expires"])[0]):
-                print("Recovery ready. Review this update before", info["expires"] + "\nstacksmith resume")
+                print("Recovery ready.")
+                print(export_before_approval)
+                print("Review this update before", info["expires"] + "\nstacksmith resume")
             else:
                 print("Check saved work on this host\nsudo stacksmith work")
             sys.exit(2)
@@ -668,7 +672,7 @@ def prepare(args):
                       and version.fullmatch(args[1])) or
                      (len(args) == 4 and args[0] == "--tag" and args[2] == "--commit"
                       and version.fullmatch(args[1]) and re.fullmatch("[0-9a-f]{40}", args[3]))):
-        sys.exit("Use prepare for stable, --candidate TAG on v0.6.0 or --tag TAG --commit SHA.")
+        sys.exit(prepare_usage)
     host = os.uname().nodename
     check(re.fullmatch("[a-zA-Z0-9][a-zA-Z0-9_.-]{0,254}", host), "Check the hostname.")
     print(host + "  Stacksmith", old)
@@ -730,7 +734,7 @@ def prepare(args):
     print("Recovery ready. No update started.")
     print(info["host"] + "  Stacksmith", old, "to", info["tag"])
     print(info["id"])
-    print("Before approval, save the matching row privately off this host\n" + command + " export")
+    print(export_before_approval)
     print("After a disconnect\n" + command)
     print("Review this update before", info["expires"] + "\nstacksmith resume")
 
@@ -759,7 +763,17 @@ def main(args):
         print("Unknown option. Check the available commands\nstacksmith-recover --help", file=sys.stderr)
         sys.exit(2)
     if os.geteuid() != 0:
-        suffix = " history ID" if history else " " + args[0] if args in (["export"], ["restore"]) else ""
+        suffix = ""
+        if history:
+            suffix = " history ID"
+        elif args in (["export"], ["restore"], ["prepare"]):
+            suffix = " " + args[0]
+        elif args[:2] == ["prepare", "--candidate"]:
+            suffix = " prepare --candidate TAG"
+        elif args[:2] == ["prepare", "--tag"]:
+            suffix = " prepare --tag TAG --commit SHA"
+        elif args[:1] == ["prepare"]:
+            sys.exit(prepare_usage)
         sys.exit("Administrator access required on the original Linux host\n" + command + suffix)
     if sys.version_info < (3, 10):
         sys.exit("Ask the administrator for Python 3.10 or newer.")
@@ -821,9 +835,10 @@ def main(args):
         if result and args == ["restore"]:
             restore(lock, *result)
         elif result:
-            print("\nAfter matching the host and full ID to your review, check startup as your usual user")
+            print("\nMatch this host and full ID to the saved review. For private paths and hashes")
+            print(command + " export")
+            print("After a match, check startup as your usual user")
             print("stacksmith --version" if re.fullmatch(r"v0\.[0-4]\.[0-9]+", result[1]["tag"]) else "stacksmith -v")
-            print("Paths and hashes (keep private)\n" + command + " export")
             print("If startup fails, check", result[1]["current"], "can read your settings and data before restoring")
             print(command + " restore")
 

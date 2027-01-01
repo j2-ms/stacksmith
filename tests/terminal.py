@@ -435,6 +435,9 @@ sys.exit(2)
         self.assertEqual(self.catalogue_state(root), expected)
         self.assertEqual(self.log.read_text(), "")
         output = b" ".join((term.transcript[term.stdout] + term.transcript[term.stderr]).split())
+        # Existing files have their own read-only check. Displaying
+        # that command must not request access or launch it here.
+        output = output.replace(b"sudo stacksmith verify ", b"")
         for hidden in (b"PRIVATE_VALUE", b"EXISTING_VALUE", b"Single-use plan ID", b"Administrator access",
                        b"sudo ", b"stacksmith secrets", b"apply --plan", b"Choose [1]", b"n next.", b"p previous."):
             self.assertNotIn(hidden, output)
@@ -630,8 +633,11 @@ sys.exit(2)
                     term.send("2\n")
                     review = term.question()
                     for part in (str(second), "SECOND_USER", "DB_PASSWORD", "Review file preparation? [y/N]",
-                                 "For new apps only.", "Portainer deploys the app separately."):
+                                 "For new apps only.", "Portainer deploys the app separately.",
+                                 "sudo stacksmith verify demo --catalog "):
                         self.assertIn(part, review)
+                    check = review.split("sudo stacksmith verify demo --catalog ", 1)[1]
+                    self.assertEqual(shlex.split(check.split(" For new apps only.", 1)[0])[0], str(second))
                     self.assertNotIn("FIRST_USER", review)
                     self.check_catalogue_read_only(term, root, before)
 

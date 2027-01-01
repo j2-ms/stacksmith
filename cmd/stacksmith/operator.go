@@ -396,6 +396,16 @@ func (p printer) interruptedSession(host string, o options) {
 			target = "purge"
 		}
 		p.offlineRemoval(target, "")
+	case cmd == "work":
+		// The protected resume session may have selected a CLI change.
+		// The parent knows the host, but not which task started.
+		p.warn("Session interrupted on " + host + ". Do not replay a change.")
+		p.text("For a CLI update, check offline first")
+		p.raw("sudo stacksmith-recover")
+		p.text("For removal, check the private record and journal")
+		p.raw(removalCheckGuide)
+		p.text("For other work")
+		p.raw(sudoCLI + "work")
 	default:
 		p.warn("Session interrupted. Check saved work on " + host + " before continuing.")
 		p.raw(sudoCLI + "work")

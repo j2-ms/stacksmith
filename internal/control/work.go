@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"path"
 	"runtime"
 	"slices"
 	"strings"
@@ -28,6 +29,9 @@ type WorkReport struct {
 	Items         []WorkItem `json:"items"`
 	Omitted       int        `json:"omitted,omitempty"`
 	Unavailable   []string   `json:"unavailable"`
+	// A single-record lookup can see gaps elsewhere in the journal or
+	// directory. Keep advice conservative without changing that ID's status.
+	OtherWorkIncomplete bool `json:"-"`
 }
 
 type WorkItem struct {
@@ -155,6 +159,20 @@ func stateProblem(err error) string {
 	return stateUnavailable
 }
 
+// A detail lookup reads only the selected plan and markers. The directory
+// and journal alone can still show why the full picker would refuse a task.
+type workFiles struct{ plan, used, discarded bool }
+
+func (f workFiles) incomplete(entry journalRecord) bool {
+	if !f.plan || entry.conflict {
+		return true
+	}
+	if !f.used {
+		return entry.start != nil
+	}
+	return f.discarded || entry.final == nil
+}
+
 // Called under the host lock. Take the union of all three sources so
 // orphaned markers or journal entries never disappear from the report.
 func inspectHistory(ctx context.Context, host, requested string) history {
@@ -172,12 +190,10 @@ func inspectHistory(ctx context.Context, host, requested string) history {
 	if err != nil {
 		h.Unavailable = append(h.Unavailable, err.Error())
 	}
-	ids := make(map[string]bool)
+	ids := make(map[string]workFiles)
 	operations := operationsByScope(journal)
 	for id := range journal {
-		if requested == "" || requested == id {
-			ids[id] = true
-		}
+		ids[id] = workFiles{}
 	}
 	var files []os.DirEntry
 	if err = state.CheckPrivateDir(plans); err == nil {
@@ -193,29 +209,35 @@ func inspectHistory(ctx context.Context, host, requested string) history {
 			h.Unavailable = append(h.Unavailable, "unfinished plan write. Preserve it and inspect the operation journal")
 			continue
 		}
-		id, ok := strings.CutSuffix(name, ".json")
-		if !ok {
-			id, ok = strings.CutSuffix(name, ".used")
-			if !ok {
-				id, ok = strings.CutSuffix(name, ".discarded")
-			}
-			if !ok {
-				h.Unavailable = append(h.Unavailable, "unexpected entry in the plans directory. Check for renamed records")
-				continue
-			}
+		suffix := path.Ext(name)
+		id := strings.TrimSuffix(name, suffix)
+		found := ids[id]
+		switch suffix {
+		case ".json":
+			found.plan = true
+		case ".used":
+			found.used = true
+		case ".discarded":
+			found.discarded = true
+		default:
+			h.Unavailable = append(h.Unavailable, "unexpected entry in the plans directory. Check for renamed records")
+			continue
 		}
 		if !plan.ValidID.MatchString(id) {
 			h.Unavailable = append(h.Unavailable, "unrecognized plan or marker name. Inspect private plans")
 			continue
 		}
-		ids[id] = true
+		ids[id] = found
 	}
 	now := time.Now()
-	for id := range ids {
+	for id, found := range ids {
 		if ctx.Err() != nil {
 			break
 		}
 		if requested != "" && id != requested {
+			if found.incomplete(journal[id]) {
+				h.OtherWorkIncomplete = true
+			}
 			continue
 		}
 		item, interrupted := inspectItem(id, journal[id], journalKnown, now, requested != "", state.Read)

@@ -91,9 +91,12 @@ func RemovalReadiness(ctx context.Context) (RemovalReport, error) {
 	if err := ctx.Err(); err != nil {
 		return report, err
 	}
+	// All scopes require the same saved work, rollout and machine checks.
+	report.ServicesBlocked = !report.Clear() || dependencies.ServicesBlocked
 	report.Blockers = append(report.Blockers, dependencies.Blockers...)
 	report.Unavailable = append(report.Unavailable, dependencies.Unavailable...)
 	if _, err := machineIdentity(); err != nil {
+		report.ServicesBlocked = true
 		report.Unavailable = append(report.Unavailable, "machine identity unavailable. Check /etc/machine-id")
 	}
 	report.LocalChecksPassed = report.Clear()

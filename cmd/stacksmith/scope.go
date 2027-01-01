@@ -14,6 +14,8 @@ import (
 	"github.com/j2-ms/stacksmith/internal/plan"
 )
 
+const scheduleHelp = "For the schedule and last run, use stacksmith maintenance on the host or stacksmith status for a report. Actions are install, enable, disable and update."
+
 func terminalRequired(command string) error {
 	if command == "resume" {
 		return errors.New("Use stacksmith resume in a terminal on the original Linux host. For scripts, read saved work there with sudo stacksmith work --json.")
@@ -95,7 +97,7 @@ func (o *options) validateScope(args []string) error {
 			break // choose a local schedule action interactively
 		}
 		if !maintenance.ValidTarget(target) {
-			return errors.New("Choose maintenance install, enable, disable or update. To check the schedule, use status on the host.")
+			return errors.New(scheduleHelp)
 		}
 	case "join":
 		if target == "" && (o.preview || o.args[0] == "plan" || o.host != "" || o.all) || target != "" && !base.ValidServer(target) {

@@ -102,6 +102,12 @@ func TestCatalogueScope(t *testing.T) {
 					p.FileStatus != tc.scope || !slices.Contains(p.Unchecked, "deployment") || !slices.Contains(p.Unchecked, "runtimeHealth") {
 					t.Fatal(code, out.String(), diag.String())
 				}
+				out.Reset()
+				if code := execute(t.Context(), append(args, "--verbose"), &out, &diag); code != 0 ||
+					strings.Contains(s, p.Entry.Digest) || strings.Count(out.String(), p.Entry.Digest) != 1 ||
+					strings.Contains(out.String(), "PRIVATE_") || diag.Len() != 0 {
+					t.Fatal(code, out.String(), diag.String())
+				}
 				if tc.scope == "proposed" && (len(p.DirectoryVariables) != 1 || p.DirectoryVariables[0].Variable != "DEMO_DIR" ||
 					p.DirectoryVariables[0].Path != path || p.DirectoryVariables[0].UID != 1000 || p.DirectoryVariables[0].GID != 1001 ||
 					!slices.Contains(p.Unchecked, "managedFiles")) {
@@ -213,7 +219,7 @@ func TestReadOnlyCatalogueCorrectionAndExistingFiles(t *testing.T) {
 	check := strings.Index(out.String(), "sudo stacksmith verify demo")
 	preview := strings.Index(out.String(), "sudo stacksmith prepare demo")
 	saved := strings.Index(out.String(), "\nstacksmith resume\n")
-	if saved < 0 || saved >= check || !strings.Contains(out.String(), "Missing files") || check >= preview || runtime.GOOS != "linux" && !strings.Contains(out.String(), "\nstacksmith secrets list demo\n") {
+	if saved < 0 || saved >= check || !strings.Contains(out.String(), "Missing files") || check >= preview || runtime.GOOS != "linux" && !strings.Contains(out.String(), "\nstacksmith secrets list demo --verbose\n") {
 		t.Fatal(out.String())
 	}
 }

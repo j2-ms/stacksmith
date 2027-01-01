@@ -14,6 +14,11 @@ import (
 type RemovalChecks struct {
 	Blockers    []string `json:"blockers"`
 	Unavailable []string `json:"unavailable"`
+
+	// Some dependencies, such as the socket filter, can be retired
+	// together with managed services. A shared blocker also prevents
+	// that preview. For human navigation only. Never authorizes removal.
+	ServicesBlocked bool `json:"-"`
 }
 
 func (c RemovalChecks) Clear() bool { return len(c.Blockers)+len(c.Unavailable) == 0 }

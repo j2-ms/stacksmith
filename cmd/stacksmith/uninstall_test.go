@@ -157,3 +157,24 @@ func TestRemovalHelpNamesOnlyEligibleDecisions(t *testing.T) {
 		}
 	}
 }
+
+func TestSharedRemovalBlockerStopsBeforeChoosingScope(t *testing.T) {
+	for _, width := range []int{20, 44, 80} {
+		var out bytes.Buffer
+		g := simulatedTask(t, &out, "all\n")
+		g.p.width, g.diag.width = width, width
+		report := control.RemovalReport{Host: "cedar", State: "present"}
+		report.ServicesBlocked = true
+		report.Blockers = []string{"unfinished rollout. Check rollout status on the coordinator"}
+		g.p.removal(report)
+		if err := g.chooseRemoval(report); err != applyFailed {
+			t.Fatal(err)
+		}
+		text := strings.Join(strings.Fields(out.String()), " ")
+		if strings.Count(text, "rollout status") != 2 || !strings.Contains(text, "Removal blocked on cedar") ||
+			strings.Contains(text, "choose") || strings.Contains(text, "uninstall services") ||
+			strings.Contains(text, "want to review") || strings.Contains(text, "> ") {
+			t.Fatal(text)
+		}
+	}
+}
