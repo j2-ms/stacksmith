@@ -179,7 +179,7 @@ jobs:
         run: |
           set -euo pipefail
           shellcheck scripts/start scripts/build-installer scripts/recover tests/verify-release.sh tests/live-adoption.sh \
-            tests/live-maintenance.sh tests/boot-maintenance.sh tests/live-filter.sh
+            tests/live-maintenance.sh tests/boot-maintenance.sh tests/live-filter.sh tests/observer.sh
           bash scripts/build-installer | shellcheck -
           tools=$(mktemp -d "$RUNNER_TEMP/actionlint.XXXXXXXX")
           curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 \
@@ -223,7 +223,7 @@ jobs:
         run: bash tests/live-adoption.sh
       - name: Pause Core and legacy timers and check the next boot transaction
         run: bash tests/live-maintenance.sh
-      - name: Confirm observer access without Docker permissions
+      - name: Confirm restricted observer access and retirement with systemd
         run: bash tests/observer.sh
       - name: Check the paused timer across two isolated systemd boots
         if: ${{ !cancelled() && steps.binaries.outcome == 'success' }}
