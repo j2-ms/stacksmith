@@ -186,11 +186,16 @@ func (c coordinator) confirm(ctx context.Context, p Progress) error {
 }
 
 func (c coordinator) stage(ctx context.Context, p *Progress) error {
-	if p.Pending != "" {
+	// A missing host name cannot turn an unconfirmed dispatch into an
+	// unused batch. Keep the original evidence even for a direct next.
+	if p.Pending != "" || p.Status == "verification-required" {
 		if !p.canResume() {
 			return errors.New("pending host and batch disagree. Check rollout status and host journals")
 		}
 		return errors.New("resolve uncertain apply with rollout resume before planning")
+	}
+	if p.Status == "verified" && !p.canDiscard() {
+		return errors.New(invalidVerified)
 	}
 	if err := c.confirm(ctx, *p); err != nil {
 		return err
@@ -365,11 +370,10 @@ func (c coordinator) run(ctx context.Context, p Progress, target string) (Progre
 	case target == "next":
 		err = c.stage(ctx, &p)
 	case op == "discard" && hasArg:
-		// This only withdraws the coordinator's batch, never remote host
-		// evidence. A pending dispatch must be verified, never discarded.
-		if p.Status != "approval-required" || p.Pending != "" || len(p.Batch) == 0 || p.Approval != p.approvalID() ||
-			(arg != p.Approval && arg != p.discardID()) {
-			return p, errors.New("Use the full unused batch ID. Check rollout status and resolve any pending verification.")
+		// Recheck under the coordinator lock. Another operator might have
+		// staged a batch or dispatched an Agent since the status check.
+		if !p.canDiscard() || !plan.ValidID.MatchString(arg) || arg != p.Approval && arg != p.discardID() {
+			return p, errors.New("Use the full discard ID from rollout status. Resolve any pending verification first.")
 		}
 		p.Batch, p.Approval, p.Status, p.Next = nil, "", "discarded", "rollout status"
 		err = c.save(p)

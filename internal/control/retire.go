@@ -142,6 +142,8 @@ func checkRollout(checks *cliupdate.RemovalChecks, read func(string) ([]byte, er
 	switch {
 	case err != nil || json.Unmarshal(data, &r) != nil || !r.ValidSaved():
 		checks.Unavailable = append(checks.Unavailable, "cannot read rollout progress. Check rollout status on the coordinator before continuing")
+	case r.Status == "verified" && r.Pending == "" && r.Approval == "":
+		checks.Blockers = append(checks.Blockers, "unfinished rollout. Check rollout status on the coordinator. Continue the rollout or stop between verified batches with rollout discard:ID")
 	case r.Status == "approval-required" && r.Pending == "":
 		checks.Blockers = append(checks.Blockers, "unfinished rollout. Check rollout status on the coordinator. Finish the rollout or withdraw the unused batch with rollout discard:ID")
 	case r.Status != "complete" && r.Status != "discarded" || r.Pending != "" || len(r.Batch) > 0 || r.Approval != "":

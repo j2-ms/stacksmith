@@ -176,7 +176,7 @@ func rolloutAction(target string) error {
 		if ok && plan.ValidID.MatchString(arg) {
 			return nil
 		}
-		return errors.New("Use discard:ID with the full unused batch ID from rollout status.")
+		return errors.New("Use discard:ID with the full ID shown for this action by rollout status.")
 	case "approve":
 		if ok && plan.ValidID.MatchString(arg) {
 			return nil

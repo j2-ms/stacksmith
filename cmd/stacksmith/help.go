@@ -186,7 +186,7 @@ var topics = map[string]topic{
 		sudoCLI + "apply --plan ID"},
 	"rollout": {
 		"rollout ACTION --inventory FILE",
-		"On the trusted Linux coordinator, status reads progress. start:HOST and next stage Agent batches. approve:ID replaces Agents. discard:ID withdraws a batch. resume verifies an uncertain outcome without replaying it. Review each batch separately.",
+		"On the trusted Linux coordinator, status reads progress. start:HOST and next stage Agent batches. approve:ID replaces Agents. discard:ID stops a rollout between batches or withdraws an unused batch. resume verifies an uncertain outcome without replaying it. Review each batch separately.",
 		sudoCLI + "rollout status --inventory fleet.yml"},
 	"rollout start": {
 		"rollout start:HOST --inventory FILE",
@@ -206,7 +206,7 @@ var topics = map[string]topic{
 		sudoCLI + "rollout approve:ID --inventory fleet.yml"},
 	"rollout discard": {
 		"rollout discard:ID --inventory FILE",
-		"Withdraw the unused batch on this coordinator. Verified Agents stay in place. Check the earlier host IDs with rollout status --verbose first. To discard those separate previews, use work discard ID on each original host.",
+		"Use the discard ID shown by rollout status to stop here after a verified batch or withdraw an unused batch. Verified Agents stay in place. Save any host IDs from rollout status --verbose first. To discard those separate previews, use work discard ID on each original host.",
 		sudoCLI + "rollout discard:ID --inventory fleet.yml"},
 	"rollout resume": {
 		"rollout resume --inventory FILE",

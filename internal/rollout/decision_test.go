@@ -2,6 +2,8 @@ package rollout
 
 import (
 	"context"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -88,5 +90,91 @@ func TestDiscardBatchKeepsVerifiedWorkAndNeverClearsPending(t *testing.T) {
 	batch = h.stored.Approval
 	if h.step("approve:"+batch) == nil || h.step("discard:"+batch) == nil || h.stored.Pending != "bravo" || len(h.applied) != 2 {
 		t.Fatal("discard erased an uncertain attempt", h.stored)
+	}
+}
+
+func TestStopBetweenBatchesWithoutContactingHosts(t *testing.T) {
+	for _, when := range []string{"after canary", "after resume"} {
+		t.Run(when, func(t *testing.T) {
+			h := newHarness(t)
+			h.must(t, "start:alpha")
+			h.must(t, "approve:"+h.stored.Approval)
+			first := strings.TrimPrefix(h.savedStatus(h.stored).Discard, "rollout ")
+			if when == "after resume" {
+				h.must(t, "next")
+				if h.step(first) == nil {
+					t.Fatal("a stale decision stopped a new batch")
+				}
+				h.unhealthy = "bravo"
+				if h.step("approve:"+h.stored.Approval) == nil || h.stored.Pending != "bravo" ||
+					h.savedStatus(h.stored).Discard != "" || h.step("discard:"+h.stored.discardID()) == nil {
+					t.Fatal("an unconfirmed attempt could be withdrawn", h.stored)
+				}
+				h.unhealthy = ""
+				h.must(t, "resume")
+				if len(h.stored.Batch) != 1 || h.stored.Batch[0].Host != "charlie" || h.step(first) == nil {
+					t.Fatal("stale decision ignored verified progress", h.stored)
+				}
+			}
+
+			h.server = ""
+			if h.step("next") == nil {
+				t.Fatal("staged with an unavailable Server")
+			}
+			h.remote, h.check, h.status = nil, nil, nil
+			h.clock = h.clock.Add(36 * time.Hour)
+			status := h.savedStatus(h.stored)
+			id, ok := strings.CutPrefix(status.Discard, "rollout discard:")
+			if !ok || !plan.ValidID.MatchString(id) || status.Approval != "" || status.Next != "rollout next" ||
+				h.step("approve:"+id) == nil || h.step("discard:") == nil || h.step("discard:"+id[:10]) == nil {
+				t.Fatal("expected a separate stop command bound to this progress", status)
+			}
+			h.must(t, "discard:"+id)
+			if !h.stored.ValidSaved() || h.stored.Status != "discarded" || !slices.Equal(h.stored.Verified, status.Verified) ||
+				len(h.stored.Batch) != 0 || h.step("discard:"+id) == nil || h.step("next") == nil {
+				t.Fatal("stopping lost evidence or left a reusable decision", h.stored)
+			}
+		})
+	}
+}
+
+func TestStopRequiresMatchingVerifiedProgress(t *testing.T) {
+	h := newHarness(t)
+	h.must(t, "start:alpha")
+	h.must(t, "approve:"+h.stored.Approval)
+	h.remote, h.check, h.status, h.save = nil, nil, nil, nil
+	original := h.stored
+	for _, change := range []func(*Progress){
+		func(p *Progress) { p.Pending = "bravo" },
+		func(p *Progress) { p.Approval = plan.Digest("unexpected") },
+		func(p *Progress) { p.Verified = nil },
+		func(p *Progress) { p.Canary = "bravo" },
+		func(p *Progress) { p.Binding = plan.Digest("other inventory") },
+	} {
+		h.stored = original
+		change(&h.stored)
+		status := h.savedStatus(h.stored)
+		if status.Discard != "" || status.Next != "" || h.step("discard:"+h.stored.discardID()) == nil || h.step("next") == nil {
+			t.Fatal("offered to stop or replace inconsistent progress", status)
+		}
+	}
+}
+
+func TestMissingPendingHostCannotEraseAnUnconfirmedAttempt(t *testing.T) {
+	h := newHarness(t)
+	h.must(t, "start:alpha")
+	h.must(t, "approve:"+h.stored.Approval)
+	h.must(t, "next")
+	h.unhealthy = "bravo"
+	if h.step("approve:"+h.stored.Approval) == nil || h.stored.Pending != "bravo" {
+		t.Fatal("expected an unconfirmed Agent", h.stored)
+	}
+	h.unhealthy = ""
+	h.stored.Pending = "" // Damaged progress still says verification is required.
+	before, calls := plan.Digest(h.stored), h.calls
+	status := h.savedStatus(h.stored)
+	if status.Next != "" || status.Discard != "" || h.step("discard:"+h.stored.discardID()) == nil ||
+		h.step("next") == nil || h.calls != calls || plan.Digest(h.stored) != before {
+		t.Fatal("lost an unconfirmed attempt", h.stored)
 	}
 }

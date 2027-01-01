@@ -7,6 +7,8 @@ import (
 	"github.com/j2-ms/stacksmith/internal/plan"
 )
 
+const invalidVerified = "Cannot confirm the verified Agents. Check the saved rollout and host journals before acting."
+
 // ValidSaved recognizes the persisted v1 format. A status projection may
 // suppress an approval ID and must never stand in for the saved record.
 func (p Progress) ValidSaved() bool {
@@ -40,9 +42,9 @@ func (c coordinator) savedStatus(p Progress) Progress {
 	if action != "" {
 		p.Next = "rollout " + action
 	}
-	// A stale review can still be withdrawn after a disconnect. Never
-	// republish the old approval as a way to do that.
-	if action == "next" && p.Status == "approval-required" && len(p.Batch) > 0 && p.Approval == p.approvalID() {
+	// An operator can stop between batches or withdraw a stale review.
+	// Neither case should publish an ID that can approve a change.
+	if action == "next" && p.canDiscard() {
 		p.Discard = "rollout discard:" + p.discardID()
 	}
 	if action != "approve:"+p.Approval {
@@ -88,9 +90,12 @@ func (p Progress) Guidance(now time.Time) (action, advice string) {
 		}
 		return "approve:" + p.Approval, "Only after batch approval"
 	case "verified":
+		if !p.canDiscard() {
+			return "", invalidVerified
+		}
 		return "next", "Stage the next batch for review"
 	case "discarded":
-		return "status", "Batch withdrawn. Verified Agents remain in place. Check separate host reviews locally with work --verbose."
+		return "status", "Rollout stopped. Verified Agents remain in place. Check separate host reviews locally with work --verbose."
 	case "complete":
 		return "status", "Confirm the environments in Portainer."
 	}
@@ -103,6 +108,22 @@ func (p Progress) approvalID() string {
 	return plan.Digest(p)
 }
 
+func (p Progress) canDiscard() bool {
+	if p.Pending != "" {
+		return false
+	}
+	switch p.Status {
+	case "approval-required":
+		return len(p.Batch) > 0 && p.Approval == p.approvalID()
+	case "verified":
+		return p.Approval == "" && p.Canary != "" && len(p.Verified) > 0 && p.Verified[0].Host == p.Canary
+	}
+	return false
+}
+
 func (p Progress) discardID() string {
-	return plan.Digest("discard:" + p.Approval)
+	// Between batches Approval is empty. Bind the decision to the exact
+	// verified progress and remaining host reviews. For an open batch this
+	// is the same digest as its existing withdrawal ID.
+	return plan.Digest("discard:" + p.approvalID())
 }

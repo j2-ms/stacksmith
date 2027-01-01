@@ -112,22 +112,39 @@ For `unknown`, check access to both files and their format. In either case
 `pending` host and check its journal first.
 
 If the coordinator changed, `reviewChanged: true` directs you to a fresh
-batch. To stop before any pending dispatch, record the separate host IDs
-with `rollout status --verbose` and withdraw the batch on the trusted
-coordinator. Use the same protected inventory and the full batch ID.
-If a legacy review expired or the coordinator changed, use the separate
-withdrawal command from `rollout status` (the optional `discard` field in
-JSON). Its ID can only withdraw that batch. It cannot approve an update.
+batch. When the status is `verified`, you can stage the next batch or
+stop here. A pending host always needs [verification](#recovery) first.
 
-```bash
-read -r -p 'Unused batch ID ' batch &&
-  sudo stacksmith rollout "discard:$batch" --inventory fleet.yml
+## Stop a rollout
+
+On the trusted coordinator, check the same inventory and record the host
+plan IDs privately before stopping.
+
+```sh
+sudo stacksmith rollout status --verbose --inventory /etc/stacksmith/fleet.yml
 ```
 
-This withdraws the coordinator approval. It preserves verified progress
-and leaves host records untouched. To withdraw a host's separate review,
-check it locally with `sudo stacksmith work ID`, then use `sudo stacksmith
-work discard ID` there. Never discard or repeat an unconfirmed attempt.
+Use the full ID in the displayed `rollout discard` command. For an unused
+batch this can be the batch ID. Between batches, after a legacy review
+expires or after the coordinator changes, use the separate stop command
+from status (the optional `discard` field in JSON). That ID cannot approve
+an update. If another operator has advanced the rollout, check status again.
+
+```bash
+read -r -p 'Full ID from the discard command ' id &&
+  sudo stacksmith rollout "discard:$id" --inventory /etc/stacksmith/fleet.yml
+```
+
+Stopping works even if the Server or an Agent is offline. It closes the
+rollout on the coordinator and keeps verified progress. Agents already
+updated stay in place. No host is contacted.
+
+Unused host reviews can remain, including after an interrupted batch.
+Before replacing or removing the CLI on those hosts, have each owner check
+`sudo stacksmith work --verbose` locally and compare the full IDs. Inspect
+each review with `sudo stacksmith work ID`. Withdraw only an unused review
+from this rollout with `sudo stacksmith work discard ID` on that host.
+Never discard or repeat an unconfirmed attempt.
 
 ## Recovery
 
