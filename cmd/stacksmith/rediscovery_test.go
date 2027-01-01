@@ -180,7 +180,8 @@ func TestReturnPreservesTheOriginalPlanAndAsksBeforeCheckingAnAgent(t *testing.T
 			wantSummary = 1
 		}
 		if err := g.resumeSetup(savedItem(item)); err != nil || rechecks != 1 || strings.Contains(out.String(), "apply --plan") ||
-			strings.Count(out.String(), "Settings saved. Installation hasn't started.") != wantSummary {
+			strings.Contains(out.String(), "Settings saved.") ||
+			strings.Count(out.String(), "Installation hasn't started.") != wantSummary {
 			t.Fatal(err, rechecks, out.String())
 		}
 		got := strings.Join(strings.Fields(out.String()), " ")

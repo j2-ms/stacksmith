@@ -30,7 +30,10 @@ you used on the workstation. In both catalogue folders run
 for `stacksmith.yml`, `docker-compose.yml` and `.env.example`.
 This checks those three files only. A mismatch can mean a checkout
 changed the line endings. Compare the requirements, inputs, secret names
-and directories too. Earlier clients may omit the fingerprint. If the
+and directories too. This compares the two current checkouts. For an
+existing app, confirm the deployed revision separately with its owner.
+Saved work may identify the source without showing the file fingerprint.
+Earlier clients may omit the fingerprint. If the
 installed CLI cannot read the descriptor or gives a different result,
 stop and check the versions. This reads the catalogue without creating
 files or saving a preview. Use `sudo stacksmith verify APP` for files

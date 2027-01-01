@@ -591,7 +591,7 @@ func (g *guide) recheckPlan(item control.WorkItem) error {
 		return g.recheckProblem(item)
 	}
 	if item.Action == "init" && (item.Target == "server" || item.Target == "combined") {
-		g.p.text("Settings saved. Installation hasn't started.")
+		g.p.text("Installation hasn't started.")
 	} else if g.defaults.verbose {
 		g.p.text("Host, CLI and inputs match the saved plan.")
 	}

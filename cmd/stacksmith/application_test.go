@@ -226,6 +226,29 @@ func TestReadOnlyCatalogueCorrectionAndExistingFiles(t *testing.T) {
 	}
 }
 
+func TestDesktopFileComparisonKeepsFingerprintAndChecksTogether(t *testing.T) {
+	if runtime.GOOS == "linux" {
+		t.Skip("the workstation compares its files with the Linux host")
+	}
+	root := appCatalogue(t, demoDirectory+demoInputs+demoSecret)
+	x, err := catalog.Describe([]string{root}, "demo", control.ServiceBase)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, width := range []int{44, 80} {
+		var out bytes.Buffer
+		p := printer{out: &out, width: width, ascii: true}
+		p.preparation(x, options{verbose: true})
+		s := out.String()
+		start := strings.Index(s, "App file fingerprint")
+		if start < 0 || rowsUsed(s[start:], width) > 24 ||
+			!strings.Contains(s[:start], "DEMO_TOKEN") || !strings.Contains(s[:start], "DEMO_DIR") ||
+			!strings.Contains(s[start:], "stacksmith secrets list demo --verbose") || !strings.Contains(s[start:], "sudo stacksmith prepare demo --plan") {
+			t.Fatal(width, s)
+		}
+	}
+}
+
 func TestRemoteApplicationNamesStayOutOfSuggestedCommands(t *testing.T) {
 	var out bytes.Buffer
 	p := printer{out: &out, width: 44, ascii: true}

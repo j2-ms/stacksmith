@@ -144,7 +144,12 @@ remaining dependencies again.
 
 ## If the CLI stays after service retirement
 
-A new scheduled job can block the final CLI removal. First
+A new scheduled job can block the final CLI removal. **If the review
+included `--purge`, the volumes and private files may already be gone.**
+[Check the independent removal record and surviving resources](#check-a-disconnect-without-stacksmith).
+An installed CLI tells you nothing about what data survived.
+
+For `uninstall all` **without** `--purge`, first
 [check the host and installed path](#check-a-disconnect-without-stacksmith).
 If the protected executable is still there, compare
 `sha256sum /usr/local/bin/stacksmith` with the saved review. Stop on a mismatch.
@@ -305,6 +310,14 @@ and journal. Check the container ID, mounts and network members with the
 owner. A stopped container can still hold a volume. If the installation
 no longer matches its setup and removal records, Stacksmith can refuse
 a new review. Have the owner reconcile the remaining resources manually.
+
+If erasure stopped before CLI removal, keep `review.json`, `started.json`,
+any `receipt.json` and any surviving journal private. Compare these with
+your off-host copy. Have the service owner account for deleted data and
+remaining files, including any local history. Hand off any new job with
+its owner. Resolve the remaining work before considering a separate
+CLI-only review. That review cannot finish erasure.
+
 Neither a reinstall nor `--reconciled` resumes service removal or erasure.
 
 For [independently reconciled CLI removal](release.md#reconcile-interrupted-work-before-removal),

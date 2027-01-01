@@ -17,9 +17,9 @@ import (
 const missingAppFiles = "Missing files can mean the app was deployed another way. Keep its credentials and volumes."
 
 func (p printer) appReturnHelp() {
-	p.text("For earlier work on the original host")
+	p.text("For earlier work on the original Linux host")
 	p.raw("stacksmith resume")
-	p.text("At its prompt, type view NUMBER to inspect a record.")
+	p.text("To inspect a record, type view NUMBER.")
 }
 
 func (p printer) appHelp(name string) {
@@ -253,9 +253,6 @@ func (p printer) preparation(x catalog.Preparation, o options) {
 	p.text("Source and Compose file")
 	p.raw(x.Entry.Root)
 	p.raw(x.Entry.ComposePath)
-	if o.verbose {
-		p.fileFingerprint(x.Entry)
-	}
 	if len(x.Entry.Requires) > 0 {
 		requires := slices.Clone(x.Entry.Requires)
 		for i, name := range requires {
@@ -300,6 +297,9 @@ func (p printer) preparation(x catalog.Preparation, o options) {
 	}
 	if len(x.Secrets)+len(x.Inputs)+len(x.Directories) == 0 {
 		p.text("No variables declared. Check the app guide.")
+	}
+	if o.verbose {
+		p.fileFingerprint(x.Entry)
 	}
 	if x.FileStatus != catalog.FilesProposed {
 		p.text("Deployment and runtime health unchecked.")
