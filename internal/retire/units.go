@@ -31,6 +31,18 @@ func target(name string) string {
 
 func bootLink(name string) string { return unitDir + target(name) + ".wants/" + name }
 
+// A vendor or runtime copy hidden by the reviewed unit can take its
+// place after daemon-reload. Check before retirement and again afterward.
+// The caller checks the reviewed file itself in unitDir.
+func checkOtherUnitFiles(name string, absent func(string) bool) error {
+	for _, dir := range []string{unitDir, "/run/systemd/system/", "/usr/local/lib/systemd/system/", "/usr/lib/systemd/system/", "/lib/systemd/system/"} {
+		if dir != unitDir && !absent(dir+name) || !absent(dir+name+".d") {
+			return fmt.Errorf("Check for another copy or a drop-in for %s in %s. %w", name, dir, errUnit)
+		}
+	}
+	return nil
+}
+
 // Refuse incomplete evidence rather than treating a missing property as
 // empty. No outside unit may be stopped, restarted or activated indirectly.
 func (u unit) properties(out, name string) (active, enabled bool, err error) {

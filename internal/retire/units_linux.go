@@ -25,10 +25,8 @@ func systemdPresent() (bool, error) {
 }
 
 func unitMissing(ctx context.Context, name string, live bool) bool {
-	for _, dir := range []string{unitDir, "/run/systemd/system/", "/usr/local/lib/systemd/system/", "/usr/lib/systemd/system/", "/lib/systemd/system/"} {
-		if !absent(dir+name) || !absent(dir+name+".d") {
-			return false
-		}
+	if !absent(unitDir+name) || checkOtherUnitFiles(name, absent) != nil {
+		return false
 	}
 	if !live {
 		return true
@@ -56,9 +54,12 @@ func linkMatches(name string, enabled bool) bool {
 func readUnit(ctx context.Context, trigger string) (unit, error) {
 	u := unit{Name: trigger}
 	for _, name := range []string{trigger, partner(trigger)} {
+		if err := checkOtherUnitFiles(name, absent); err != nil {
+			return unit{}, err
+		}
 		path := unitDir + name
 		f, err := identify(ctx, path, "unit", false)
-		if err != nil || !absent(path+".d") {
+		if err != nil {
 			return unit{}, errUnit
 		}
 		if trigger == observerTimer {

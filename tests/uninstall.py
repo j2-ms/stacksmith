@@ -307,6 +307,19 @@ class Uninstall(ServerFixture):
         for name in VOLUMES:
             self.assertIn("Docker volume " + name, review["impact"]["preserves"])
         self.assertFalse(actions.exists())
+        # A hidden vendor unit would take effect after removing the
+        # reviewed one. Refuse both preview and recheck before any stops.
+        vendor = Path("/usr/lib/systemd/system/stacksmith-filter.service")
+        vendor.parent.mkdir(parents=True, exist_ok=True)
+        self.assertFalse(vendor.exists() or vendor.is_symlink())
+        self.addCleanup(vendor.unlink, missing_ok=True)
+        vendor.write_text("[Service]\nExecStart=/usr/bin/true\n")
+        refusal = self.command("uninstall", "services", "--plan", code=1)
+        self.assertIn(str(vendor.parent), refusal["error"]["message"])
+        self.command("apply", "--plan", review["id"], code=1)
+        self.assertFalse(actions.exists() or (PLANS / (review["id"] + ".used")).exists())
+        self.assertTrue(all(p.exists() for p in units) and vendor.exists())
+        vendor.unlink()
         # A managed label alone cannot authorize removing a container
         # started from somebody else's Compose project.
         portainer = MOCK / (SERVER_ID + ".json")

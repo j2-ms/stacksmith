@@ -1,9 +1,33 @@
 package retire
 
 import (
+	"errors"
 	"strings"
 	"testing"
 )
+
+func TestOtherUnitFilesBlockRetirement(t *testing.T) {
+	for _, name := range []string{observerTimer, partner(observerTimer)} {
+		reviewed := unitDir + name
+		var other string
+		absent := func(path string) bool { return path != reviewed && path != other }
+		if err := checkOtherUnitFiles(name, absent); err != nil {
+			t.Fatal("only the reviewed unit is present", err)
+		}
+		for _, dir := range []string{unitDir, "/run/systemd/system/", "/usr/local/lib/systemd/system/", "/usr/lib/systemd/system/", "/lib/systemd/system/"} {
+			for _, path := range []string{dir + name, dir + name + ".d"} {
+				if path == reviewed {
+					continue
+				}
+				other = path
+				err := checkOtherUnitFiles(name, absent)
+				if !errors.Is(err, errUnit) || !strings.Contains(err.Error(), name) || !strings.Contains(err.Error(), dir) {
+					t.Fatalf("expected a refusal identifying %s and %s for %s, got %v", name, dir, path, err)
+				}
+			}
+		}
+	}
+}
 
 func syntheticUnit(name, trigger string) string {
 	values := map[string]string{"Id": name, "Names": name, "LoadState": "loaded", "FragmentPath": unitDir + name, "NeedDaemonReload": "no"}
