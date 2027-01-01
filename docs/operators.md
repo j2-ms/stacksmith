@@ -54,6 +54,10 @@ name for `--host`. Put the login and address in the private file. Combining
 a retired positional form with a host selection still fails. A workstation
 build on Windows or macOS can run installed checks over ordinary SSH.
 
+For a workstation script, use `stacksmith status --host NAME --inventory FILE --json`
+or `stacksmith doctor` with the same options. Expect a [fleet result](#read-fleet-results)
+array even for one host. Check the row's `exitCode` before reading `output`.
+
 ### Inspect a fleet
 
 Create **`fleet.yml` in the current directory** on the workstation, or

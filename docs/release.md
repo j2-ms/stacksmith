@@ -56,7 +56,12 @@ Enter the tag and commit, review the exact target and type `install`. This path 
 
 ## Prepare the first update
 
-**Start here if the installed CLI is v0.5.0 or v0.6.0.** That version controls replacement. A broken new CLI could never finish preparing recovery. Finish pending work and read the [compatibility notes](#before-upgrading) first. Use the original Linux host and a private terminal. Keep any installer you already saved.
+**Start here if the installed CLI is v0.5.0 or v0.6.0.** Read the [compatibility notes](#before-upgrading) and keep any installer you already saved. The installed CLI controls replacement. Prepare recovery while it still works.
+
+In a private terminal on the original Linux host, run `sudo stacksmith work`.
+Preparation stops for any unused review or uncertain outcome. Finish authorized
+work or let unused reviews expire after 15 minutes. Investigate uncertain
+outcomes on the host before proceeding. Waiting cannot resolve a missing receipt.
 
 If you already have a verified `stacksmith-recover` from a previous installation, use `sudo stacksmith-recover prepare` instead of downloading it again. Otherwise run the following once from a trusted copy of the instructions. The command downloads the original recovery tool from a fixed commit and checks its SHA-256 before running it. If verification fails, stop and [report the problem privately](../SECURITY.md). Never bypass the check or replace a newer tool with an older download.
 
@@ -67,8 +72,9 @@ sudo /bin/bash -pec 'PATH=/usr/bin:/bin; f=$(mktemp /root/ss.XXXXXXXX); trap "rm
 ```
 
 1. Type `prepare` to save recovery and check for an update. Enter cancels. If already current, stop here and use `sudo stacksmith-recover prepare` when a newer version is available. Otherwise wait for **Recovery ready**. A failed preparation leaves the installed CLI in place. Check `sudo stacksmith work` and resolve the cause. An unused review alone does not prove recovery. If you cannot confirm **Recovery ready** for its exact ID, let it expire and prepare again.
-2. [Save the review independently](#keep-an-independent-review). Run **`stacksmith resume`** and choose the matching saved update. Don't start another update with a different ID. Allow the recheck, then decide separately whether to replace the CLI. Enter defers. If the review expires, prepare again.
-3. After a disconnect, start with **`sudo stacksmith-recover`**. [Check the result](#interruption-and-rollback) even if the new version cannot start.
+2. Run `sudo stacksmith-recover export` privately. [Save the row matching the full update ID off-host](#keep-an-independent-review) before approval.
+3. Run **`stacksmith resume`** and choose that exact update. Allow the recheck, then decide separately whether to replace the CLI. Enter defers. The update plan expires 15 minutes after creation. If it expires, prepare again.
+4. After a disconnect, start with **`sudo stacksmith-recover`**. [Check the result](#interruption-and-rollback) even if the new version cannot start. After a confirmed update, check `stacksmith --version` and repeat `stacksmith status` on the same host.
 
 For strict selection append `--tag TAG --commit SHA` after `prepare` inside the last quote. For an approved trial from v0.6.0 use `--candidate TAG` there instead. For an installed recovery tool, append the same arguments to `sudo stacksmith-recover prepare`. Use only an independently approved stable revision or a specific eligible trial. Earlier versions need [manual recovery](#save-the-recovery-tool) and their [original update instructions](#update-the-cli).
 
@@ -188,6 +194,13 @@ Read the proposed version's compatibility notes. On v0.3.0 and newer, `sudo stac
 
 Use [one-time preparation](#prepare-the-first-update) on v0.5.0 and v0.6.0, [manual recovery](#save-the-recovery-tool) on earlier versions and [automatic recovery](#update-the-cli) on later versions. Always [retain an independent review](#keep-an-independent-review).
 
+**Moving to v0.7.0.** [Replace pre-install SSH probes](operators.md#migrate-pre-install-scripts)
+in scripts before the update. Finish any Agent rollout first. Update workstations,
+rollout coordinators and scripts before requesting [v2 plans](work.md#scripts)
+from upgraded hosts. Older clients reject those plans. After the update,
+check earlier work with `sudo stacksmith work` and request fresh plans for
+any changes you still need.
+
 **Before rolling back from v0.6.0.** Guided setup can save `browserDevices` and `accessHost` in `bootstrap.yml`. Earlier CLIs cannot read a file containing these fields. Preserve the file and use a compatible CLI. Never discard device checks to make an older version read the file. Replacing the executable leaves installed access rules in place.
 
 **Before returning to v0.6.0 or earlier.** These versions cannot read v2 reviews or discard records. Even an unused or discarded preview saved by another operator can make `work` report uncertainty and stop first-update preparation. Check for newer reviews before deciding. An executable-only restore keeps the records. If you need to manage that work, use a compatible CLI. Never remove evidence to make an older reader proceed.
@@ -226,7 +239,7 @@ Choose only a candidate whose saved work remains readable on your stable CLI. Th
 **With automatic recovery**, replace this fictional version with the exact prerelease tag in your usual local terminal.
 
 ```sh
-stacksmith update cli --candidate v0.7.0
+stacksmith update cli --candidate v1.2.4
 ```
 
 1. Review the host, versions, commit, release ID, both executable hashes and candidate inventory SHA-256. Keep them and the full plan ID privately. Enter defers the change. Use [resume](work.md) to check it again. Answer **y** only when ready. For a separate preview use `--plan`. The saved request includes `candidate: true`.

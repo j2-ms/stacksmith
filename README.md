@@ -133,11 +133,11 @@ Tailscale networking can still provide private browser and Agent access.
 ### Update or remove the CLI
 
 **On v0.5.0 or v0.6.0**, [prepare the first update](docs/release.md#prepare-the-first-update)
-before replacing the CLI. Use `stacksmith resume` to review that update.
-The older updater needs this one-time step even if you saved an installer.
-For v0.4.0 or earlier, see the instructions below.
+even if you saved an installer. Wait for **Recovery ready** and save the
+review privately. Select that update in `stacksmith resume` before its
+15-minute deadline. For v0.4.0 or earlier, see the instructions below.
 
-**Later updates** prepare recovery automatically. Stacksmith is in v0.
+**With v0.7.0 or later installed**, updates prepare recovery automatically.
 [Check for breaking changes](docs/release.md#before-upgrading) and finish
 pending work first. After a disconnect, run **`sudo stacksmith-recover`**
 on the same host. It checks the files and journal offline. Restoring the
