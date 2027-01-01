@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/j2-ms/cli"
 	"github.com/j2-ms/stacksmith/internal/base"
 	"github.com/j2-ms/stacksmith/internal/catalog"
 	"github.com/j2-ms/stacksmith/internal/control"
@@ -48,6 +49,20 @@ func (g *guide) exactLine(label string) (string, error) {
 	if label != "" {
 		g.p.title(label)
 	}
+	line, err := g.inputLine()
+	if err != nil {
+		return "", err
+	}
+	s := strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r")
+	if s != clean(s) {
+		return "", errors.New("unexpected control character")
+	}
+	return s, nil
+}
+
+// Keep the original line ending so the shared yes/no reader can distinguish
+// an intentional Enter from input cut short by a lost terminal.
+func (g *guide) inputLine() (string, error) {
 	if n, err := fmt.Fprint(g.p.out, "> "); err != nil {
 		return "", err
 	} else if n != 2 {
@@ -72,11 +87,45 @@ func (g *guide) exactLine(label string) (string, error) {
 		if g.ctx.Err() != nil {
 			return "", g.ctx.Err()
 		}
-		s := strings.TrimSuffix(strings.TrimSuffix(a.s, "\n"), "\r")
-		if s != clean(s) {
-			return "", errors.New("unexpected control character")
+		return a.s, nil
+	}
+}
+
+// Only an attended guide can reach this method. Refresh the terminal after
+// the whole review is visible, including on every correction. Leave private
+// input, typed action words and multi-choice questions on their own paths.
+func (g *guide) confirm(q cli.Question) (bool, error) {
+	view := g.p.renderer()
+	view.Terminal, view.Interactive = true, true
+	view.ASCII = !g.p.color
+	var readErr error
+	answer := view.Ask(g.ctx, q, g.p.out, func() (string, error) {
+		if g.fresh == nil || g.fresh() != nil {
+			readErr = errors.New("could not confirm fresh terminal input")
+			return "", readErr
 		}
-		return s, nil
+		line, err := g.inputLine()
+		if err == nil {
+			_, err = navigation(strings.TrimSpace(line), nil)
+		}
+		readErr = err
+		return line, err
+	})
+	switch answer {
+	case cli.Yes:
+		return true, nil
+	case cli.No:
+		return false, nil
+	case cli.Interrupted:
+		if readErr != nil {
+			return false, readErr
+		}
+		if err := g.ctx.Err(); err != nil {
+			return false, err
+		}
+		return false, errors.New("the question was interrupted. Nothing was approved")
+	default:
+		return false, errors.New("the review could not be shown. Nothing was approved")
 	}
 }
 

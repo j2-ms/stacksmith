@@ -4,58 +4,168 @@ Start on one host. Leave Git stacks with Portainer and updates with their existi
 
 ## First look, before installation
 
-Use a trusted operator workstation. Tailscale SSH must already work, and the remote Linux host needs Python 3 and the Docker CLI for a container inventory.
-
-Run `stacksmith` to see the version and common tasks. This prints help and exits without checking the host. Use `stacksmith --help --verbose` for all commands. Use `--ascii` for plain labels or set `NO_COLOR` to turn off color.
-
-To see the inventory and findings together, ask for the full report. Replace `operator@compute` with your Tailscale SSH destination.
-
-```sh
-stacksmith inspect operator@compute --verbose
-```
-
-Stacksmith derives the findings from the same reply. A different reported hostname never redirects the check. Running another command starts a fresh inspection. On the Linux host, `stacksmith status` and `stacksmith doctor` check the current machine. Add `--verbose` to either for detail.
+Sign in to the intended Linux host as usual, for example over ordinary
+SSH. Confirm the hostname. If needed, [install the verified CLI](release.md#first-install)
+there. Tailscale networking can provide private browser and Agent access
+without enabling Tailscale SSH.
 
 ### Direct commands
 
-Each command below opens its **own connection** and exits after printing its result. Replace `operator@compute` with your destination. For a local build, use the copy you started, such as `./stacksmith` or `.\stacksmith.exe`.
+Run `stacksmith` for the version and common tasks. It prints help without
+checking the host. `stacksmith --help --verbose` lists all commands. On the
+Linux host, start as your usual user.
 
 ```sh
-stacksmith inspect operator@compute
-stacksmith doctor operator@compute --json
+stacksmith status
+stacksmith doctor
+stacksmith doctor --verbose
 ```
 
-Use `stacksmith inspect -h` for help or add `--verbose` to a check for identifiers and full details. The embedded probe runs through `/usr/bin/python3` without installing anything. It reads selected Docker attributes, dashboard labels, updater and systemd metadata and local Tailscale configuration. It skips application environments, commands, private journals and authentication tests. SSH and system services may log the connection. Keep the inventory private. An untrusted host can falsify its report.
+`status` shows what Stacksmith could observe. `doctor` names each check,
+including passes. Verbose output includes the check IDs, scope and evidence.
+Host-only `verify` checks health. `verify APP` checks the declared application
+files instead. Only a complete inventory can establish zero containers.
+Check browser sign-in, the expected Docker hostname and authenticated Agent
+access separately. A running container cannot establish any of those.
 
-Expect **exit 2** even with a complete container list. Credential presence, command flags and pending transactions remain unknown. An unreadable Docker inventory leaves the total unknown. Only a complete, empty list confirms zero containers. A loopback binding and a Serve forward establish a local route. Test allowed and denied clients independently.
+For counts without resource names, use `stacksmith brief`. Add `--verbose`
+for counts by check ID. Follow up privately with `doctor --verbose`. On
+an installed fleet that opens another SSH connection to each selected host.
+Substitute the same private inventory for `FILE`. Fleet output still names
+the inventory hosts. Use `--ascii` for plain labels or `NO_COLOR` to disable color.
 
-If inspection fails, check the reported step. Stacksmith withholds raw SSH errors and unreadable replies. The host remains unverified.
+### Migrate pre-install scripts
+
+The Tailscale SSH probe has retired. Each older invocation below fails
+with exit 1 before reading an inventory, contacting a host, checking the
+local machine or starting a change. With `--json`, expect one v1
+`operation.failed` error on stdout and empty stderr. Offline topic help
+still explains the migration.
+
+| Former request | Replacement on an installed host |
+| --- | --- |
+| `inspect LOGIN` | Sign in as usual and run `stacksmith status` on that host. |
+| `doctor LOGIN` | Run `stacksmith doctor` on that host. |
+| `inspect --host NAME` | Use `stacksmith status --host NAME` from the workstation with the chosen inventory. |
+| `inspect --fleet` | Use `stacksmith status --fleet` with the chosen inventory. |
+
+For installed hosts, add `--inventory FILE` when needed. Use an inventory
+name for `--host`. Put the login and address in the private file. Combining
+a retired positional form with a host selection still fails. A workstation
+build on Windows or macOS can run installed checks over ordinary SSH.
 
 ### Inspect a fleet
 
-Fleet commands default to **`fleet.yml` in the current directory**. Use each machine's exact hostname as its key. Keep this file private and store credentials elsewhere.
+Create **`fleet.yml` in the current directory** on the workstation, or
+choose another private file with `--inventory FILE`. Stacksmith never
+searches for a replacement. Keep credentials elsewhere. Start with one
+installed host. Substitute your own verified values for this example.
 
 ```yaml
 schemaVersion: 1
 hosts:
-  management:
-    address: operator@management
-    role: combined
   compute:
-    address: operator@compute
+    address: operator@compute.example
     role: agent
 ```
 
-Check the path and destinations. Choose one host with `--host NAME` or the whole file with `--fleet`. Correct a missing, invalid or changed file before connecting. Stacksmith never searches for a replacement.
+Use the exact Linux hostname as the key under `hosts`. In this example,
+`--host compute` selects that key. The SSH login and destination belong in
+`address`. Choose `agent`, `server` or `combined` based on the installed
+Portainer services. Add other machines as separate entries with unique
+addresses. Each entry can include an `applications` list of project names.
 
-Failures appear first. Add `--verbose` to get findings for the selected hosts from the same replies. A hostname or role mismatch requires an independent identity check.
-
-For a direct check of another file, name it explicitly. Each example starts a new inspection.
+Check the path and file access with its owner. Fix any schema errors in
+a separate copy. These commands validate the file locally, without
+resolving addresses, starting SSH or changing anything.
 
 ```sh
-stacksmith inspect --host compute --inventory 'my fleet.yml'
-stacksmith inspect --fleet --inventory fleet.local.yml
+stacksmith inventory check
+stacksmith inventory check --inventory 'my fleet.yml' --verbose
 ```
+
+Confirm each destination, known host key and role independently. The
+SSH account needs access to the installed `/usr/local/bin/stacksmith`.
+Start with a single host. Use `--fleet` only when you intend to check
+every entry in the selected file. Each command opens new SSH connections.
+
+```sh
+stacksmith status --host compute --inventory 'my fleet.yml'
+stacksmith doctor --fleet --inventory 'my fleet.yml'
+```
+
+Failures appear first. Use `--verbose` for details. If Docker is
+unavailable, ask an administrator to check it on that host. A role of
+`unknown` cannot confirm which services are installed. For a reported
+hostname or known role mismatch, stop and verify the original destination.
+Never redirect SSH using a value from an unconfirmed reply.
+
+### Reuse an export
+
+**Keep the input file.** Redirecting stdout to the same path would
+truncate it before Stacksmith starts. Save the result separately and
+compare it privately. Export never writes the inventory itself.
+
+- `export --host compute` checks only `compute`. The v1 proposal keeps all
+  unselected inventory entries unchanged.
+- `export --fleet` selects every entry. Both forms preserve approved SSH
+  addresses. A complete observation updates the reported projects. A
+  partial one can add projects and keeps earlier names missing from the
+  observation. Check them before making a removal decision.
+- Plain `export` reports just the local host. Verify its hostname and set
+  the intended SSH destination yourself before reuse. An empty Linux
+  host can be completely observed and still lack a Portainer role.
+
+Add `--coverage` to keep a report with the proposal. The report contains
+`schemaVersion`, `inventory` and `coverage`. The coverage includes
+`scope` (`local`, `host` or `fleet`), the `selected`, `partial` and
+`unselected` names, and any `retainedApplications` from incomplete
+observations. Only the nested **inventory** can be used as a fleet file.
+If that field is null, `observation` preserves the local data and
+`coverage.issue` explains why it cannot select destinations.
+
+This Bash example uses `jq` to extract a complete proposal into a new
+private directory. Replace the file and host before running. The final
+comparison uses normalized v1 documents. No step replaces the original.
+
+```bash
+(
+umask 077
+review=$(mktemp -d) || exit 1
+printf 'Private review directory  %s\n' "$review"
+file='my fleet.yml'
+stacksmith inventory check --inventory "$file" --json > "$review/before.json" || exit 1
+stacksmith export --host compute --inventory "$file" --coverage --json > "$review/report.json" || exit $?
+jq -e '.inventory // empty' "$review/report.json" > "$review/proposed.json" || exit 1
+stacksmith inventory check --inventory "$review/proposed.json" --json > "$review/after.json" || exit 1
+diff -u <(jq -S . "$review/before.json") <(jq -S . "$review/after.json")
+)
+```
+
+Inspect `report.json` privately. Compare the selected and retained hosts,
+roles, SSH addresses and projects. A difference makes `diff` exit 1.
+If the original changed during review, start again with the current file.
+Keep a backup and make only the changes you intend in your private
+inventory. JSON normalization omits comments.
+
+#### Export for scripts
+
+`--json` emits one JSON value on stdout and leaves stderr empty. Without
+`--json`, export writes a formatted document on success or partial
+success and puts guidance on stderr. On failure, read the diagnostic
+instead of treating any output as an inventory.
+
+| Exit | What a script receives |
+| --- | --- |
+| 0 | Complete observations for the selection. By default the v1 document has `schemaVersion` and `hosts`. With `--coverage` it is inside the report. Check for a usable inventory before reuse. |
+| 2 | Partial evidence without a failed request. The default shape is unchanged. Save `--coverage` to identify incomplete hosts, then recheck them before replacing anything. |
+| 1 | No proposal. A failed SSH request or unconfirmed identity can return an array of individual host results. An invalid input file or interrupted request returns a v1 `operation.failed` error. Keep the existing inventory. |
+
+For compatibility the default local v1 response can contain `role: unknown`
+on exit 0 or 2. This is observation data only. Validate it with
+`inventory check` before use or require a non-null `inventory` in
+`--coverage` mode. A selected remote host whose identity or role cannot
+be confirmed prevents a merged proposal.
 
 ## Review a local change
 
@@ -63,13 +173,13 @@ On Linux, [verify the installation](release.md#first-install) and [confirm that 
 
 When the requested state is verified, the interactive command can finish immediately. For example, an up-to-date service check shows the installed versions and exits. There is no approval or new work record. An incomplete check still needs attention.
 
-When a decision is needed, review the host, proposed changes, downtime and recovery. Type `details` at the question to see the full evidence, including paths, hashes and the exact ID. Use `--verbose` from the start for individual checks and full reviews. The time shown is measured when the question appears. Reading more or correcting an answer never adds time.
+When a decision is needed, review the host, proposed changes, downtime and recovery. Type `details` at the question to see the full evidence, including paths, hashes and the exact ID. Use `--verbose` from the start for individual checks and full reviews. Take as long as needed. Service timeouts and backup freshness are separate checks.
 
 **Enter** or **n** postpones a reviewed change. To start now, answer **y** at `[y/N]` or type the exact word shown for a higher-impact change. For a saved preview even when everything is current, use `--plan`. **`apply --plan ID` starts the approved change without another prompt.**
 
-Run `stacksmith resume` on the original host. A number opens the record read-only. For an eligible plan, you can request a recheck before making a fresh decision within the original 15 minutes. Check [saved work and receipts](work.md) after a disconnect. Never retry an uncertain operation.
+Run `stacksmith resume` on the original host. A number opens the record read-only. For setup, use `stacksmith setup`. For other tasks, use `view NUMBER` to read the original evidence and return to the list, or select a number and allow a recheck before deciding. Check [saved work and receipts](work.md) after a disconnect. Never retry an uncertain operation.
 
-`stacksmith uninstall cli` checks dependencies before offering to save a plan. A deferred removal can block a new one. Use `sudo stacksmith work removal` for the read-only check alone.
+`stacksmith uninstall cli` checks dependencies before offering to save a plan. Unused reviews require no waiting period. For services or both, see [uninstall](uninstall.md). Use `sudo stacksmith work removal` for the read-only check alone.
 
 ## Baseline a host
 
@@ -115,7 +225,7 @@ Review any pending transaction or unreadable journal with the owner. **resume** 
 
 ## Upgrade services once
 
-Run `stacksmith upgrade` in a Linux terminal. [Review the managed services](../internal/maintenance/README.md#upgrade-this-host) on that host, including any local Agent and Traefik router. Check image identities, restarts, downtime and recovery. This task needs no scheduler and leaves applications, schedules, the CLI and other hosts alone.
+Run `stacksmith upgrade` in a Linux terminal. [Review the managed services](../internal/maintenance/README.md#upgrade-this-host) on that host, including any local Agent and Traefik router. Check managed Compose file changes even when the image is current. Review image identities, restarts, downtime and recovery. This task needs no scheduler and leaves applications, schedules, the CLI and other hosts alone.
 
 Replacing Portainer Server requires a verified backup under 24 hours old for the same host, Server, container and image. If a backup is missing or expired, you can review and approve a separate encrypted backup. After verification, review the fresh upgrade plan and decide again. If identity or integrity checks fail, preserve the evidence and [check recovery settings and receipts](../internal/recovery/README.md#operation-and-verification).
 
@@ -139,7 +249,7 @@ Replacing Portainer Server requires a verified backup under 24 hours old for the
 
 ## Agent contract
 
-Use explicit arguments and `--json`. For host checks, run `stacksmith status --json`. The shorthand `stacksmith --json` still returns status. Without arguments, `stacksmith` prints the version and help, including when piped. The CLI returns one JSON value and never prompts in this mode. Use `--json --version` to identify the build. Host documents and errors carry `schemaVersion: 1`. Lists of catalogue entries and per-host results are arrays. Treat unknown shapes or IDs conservatively.
+Use explicit arguments and `--json`. For host checks, run `stacksmith status --json`. The shorthand `stacksmith --json` still returns local status. With no command, `--host NAME` or `--fleet` selects installed remote status. Use exactly one scope. Settings and catalogue flags are invalid for status. Without arguments, `stacksmith` prints the version and help, including when piped. The CLI returns one JSON value and never prompts in this mode. Use `--json --version` to identify the build. Health reports, receipts and handled errors carry `schemaVersion: 1`. New change previews use [v2](work.md#scripts). Lists of catalogue entries and per-host results are arrays. Treat unknown shapes or IDs conservatively.
 
 | Exit | Interpretation |
 | --- | --- |
@@ -164,16 +274,19 @@ Approval distinguishes a scheduled run, no next run and unknown scheduling. A ch
 
 A host plan includes `id`, `host`, `request`, `created`, `expires`, `fingerprint` and `impact`. Review changes, preserved resources, restarts, downtime, backup requirements and recovery. A plan ID is a consistency check. Whoever has unrestricted root can produce and apply a plan. Keep authorization outside the agent.
 
-On the Linux host, use the trusted installed copy. Only after approval run `sudo stacksmith apply --plan "$id" --json` with the full ID. Apply rechecks the current host, machine identity, binary, observed inventory and operation inputs. IDs expire after 15 minutes. After a lost connection, inspect the host and `/var/lib/stacksmith/operations.jsonl` before taking further action. A started record without a terminal receipt means the outcome is uncertain. Never auto-retry or silently replan. The private local audit is writable by root. Retain independent approval and audit records. [Reconcile interrupted work before removal](release.md#reconcile-interrupted-work-before-removal) only after independent verification on the host. Never automate that decision.
+On the Linux host, use the trusted installed copy. Only after approval run `sudo stacksmith apply --plan "$id" --json` with the full ID. Apply rechecks the current host, machine identity, binary, observed inventory and operation inputs. New v2 reviews use the zero timestamp for `expires` and have no decision deadline. Earlier v1 IDs keep their original 15-minute limit and require a new review here. After a lost connection, inspect the host and `/var/lib/stacksmith/operations.jsonl` before taking further action. A started record without a terminal receipt means the outcome is uncertain. Never auto-retry or silently replan. The private local audit is writable by root. Retain independent approval and audit records. [Reconcile interrupted work before removal](release.md#reconcile-interrupted-work-before-removal) only after independent verification on the host. Never automate that decision.
 
 When local apply records a confirmed stop, `error.stoppedBefore` names the step it never attempted. See [saved work](work.md#scripts) for the values. The plan is still consumed.
 
-For `upgrade`, v1 adds an optional **`components`** array to the apply receipt or failure document, alongside `error` on failure. A detailed `work ID --json` can include `items[].components`. Read each `component` (`portainer`, `agent` or `traefik`) and its `status`. A missing result cannot establish success.
+For `upgrade`, `maintenance update` and `update server`, v1 adds an optional **`components`** array to the apply receipt or failure document, alongside `error` on failure. A detailed `work ID --json` can include `items[].components`. Read each `component` (`portainer`, `agent` or `traefik`) and its `status`. A missing result cannot establish success.
+
+Compare `previousVersion` and `version` when present. The flags `imageChanged` and `definitionChanged` record confirmed changes. Check `restart` (`yes`, `no` or `unknown`) separately. A service can restart without changing versions, including during recovery. Treat absent fields as unknown.
 
 | Component status | Meaning |
 | --- | --- |
 | `current`, `changed` | The service passed verification with its existing or replacement image. |
 | `restored` | The previous Agent or router passed recovery checks. |
+| `failed` | The updater failed and the original image was observed again. Check the service and the restart result. |
 | `unconfirmed` | Inspect the service and preserve its recovery evidence. |
 | `skipped` | The step did not run. Earlier changes can remain in place. |
 
@@ -181,11 +294,13 @@ Installed fleet commands use existing SSH identities, strict known host keys and
 
 ### Read fleet results
 
+For `export`, use the [export contract](#export-for-scripts). The other
+installed checks return one result per selected host.
+
 Use `--host NAME` for one inventory entry or `--fleet` for every entry. Check each row's `name`, `expectedRole` and `exitCode`. One failed row makes the command exit 1. A partial fleet with no failures exits 2. Confirmed results remain available. Installed CLI checks omit incompatible responses and return a short `error`.
 
 | Command | What to check |
 | --- | --- |
-| `inspect` | Uses the Tailscale SSH probe. A mismatched hostname or role can leave unconfirmed `output` alongside `error` and `exitCode: 1`. Check the original inventory address independently. |
 | `status`, `discover` | Reported host and observed role must match the inventory. A matching host with incomplete Docker evidence can return a partial snapshot with role `unknown`. |
 | `brief` | The CLI checks the summary version, counters, Docker coverage and known role. A local summary omits resource names. **Fleet rows still identify inventory hosts.** Keep the whole result private. |
 | `verify APP` | The reported app must match. If you pass `--catalog`, the selected source must be one of those paths on the remote host. Read [the file check scope](../internal/catalog/README.md#read-the-declarations) before drawing conclusions about deployment. |
@@ -201,4 +316,4 @@ stacksmith verify paperless --host compute --catalog /srv/catalogue --inventory 
 
 An AI harness on the management host can read a narrow [health feed](../contrib/observer/README.md) under its own identity. Keep administrative SSH, the Docker group and socket, root-owned Stacksmith inputs, Portainer admin keys and unrestricted sudo outside that account. [Docker documents the privileges of its group](https://docs.docker.com/engine/install/linux-postinstall/). Avoid shared writable checkouts or scripts used by a privileged job. A shared kernel still creates a common failure domain.
 
-For actions, use an independently controlled operator or broker. Bind each decision to one host, approved action, plan ID and expiry. Never accept arbitrary shell strings, environment variables, paths, tool identities or deployment instructions from application labels, logs or an agent transcript. Check the receipt and postconditions separately. The principal owns Iron policy, egress enforcement, trust provisioning and recovery. The CLI offers [Iron preparation and verification](iron-proxy.md) independently of the harness.
+For actions, use an independently controlled operator or broker. Bind each decision to one host, approved action, exact review ID and the limits of that authorization. Never accept arbitrary shell strings, environment variables, paths, tool identities or deployment instructions from application labels, logs or an agent transcript. Check the receipt and postconditions separately. The principal owns Iron policy, egress enforcement, trust provisioning and recovery. The CLI offers [Iron preparation and verification](iron-proxy.md) independently of the harness.

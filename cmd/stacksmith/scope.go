@@ -37,7 +37,10 @@ func (o *options) validateScope(args []string) error {
 	if err := validateProtectionTarget(cmd, target, false); err != nil {
 		return err
 	}
-	if len(args) > 2 && cmd != "catalog" && cmd != "secrets" && cmd != "update" {
+	if cmd == "work" && target == "discard" && (len(args) != 3 || !plan.ValidID.MatchString(args[2])) {
+		return errors.New("Use work discard with the full 64-character ID from work --verbose.")
+	}
+	if len(args) > 2 && !(cmd == "work" && target == "discard") && cmd != "catalog" && cmd != "secrets" && cmd != "update" {
 		return errors.New("Unexpected extra arguments. Check the command and target.")
 	}
 	if len(o.roots) != 0 {
@@ -55,6 +58,10 @@ func (o *options) validateScope(args []string) error {
 		return errors.New("Use --config only with init or join.")
 	}
 	switch cmd {
+	case "inventory":
+		if target != "check" || o.host != "" || o.all {
+			return errors.New("Use inventory check --inventory FILE to validate one file locally. This check never connects to a host.")
+		}
 	case "status", "discover", "export", "brief":
 		if target != "" {
 			return errors.New("Choose a destination with --host NAME or omit it to check this host.")
@@ -141,6 +148,11 @@ func rolloutAction(target string) error {
 	}
 	op, arg, ok := strings.Cut(target, ":")
 	switch op {
+	case "discard":
+		if ok && plan.ValidID.MatchString(arg) {
+			return nil
+		}
+		return errors.New("Use discard:ID with the full unused batch ID from rollout status.")
 	case "approve":
 		if ok && plan.ValidID.MatchString(arg) {
 			return nil
@@ -152,5 +164,5 @@ func rolloutAction(target string) error {
 		}
 		return errors.New("Use start:HOST with the inventory name of the first Agent to upgrade.")
 	}
-	return errors.New("Choose rollout status, start:HOST, next, approve:ID or resume on the coordinator.")
+	return errors.New("Choose rollout status, start:HOST, next, approve:ID, discard:ID or resume on the coordinator.")
 }

@@ -42,27 +42,36 @@ On the Docker host, run this from your usual login in a private terminal.
 stacksmith setup
 ```
 
-**Run Portainer here.** Have Docker Engine with Compose, systemd and
+**Run Portainer here.** Choose the first option. Have Docker Engine with Compose, systemd and
 Tailscale ready. Connect your browser device to Tailscale too.
+Setup checks the host and shows its Tailscale address before asking for
+private settings. For a separate [Server readiness report](docs/bootstrap.md#check-server-readiness)
+before setup, run `stacksmith init server --check`. It needs no credentials.
 
 1. Point the [Portainer hostname](docs/bootstrap.md#management-dns-and-credentials)
    at the Tailscale address shown. An A record or CNAME works. Turn off
    Cloudflare proxying.
 2. Enter the certificate contact email. Choose your devices by name.
+   Decide whether local processes may use the API for backups and
+   upgrades. Enter keeps local access to status only.
    Give the Cloudflare token only at the hidden prompt.
 3. Review who gets access. Type **y** to save private settings.
    To install, answer **y** and enter a unique temporary password at the
    hidden prompt. Enter without a password keeps the settings for later.
-4. Open the HTTPS address on an allowed device. Sign in as `admin`.
-   If the wizard opens, wait for Docker and choose **Get Started**.
-   Change the password under **My account**. Sign in again. On Home,
-   open **local** and [verify the Docker host](docs/bootstrap.md#complete-sign-in).
+4. In your browser on an allowed device, open the printed HTTPS address.
+   Sign in as `admin` with the temporary password. If Portainer shows the
+   **Environment Wizard**, wait for Docker to connect and choose **Get Started**.
+   If you're on **Home** already, skip that step.
+5. Change the password under **My account**. Sign in again. On **Home**,
+   open **local** and [verify the Docker hostname and workloads](docs/bootstrap.md#complete-sign-in).
+   A successful HTTPS check alone cannot confirm sign-in.
 
-**Already use Portainer elsewhere?** Choose the second option. Supply the
-existing Server’s hostname and shared Agent secret privately. Check the
-destination before allowing contact. Only the Agent runs here. Give the
-Server a [private route to the Agent](docs/bootstrap.md#register-the-agent)
-and finish registration in Portainer.
+**Already use Portainer elsewhere?** Choose the second option. Arrange a
+[private route from the Server to the Agent](docs/bootstrap.md#register-the-agent)
+on TCP 9001. Allow this host to read Server status over HTTPS. Confirm the
+destination before entering the shared secret privately. Only the Agent
+runs here. Check **Home** for an existing environment before registering
+it separately in Portainer.
 
 [Walk through setup](docs/bootstrap.md#guided-server-setup) ·
 [Connect to an existing Portainer](docs/bootstrap.md#join-an-agent)
@@ -73,7 +82,9 @@ Disconnected while updating the CLI? [Check the installed file offline](docs/rel
 
 After a setup disconnect or [CLI reinstall](docs/release.md#verify-removal-and-reinstall),
 run `stacksmith setup` on the same host. It looks for saved settings and
-unfinished work, then asks before resuming management of existing services.
+unfinished work, then asks before checking existing services. Sign in with
+your existing account. For other tasks, use [`stacksmith resume`](docs/work.md).
+You can come back tomorrow. Stacksmith checks for changes before starting.
 
 Inspect this host without changing it.
 
@@ -97,18 +108,20 @@ stacksmith --help --verbose
 
 [Commands for scripts](docs/operators.md#agent-contract) · [Get help](docs/release.md#troubleshooting)
 
-### Inspect from your workstation
+### Manage a Linux host from your workstation
 
-Use [a workstation build](CONTRIBUTING.md#build-and-test) on Windows or macOS,
-or the Linux CLI. Replace `operator@compute` with your Tailscale SSH login.
+Sign in to the Linux host as usual, for example over SSH. Check that
+you reached the intended machine. Run the installed CLI **there**.
 
 ```sh
-stacksmith inspect operator@compute
+stacksmith status
+stacksmith doctor
 ```
 
-The [read-only probe](docs/operators.md#first-look-before-installation)
-uses Python 3 on the host and installs nothing. Private files and journals
-remain unchecked. Docker access determines how much inventory you can see.
+For several installed hosts, a [workstation build](CONTRIBUTING.md#build-and-test)
+can use ordinary SSH and a [private inventory](docs/operators.md#inspect-a-fleet).
+[Move older scripts to installed checks](docs/operators.md#first-look-before-installation).
+Tailscale networking can still provide private browser and Agent access.
 
 ### Update or remove the CLI
 
@@ -128,6 +141,7 @@ previous CLI is a separate decision.
 | Update the CLI | [`stacksmith update`](docs/release.md#update-the-cli) |
 | Upgrade services on this host | [`stacksmith upgrade`](internal/maintenance/README.md) |
 | Continue a review | [`stacksmith resume`](docs/work.md) |
+| Remove services, the CLI or both | [`stacksmith uninstall`](docs/uninstall.md) keeps data by default |
 | Recover or remove the CLI | [Rollback](docs/release.md#interruption-and-rollback) · [Removal](docs/release.md#uninstall-the-cli) · [Reinstall](docs/release.md#verify-removal-and-reinstall) |
 
 If the CLI or managed services are current, the interactive check ends

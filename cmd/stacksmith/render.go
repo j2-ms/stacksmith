@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -18,6 +17,7 @@ import (
 	"github.com/j2-ms/stacksmith/internal/maintenance"
 	"github.com/j2-ms/stacksmith/internal/plan"
 	"github.com/j2-ms/stacksmith/internal/progress"
+	"github.com/j2-ms/stacksmith/internal/recovery"
 	"github.com/j2-ms/stacksmith/internal/rollout"
 )
 
@@ -30,17 +30,12 @@ func (p printer) render(result any, o options, code int) {
 		fmt.Fprint(p.out, x)
 	case map[string]any:
 		p.version()
-	case fleet.Inventory:
-		// Preserve a reusable inventory even without --json.
-		enc := json.NewEncoder(p.out)
-		enc.SetIndent("", "  ")
-		_ = enc.Encode(x)
 	case []fleet.Result:
 		p.fleet(x, o)
 	case discovery.Snapshot:
 		p.snapshot(x, o, code)
 		if x.OS != "" && x.OS != "linux" {
-			p.next("See how to inspect a host", "stacksmith", "inspect", "--help")
+			p.workstationAdvice()
 			return
 		}
 		p.followUp(o)
@@ -50,7 +45,9 @@ func (p printer) render(result any, o options, code int) {
 		p.readiness(x, o.verbose)
 	case brief:
 		p.brief(x, o.verbose)
-		if x.Checks["unverified"]["host.unsupported"] == 0 {
+		if x.Checks["unverified"]["host.unsupported"] != 0 {
+			p.workstationAdvice()
+		} else {
 			p.followUp(o)
 		}
 	case []catalog.Entry:
@@ -62,6 +59,11 @@ func (p printer) render(result any, o options, code int) {
 	case control.Receipt:
 		p.receipt(x, o)
 	case control.WorkReport:
+		if len(o.args) == 3 && o.args[1] == "discard" && len(x.Items) == 1 && x.Items[0].Status == "discarded" {
+			p.title(x.Host + p.sep() + "Review discarded")
+			p.text("Kept your settings for " + savedTaskName(x.Items[0]) + ". Nothing started.")
+			return
+		}
 		detail := len(o.args) > 1
 		p.workReport(x, detail, detail || o.verbose)
 	case control.RemovalReport:
@@ -107,6 +109,9 @@ func (p printer) applyFailure(o options, r control.Receipt, err error) {
 		return
 	}
 	p.failure(o, err)
+	if r.Action == "uninstall" {
+		p.offlineRemoval(r.Target, r.ID)
+	}
 }
 
 func (p printer) failure(o options, err error) {
@@ -130,7 +135,24 @@ func (p printer) failure(o options, err error) {
 	if topics[topic].usage != "" {
 		title += " " + usage
 	}
-	p.warn(title + p.sep() + "Request failed")
+	p.title(title + ": Request failed")
+	if topic == "socket-filter" {
+		p.text("Only systemd starts the Docker socket filter. To review installation on the Linux host")
+		p.raw(sudoCLI + "init filter --plan")
+		return
+	}
+	if suggested := correction(args); suggested != "" {
+		p.text("Check the spelling. No command was run.")
+		cmd := append(strings.Fields(suggested), "--help")
+		if (o.preview || len(args) > 1 && args[0] == "plan") && isChange(cmd[0]) {
+			cmd = append([]string{"plan"}, cmd...)
+		}
+		if (o.all || o.host != "") && (!safeInventoryPath(o.inventory) || o.host != "" && (!fleet.ValidName(o.host) || o.all)) {
+			return
+		}
+		p.next("Did you mean this task?", o.command(cmd...)...)
+		return
+	}
 	switch {
 	case topic == "update server" && (errors.Is(err, cliupdate.ErrReleaseSyntax) || errors.Is(err, cliupdate.ErrCandidateSyntax)):
 		p.text("Portainer Server uses the installed service updater. It accepts no CLI release options.")
@@ -173,20 +195,13 @@ func (p printer) failure(o options, err error) {
 		}
 		return
 	}
-	if failure, ok := errors.AsType[*discovery.InspectionError](err); ok {
-		p.text(failure.Error())
+	if errors.Is(err, errRetired) {
+		p.text(errRetired.Error())
+		p.workstationAdvice()
 		return
 	}
 	if failure, ok := errors.AsType[inventoryError](err); ok {
-		if safeInventoryPath(failure.path) {
-			p.text(failure.problem + ". Check this inventory file")
-			p.raw(failure.path)
-			if failure.problem == "Unknown inventory host" {
-				p.text("For --host, use a name under hosts, such as compute. The SSH login belongs in address.")
-			}
-		} else {
-			p.text(failure.Error())
-		}
+		p.inventoryFailure(failure)
 		return
 	}
 	if errors.Is(err, cliupdate.ErrVerification) {
@@ -215,7 +230,16 @@ func (p printer) failure(o options, err error) {
 		return
 	}
 	if errors.Is(err, context.Canceled) {
-		p.text("Interrupted.")
+		if topic == "export" {
+			p.text("Interrupted. No inventory proposal was created. Keep the existing file.")
+		} else {
+			p.text("Interrupted.")
+		}
+		return
+	}
+	if message, ok := strings.CutSuffix(err.Error(), " "+recovery.ProvisionGuide); ok {
+		p.text(message)
+		p.raw(recovery.ProvisionGuide)
 		return
 	}
 	if p.applicationError(o, err) {
@@ -232,7 +256,13 @@ func (p printer) failure(o options, err error) {
 	}
 	switch {
 	case len(o.args) > 0 && topics[topic].usage != "":
-		p.next("Review usage", append([]string{"stacksmith"}, append(strings.Fields(usage), "--help")...)...)
+		if o.all || o.host != "" {
+			if safeInventoryPath(o.inventory) && (o.host == "" || fleet.ValidName(o.host) && !o.all) {
+				p.next("Review usage", o.command(append(strings.Fields(usage), "--help")...)...)
+			}
+		} else {
+			p.next("Review usage", append([]string{"stacksmith"}, append(strings.Fields(usage), "--help")...)...)
+		}
 	default:
 		p.next("See all commands", "stacksmith", "--help", "--verbose")
 	}
@@ -263,7 +293,7 @@ func (p printer) detail(s string) {
 			start = i + 1
 			continue
 		}
-		if !strings.HasPrefix(word, "/") && !plan.ValidID.MatchString(word) {
+		if !strings.HasPrefix(word, "/") && !strings.HasPrefix(word, "https://") && len(word) != 40 && !plan.ValidID.MatchString(word) {
 			continue
 		}
 		if i > start {
@@ -353,9 +383,7 @@ func taskName(action, target string) string {
 			return "scheduled maintenance pause"
 		}
 	case "uninstall":
-		if target == "cli" {
-			return "Stacksmith removal"
-		}
+		return removalName(target)
 	case "backup":
 		return "backup of " + target
 	case "restore":
@@ -411,9 +439,8 @@ func (p printer) shortReview(x plan.Plan, lines []string) {
 	for _, line := range lines {
 		p.detail(line)
 	}
-	if r.ChangesCLI() && r.Action == "uninstall" {
-		p.title("Single-use plan ID")
-		p.raw(x.ID)
+	if r.Action == "uninstall" {
+		p.offlineRemoval(r.Target, x.ID)
 	}
 }
 
@@ -439,13 +466,23 @@ func (p printer) review(x plan.Plan, o options) {
 		}
 	}
 	p.raw("")
-	p.title("Single-use plan ID")
-	p.raw(x.ID)
-	remaining := p.expiry(x.Expires)
+	if x.Request.Action == "uninstall" {
+		p.offlineRemoval(x.Request.Target, x.ID)
+	} else {
+		p.title("Single-use plan ID")
+		p.raw(x.ID)
+	}
+	if !x.Expires.IsZero() {
+		p.field("Earlier review expires", x.Expires.UTC().Format("2 Jan 2006 at 15:04:05 UTC"))
+	}
 	if p.guided {
 		return
 	}
-	if plan.ValidID.MatchString(x.ID) && remaining > 0 {
+	if x.Matches(x.ID) && x.Current(time.Now()) {
+		if x.Request.Action == "uninstall" && x.Request.Target == "purge" {
+			p.erasureDecision(x, o)
+			return
+		}
 		if o.host == "" && len(x.Request.Reconciled) == 0 && !(x.Request.Action == "maintenance" && strings.HasPrefix(x.Request.Target, "agent-v")) {
 			p.next("To recheck this plan and decide later on this host", installedCLI, "resume")
 		}
@@ -455,39 +492,10 @@ func (p printer) review(x plan.Plan, o options) {
 	}
 }
 
-func timeLeft(expires time.Time) string {
-	now := time.Now().UTC()
-	left := expires.Sub(now)
-	// A static count by itself goes stale while the operator reads. Anchor
-	// the interval to the time of this check, and recheck every answer.
-	anchor := " to decide as of " + now.Format("15:04:05 UTC") + "."
-	switch {
-	case left <= 0:
-		return "Review expired."
-	case left < time.Second:
-		return "Under 1 sec" + anchor
-	case left < time.Minute:
-		return fmt.Sprintf("%d sec%s", left/time.Second, anchor)
-	default:
-		return fmt.Sprintf("%d min %d sec%s", left/time.Minute, left/time.Second%60, anchor)
-	}
-}
-
-func (p printer) expiry(expires time.Time) time.Duration {
-	remaining := time.Until(expires)
-	p.text("Expires " + expires.UTC().Format("2 Jan 2006 at 15:04:05 UTC"))
-	if remaining > 0 {
-		p.text(timeLeft(expires))
-	} else {
-		p.warn("This plan expired. Review a new plan before continuing.")
-	}
-	return remaining
-}
-
 func (p printer) componentResults(items []maintenance.Result) {
 	for _, item := range items {
 		name := map[string]string{"portainer": "Portainer Server", "agent": "Portainer Agent", "traefik": "Traefik"}[item.Component]
-		p.text(name + p.sep() + item.Status)
+		p.field(name, item.Summary())
 	}
 }
 
@@ -513,16 +521,16 @@ func (p printer) success(x control.Receipt, o options) {
 		p.bootstrapReceipt(x, o)
 	case x.Action == "update" && x.Target == "cli":
 		p.title(x.Host + p.sep() + "Installed Stacksmith " + x.Tag)
+		if x.Previous != "" {
+			p.text("Previous executable")
+			p.raw(x.Previous)
+		}
 		p.text("Check which version your shell runs")
 		p.raw("stacksmith --version")
 		p.text("If the CLI cannot start")
 		p.raw("sudo stacksmith-recover")
-	case x.Action == "uninstall" && x.Target == "cli":
-		p.title(x.Host + p.sep() + "Removed the CLI only.")
-		p.text("Services, settings and backups remain.")
-		p.text("Removal ID")
-		p.raw(x.ID)
-		p.next("Check for other copies", "type", "-a", "stacksmith")
+	case x.Action == "uninstall":
+		p.removalReceipt(x)
 	case x.Action == "upgrade" && maintenance.ValidResults(x.Components) &&
 		!slices.ContainsFunc(x.Components, func(c maintenance.Result) bool { return c.Status != "current" }):
 		p.title(x.Host + p.sep() + "Managed services are current")
@@ -546,9 +554,11 @@ func (p printer) success(x control.Receipt, o options) {
 		p.next("Check active work and the next run", "stacksmith", "status")
 	case (x.Action == "update" || x.Action == "maintenance") && (x.Target == "server" || x.Target == "update-server"):
 		p.title(x.Host + p.sep() + "Portainer Server update check finished")
+		p.componentResults(x.Components)
 		p.next("Check management access", "stacksmith", "doctor")
 	case x.Action == "maintenance" && x.Target == "update" || x.Action == "update" && x.Target == "":
 		p.title(x.Host + p.sep() + "Routine maintenance finished")
+		p.componentResults(x.Components)
 		p.next("Check service health", "stacksmith", "doctor")
 	case x.Action == "adopt":
 		p.title(x.Host + p.sep() + "Saved and verified " + taskName(x.Action, x.Target))
@@ -570,12 +580,10 @@ func (p printer) followReceipt(x control.Receipt, o options) {
 	case x.Action == "backup" || x.Action == "restore" || x.Action == "recover" || x.Action == "egress":
 		p.protectionReceipt(x)
 	case x.Action == "uninstall":
-		p.text("Removed the CLI only. No services stopped. Retained state and backups are still on this host.")
-		if p.guided {
-			p.text("Check whether your shell still finds another copy of Stacksmith.")
-		} else {
-			p.next("Check for other copies", "type", "-a", "stacksmith")
-		}
+		p.removalReceipt(x)
+	case (x.Action == "maintenance" || x.Action == "update" && x.Target != "cli") && len(x.Components) > 0:
+		p.componentResults(x.Components)
+		p.next("Check health and access", o.command("doctor")...)
 	case x.Action == "update" && x.Target == "cli":
 		p.text("Previous executable")
 		p.raw(x.Previous)
@@ -606,7 +614,7 @@ func (p printer) followReceipt(x control.Receipt, o options) {
 func (p printer) rollout(x rollout.Progress, o options) {
 	action, advice := x.Guidance(time.Now())
 	label := x.Status
-	if x.Status == "approval-required" && action == "next" {
+	if x.Status == "approval-required" && action == "next" && !x.ReviewChanged {
 		label = "batch expired"
 	}
 	if x.Scope == "" {
@@ -641,7 +649,9 @@ func (p printer) rollout(x rollout.Progress, o options) {
 	for _, b := range x.Batch {
 		p.title(fmt.Sprintf("%s, endpoint %d", b.Host, b.Endpoint))
 		p.text(b.PreviousImage + " to " + x.Version)
-		p.text("Expires " + b.Expires.UTC().Format("2 Jan, 15:04:05 UTC"))
+		if !b.Expires.IsZero() {
+			p.field("Earlier review expires", b.Expires.UTC().Format("2 Jan, 15:04:05 UTC"))
+		}
 		if o.verbose || action == "" || x.Pending != "" {
 			p.text("Host plan ID for " + b.Host)
 			p.raw(b.PlanID)
@@ -662,6 +672,7 @@ func (p printer) rollout(x rollout.Progress, o options) {
 	} else if strings.HasPrefix(action, "approve:") {
 		p.warn("This command starts Agent replacements immediately. Use only after reviewing the whole batch.")
 		p.next("Approve with the batch ID", o.command("rollout", action)...)
+		p.next("To withdraw this batch on the coordinator without replacing Agents", o.command("rollout", "discard:"+x.Approval)...)
 	} else if action != "" {
 		p.next(advice, o.command("rollout", action)...)
 	}

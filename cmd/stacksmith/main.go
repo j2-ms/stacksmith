@@ -41,9 +41,9 @@ type options struct {
 	args, remote, roots, reconciled      []string
 	asJSON, all, preview, verbose, ascii bool
 	check, setup, firstHost, candidate   bool
-	interactive                          bool
+	interactive, purge, coverage         bool
 	id, config, inventory, host          string
-	tag, commit                          string
+	tag, commit, erase                   string
 }
 
 func parse(args []string) (options, error) {
@@ -60,13 +60,17 @@ func parse(args []string) (options, error) {
 		switch a {
 		case "--json", "--ascii", "--verbose":
 			// Recognized even after an early --help, --version or parse error.
+		case "--purge":
+			o.purge = true
 		case "--check":
 			o.check = true
 		case "--setup":
 			o.setup = true
 		case "--fleet":
 			o.all = true
-		case "--inventory", "--host", "--config", "--catalog", "--component", "--tag", "--commit", "--candidate", "--reconciled":
+		case "--coverage":
+			o.coverage = true
+		case "--inventory", "--host", "--config", "--catalog", "--component", "--tag", "--commit", "--candidate", "--reconciled", "--erase":
 			i++
 			if i >= len(args) || strings.HasPrefix(args[i], "-") || args[i] == "" {
 				if a == "--candidate" {
@@ -75,10 +79,13 @@ func parse(args []string) (options, error) {
 				if a == "--tag" || a == "--commit" {
 					return o, cliupdate.ErrReleaseSyntax
 				}
-				return o, errors.New("missing option value")
+				return o, fmt.Errorf("%s needs a value", a)
 			}
 			v := args[i]
 			switch a {
+			case "--erase":
+				o.erase = v
+				continue
 			case "--candidate":
 				o.candidate, o.tag = true, v
 				continue
@@ -151,6 +158,18 @@ func parse(args []string) (options, error) {
 	if len(o.args) > 0 && o.args[0] == "help" {
 		return o, nil
 	}
+	if retired(o.args) {
+		return o, errRetired
+	}
+	if o.coverage && !slices.Equal(o.args, []string{"export"}) {
+		return o, errors.New("Use --coverage only with export to keep the checked scope alongside the proposal.")
+	}
+	if o.host != "" && !fleet.ValidName(o.host) {
+		return o, errors.New("Use the inventory name under hosts for --host. Put the SSH login or address in the inventory.")
+	}
+	if len(o.args) == 0 && (o.config != "" || len(o.roots) != 0) {
+		return o, errors.New("Name the task. Use init with --config or catalog with --catalog.")
+	}
 	if len(o.args) > 0 && (o.args[0] == "resume" || o.args[0] == "catalog" && len(o.args) == 1) {
 		if len(o.args) != 1 || o.all || o.host != "" || o.asJSON || o.config != "" || len(o.roots) > 0 && o.args[0] != "catalog" {
 			return o, terminalRequired(o.args[0])
@@ -188,12 +207,8 @@ func parse(args []string) (options, error) {
 		cliupdate.ValidateCandidate(o.tag) != nil) {
 		return o, cliupdate.ErrCandidateSyntax
 	}
-	if len(command) > 0 && command[0] == "uninstall" {
-		if !slices.Equal(command, []string{"uninstall", "cli"}) || o.host != "" || o.all || len(o.roots) > 0 || o.config != "" {
-			return o, errors.New("use uninstall cli on the installed Linux host")
-		}
-	} else if len(o.reconciled) != 0 {
-		return o, errors.New("--reconciled is only for a local uninstall cli preview")
+	if err := o.validateUninstall(command); err != nil {
+		return o, err
 	}
 	if len(command) > 0 && command[0] == "licenses" {
 		if len(o.args) != 1 || o.host != "" || o.all || o.config != "" || len(o.roots) != 0 {
@@ -222,7 +237,7 @@ func parse(args []string) (options, error) {
 	if o.all && o.host != "" {
 		return o, errors.New("select one host or the whole fleet")
 	}
-	if seen["--inventory"] && !o.all && o.host == "" && (len(o.args) == 0 || o.args[0] != "rollout") {
+	if seen["--inventory"] && !o.all && o.host == "" && (len(o.args) == 0 || o.args[0] != "rollout" && o.args[0] != "inventory") {
 		if len(o.args) != 0 && o.args[0] == "apply" {
 			return o, errors.New("Choose exactly one --host NAME from the inventory to apply this change.")
 		}
@@ -241,10 +256,6 @@ func parse(args []string) (options, error) {
 	}
 	if len(o.args) > 0 {
 		switch o.args[0] {
-		case "doctor", "inspect":
-			if len(o.args) > 1 && (o.host != "" || o.all) {
-				return o, errors.New("use inventory addresses or a single SSH destination")
-			}
 		case "apply":
 			if len(o.args) != 1 || o.id == "" || o.config != "" || o.all || len(o.roots) > 0 {
 				return o, errors.New("expected apply --plan <id> on one host")
@@ -280,7 +291,7 @@ func execute(ctx context.Context, args []string, out, errOut io.Writer) int {
 	diag := p
 	diag.out = errOut
 	if interactive {
-		ctx = progress.With(ctx, func(phase string) { diag.text("Working" + diag.sep() + phase) })
+		ctx = progress.With(ctx, func(phase string) { diag.field("Working", phase) })
 	}
 	if err == nil && len(o.args) == 0 {
 		switch {
@@ -288,8 +299,6 @@ func execute(ctx context.Context, args []string, out, errOut io.Writer) int {
 			// Retain the existing machine and explicitly targeted status requests.
 			o.args = []string{"status"}
 			o.remote = []string{"status"}
-		case o.config != "" || len(o.roots) > 0:
-			err = errors.New("Name the task. Use init with --config or catalog with --catalog.")
 		default:
 			p.version()
 			p.commandIndex(o.verbose)
@@ -330,21 +339,21 @@ func execute(ctx context.Context, args []string, out, errOut io.Writer) int {
 		} else {
 			result, code, e := dispatch(ctx, o)
 			if e == nil {
+				if inv, ok := result.(fleet.Inventory); ok {
+					return p.inventoryResult(inv, o, code, diag)
+				}
 				if o.asJSON {
 					if json.NewEncoder(out).Encode(result) != nil {
 						return 1
 					}
 				} else {
-					if inv, ok := result.(fleet.Inventory); ok {
-						diag.exportAdvice(inv, o, code)
-					}
 					p.render(result, o, code)
 				}
 				return code
 			}
 			err = e
-			if !o.asJSON && o.all && errors.Is(e, context.Canceled) &&
-				slices.Contains([]string{"inspect", "status", "discover", "doctor", "brief", "export", "verify"}, o.args[0]) {
+			if !o.asJSON && (o.all || o.host != "" && o.args[0] == "export") && errors.Is(e, context.Canceled) &&
+				slices.Contains([]string{"status", "discover", "doctor", "brief", "export", "verify"}, o.args[0]) {
 				if rows, ok := result.([]fleet.Result); ok && len(rows) > 0 {
 					diag.interruptedFleet(rows, o)
 				}
@@ -381,6 +390,9 @@ func dispatch(ctx context.Context, o options) (any, int, error) {
 		err := (printer{out: &b, width: 80, ascii: true}).commandHelp(o)
 		return b.String(), 0, err
 	}
+	if retired(o.args) {
+		return nil, 1, errRetired
+	}
 	if o.args[0] == "licenses" {
 		if o.asJSON {
 			return map[string]any{"schemaVersion": 1, "spdx": "Apache-2.0", "license": stacksmith.License, "notice": stacksmith.Notice}, 0, nil
@@ -389,6 +401,10 @@ func dispatch(ctx context.Context, o options) (any, int, error) {
 	}
 	if o.args[0] == "work" {
 		return work(ctx, o)
+	}
+	if o.args[0] == "inventory" {
+		inv, err := readInventory(o.inventory)
+		return inv, 0, err
 	}
 	if o.setup {
 		return nil, 1, errors.New("guided setup requires a local terminal")
@@ -405,7 +421,7 @@ func dispatch(ctx context.Context, o options) (any, int, error) {
 	}
 	if o.args[0] == "rollout" {
 		if o.preview || o.host != "" || o.all || len(o.args) != 2 || o.config != "" || len(o.roots) != 0 {
-			return nil, 1, errors.New("use rollout start:<canary>, status, next, approve:<id> or resume with --inventory")
+			return nil, 1, errors.New("use rollout start:<canary>, status, next, approve:<id>, discard:<id> or resume with --inventory")
 		}
 		inv, e := readInventory(o.inventory)
 		if e != nil {
@@ -437,10 +453,10 @@ func dispatch(ctx context.Context, o options) (any, int, error) {
 		if e != nil {
 			return nil, 1, e
 		}
-		if o.args[0] == "inspect" {
-			return inspectFleet(ctx, inv, o.host, discovery.Observe)
-		}
 		rows, e := fleet.Run(ctx, inv, o.host, o.remote)
+		if o.args[0] == "export" && ctx.Err() != nil {
+			return rows, 1, ctx.Err()
+		}
 		code := 0
 		for i := range rows {
 			r := &rows[i]
@@ -488,12 +504,9 @@ func dispatch(ctx context.Context, o options) (any, int, error) {
 		o.roots = []string{root}
 	}
 	switch cmd {
-	case "inspect":
-		s, e := discovery.Observe(ctx, target)
-		return s, 2, e
 	case "socket-filter":
-		if len(args) != 1 || o.preview || o.asJSON {
-			return nil, 1, errors.New("socket-filter requires systemd socket activation")
+		if len(args) != 1 || o.preview || o.asJSON || o.host != "" || o.all {
+			return nil, 1, errors.New("Only systemd starts socket-filter. To install it on Linux, review stacksmith init filter --plan.")
 		}
 		return nil, 0, filter.Serve()
 	case "catalog":
@@ -513,19 +526,15 @@ func dispatch(ctx context.Context, o options) (any, int, error) {
 		p, e := catalog.Describe(o.roots, args[2], control.ServiceBase)
 		return p, 0, e
 	case "apply":
+		if o.erase != "" {
+			ctx = control.WithErasure(ctx, o.id, o.erase)
+		}
 		r, e := control.Apply(ctx, o.id, version)
 		if _, attempted := errors.AsType[*control.ApplyError](e); e != nil && !attempted {
 			return nil, 1, fmt.Errorf("Apply stopped before dispatch. %w", e)
 		}
 		return r, 0, e
 	case "status", "discover", "export", "doctor", "verify", "brief":
-		if target != "" && cmd == "doctor" {
-			if o.preview {
-				return nil, 1, errors.New("doctor is read-only")
-			}
-			s, e := discovery.Observe(ctx, target)
-			return observedReport(s, false), 2, e
-		}
 		if target != "" && cmd != "verify" {
 			return nil, 1, errors.New("unexpected target")
 		}
@@ -555,13 +564,7 @@ func dispatch(ctx context.Context, o options) (any, int, error) {
 			return r, code, nil
 		}
 		if cmd == "export" {
-			apps := []string{}
-			for _, c := range s.Containers {
-				if c.Kind == "other" && c.Project != "" && !slices.Contains(apps, c.Project) {
-					apps = append(apps, c.Project)
-				}
-			}
-			return fleet.Inventory{SchemaVersion: 1, Hosts: map[string]fleet.Host{s.Host: {Address: s.Host, Role: s.Role, Applications: apps}}}, code, nil
+			return fleet.LocalExport(s, code == 2), code, nil
 		}
 		return s, code, nil
 	case "init", "join", "adopt", "prepare", "maintenance", "update", "upgrade", "uninstall", "backup", "restore", "recover", "egress":
@@ -570,6 +573,12 @@ func dispatch(ctx context.Context, o options) (any, int, error) {
 		}
 		if cmd == "join" && !base.ValidServer(target) {
 			return nil, 1, errors.New("Name the configured Portainer Server or run join in a private Linux terminal.")
+		}
+		if cmd == "uninstall" && target == "" {
+			return work(ctx, options{args: []string{"work", "removal"}})
+		}
+		if o.purge {
+			target = "purge"
 		}
 		r := plan.Request{Action: cmd, Target: target, Config: o.config, Tag: o.tag, Commit: o.commit, Candidate: o.candidate, Reconciled: o.reconciled}
 		if o.config != "" && cmd != "init" && cmd != "join" {

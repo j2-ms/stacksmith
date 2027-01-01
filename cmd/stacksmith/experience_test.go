@@ -76,7 +76,7 @@ func TestFocusedHelp(t *testing.T) {
 	for name, topic := range topics {
 		args := append(strings.Fields(name), "--help")
 		var out, diag bytes.Buffer
-		if code := execute(t.Context(), args, &out, &diag); code != 0 || diag.Len() != 0 || !strings.Contains(out.String(), topic.example+"\n") ||
+		if code := execute(t.Context(), args, &out, &diag); code != 0 || diag.Len() != 0 || !strings.Contains(out.String(), topic.example) ||
 			!strings.Contains(out.String(), "Example\n") || !strings.Contains(strings.Join(strings.Fields(out.String()), " "), topic.effect) {
 			t.Errorf("%q: %d %s %s", name, code, out.String(), diag.String())
 		}
@@ -88,7 +88,7 @@ func TestFocusedHelp(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, line := range strings.Split(out.String(), "\n") {
-				if utf8.RuneCountInString(line) > width {
+				if utf8.RuneCountInString(line) > width && !strings.HasPrefix(line, "stacksmith ") && !strings.HasPrefix(line, "https://") {
 					t.Errorf("%d columns: %q", width, line)
 				}
 			}
@@ -108,7 +108,7 @@ func TestLinuxHelpKeepsWorkstationExecutableOutOfPrivilegedCommands(t *testing.T
 			t.Fatal(s)
 		}
 		// Some commands also work over SSH without local administrative access.
-		if name == "apply" || name == "plan" || name == "verify" || name == "init server" || name == "init combined" || !strings.HasPrefix(topic.example, "sudo ") {
+		if name == "socket-filter" || name == "apply" || name == "plan" || name == "verify" || name == "init server" || name == "init combined" || !strings.HasPrefix(topic.example, "sudo ") {
 			continue
 		}
 		if strings.Contains(s, "./workstation") || !strings.Contains(s, "sudo stacksmith "+topic.usage+"\n") {
@@ -181,7 +181,7 @@ func TestExecutableQuotingAndPrivilegeBoundary(t *testing.T) {
 	var out bytes.Buffer
 	p := printer{out: &out, width: 44, executable: func() string { return "unsafe\npath" }}
 	p.command("stacksmith", "doctor", "operator@compute")
-	if !strings.Contains(out.String(), "Choose the trusted Stacksmith executable") || strings.Contains(out.String(), "unsafe") ||
+	if !strings.Contains(strings.Join(strings.Fields(out.String()), " "), "Choose the trusted Stacksmith executable") || strings.Contains(out.String(), "unsafe") ||
 		strings.Contains(out.String(), "stacksmith doctor") || !strings.Contains(out.String(), "\ndoctor operator@compute\n") {
 		t.Fatal(out.String())
 	}
@@ -256,10 +256,10 @@ func TestObservationCoverage(t *testing.T) {
 		{true, 12, "12 containers seen", "unavailable"},
 	} {
 		var out bytes.Buffer
-		o := options{args: []string{"inspect", "operator@compute"}}
+		o := options{args: []string{"status"}, host: "compute", inventory: "fleet.yml"}
 		s := discovery.Snapshot{Host: "compute", OS: "linux", Docker: tc.complete, Containers: make([]discovery.Container, tc.count)}
 		(printer{out: &out, width: 44}).render(s, o, 2)
-		for _, want := range []string{tc.want, "compute · Partial inspection (exit 2)", "Tailscale status unknown", "Credentials and journals unchecked", "Check journals directly on compute", "\nstacksmith doctor operator@compute\n"} {
+		for _, want := range []string{tc.want, "compute: Partial inspection (exit 2)", "Tailscale status unknown", "\nstacksmith doctor --host compute --inventory fleet.yml\n"} {
 			if !strings.Contains(out.String(), want) {
 				t.Errorf("missing %q in %s", want, out.String())
 			}
@@ -285,7 +285,7 @@ func TestFleetPrioritizesFailuresAndKeepsReadableHosts(t *testing.T) {
 	p.render(rows, o, 1)
 	s := out.String()
 	prev := -1
-	for _, want := range []string{"1 failed, 1 partial, 1 succeeded", "lost - Failed", "compute - Health", "urgent", "gap", "All good", "server - Health"} {
+	for _, want := range []string{"1 failed, 1 partial, 1 succeeded", "lost: Failed", "compute: Health", "urgent", "gap", "All good", "server: Health"} {
 		if i := strings.Index(s, want); i <= prev {
 			t.Fatalf("missing or unordered %q: %s", want, s)
 		} else {
@@ -375,12 +375,12 @@ func TestReviewAndFreshDecision(t *testing.T) {
 		if prompts == 0 || strings.Contains(out.String(), "apply --plan") {
 			t.Fatal(out.String())
 		}
-		for _, want := range []string{"test-host", "Changes", "Preserved", "Credentials", "Restarts", "Downtime", "Recovery", "Verified backup required", "Verification", "Expires", "to decide as of", "\n" + x.ID + "\n", "[y/N]"} {
+		for _, want := range []string{"test-host", "Changes", "Preserved", "Credentials", "Restarts", "Downtime", "Recovery", "Verified backup required", "Verification", "\n" + x.ID + "\n", "[y/N]"} {
 			if !strings.Contains(out.String(), want) {
 				t.Errorf("%s missing %q", out.String(), want)
 			}
 		}
-		if !strings.Contains(diag.String(), "Try again") || tc.applied && !strings.Contains(diag.String(), "/var/lib/stacksmith/operations.jsonl") || !tc.applied && !strings.Contains(out.String(), "Saved until") {
+		if !strings.Contains(diag.String(), "Try again") || tc.applied && !strings.Contains(diag.String(), "/var/lib/stacksmith/operations.jsonl") || !tc.applied && !strings.Contains(out.String(), "Saved the review") {
 			t.Fatal(out.String(), diag.String())
 		}
 	}
@@ -477,8 +477,8 @@ func TestUrgentHealthCheckPrecedesRepetitiveFailures(t *testing.T) {
 	r.Findings = append(r.Findings, discovery.Finding{ID: "network.agent.funnel", Status: "failed", Severity: "critical"})
 	var out bytes.Buffer
 	(printer{out: &out, width: 44}).findings(r, options{})
-	if !strings.Contains(out.String(), "6 failed") || strings.Index(out.String(), "network.agent.funnel") < 0 ||
-		strings.Index(out.String(), "network.agent.funnel") > strings.Index(out.String(), "container.health") || r.Findings[0].ID != "container.health" {
+	if !strings.Contains(out.String(), "6 failed") || strings.Index(out.String(), "Public Agent access") < 0 ||
+		strings.Index(out.String(), "Public Agent access") > strings.Index(out.String(), "Container health") || r.Findings[0].ID != "container.health" {
 		t.Fatal(out.String(), r.Findings)
 	}
 }
@@ -490,7 +490,7 @@ func TestPartialFleetExport(t *testing.T) {
 	}
 	var out bytes.Buffer
 	(printer{out: &out, width: 44, ascii: true}).fleet(rows, options{args: []string{"export"}, inventory: "work.yml", all: true, verbose: true})
-	for _, want := range []string{"Export incomplete", "other - Failed", "compute - agent", "\napp\n", "stacksmith status --fleet --inventory work.yml"} {
+	for _, want := range []string{"Export incomplete", "other: Failed", "compute: agent", "\napp\n", "stacksmith status --fleet --inventory work.yml"} {
 		if !strings.Contains(out.String(), want) {
 			t.Fatal(want, out.String())
 		}

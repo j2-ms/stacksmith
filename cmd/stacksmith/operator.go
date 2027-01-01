@@ -64,7 +64,7 @@ var appID = regexp.MustCompile("^[a-z][a-z0-9_-]{0,62}$")
 // os.Args, an apply approval, a command line string or a relative file path.
 func (o options) operatorArgs(guided bool) ([]string, error) {
 	invalid := errors.New("Choose a valid local task before requesting administrator access. Review the command help.")
-	if len(o.args) == 0 || o.id != "" || o.all || o.host != "" || o.asJSON || o.check {
+	if len(o.args) == 0 || o.id != "" || o.erase != "" || o.all || o.host != "" || o.asJSON || o.check {
 		return nil, invalid
 	}
 	args := slices.Clone(o.args)
@@ -98,7 +98,8 @@ func (o options) operatorArgs(guided bool) ([]string, error) {
 	case "update":
 		valid = target == "cli" || target == "server" || target == "" && !plain
 	case "uninstall":
-		valid = target == "cli"
+		valid = slices.Contains([]string{"cli", "services", "all"}, target) ||
+			target == "" && guided && plain && !o.preview
 	}
 	if !valid {
 		return nil, invalid
@@ -135,8 +136,14 @@ func (o options) operatorArgs(guided bool) ([]string, error) {
 		}
 		args = append(args, "--tag", o.tag, "--commit", o.commit)
 	}
+	if o.purge {
+		if cmd != "uninstall" || target != "all" {
+			return nil, invalid
+		}
+		args = append(args, "--purge")
+	}
 	for _, id := range o.reconciled {
-		if cmd != "uninstall" || !plan.ValidID.MatchString(id) {
+		if cmd != "uninstall" || target != "cli" || !plan.ValidID.MatchString(id) {
 			return nil, invalid
 		}
 		args = append(args, "--reconciled", id)
@@ -218,7 +225,7 @@ func protectedTask(ctx context.Context, args []string, out, errOut io.Writer) in
 	p.guided = mode == "guided"
 	diag := p
 	diag.out = errOut
-	ctx = progress.With(ctx, func(phase string) { diag.text("Working" + diag.sep() + phase) })
+	ctx = progress.With(ctx, func(phase string) { diag.field("Working", phase) })
 	g := newGuide(ctx, os.Stdin, p, diag, o)
 	g.direct, g.child = !p.guided, true
 	if selection != "-" {
@@ -306,6 +313,8 @@ func (g *guide) requestAccess(o options) error {
 	cmd, target := o.localCommand()
 	reason := "check " + taskName(cmd, target)
 	switch {
+	case cmd == "uninstall" && o.purge:
+		reason = "inventory the private data you would lose"
 	case cmd == "work" && target == "removal":
 		reason = "check what still needs this CLI"
 	case cmd == "work":
