@@ -70,7 +70,9 @@ func TestCurrentUpgradeExplicitPreviewStillStopsWithEvidence(t *testing.T) {
 			}
 			return p, 0, nil
 		}
-		if err := g.perform(o); err != nil || !strings.Contains(out.String(), "apply --plan "+p.ID) || strings.Contains(out.String(), "> ") {
+		if err := g.perform(o); err != nil || !strings.Contains(out.String(), "All managed services are up to date.") ||
+			!strings.Contains(out.String(), "Traefik 3.5.1") || strings.Contains(out.String(), "apply --plan") ||
+			strings.Contains(out.String(), "resume") || strings.Contains(out.String(), "> ") {
 			t.Fatal(err, out.String())
 		}
 	}

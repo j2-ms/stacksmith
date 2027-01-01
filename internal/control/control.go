@@ -287,7 +287,7 @@ func (h history) replacement(c cliupdate.Change, current string, ctx context.Con
 	for _, w := range h.Items {
 		switch w.Status {
 		case "unused":
-			if w.ID == current {
+			if w.ID == current || w.Checked(h.Host) {
 				continue
 			}
 			if w.Action == "update" && w.Target == "cli" && w.Tag == c.Tag && w.Source.Commit == c.Commit && w.Candidate == (c.Trial != nil) {
@@ -375,7 +375,8 @@ func Stage(ctx context.Context, r plan.Request, version string, interactive bool
 	if interactive && len(p.Impact.Result()) != 0 {
 		return p, false, nil
 	}
-	p = operationsByScope(journal).bind(p)
+	saved := operationsByScope(journal).bind(p)
+	p = saved.Plan
 	// Keep a second, independently exportable copy of the exact review
 	// before showing the decision. Never derive it from a later journal.
 	if r.Action == "update" && r.Target == "cli" {
@@ -398,7 +399,7 @@ func Stage(ctx context.Context, r plan.Request, version string, interactive bool
 			return p, false, e
 		}
 	}
-	if e = state.WriteJSON(plans+"/"+p.ID+".json", p); e != nil {
+	if e = state.WriteJSON(plans+"/"+p.ID+".json", saved); e != nil {
 		return p, false, e
 	}
 	return p, interactive && op.checkRoutineUpdate(ctx, p) == nil, nil
@@ -624,7 +625,7 @@ func revalidate(ctx context.Context, id, version string) (plan.Plan, operation, 
 	if e != nil {
 		return p, operation{}, e
 	}
-	fresh = operations.bind(fresh)
+	fresh = operations.bind(fresh).Plan
 	approvedAt := time.Now().UTC()
 	if e = p.Verify(approvedAt, id, fresh); e != nil {
 		if c, ok := op.inputs.(*replacement); ok && errors.Is(e, plan.ErrChanged) &&

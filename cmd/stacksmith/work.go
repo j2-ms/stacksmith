@@ -107,6 +107,9 @@ func workChoices(x control.WorkReport) control.WorkReport {
 func workGroup(item control.WorkItem, host string, blocked bool) int {
 	switch item.Status {
 	case "unused":
+		if item.Checked(host) {
+			return 2
+		}
 		if !blocked && item.Host == host && !(item.Action == "maintenance" && strings.HasPrefix(item.Target, "agent-v")) {
 			return 0
 		}
@@ -167,6 +170,10 @@ func (p printer) workReport(x control.WorkReport, detail, verbose bool) {
 	}
 	for i, item := range x.Items {
 		label := item.Status
+		checked := item.Checked(x.Host)
+		if checked {
+			label = "no change needed at preview"
+		}
 		if detail && item.Status == "applied" {
 			label = "applied (final receipt)"
 		}
@@ -215,7 +222,7 @@ func (p printer) workReport(x control.WorkReport, detail, verbose bool) {
 		} else {
 			p.text(label)
 		}
-		if detail && verbose || !p.guided && (verbose || item.Status == "failed" || item.Status == "uncertain" || item.Status == "unused") {
+		if detail && verbose || !p.guided && (verbose || item.Status == "failed" || item.Status == "uncertain" || item.Status == "unused" && !checked) {
 			p.raw(item.ID)
 		}
 		if detail && verbose && item.Impact != nil {
@@ -237,7 +244,7 @@ func (p printer) workReport(x control.WorkReport, detail, verbose bool) {
 		} else if item.Status == "unused" && !item.Expires.IsZero() {
 			p.text("Expires " + item.Expires.UTC().Format("2 Jan 15:04:05 UTC"))
 		}
-		if item.Explanation != "" && (detail || item.Status != "unused" && item.Status != "discarded") {
+		if !checked && item.Explanation != "" && (detail || item.Status != "unused" && item.Status != "discarded") {
 			if item.Status == "uncertain" || item.Status == "failed" {
 				reason := item.Explanation
 				if detail && item.Host == x.Host {
@@ -272,7 +279,7 @@ func (p printer) workReport(x control.WorkReport, detail, verbose bool) {
 				p.heading("Original plan")
 				p.impact(plan.Request{Action: item.Action, Target: item.Target, Config: item.Config, Catalogs: item.Catalogs}, *item.Impact)
 			}
-			if !p.guided && item.Status == "unused" && !blocked && item.Host == x.Host &&
+			if !p.guided && item.Status == "unused" && !checked && !blocked && item.Host == x.Host &&
 				item.Marker == "absent" && item.Journal == "absent" && item.Impact != nil && plan.ValidID.MatchString(item.ID) {
 				if item.Action == "maintenance" && strings.HasPrefix(item.Target, "agent-v") {
 					p.warn("Check the Agent rollout on its coordinator first. Finish or withdraw the batch there before discarding a host review.")
@@ -365,6 +372,9 @@ func (g *guide) chooseWork(x control.WorkReport) error {
 		return nil
 	}
 	prompt := "Enter a record number to continue, or view NUMBER to inspect it. Enter stops."
+	if workGroup(x.Items[0], x.Host, x.Incomplete()) != 0 {
+		prompt = "Enter a number to inspect a record. Enter stops."
+	}
 	for {
 		s, err := g.read(prompt)
 		if err != nil || s == "" {
@@ -426,6 +436,9 @@ func (g *guide) inspectChoice(list control.WorkReport, item control.WorkItem, re
 	var view bytes.Buffer
 	p.out = &view
 	switch {
+	case current.Checked(list.Host):
+		// No open decision. Read the observation without executing a
+		// new check, reopening files or contacting another service.
 	case current.Action == "maintenance" && strings.HasPrefix(current.Target, "agent-v"):
 		p.text("Resume an Agent rollout on its coordinator.")
 	case current.Status == "expired" || current.Status == "unused" && !reviewOpen(current, time.Now()):
@@ -436,7 +449,7 @@ func (g *guide) inspectChoice(list control.WorkReport, item control.WorkItem, re
 		// The record itself explains what happened and what remains to check.
 	case detail.OtherWorkIncomplete || detail.Incomplete():
 		// The report explains why this task cannot be resumed.
-	case item.Status != "unused" || current.Status != "unused" ||
+	case item.Status != "unused" || current.Status != "unused" || item.Checked(list.Host) ||
 		list.Host == "" || item.Host != list.Host || current.Host != list.Host || current.Impact == nil ||
 		!current.Created.Equal(item.Created) || !current.Expires.Equal(item.Expires) ||
 		current.Tag != item.Tag || current.Candidate != item.Candidate || current.PublishedStable != item.PublishedStable ||
@@ -597,13 +610,7 @@ func (g *guide) recheckPlan(item control.WorkItem) error {
 	} else if g.defaults.verbose {
 		g.p.text("Host, CLI and inputs match the saved plan.")
 	}
-	if err := g.review(x); err != nil {
-		return err
-	}
-	if len(x.Impact.Result()) != 0 {
-		g.p.text("The unused review is still available.")
-	}
-	return nil
+	return g.review(x)
 }
 
 func (g *guide) recheckProblem(item control.WorkItem) error {

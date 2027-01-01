@@ -7,9 +7,73 @@ import (
 	"testing"
 	"time"
 
+	"github.com/j2-ms/stacksmith/internal/cliupdate"
 	"github.com/j2-ms/stacksmith/internal/discovery"
 	"github.com/j2-ms/stacksmith/internal/plan"
 )
+
+func TestOnlyAnIntactLocalCheckLeavesNoDecisionForTheNextUpdate(t *testing.T) {
+	now := time.Now().UTC()
+	ops := operations{}
+	snapshot := discovery.Snapshot{Host: "cedar"}
+	makeReview := func(impact plan.Impact) savedReview {
+		return ops.bind(plan.New(now, plan.Request{Action: "prepare", Target: "demo"}, snapshot, "same inputs", impact))
+	}
+	good := makeReview(plan.Impact{}.WithResult("No managed files."))
+	if !good.Matches(good.ID) || !good.checked() || strings.Contains(line(t, good.Plan), "noChangeObservation") {
+		t.Fatal("lost local evidence or changed the plan JSON")
+	}
+	empty := makeReview(plan.Impact{})
+	injected := empty
+	injected.NoChangeObservation = good.NoChangeObservation
+	tampered := good
+	tampered.NoChangeObservation = strings.Repeat("a", 64)
+	missing := good
+	missing.NoChangeObservation = ""
+	for _, tc := range []struct {
+		name         string
+		saved        savedReview
+		host, marker string
+		checked      bool
+	}{
+		{"local verified", good, "cedar", "", true},
+		{"empty alone", empty, "cedar", "", false},
+		{"copied field", injected, "cedar", "", false},
+		{"different observation", tampered, "cedar", "", false},
+		{"missing evidence", missing, "cedar", "", false},
+		{"wrong host", good, "birch", "", false},
+		{"unconfirmed attempt", good, "cedar", "{}", false},
+		{"new work", makeReview(plan.Impact{Changes: []string{"write file"}}.WithResult("checked")), "cedar", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, detail := range []bool{false, true} {
+				item, _ := inspectItem(tc.saved.ID, journalRecord{}, true, now, detail, func(path string) ([]byte, error) {
+					switch {
+					case strings.HasSuffix(path, ".json"):
+						return json.Marshal(tc.saved)
+					case strings.HasSuffix(path, ".used") && tc.marker != "":
+						return []byte(tc.marker), nil
+					}
+					return nil, os.ErrNotExist
+				})
+				if item.Checked(tc.host) != tc.checked || (item.Status == "unused") != (tc.marker == "") ||
+					detail && len(item.Impact.Result()) != 0 {
+					t.Fatalf("unexpected evidence %+v", item)
+				}
+				h := history{WorkReport: WorkReport{State: "present", Host: tc.host, Items: []WorkItem{item}}}
+				op := h.replacement(cliupdate.Change{Tag: "v1.2.4"}, "", t.Context())
+				if op.inputs.(*replacement).otherWork == tc.checked {
+					t.Fatal("update decision disagrees with the saved check")
+				}
+			}
+		})
+	}
+	// An explicit apply still requires the identical local observation.
+	if good.Verify(now, good.ID, makeReview(plan.Impact{}.WithResult("checked again")).Plan) != nil ||
+		good.Verify(now, good.ID, empty.Plan) == nil {
+		t.Fatal("verification ignored or could not reproduce the original check")
+	}
+}
 
 func TestWorkDetailRecognizesOtherInterruptionsWithoutChangingItsStatus(t *testing.T) {
 	empty := journalRecord{}
@@ -70,7 +134,7 @@ func TestCompetingReviewsFollowOperationsNotTheClock(t *testing.T) {
 				t.Fatal(err)
 			}
 			ops := operationsByScope(records)
-			current := ops.bind(p)
+			current := ops.bind(p).Plan
 			item := WorkItem{Action: r.Action, Target: r.Target, Status: "unused"}
 			ops.classify(&item)
 			if (p.Verify(created.Add(30*time.Hour), p.ID, current) != nil) != tc.replaced || (item.Status == "superseded") != tc.replaced {
@@ -78,7 +142,7 @@ func TestCompetingReviewsFollowOperationsNotTheClock(t *testing.T) {
 			}
 			item.Status, item.history = "unused", current.History
 			ops.classify(&item)
-			if item.Status != "unused" || current.Verify(created.Add(48*time.Hour), current.ID, ops.bind(p)) != nil {
+			if item.Status != "unused" || current.Verify(created.Add(48*time.Hour), current.ID, ops.bind(p).Plan) != nil {
 				t.Fatal("new review of the current state rejected")
 			}
 		}

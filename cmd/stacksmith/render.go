@@ -593,6 +593,10 @@ func (p printer) proposal(x plan.Plan, o options) (full bool) {
 }
 
 func (p printer) review(x plan.Plan, o options) {
+	if lines := x.Impact.Result(); len(lines) != 0 && o.host == "" && !o.all && x.Matches(x.ID) && x.Current(time.Now()) {
+		p.unchanged(x, lines, o.verbose)
+		return
+	}
 	// The erasure preview identifies itself beside the permanent warning.
 	erasure := x.Request.Action == "uninstall" && x.Request.Target == "purge"
 	if !p.guided && o.host == "" && !(erasure && len(x.Impact.Review()) != 0) {
@@ -611,6 +615,12 @@ func (p printer) review(x plan.Plan, o options) {
 	}
 	if erasure {
 		p.erasureDecision(x, o)
+		return
+	}
+	if o.host != "" && len(x.Impact.Changes) == 0 && len(x.Impact.Restarts) == 0 && !x.Impact.BackupRequired {
+		// A remote plan does not carry local evidence of completion.
+		// Neither assume success nor suggest starting unspecified work.
+		p.text("No changes listed. Check the saved review on " + o.host + " before deciding.")
 		return
 	}
 	if o.host == "" && len(x.Request.Reconciled) == 0 && !(x.Request.Action == "maintenance" && strings.HasPrefix(x.Request.Target, "agent-v")) {

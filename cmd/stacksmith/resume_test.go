@@ -83,7 +83,7 @@ func TestResumeRechecksCurrentServicesWithoutConsumingPreview(t *testing.T) {
 	}
 	if err := g.chooseWork(savedList(saved)); err != nil || !rechecked ||
 		!strings.Contains(out.String(), "All managed services are up to date.") ||
-		!strings.Contains(out.String(), "review is still available") || strings.Contains(out.String(), "Type details for the full review") {
+		strings.Contains(out.String(), "review is still available") || strings.Contains(out.String(), "Type details for the full review") {
 		t.Fatal(err, out.String())
 	}
 }

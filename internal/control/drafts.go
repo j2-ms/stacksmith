@@ -58,8 +58,34 @@ func (o operations) history(action, target string) string {
 	return plan.Digest([2]string{global, local})
 }
 
-func (o operations) bind(p plan.Plan) plan.Plan {
-	return p.After(o.history(p.Request.Action, p.Request.Target))
+// Only an explicit local preview can save positive evidence that no change
+// was needed. Keep it inside the same atomic private write, outside the
+// public v2 document. Bind it to the fingerprint and thus to the plan ID.
+// Adding this field to an ordinary plan cannot turn it into a past check.
+type savedReview struct {
+	plan.Plan
+	NoChangeObservation string `json:"noChangeObservation,omitempty"`
+}
+
+func checkedFingerprint(observation string) string {
+	return plan.Digest([2]string{"no change needed", observation})
+}
+
+func (o operations) bind(p plan.Plan) savedReview {
+	var observation string
+	if len(p.Impact.Result()) != 0 {
+		observation = p.Fingerprint
+		p.Fingerprint = checkedFingerprint(observation)
+	}
+	return savedReview{p.After(o.history(p.Request.Action, p.Request.Target)), observation}
+}
+
+// Only for an intact unused review. This describes the original observation,
+// never the current host. It cannot authorize a change or supply a Result.
+func (s savedReview) checked() bool {
+	return s.SchemaVersion == 2 && plan.ValidID.MatchString(s.NoChangeObservation) &&
+		s.Fingerprint == checkedFingerprint(s.NoChangeObservation) &&
+		len(s.Impact.Changes) == 0 && len(s.Impact.Restarts) == 0 && !s.Impact.BackupRequired
 }
 
 func (o operations) classify(item *WorkItem) {

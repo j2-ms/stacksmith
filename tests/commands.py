@@ -157,7 +157,9 @@ os.execv(args[0], args)
         self.both("work")
         self.both("work", "removal")
         self.both("verify", "public", *two)
-        self.both("prepare", "notes", "--plan", *one)
+        for run in self.both("prepare", "notes", "--plan", *one):
+            self.assertIn("Existing files and permissions verified", run.stdout)
+            self.assertNotRegex(run.stdout, "Start now|apply --plan|resume")
         self.both("work", "discard", ID, codes=(1,))
         self.both("apply", "--plan", ID, "--erase", HOSTNAME, codes=(1,))
         for flags in ((), ("--verbose",)):
@@ -179,6 +181,10 @@ os.execv(args[0], args)
                      ("uninstall", "all", "--purge")):
             for command in (args, ("plan", *args), (*args, "--plan")):
                 for run in self.both(*command):
+                    if args == ("uninstall", "services"):
+                        self.assertIn("No managed services need removal", run.stdout)
+                        self.assertNotRegex(run.stdout, "Start now|apply --plan|resume")
+                        continue
                     self.assertIn("Preview only", run.stdout)
                     self.assertEqual(run.stdout.count("apply --plan "), 1)
         self.both("uninstall")

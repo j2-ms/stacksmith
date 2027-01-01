@@ -39,6 +39,7 @@ type WorkItem struct {
 	// Keep the full selection available to the authorized local picker.
 	// The v1 summary never exports private file names or release pins.
 	customConfig  bool
+	noChange      bool
 	history       string
 	finalOrder    int                  // Journal position, independent of the host clock.
 	Source        plan.Request         `json:"-"`
@@ -66,6 +67,12 @@ type WorkItem struct {
 	Tag             string `json:"-"`
 	Candidate       bool   `json:"-"`
 	PublishedStable bool   `json:"-"`
+}
+
+// Checked distinguishes a past local check from a decision still owed.
+// Keep "unused" in v1 JSON. Only apply consumes a review.
+func (item WorkItem) Checked(host string) bool {
+	return item.noChange && item.Status == "unused" && host != "" && item.Host == host
 }
 
 func (r WorkReport) Incomplete() bool {
@@ -260,10 +267,11 @@ func inspectHistory(ctx context.Context, host, requested string) history {
 // operation eligible for separate, independent removal reconciliation.
 func inspectItem(id string, entry journalRecord, journalKnown bool, now time.Time, detail bool, read func(string) ([]byte, error)) (WorkItem, *Receipt) {
 	item := WorkItem{ID: id, Status: "uncertain", Journal: "absent", Marker: "absent"}
-	var p plan.Plan
+	var saved savedReview
 	raw, err := read(plans + "/" + id + ".json")
-	planKnown := err == nil && json.Unmarshal(raw, &p) == nil && p.Matches(id) &&
-		p.Request.Action != "" && p.Host != "" && !p.Created.IsZero()
+	planKnown := err == nil && json.Unmarshal(raw, &saved) == nil && saved.Matches(id) &&
+		saved.Request.Action != "" && saved.Host != "" && !saved.Created.IsZero()
+	p := saved.Plan
 	if planKnown {
 		item.Host, item.Action, item.Target = p.Host, p.Request.Action, p.Request.Target
 		item.Created, item.Expires = p.Created, p.Expires
@@ -321,6 +329,7 @@ func inspectItem(id string, entry journalRecord, journalKnown bool, now time.Tim
 			item.Explanation = "Plan creation is in the future. Check the host clock."
 		case p.Current(now):
 			item.Status = "unused"
+			item.noChange = saved.checked()
 			item.Explanation = "Apply rechecks the host, executable and inputs. If any have changed, review a fresh plan."
 		default:
 			item.Status = "expired"

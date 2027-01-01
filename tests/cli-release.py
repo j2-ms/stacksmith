@@ -12,7 +12,9 @@ import runpy
 import shutil
 import signal
 import socket
+from socketserver import UnixStreamServer
 import subprocess
+import threading
 import time
 import unittest
 
@@ -1704,6 +1706,105 @@ exec /usr/bin/sync "$@"
                              f"Stacksmith {new} is the latest stable version.")
             term.record("update, already current")
         self.assertEqual(list(state.glob("plans/*.used")), [marker])
+
+    def check_app_return(self, condition, *flags):
+        # Pass a real saved app preview through two separate visits, then
+        # update after the catalogue and simulated Docker socket are gone.
+        self.install()
+        fixture = runpy.run_path(str(fixtures / "readiness.py"))
+        sock = Path("/var/run/docker.sock")
+        root = fixture["MOCK"]
+        self.assertEqual(set(os.listdir("/sys/class/net")), {"lo"})
+        self.assertFalse(sock.exists() or sock.is_symlink())
+        root.mkdir()
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        self.addCleanup(sock.unlink, missing_ok=True)
+        make_app = runpy.run_path(str(fixtures / "terminal.py"))["Walkthrough"].catalogue_app
+        make_app(root, "demo", "CONTACT", managed=condition == "pending")
+        task = "app " + condition + (" verbose" if flags else "")
+        with UnixStreamServer(str(sock), fixture["Inventory"]) as engine:
+            worker = threading.Thread(target=engine.serve_forever, args=(0.02,))
+            worker.start()
+            try:
+                args = ["prepare", "demo", "--catalog", root, "--plan"]
+                with self.terminal([live, *args, *flags], width=44) as term:
+                    term.finish()
+                    preview = " ".join(term.transcript[term.stdout].decode().split())
+                    pending = condition == "pending"
+                    self.assertEqual("No file changes needed" in preview, not pending, preview)
+                    for action in ("Start now", "apply --plan", "stacksmith resume"):
+                        self.assertEqual(action in preview, pending, preview)
+                    term.record(task + " preview", "PRIVATE_VALUE", "EXISTING_VALUE")
+                review, = state.glob("plans/*.json")
+                key = review.stem
+                if not pending:
+                    # Explicit machine previews retain the same approval
+                    # contract and keep local navigation evidence private.
+                    public = self.cli(*args, *flags)
+                    self.assertNotIn("noChangeObservation", public)
+                    self.assertEqual(self.cli("work", public["id"])["items"][0]["status"], "unused")
+            finally:
+                engine.shutdown()
+                worker.join()
+        self.assertTrue((root / "inventory-called").exists())
+        self.assertFalse((root / "unexpected").exists())
+        sock.unlink()
+        shutil.rmtree(root)
+        item, = self.cli("work", key)["items"]
+        self.assertEqual((item["status"], item["marker"], item["journal"]), ("unused", "absent", "absent"))
+        if condition == "uncertain":
+            marker = review.with_suffix(".used")
+            marker.write_text("{}")
+            marker.chmod(0o600)
+        for visit in range(2):
+            with self.terminal([live, "resume", *flags], width=44) as term:
+                listing = term.question()
+                self.assertEqual("Ready to review" in listing, pending, listing)
+                if condition == "uncertain":
+                    self.assertIn("Check before continuing", listing)
+                if condition == "checked":
+                    self.assertIn("no change needed at preview", listing)
+                    term.send("1\n")
+                else:
+                    term.send("\n")
+                term.finish()
+                self.assertNotIn(b"Recheck on", term.transcript[term.stdout])
+                if visit == 0:
+                    term.record(task + " return")
+        self.assertFalse((state / "operations.jsonl").exists())
+        with self.terminal([live, "update", *flags], width=44) as term:
+            if condition != "checked":
+                prompt = term.question()
+                self.assertIn("Other saved changes" if pending else "Earlier work may be incomplete", prompt)
+                self.assertIn("[y/N]", prompt)
+                term.send("\n")
+            term.finish()
+            if condition == "checked":
+                self.assertNotIn(b"> ", term.transcript[term.stdout])
+                self.assertNotIn(b"Other saved changes", term.transcript[term.stdout])
+            term.record(task + " then update")
+        self.check_live(new if condition == "checked" else old)
+        self.assertTrue(review.exists())
+        self.assertEqual(review.with_suffix(".used").exists(), condition == "uncertain")
+        self.assertEqual((state / "operations.jsonl").exists(), condition == "checked")
+
+    def test_update_after_completed_check(self):
+        self.check_app_return("checked")
+
+    def test_verbose_update_after_completed_check(self):
+        self.check_app_return("checked", "--verbose")
+
+    def test_update_after_pending_change(self):
+        self.check_app_return("pending")
+
+    def test_verbose_update_after_pending_change(self):
+        self.check_app_return("pending", "--verbose")
+
+    def test_update_after_uncertain_attempt(self):
+        self.check_app_return("uncertain")
+
+    def test_verbose_update_after_uncertain_attempt(self):
+        self.check_app_return("uncertain", "--verbose")
 
     def check_direct_revalidation(self, change):
         self.install()

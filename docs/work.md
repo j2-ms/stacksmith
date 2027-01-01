@@ -27,6 +27,12 @@ it. Type `list` to see the same numbers again. Each number stays bound to
 the original record. Enter stops. Use `stacksmith resume --verbose` to
 include older records and times down to the second.
 
+When a preview confirms that nothing needs changing, it appears in
+**History**. Selecting it shows the earlier observation without reopening
+files, contacting services or asking you to start work. Run the original
+command to check the host again. A routine CLI update can proceed without
+asking about that check. A saved change or uncertain outcome still matters.
+
 Your system may ask for sudo access to read these private records.
 Keep paths, identifiers and approvals private.
 
@@ -114,6 +120,11 @@ after a rollback, a later operation on the same resources or a CLI
 replacement or removal invalidates earlier reviews. Check the result
 before requesting a fresh decision. **Never auto-retry.**
 
+An explicit preview still returns the complete v2 plan even when no change
+was needed. Its status in `work --json` remains `unused` until it is used,
+discarded or superseded. Only the private local copy can carry the extra
+observation bound to the plan's fingerprint. It grants no permission.
+Without that evidence, even a plan with an empty change list stays open.
 
 For `work`, add `--json` for one private v1 document. The optional `items[].expires` is absent for v2 previews. Exit 1 means the request failed or was refused. Exit 2 means incomplete evidence or a removal blocker. Exit 0 reports a completed check. Inspect `items[].status` even on exit 0, since a confirmed `failed` receipt is a known outcome. The `state` field distinguishes `present`, `absent` and `unavailable` at the expected location.
 
