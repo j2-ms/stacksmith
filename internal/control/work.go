@@ -76,7 +76,8 @@ func localOperator() (string, error) {
 
 // Work reads a specific plan's impact only on request. By default list all
 // unfinished work and the most recent ten completed or expired items.
-func Work(ctx context.Context, id string, all bool) (WorkReport, error) {
+// Only the human detail view requests local recovery file checks.
+func Work(ctx context.Context, id string, all, checkRecovery bool) (WorkReport, error) {
 	var report WorkReport
 	if id != "" && !plan.ValidID.MatchString(id) {
 		return report, errors.New("use work, work removal or work with a full 64-character plan ID")
@@ -100,7 +101,7 @@ func Work(ctx context.Context, id string, all bool) (WorkReport, error) {
 	}
 	// Reading a large staged archive can take time. Only check a selected
 	// attempt, without holding the host lock or changing the journal result.
-	if id != "" && len(report.Items) == 1 && report.Items[0].canCheckRecovery(host, interrupted) {
+	if id != "" && len(report.Items) == 1 && report.Items[0].canCheckRecovery(host, interrupted, checkRecovery) {
 		item := &report.Items[0]
 		e := recovery.FindEvidence(ctx, host, id, item.Source, *item.Impact)
 		item.Recovery = &e
@@ -117,8 +118,8 @@ func Work(ctx context.Context, id string, all bool) (WorkReport, error) {
 	return report, nil
 }
 
-func (item WorkItem) canCheckRecovery(host string, interrupted bool) bool {
-	return (item.Action == "backup" || item.Action == "restore" || item.Action == "recover") &&
+func (item WorkItem) canCheckRecovery(host string, interrupted, requested bool) bool {
+	return requested && (item.Action == "backup" || item.Action == "restore" || item.Action == "recover") &&
 		item.Host == host && item.Impact != nil && item.Marker == "present" && item.StoppedBefore == "" &&
 		(item.Status == "applied" || item.Status == "failed" || interrupted)
 }

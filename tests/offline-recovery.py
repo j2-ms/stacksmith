@@ -616,8 +616,13 @@ def conflicts(case, old, new):
             if not marker_present:
                 marker.with_suffix(".held").rename(marker)
     discard.unlink()
+    case.assertIn("Later operations recorded: no", run(case, "history", key))
     unjournalled = marker.with_name("a" * 64 + ".used")
     unjournalled.write_bytes(marker.read_bytes())
+    history = run(case, "history", key, code=1)
+    case.assertIn("start markers changed without a later journal entry", history)
+    case.assertNotIn("Later operations recorded: no", history)
+    case.assertNotIn("stacksmith-recover restore", history)
     case.assertIn("other operations changed", run(case, "restore", code=1))
     case.assertEqual(identity(live), before)
     unjournalled.unlink()
@@ -635,8 +640,16 @@ def conflicts(case, old, new):
             path.write_bytes(original)
     for content in (b"", start, start + end.replace(b'"applied"', b'"failed"')):
         journal.write_bytes(content)
-        case.assertIn("Durability unconfirmed", run(case, code=2))
-        run(case, "restore", code=2)
+        for args in ((), ("restore",)):
+            out = run(case, *args, code=2)
+            for expected in ("Live file: new", "Durability unconfirmed", "without an applied receipt",
+                             "Restore and further CLI updates are blocked", "Keep both executables",
+                             "check storage", "independent review", "Removal reconciliation cannot clear",
+                             "Do not replay"):
+                case.assertIn(expected, out)
+            for suggestion in ("stacksmith-recover restore", "Type restore", "stacksmith resume"):
+                case.assertNotIn(suggestion, out)
+        case.assertEqual(journal.read_bytes(), content)
         case.assertEqual(identity(live), before)
     journal.write_bytes(start + end)
     # A lost receipt before rename must report the old file, with no
@@ -645,7 +658,10 @@ def conflicts(case, old, new):
     live.rename(replacement)
     os.link(case.prev, live)
     journal.write_bytes(start)
-    case.assertIn("Live file: old", run(case, code=2))
+    out = run(case, code=2)
+    case.assertIn("Live file: old", out)
+    case.assertNotIn("The new file is present", out)
+    case.assertIn("Do not replay", out)
     run(case, "restore", code=2)
     live.unlink()
     replacement.rename(live)

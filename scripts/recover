@@ -357,7 +357,8 @@ def machine():
 
 
 def other_markers(key):
-    return sorted(p.name for p in plans.glob("*.used") if p.name != key + ".used")
+    # A directory read failure must not look like an empty set of markers.
+    return sorted(p.name for p in plans.iterdir() if p.name.endswith(".used") and p.name != key + ".used")
 
 
 def discarded(info):
@@ -486,8 +487,13 @@ def inspect(*, proving=False, history=None):
     else:
         print("Expected path")
         print(saved)
+    markers_match = pointer["markers"] == hashlib.sha256(encode(other_markers(key))).hexdigest()
     if history:
         print("Earlier evidence only. Current settings and the live file are unchecked.")
+        # An interruption can leave a start marker before the journal append.
+        # A changed set alone cannot tell us which operation began or when.
+        check(later or markers_match,
+              "Other start markers changed without a later journal entry. Check the private work history.")
         print("Later operations recorded:", "yes" if later else "no")
         if restored(pointer):
             check(status == "applied")
@@ -504,8 +510,7 @@ def inspect(*, proving=False, history=None):
     check(label in ("old", "new"), "Cannot confirm the installed file.")
     check(label == "old" or backup == before, "The previous executable is missing.")
     check(not later, "Other operations are recorded. Check compatibility and the later work first.")
-    check(pointer["markers"] == hashlib.sha256(encode(other_markers(key))).hexdigest(),
-          "The set of other operations changed. Check the private work history.")
+    check(markers_match, "The set of other operations changed. Check the private work history.")
     print("Earlier journal and other start markers match. No later operation recorded.")
     check(compatibility() == pointer["settings"], "Settings changed. Confirm compatibility separately.")
     print("Metadata unchanged for bootstrap, status, rollout and maintenance settings.")
@@ -529,7 +534,6 @@ def inspect(*, proving=False, history=None):
             print("Newer reviews are present. Stacksmith v0.6.0 and earlier cannot read v2 reviews")
             print("or discarded records. Saved work and first-update preparation may stop.")
             print("Keep the records. Restoring only the executable leaves these reviews in place.")
-    print("Confirm the previous CLI can read today's settings and data before restoring.")
     if proving:
         check(status == "started" and label == "old" and backup == before)
         return info
@@ -546,6 +550,13 @@ def inspect(*, proving=False, history=None):
             else:
                 print("No replacement recorded. Check saved work on this host\nsudo stacksmith work")
             sys.exit(2)
+        elif label == "new":
+            print("Durability unconfirmed. The new file is present without an applied receipt.")
+            print("Restore and further CLI updates are blocked.")
+            print("Keep both executables, the private review and the journal.")
+            print("Ask the host owner to check storage and compare both file digests")
+            print("with the independent review. Seek help before making changes.")
+            print("Removal reconciliation cannot clear this update.")
         else:
             print("Durability unconfirmed. Check the host and reconcile the operation privately.")
         print("Do not replay this plan.")
@@ -558,6 +569,7 @@ def inspect(*, proving=False, history=None):
     check(label == "new", "Live file disagrees with the applied receipt.")
     print("Applied receipt agrees with disk. Directory sync reported successful.")
     print("The new CLI's startup and service health are unchecked.")
+    print("Confirm the previous CLI can read today's settings and data before restoring.")
     return pointer, info
 
 

@@ -192,6 +192,8 @@ Use [one-time preparation](#prepare-the-first-update) on v0.5.0 and v0.6.0, [man
 
 **Before returning to v0.6.0 or earlier.** These versions cannot read v2 reviews or discard records. Even an unused or discarded preview saved by another operator can make `work` report uncertainty and stop first-update preparation. Check for newer reviews before deciding. An executable-only restore keeps the records. If you need to manage that work, use a compatible CLI. Never remove evidence to make an older reader proceed.
 
+**A strict downgrade from a CLI that writes v2 reviews** saves a v2 review for the downgrade itself. Even on a host with no other saved work, v0.5.0 and v0.6.0 will report uncertainty in `stacksmith work` and block `sudo stacksmith-recover prepare`. Use a compatible CLI to manage saved work and review updates. If you already downgraded, [check the update offline](#interruption-and-rollback) before considering a separate restore of the previous CLI.
+
 ### Migrate service commands from v0.4.0
 
 Running `stacksmith` by itself now prints the version and common tasks, even when you redirect its output. If a script relied on the old implicit host check, name it explicitly with `stacksmith status`. For structured results, use `stacksmith status --json`. Existing `stacksmith --json` calls still return status.
@@ -357,6 +359,8 @@ This works offline even if neither CLI starts. Check that sudo finds `/usr/local
 | New file live, applied receipt and old recovery copy agree | Check the version and host. If the new CLI cannot start, review a restore below. |
 | Marker only, started, failed or sync uncertain | Stop. A changed path does not establish a completed update. Inspect the host and journal privately. Never replay the ID. |
 | Missing or conflicting evidence, changed settings, later work or unknown bytes | Preserve the files and [get help](#report-a-problem). Confirm data compatibility independently. |
+
+**New file present without an applied receipt.** A directory sync or journal write can fail after Stacksmith replaces the executable. The current recovery tool blocks both restore and further CLI updates in this state. Keep both executables, the private review and the journal. Ask the host owner to check storage and compare both SHA-256 values with the [independent review](#keep-an-independent-review). [Get help](#report-a-problem) before making changes. The `--reconciled` option applies only to removal and cannot clear this update.
 
 **What the tool checked.** It compares the host identity, saved plan and independent local review. It checks the earlier journal prefix, start markers, matching receipts and later operations. The settings check compares filesystem metadata for bootstrap, status, rollout and maintenance settings. New reviews also cover the Agent secret and Cloudflare token files and immediate entries in `/etc/stacksmith/core` and `/etc/stacksmith/recovery`. The original tool has no evidence for these nested files.
 

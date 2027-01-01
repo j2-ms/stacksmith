@@ -50,7 +50,9 @@ func work(ctx context.Context, o options) (any, int, error) {
 		}
 		return checks, 0, nil
 	}
-	report, err := control.Work(ctx, selection, o.verbose)
+	// Scripts read the journal and saved plan. The v1 JSON report omits
+	// local recovery evidence, so avoid reading a potentially large archive.
+	report, err := control.Work(ctx, selection, o.verbose, !o.asJSON)
 	if err != nil {
 		return nil, 1, err
 	}

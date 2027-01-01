@@ -46,7 +46,7 @@ func TestInstalledRecoveryHelperCompatibility(t *testing.T) {
 	current := fmt.Sprintf("%x", sha256.Sum256(scripts.Recovery))
 	// A release can leave either tool installed indefinitely. The next
 	// migration must exercise this revision too, not only the first bridge.
-	const reviewed = "efa2c2672685dac4e2aec2c24de21659e075531e6b063cb2572b1c01e29226fd"
+	const reviewed = "791747fbafc0d47c6b5c06738ff37821a8945faa6f5255ffb71cb9eec2c7e440"
 	if current != reviewed {
 		t.Fatal("review the changed tool and test migration from every shipped revision in the native fixtures")
 	}
@@ -231,5 +231,36 @@ func TestStrictUpdatesKeepFullReview(t *testing.T) {
 				t.Errorf("%s review missing %q", tc.policy, evidence)
 			}
 		}
+	}
+}
+
+func TestPinnedReviewExplainsWhatTheSelectedCLIWillRead(t *testing.T) {
+	for _, tc := range []struct {
+		tag                  string
+		incompatible, bridge bool
+	}{
+		{"v0.4.0", true, false},
+		{"v0.5.0", true, true},
+		{"v0.6.0", true, true},
+		{"v0.7.0", false, false},
+		{"v1.0.0", false, false},
+	} {
+		t.Run(tc.tag, func(t *testing.T) {
+			c := Change{Current: "v1.1.0", Tag: tc.tag, Commit: strings.Repeat("c", 40),
+				Before: strings.Repeat("a", 64), After: strings.Repeat("b", 64)}
+			impact := c.Impact()
+			lead, evidence, ok := strings.Cut(strings.Join(impact.Changes, " "), "Source commit")
+			if !ok || impact.Review() != nil || !strings.HasSuffix(evidence, "Current SHA-256 "+c.Before+" Proposed SHA-256 "+c.After) {
+				t.Fatal("lost the full review or offline evidence", impact)
+			}
+			for _, warning := range []string{tc.tag + " cannot read the v2 review saved for this change", "Keep the records", "compatible CLI"} {
+				if strings.Contains(lead, warning) != tc.incompatible {
+					t.Errorf("incorrect saved work warning %q in %s", warning, lead)
+				}
+			}
+			if strings.Contains(lead, "uncertainty and block first-update preparation") != tc.bridge {
+				t.Errorf("incorrect first-update advice in %s", lead)
+			}
+		})
 	}
 }

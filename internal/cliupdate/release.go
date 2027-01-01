@@ -187,8 +187,16 @@ func (c Change) Impact() plan.Impact {
 		if c.Trial != nil {
 			release = "the candidate"
 		}
+		changes = append(changes, "The Docker filter, observer and other jobs use "+release+" on their next CLI call.")
+		if c.Trial == nil && ValidateTag(c.Tag) == nil && compareVersions(c.Tag, "v0.6.0") <= 0 {
+			// This preview alone writes v2, even on an otherwise empty host.
+			changes = append(changes, c.Tag+" cannot read the v2 review saved for this change.")
+			if c.Tag == "v0.5.0" || c.Tag == "v0.6.0" {
+				changes = append(changes, "Saved work will report uncertainty and block first-update preparation.")
+			}
+			changes = append(changes, "Keep the records. Use a compatible CLI to manage saved work.")
+		}
 		changes = append(changes,
-			"The Docker filter, observer and other jobs use "+release+" on their next CLI call.",
 			"Confirm that the previous CLI can still read your settings and data. A rollback only restores the executable.",
 			"After a disconnect, check this host offline", "sudo stacksmith-recover")
 	}

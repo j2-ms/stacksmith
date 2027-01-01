@@ -45,7 +45,10 @@ func TestRecoveryFilesRequireTheOriginalTaskOnTheOriginalHost(t *testing.T) {
 					}
 					return nil, os.ErrNotExist
 				})
-				if item.canCheckRecovery("other", interrupted != nil) || item.canCheckRecovery(p.Host, interrupted != nil) != (detail && tc.check) {
+				if item.canCheckRecovery(p.Host, interrupted != nil, false) {
+					t.Fatal("metadata-only work report would read recovery files", item)
+				}
+				if item.canCheckRecovery("other", interrupted != nil, true) || item.canCheckRecovery(p.Host, interrupted != nil, true) != (detail && tc.check) {
 					t.Fatal("unexpected evidence access", item)
 				}
 				before := line(t, item)
