@@ -223,8 +223,8 @@ jobs:
         run: bash tests/live-adoption.sh
       - name: Pause Core and legacy timers and check the next boot transaction
         run: bash tests/live-maintenance.sh
-      - name: Confirm restricted observer access and retirement with systemd
+      - name: Confirm observer access without Docker permissions
         run: bash tests/observer.sh
-      - name: Check the paused timer across two isolated systemd boots
+      - name: Retire the observer and check the paused timer across isolated systemd boots
         if: ${{ !cancelled() && steps.binaries.outcome == 'success' }}
         run: bash tests/boot-maintenance.sh

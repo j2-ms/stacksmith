@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Boot the same disposable Linux userspace twice. Keep the guest's files,
+# Use the same disposable Linux userspace across boots. Keep the guest's files,
 # network, PID 1 and system bus separate from those of the hosted runner.
 set -euo pipefail
 [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted &&
@@ -14,10 +14,7 @@ for name in bin sbin lib lib64; do sudo ln -s "usr/$name" "$guest/$name"; done
 sudo install -m 0644 /usr/lib/os-release "$guest/etc/os-release"
 echo 0123456789abcdef0123456789abcdef | sudo tee "$guest/etc/machine-id" >/dev/null
 sudo install -m 0755 stacksmith "$guest/local/bin/stacksmith"
-sudo install -m 0755 "$assets/maintain.py" "$guest/local/libexec/stacksmith-maintenance.py"
-sudo install -m 0644 "$assets/$timer" "$assets/stacksmith-maintenance.service" "$units/"
-sudo ln -s "../$timer" "$units/timers.target.wants/$timer"
-echo '{"status_url":"https://127.0.0.1:1/api/status"}' | sudo tee "$guest/etc/stacksmith-maintenance.json" >/dev/null
+sudo install -m 0644 contrib/observer/stacksmith-observer.{service,timer} "$units/"
 sudo tee "$units/check.target" >/dev/null <<'UNIT'
 [Unit]
 Wants=check.service
@@ -39,6 +36,44 @@ sudo tee "$guest/check" >/dev/null <<'CHECK'
 set -euo pipefail
 trap 'echo "Guest check stopped at line $LINENO" >&2' ERR
 ss=/usr/local/bin/stacksmith
+# Test only this guest's observer, with a protected CLI installation and
+# no Docker socket, external scheduler, network or credentials. Keep the
+# timer inactive so no service or group is needed in the minimal guest.
+if [[ ! -f /observer-boot ]]; then
+  observer=stacksmith-observer
+  echo "Retiring only the observer units"
+  trap 'echo "Observer check stopped at line $LINENO" >&2; systemctl show --all -p Id,Names,LoadState,FragmentPath,DropInPaths,NeedDaemonReload,UnitFileState,ActiveState,Job,RequiredBy,RequisiteOf,BoundBy,ConsistsOf,PropagatesStopTo,UpheldBy,WantedBy,TriggeredBy,Triggers "$observer.timer" "$observer.service" >&2' ERR
+  report=/run/stacksmith-observer/health.json
+  mkdir -m 0750 /run/stacksmith-observer
+  "$ss" brief --json >"$report" || test "$?" = 2
+  chmod 0640 "$report"
+  before=$(sha256sum "$ss" "$report")
+  if ! "$ss" uninstall services --plan --json >/run/plan; then
+    jq -r '.error.message' /run/plan >&2
+    false
+  fi
+  id=$(jq -er 'select(.request == {"action":"uninstall","target":"services"} and
+    .impact.changes == ["Retire stacksmith-observer.timer and its service. New scheduled runs will stop."]) |
+    .id | select(test("^[0-9a-f]{64}$"))' /run/plan)
+  [[ $(sha256sum "$ss" "$report") == "$before" ]]
+  for unit in "$observer".{timer,service}; do
+    [[ $(systemctl show -p LoadState --value "$unit") == loaded ]]
+  done
+  if ! "$ss" apply --plan "$id" --json >/run/receipt; then
+    jq -r '.error.message' /run/receipt >&2
+    false
+  fi
+  jq -e --arg id "$id" '.id == $id and .status == "applied" and .target == "services"' /run/receipt >/dev/null
+  for unit in "$observer".{timer,service}; do
+    [[ $(systemctl show -p LoadState --value "$unit") == not-found ]]
+    [[ ! -e /etc/systemd/system/$unit && ! -L /etc/systemd/system/$unit ]]
+  done
+  [[ $(sha256sum "$ss" "$report") == "$before" ]]
+  "$ss" work "$id" --json | jq -e '.items[0].status == "applied"' >/dev/null
+  touch /observer-boot
+  echo "Verified observer retirement, retained CLI, health report and receipt"
+  exit 0
+fi
 timer=stacksmith-maintenance.timer
 boot=$(cat /proc/sys/kernel/random/boot_id)
 if [[ ! -f /first-boot ]]; then
@@ -62,7 +97,13 @@ else
   echo "Verified a different boot ID, disabled timer and no service start"
 fi
 CHECK
-for boot in first second; do
+for boot in observer first second; do
+  if [[ $boot == first ]]; then
+    sudo install -m 0755 "$assets/maintain.py" "$guest/local/libexec/stacksmith-maintenance.py"
+    sudo install -m 0644 "$assets/$timer" "$assets/stacksmith-maintenance.service" "$units/"
+    sudo ln -s "../$timer" "$units/timers.target.wants/$timer"
+    echo '{"status_url":"https://127.0.0.1:1/api/status"}' | sudo tee "$guest/etc/stacksmith-maintenance.json" >/dev/null
+  fi
   echo "Checking the $boot guest boot"
   # Keep /usr intact through systemd shutdown. Only /usr/local is supplied
   # by the fixture. No host unit files from /etc or service sockets are shared.
