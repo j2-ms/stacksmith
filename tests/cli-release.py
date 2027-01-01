@@ -1719,6 +1719,8 @@ exec /usr/bin/sync "$@"
             self.assertNotIn(b" installed.", term.transcript[term.stdout])
             self.assertNotIn(b"SHA-256", term.transcript[term.stderr])
             self.assertNotIn(b"apply --plan", term.transcript[term.stderr])
+            if change == "lost helper":
+                self.assertIn("install or replace stacksmith-recover", " ".join(term.transcript[term.stderr].decode().split()))
             term.record("routine update stopped before replacement, " + change)
         self.assertFalse(self.prev.exists() or (state / "operations.jsonl").exists())
         self.assertFalse(list(state.glob("plans/*.used")))
@@ -1840,7 +1842,8 @@ exec /usr/bin/sync "$@"
         earlier = self.plan()
         with self.terminal([live, "update"], width=44) as term:
             shown = term.question()
-            self.assertIn("Other saved changes will need a new review", shown)
+            self.assertIn(f"Earlier reviews for {new} will no longer apply.", " ".join(shown.split()))
+            self.assertNotIn("Other saved changes", shown)
             self.assertNotIn(earlier, shown)
             term.send("\n")
             term.finish()
@@ -1921,7 +1924,10 @@ exec /usr/bin/sync "$@"
             other = self.cli("update", "cli", "--tag", "v0.7.1", "--commit", commits["v0.7.1"])["id"]
             term.send("y\n")
             term.finish(1)
-            self.assertIn("effects or recovery requirements changed", " ".join(term.transcript[term.stderr].decode().split()))
+            reason = " ".join(term.transcript[term.stderr].decode().split())
+            self.assertIn("now affects other saved work", reason)
+            self.assertIn("sudo stacksmith work", reason)
+            self.assertNotIn("effects or recovery requirements", reason)
             term.record("different saved release during a decision")
         self.assertFalse(helper.exists() or self.prev.exists())
         self.assertFalse(list(state.glob("plans/*.used")))

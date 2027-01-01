@@ -158,6 +158,11 @@ func TestNewRecoveryToolRequiresItsOwnEvidence(t *testing.T) {
 	installed := c.Impact()
 	c.needsRecoveryTool = true
 	missing := c.Impact()
+	other := c
+	other.After = strings.Repeat("d", 64)
+	if !c.AddsRecoveryTool(installed) || c.AddsRecoveryTool(missing) || other.AddsRecoveryTool(installed) {
+		t.Fatal("diagnose a newly required tool only when the reviewed release is unchanged")
+	}
 	if plan.Digest(installed) == plan.Digest(missing) || len(installed.Review()) == 0 || !strings.Contains(strings.Join(missing.Review(), " "), "Also install stacksmith-recover") ||
 		!strings.Contains(installed.Recovery, "sudo stacksmith-recover export") ||
 		strings.Contains(missing.Recovery, "sudo stacksmith-recover export") ||
@@ -167,6 +172,9 @@ func TestNewRecoveryToolRequiresItsOwnEvidence(t *testing.T) {
 	}
 	c.previousTool = originalTool
 	replacement := c.Impact()
+	if !c.AddsRecoveryTool(installed) || c.AddsRecoveryTool(missing) || c.AddsRecoveryTool(replacement) {
+		t.Fatal("cannot call a changed recovery tool the only new effect if it was already in scope")
+	}
 	if plan.Digest(missing) == plan.Digest(replacement) || !strings.Contains(strings.Join(replacement.Review(), " "), "Also replace stacksmith-recover") ||
 		strings.Contains(replacement.Recovery, "sudo stacksmith-recover export") {
 		t.Fatal("replacing an earlier tool requires a separate choice")

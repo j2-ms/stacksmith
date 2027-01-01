@@ -761,6 +761,16 @@ def failures(case, old):
             case.assertFalse(Path("/executed").exists())
         error = case.cli("apply", "--plan", key, ok=False)
         case.assertIn("offline recovery", error["error"]["message"])
+        if mode == "missing review":
+            case.assertIn("records may have changed", error["error"]["message"])
+            with case.terminal([live, "apply", "--plan", key]) as term:
+                term.finish(1)
+                diagnostic = " ".join(term.transcript[term.stderr].decode().split())
+                case.assertIn("CLI was not replaced", diagnostic)
+                case.assertIn("records may have changed", diagnostic)
+                case.assertIn("sudo stacksmith-recover", diagnostic)
+                case.assertNotIn("Change did not start", diagnostic)
+                term.record("existing recovery tool cannot confirm the review")
         case.assertEqual(before, identity(live))
         case.assertFalse(case.prev.exists() or list(state.glob("plans/*.used")) or journal.exists())
     case.check_live(old)

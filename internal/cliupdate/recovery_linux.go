@@ -60,10 +60,9 @@ func (c *Change) PrepareRecovery(ctx context.Context, id string) error {
 	}
 	c.reviewID = id
 	if !c.checkRecovery(ctx, "--arm") {
-		if c.needsRecoveryTool {
-			return fmt.Errorf("%w Check stacksmith-recover and the private review on this host.", ErrRecoverySetup)
-		}
-		return errors.New("Cannot confirm offline recovery. Check stacksmith-recover and the private review on this host.")
+		// Even an existing tool can write history and select this review
+		// before a late sync or read-back fails.
+		return fmt.Errorf("%w Check offline recovery with sudo stacksmith-recover and compare the private review.", ErrRecoverySetup)
 	}
 	return nil
 }

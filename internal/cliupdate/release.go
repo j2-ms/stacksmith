@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -199,6 +200,17 @@ func (c *Change) selectStable(result []byte) error {
 
 // InstallsRecoveryTool includes a verified replacement of an older tool.
 func (c Change) InstallsRecoveryTool() bool { return c.needsRecoveryTool }
+
+// AddsRecoveryTool reports a newly required installation, only when
+// everything else in the list of proposed changes still matches.
+func (c Change) AddsRecoveryTool(earlier plan.Impact) bool {
+	if !c.needsRecoveryTool {
+		return false
+	}
+	c.needsRecoveryTool = false
+	c.previousTool = ""
+	return slices.Equal(c.Impact().Changes, earlier.Changes)
+}
 
 func (c Change) Previous() string { return binary + ".previous-" + c.Before }
 

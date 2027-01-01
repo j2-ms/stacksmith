@@ -311,15 +311,14 @@ func (h history) replacement(c cliupdate.Change, current string, ctx context.Con
 	if unknown {
 		warnings = append(warnings, "Earlier work may be incomplete. Check stacksmith work before updating.")
 	}
-	const repeat = "Other saved changes will need a new review after this update."
 	if pending {
-		warnings = append(warnings, repeat)
+		warnings = append(warnings, "Other saved changes will need a new review after this update.")
 	}
 	if len(warnings) != 0 {
 		impact.Recovery = strings.Join(warnings, "\n") + "\n" + impact.Recovery
 	}
 	if alternative && !pending {
-		warnings = append(warnings, repeat)
+		warnings = append(warnings, "Earlier reviews for "+c.Tag+" will no longer apply.")
 	}
 	if len(lines) != 0 && len(warnings) != 0 {
 		impact = impact.WithReview(append(warnings, lines...)...)
@@ -617,8 +616,16 @@ func revalidate(ctx context.Context, id, version string) (plan.Plan, operation, 
 	fresh = operations.bind(fresh)
 	approvedAt := time.Now().UTC()
 	if e = p.Verify(approvedAt, id, fresh); e != nil {
-		if c, ok := op.inputs.(*replacement); ok && c.unconfirmed && errors.Is(e, plan.ErrChanged) {
-			return p, operation{}, errors.New("Earlier work is unconfirmed. Check offline recovery and saved work on this host before updating.")
+		if c, ok := op.inputs.(*replacement); ok && errors.Is(e, plan.ErrChanged) &&
+			p.Host == fresh.Host && p.History == fresh.History && plan.Digest(p.Request) == plan.Digest(fresh.Request) {
+			switch {
+			case c.unconfirmed:
+				return p, operation{}, errors.New("Earlier work is unconfirmed. Check offline recovery and saved work on this host before updating.")
+			case c.AddsRecoveryTool(p.Impact):
+				return p, operation{}, fmt.Errorf("This update now needs to install or replace stacksmith-recover. %w", plan.ErrChanged)
+			case len(c.Affected) > 0 && p.Impact.Recovery != fresh.Impact.Recovery && slices.Equal(p.Impact.Changes, fresh.Impact.Changes):
+				return p, operation{}, fmt.Errorf("This update now affects other saved work. Check it with sudo stacksmith work. %w", plan.ErrChanged)
+			}
 		}
 		return p, operation{}, e
 	}
