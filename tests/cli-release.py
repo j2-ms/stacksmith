@@ -2315,7 +2315,8 @@ exec /usr/bin/sync "$@"
         manager = Path("/run/systemd/system")
         manager.mkdir(parents=True)
         journal = Path("/var/lib/stacksmith-maintenance/agent.json")
-        journal.parent.mkdir(exist_ok=True)
+        journal.parent.mkdir(mode=0o700)
+        self.addCleanup(journal.parent.rmdir)
         try:
             # Apply rebuilds the plan, then checks all four services once more.
             executable(systemctl, """#!/bin/sh
@@ -2344,7 +2345,8 @@ printf 'LoadState=not-found\\nActiveState=inactive\\n'
         plan = self.cli("uninstall", "cli")["id"]
         used = state / "plans" / ("c" * 64 + ".used")
         maintenance = Path("/var/lib/stacksmith-maintenance")
-        maintenance.mkdir(exist_ok=True)
+        maintenance.mkdir(mode=0o700)
+        self.addCleanup(maintenance.rmdir)
         lock = maintenance / "lock"
         with lock.open("w") as f:
             lock.chmod(0o600)
