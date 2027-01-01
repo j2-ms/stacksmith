@@ -5,6 +5,7 @@ import copy
 import hashlib
 import json
 from pathlib import Path
+import re
 import tempfile
 import types
 import unittest
@@ -24,9 +25,10 @@ STATUS = "https://" + SERVER + "/api/status"
 OLD, NEW = "2.45.2", "2.45.3"
 DEADLINE = 4_000_000_000_123_456_789
 TOKEN = "private-fixture-token"
-ADMIN = "100.64.0.2"
-CLIENTS = "100.64.0.2,100.64.0.9"
+ADMINS = "100.64.0.9,100.64.0.2"
+STATUS_PEERS = "100.64.0.9,100.64.0.6"
 ADMIN_LABEL = "traefik.http.middlewares.admin-access.ipallowlist.sourcerange"
+STATUS_LABEL = "traefik.http.middlewares.status-access.ipallowlist.sourcerange"
 STARTED = "2026-01-02T12:34:56.123456789Z"
 RESTARTED = "2026-01-02T12:34:57Z"
 
@@ -37,6 +39,16 @@ def bind(source, dest, writable=False):
 
 def volume(name, dest):
     return {"Type": "volume", "Name": name, "Destination": dest, "RW": True, "Driver": "local"}
+
+
+def portainer_routes(endpoint, admins, status, legacy):
+    # Use the actual released label strings. Through v0.3 the template
+    # prepended administrator addresses to the status clients itself.
+    path = here.parent / "testdata/v0.1-compose.yml" if legacy else here.parents[1] / "base/assets/docker-compose.yml"
+    values = {"PORTAINER_HOSTNAME": SERVER, "PORTAINER_ADMIN_ENTRYPOINT": endpoint,
+              "PORTAINER_ADMIN_RANGES": admins, "PORTAINER_STATUS_RANGES": status}
+    return {key: re.sub(r"\$\{(\w+)(?::\?[^}]*)?\}", lambda match: values[match[1]], value)
+            for key, value in re.findall(r'- "(traefik\.[^="]+)=([^"]+)"', path.read_text())}
 
 
 class Docker(FakeDocker):
@@ -91,7 +103,9 @@ class LocalUpgradeTests(unittest.TestCase):
         self.version = NEW if role == "agent" else OLD
         config = {"status_url": STATUS}
         endpoint = "portainer-local" if loopback else "websecure-tailscale"
-        admins = "127.0.0.1" if loopback else ADMIN
+        admins = "127.0.0.1" if loopback else ADMINS
+        status = STATUS_PEERS if loopback or not logo else STATUS_PEERS + ",100.64.0.2"
+        clients = status if logo else admins + "," + status
         if routing:
             root = self.project.as_posix()
             files = [] if role == "agent" else [root + "/docker-compose.yml"]
@@ -130,11 +144,7 @@ class LocalUpgradeTests(unittest.TestCase):
                 current["NetworkSettings"]["Ports"] = {}
                 if name == "portainer":
                     current["Config"]["Env"].append("AGENT_SECRET=" + SECRET)
-                    current["Config"]["Labels"].update({
-                        "traefik.http.routers.portainer.entrypoints": endpoint,
-                        ADMIN_LABEL: admins,
-                        "traefik.http.middlewares.status-access.ipallowlist.sourcerange": CLIENTS,
-                    })
+                    current["Config"]["Labels"].update(portainer_routes(endpoint, admins, status, legacy=not logo))
                     current["NetworkSettings"]["Ports"] = {"9000/tcp": None, "9443/tcp": None}
                     current["Mounts"] = [
                         volume("stacksmith_portainer-data", "/data"),
@@ -174,7 +184,7 @@ class LocalUpgradeTests(unittest.TestCase):
                        "Listener": "127.0.0.1:9443" if loopback else "100.64.0.9:443"},
             "ExpiresNS": DEADLINE, "SecretDigest": hashlib.sha256(SECRET.encode()).hexdigest(),
             "RouterSecretDigest": hashlib.sha256(TOKEN.encode()).hexdigest(),
-            "AccessDigest": hashlib.sha256("\0".join([endpoint, admins, CLIENTS]).encode()).hexdigest(),
+            "AccessDigest": hashlib.sha256("\0".join([endpoint, admins, clients]).encode()).hexdigest(),
             "EnvDigest": self.file(".env", SECRET.encode()),
             "PasswordDigest": self.file("admin-password", b"synthetic"),
             "LogoDigest": self.file("stacksmith.svg", b"logo") if logo else "",
@@ -317,7 +327,8 @@ class LocalUpgradeTests(unittest.TestCase):
         self.assertEqual([e for e in self.events if e[0] in ("up", "tag")], [("up", "portainer")])
         container = self.docker.inspect("stacksmith_portainer")
         self.assertEqual(container["Image"], self.rows["portainer"]["ImageID"])
-        self.assertEqual(container["Config"]["Labels"][ADMIN_LABEL], ADMIN)
+        self.assertEqual(container["Config"]["Labels"][ADMIN_LABEL], ADMINS)
+        self.assertEqual(container["Config"]["Labels"][STATUS_LABEL], ADMINS + "," + STATUS_PEERS)
         self.assertNotIn("pending", json.loads((self.root / "portainer.json").read_text()))
         self.assertIn(("probe", "100.64.0.9", 443, "/api/system/status", OLD), self.events)
 
@@ -350,11 +361,51 @@ class LocalUpgradeTests(unittest.TestCase):
         labels[ADMIN_LABEL] += ",100.64.0.5"
         self.assertEqual(self.invoke("prepared"), "portainer")
         self.assertEqual(self.invoke("portainer"), "unconfirmed")
-        labels[ADMIN_LABEL] = ADMIN
+        labels[ADMIN_LABEL] = ADMINS
         self.docker.containers["stacksmith_traefik"]["Config"]["Env"][-1] = "CLOUDFLARE_DNS_API_TOKEN=changed"
         self.assertEqual(self.invoke("check"), "traefik")
         self.assertFalse(list(self.root.iterdir()))
         self.assertFalse(any(e[0] in ("up", "tag") for e in self.events))
+
+    def test_allowlists_must_be_bound_to_the_reviewed_routes(self):
+        self.setup_role("server", logo=False)
+        self.definition("portainer", logo=True)
+        config = self.docker.containers["stacksmith_portainer"]["Config"]
+        original = config["Labels"]
+        for key, value in (
+            ("portainer.rule", "Host(`other.mydomain.test`)"),
+            ("portainer.middlewares", None),
+            ("portainer.middlewares", "status-access@docker,secure-headers@docker"),
+            ("portainer-status.rule", "Host(`" + SERVER + "`) && Path(`/api/status`)"),
+            ("portainer-status.entrypoints", "portainer-local"),
+            ("portainer-status.middlewares", "secure-headers@docker"),
+            ("portainer-status.service", "other"),
+            ("another.rule", "Host(`" + SERVER + "`)"),
+        ):
+            with self.subTest(key=key, value=value):
+                labels = config["Labels"] = original.copy()
+                label = "traefik.http.routers." + key
+                if value is None:
+                    del labels[label]
+                else:
+                    labels[label] = value
+                self.assertEqual(self.invoke("check"), "portainer")
+                self.assertEqual(self.invoke("prepared"), "portainer")
+                self.assertEqual(self.invoke("portainer"), "unconfirmed")
+        self.assertFalse(list(self.root.iterdir()))
+        self.assertFalse(any(e[0] in ("up", "tag") for e in self.events))
+        self.assertFalse((self.project / "stacksmith.svg").exists())
+
+    def test_replacement_with_disconnected_access_rules_stays_pending(self):
+        self.setup_role("combined", loopback=True)
+        self.definition("portainer", image=True)
+        self.docker.damage = lambda c: c["Config"]["Labels"].pop("traefik.http.routers.portainer.middlewares")
+        self.assertEqual(self.invoke("portainer"), "unconfirmed")
+        self.assertEqual(self.invoke("agent"), "blocked")
+        self.assertEqual(self.events.count(("up", "portainer")), 1)
+        journal = (self.root / "portainer.json").read_text()
+        self.assertEqual(json.loads(journal)["pending"]["phase"], "definition")
+        self.assertNotIn(STATUS_PEERS, journal)
 
     def test_configuration_only_never_takes_over_another_local_tag(self):
         self.setup_role("agent")

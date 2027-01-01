@@ -275,15 +275,36 @@ class LocalUpgrade(Updater):
         if mounts:
             raise Error("Missing managed service mount")
 
+    def check_portainer_routes(self, labels):
+        # An allowlist label does not establish that a router uses it.
+        # Match all Traefik labels, including any extra routes or case
+        # variants, independently of the advertised Compose hash.
+        routes = {key: value for key, value in labels.items() if key.lower().startswith("traefik.")}
+        grants = [routes.pop("traefik.http.routers.portainer.entrypoints", ""),
+                  routes.pop("traefik.http.middlewares.admin-access.ipallowlist.sourcerange", ""),
+                  routes.pop("traefik.http.middlewares.status-access.ipallowlist.sourcerange", "")]
+        host = "Host(`" + self.spec["Server"]["Host"] + "`)"
+        expected = {
+            "traefik.enable": "true",
+            "traefik.docker.network": "stacksmith_management",
+            "traefik.http.routers.portainer.rule": host,
+            "traefik.http.routers.portainer.tls.certresolver": "stacksmith",
+            "traefik.http.routers.portainer.middlewares": "admin-access@docker,secure-headers@docker",
+            "traefik.http.services.portainer.loadbalancer.server.port": "9000",
+            "traefik.http.routers.portainer-status.rule": host + " && Path(`/api/status`) && Method(`GET`)",
+            "traefik.http.routers.portainer-status.entrypoints": "websecure-tailscale",
+            "traefik.http.routers.portainer-status.tls.certresolver": "stacksmith",
+            "traefik.http.routers.portainer-status.service": "portainer",
+            "traefik.http.routers.portainer-status.middlewares": "status-access@docker,secure-headers@docker",
+        }
+        if (routes != expected or any(not v or "\0" in v for v in grants)
+                or hashlib.sha256("\0".join(grants).encode()).hexdigest() != self.spec["AccessDigest"]):
+            raise Error("Portainer access differs from the installed project")
+
     def check_core_settings(self, service, c):
         root = self.config["core"]["directory"]
         if service == "portainer":
-            labels = c["Config"]["Labels"]
-            rules = [labels["traefik.http.routers.portainer.entrypoints"],
-                     labels["traefik.http.middlewares.admin-access.ipallowlist.sourcerange"],
-                     labels["traefik.http.middlewares.status-access.ipallowlist.sourcerange"]]
-            if hashlib.sha256("\0".join(rules).encode()).hexdigest() != self.spec["AccessDigest"]:
-                raise Error("Portainer access differs from the installed project")
+            self.check_portainer_routes(c["Config"]["Labels"])
             mounts = {
                 "/data": ("volume", "stacksmith_portainer-data", True),
                 "/run/secrets/bootstrap": ("bind", root + "/admin-password", False),
