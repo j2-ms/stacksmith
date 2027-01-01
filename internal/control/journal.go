@@ -20,6 +20,7 @@ const journalPath = state.Home + "/operations.jsonl"
 
 type journalRecord struct {
 	start, final *Receipt
+	finalOrder   int
 	conflict     bool
 }
 
@@ -68,6 +69,7 @@ func scanJournal(ctx context.Context, journal io.Reader, requested string) (map[
 		}
 		return 0, nil, nil
 	})
+	var finalOrder int
 	for lines.Scan() {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -107,7 +109,8 @@ func scanJournal(ctx context.Context, journal io.Reader, requested string) (map[
 			entry.start = &r.Receipt
 		case (r.Status == "applied" || r.Status == "failed") && entry.start != nil && entry.final == nil &&
 			r.sameOperation(*entry.start) && !r.Time.Before(entry.start.Time):
-			entry.final = &r.Receipt
+			finalOrder++
+			entry.final, entry.finalOrder = &r.Receipt, finalOrder
 		default:
 			entry.conflict = true
 		}

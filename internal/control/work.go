@@ -36,6 +36,7 @@ type WorkItem struct {
 	// The v1 summary never exports private file names or release pins.
 	customConfig  bool
 	history       string
+	finalOrder    int                  // Journal position, independent of the host clock.
 	Source        plan.Request         `json:"-"`
 	Recovery      *recovery.Evidence   `json:"-"`
 	ID            string               `json:"id"`
@@ -274,6 +275,7 @@ func inspectItem(id string, entry journalRecord, journalKnown bool, now time.Tim
 	case entry.final != nil:
 		item.Journal = entry.final.Status
 		item.Finished = entry.final.Time
+		item.finalOrder = entry.finalOrder
 	case entry.start != nil:
 		item.Journal = "started"
 	}

@@ -18,6 +18,7 @@ import (
 type Evidence struct {
 	Host, Machine, SetupID, Role, Server string
 	Filter, Forward, Scheduler           bool
+	FailedFilterID, ReusedFilterID       string // Diagnostic references only.
 	Retired                              *Record
 	Apps, Previous, Plans                []string
 	Recovery                             map[string]plan.Request

@@ -131,11 +131,9 @@ func inspectUnits(ctx context.Context, e Evidence, s discovery.Snapshot) (servic
 				return found, err
 			}
 		case socket:
-			if !e.Filter {
-				return found, errors.New("Check who installed the filter. A reused or externally managed filter needs a separate handoff.")
-			}
-			if ok, err := base.CheckFilterInstallation(ctx); err != nil || !ok {
-				return found, errUnit
+			installed, checkErr := base.CheckFilterInstallation(ctx)
+			if err := e.checkFilter(checkErr == nil && installed); err != nil {
+				return found, err
 			}
 		}
 		u, err := readUnit(ctx, name)

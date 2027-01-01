@@ -121,14 +121,17 @@ jobs:
             --mount "type=bind,src=$fixture,dst=/fixture,readonly" \
             python:3.13-slim@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f \
             python3 -IS /fixture/cli-release.py
-          echo "candidate=$fixture/v1.2.4/stacksmith-linux-$(dpkg --print-architecture)" >> "$GITHUB_OUTPUT"
-      - name: Exercise Server readiness and guided setup without a network
+          echo "releases=$fixture" >> "$GITHUB_OUTPUT"
+      - name: Exercise Server readiness, setup and removal across versions without a network
         env:
-          CANDIDATE: ${{ steps.native.outputs.candidate }}
+          RELEASES: ${{ steps.native.outputs.releases }}
         run: |
           set -euo pipefail
           fixture=$(mktemp -d "$RUNNER_TEMP/server.XXXXXXXX")
-          cp "$CANDIDATE" "$fixture/stacksmith"
+          binary="stacksmith-linux-$(dpkg --print-architecture)"
+          cp "$RELEASES/v1.2.4/$binary" "$fixture/stacksmith"
+          cp "$RELEASES/v0.5.0/$binary" "$fixture/stacksmith-v0.5.0"
+          cp "$RELEASES/v0.6.0/$binary" "$fixture/stacksmith-v0.6.0"
           cp tests/{readiness,setup,terminal,uninstall}.py "$fixture/"
           cp -R internal/base/assets "$fixture/assets"
           # Only this network namespace may bind the simulated Tailscale address.
@@ -225,6 +228,6 @@ jobs:
         run: bash tests/live-maintenance.sh
       - name: Confirm observer access without Docker permissions
         run: bash tests/observer.sh
-      - name: Retire the observer and check the paused timer across isolated systemd boots
+      - name: Retire the observer and filter and check the paused timer across isolated systemd boots
         if: ${{ !cancelled() && steps.binaries.outcome == 'success' }}
         run: bash tests/boot-maintenance.sh

@@ -1,12 +1,14 @@
 package control
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
 
+	"github.com/j2-ms/stacksmith/internal/base"
 	"github.com/j2-ms/stacksmith/internal/plan"
 	"github.com/j2-ms/stacksmith/internal/retire"
 	"github.com/j2-ms/stacksmith/internal/state"
@@ -64,8 +66,9 @@ func ownership(work WorkReport, current, machine string, read func(string) ([]by
 		return e, invalid
 	}
 	items := slices.Clone(work.Items)
-	// A decision saved yesterday can have finished today.
-	slices.SortFunc(items, func(a, b WorkItem) int { return a.Finished.Compare(b.Finished) })
+	// Use the order of final receipts. Previews can be applied out of
+	// order, and a clock change must not revive an earlier installation.
+	slices.SortFunc(items, func(a, b WorkItem) int { return cmp.Compare(a.finalOrder, b.finalOrder) })
 	for _, item := range items {
 		if item.ID == current {
 			continue
@@ -74,7 +77,8 @@ func ownership(work WorkReport, current, machine string, read func(string) ([]by
 			return e, invalid
 		}
 		e.Plans = append(e.Plans, item.ID)
-		if item.Status != "applied" && !item.retiredServices() {
+		failedSetup := item.Status == "failed" && (item.Action == "init" || item.Action == "join")
+		if item.Status != "applied" && !item.retiredServices() && !failedSetup {
 			continue
 		}
 		if !slices.Contains([]string{"init", "join", "maintenance", "prepare", "update", "uninstall", "backup", "restore", "recover"}, item.Action) {
@@ -92,7 +96,25 @@ func ownership(work WorkReport, current, machine string, read func(string) ([]by
 		}
 		switch item.Action {
 		case "init", "join":
-			if role := setupRole(item); role != "" {
+			role := setupRole(item)
+			install, reuse := base.FilterPlan(p)
+			if install {
+				// Installation requires vacant paths. An earlier success
+				// cannot identify a failed or ambiguous replacement.
+				validTarget := role != "" || item.Action == "init" && item.Target == "filter"
+				e.Filter = item.Status == "applied" && validTarget && !reuse
+				e.FailedFilterID, e.ReusedFilterID = "", ""
+				if failedSetup {
+					e.FailedFilterID = item.ID
+				}
+			} else if reuse && !failedSetup && !e.Filter && e.FailedFilterID == "" {
+				// Testing pre-existing units never transfers ownership.
+				e.ReusedFilterID = item.ID
+			}
+			if failedSetup {
+				continue
+			}
+			if role != "" {
 				e.SetupID, e.Role, e.Retired, e.Server = item.ID, role, nil, ""
 				if role == "agent" {
 					e.Server = item.Target
@@ -100,10 +122,6 @@ func ownership(work WorkReport, current, machine string, read func(string) ([]by
 				e.Forward = role == "agent" && slices.ContainsFunc(p.Impact.Changes, func(line string) bool {
 					return strings.HasPrefix(line, "Forward Tailscale TCP 9001.")
 				})
-			}
-			// A test of a pre-existing filter does not transfer ownership.
-			if slices.Contains(p.Impact.Changes, "Install the systemd Docker socket filter.") {
-				e.Filter = true
 			}
 		case "maintenance":
 			if item.Target == "install" {
@@ -128,6 +146,7 @@ func ownership(work WorkReport, current, machine string, read func(string) ([]by
 				return e, invalid
 			}
 			e.Retired, e.Scheduler, e.Forward, e.Filter = r.Retirement, false, false, false
+			e.FailedFilterID, e.ReusedFilterID = "", ""
 		}
 	}
 	return e, nil

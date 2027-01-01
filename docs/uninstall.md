@@ -17,7 +17,11 @@ make service removal the right first step.
 | Keep running services | `stacksmith uninstall cli` | Everything except the installed CLI. Local dependencies can block this choice. |
 | Stop managing this host | `stacksmith uninstall services` | CLI, private files, volumes, certificates, backups and history |
 | Retire the installation | `stacksmith uninstall all` | The same private data and history. The CLI goes after the services. |
-| Retire and permanently erase the reviewed local data | [Review erasure separately](#erase-reviewed-local-data) | Independent backups, other applications and external records |
+| Start over and permanently erase the reviewed local data | [`sudo stacksmith uninstall all --purge --plan`](#erase-reviewed-local-data) | Independent backups, other applications and external records |
+
+If removal stops at **Check who installed the filter**, [check the setup
+record](#check-who-installed-the-filter) before trying another command.
+Erasure requires the same ownership checks.
 
 You can add `--plan` to a scoped command for a separate preview. A preview
 saves a private review. It never stops a service. In a terminal, review the
@@ -32,6 +36,50 @@ runs](release.md#find-the-active-copy). Ask the administrator to check
 `/usr/local/bin/stacksmith` and each directory in that path. Stacksmith
 requires root ownership and rejects group or other write access. Keep
 unrelated directories and other installed copies intact.
+
+## Check who installed the filter
+
+A blocked preview removes nothing. Keep the CLI, filter and setup records
+in place. Traefik can still need the filter, and Stacksmith checks it
+while identifying a running project. If you already approved a removal
+and lost the reply, [check its outcome first](#check-a-disconnect-without-stacksmith).
+
+On the original host, use the read-only `work` command printed with the
+refusal. If you have no command or need earlier records, run these checks
+in a private terminal.
+
+```sh
+stacksmith --version
+sudo stacksmith work --verbose
+```
+
+Find the original Portainer setup, Agent connection or Docker socket
+filter installation. Use `sudo stacksmith work ID` with its full ID.
+Check the outcome and **Original plan** together.
+
+| What you find | What to do |
+| --- | --- |
+| `applied` with a filter installation under **Changes** | v0.7.0 can miss the wording `Install systemd socket and Docker discovery filter` from v0.1.0 through v0.5.0. Check for a [signed CLI update](release.md#update-the-cli) that recognizes the original record. Leave the record intact. |
+| Existing filter units under **Preserved** | That setup reused the filter. Look for an earlier completed installation on this host. Otherwise [arrange a handoff](release.md#uninstall-the-cli) with whoever manages the filter and its clients. |
+| `failed` with a proposed filter installation | Setup can install the filter before starting containers or checking HTTPS. [Inspect partial setup](bootstrap.md#filter-only-and-partial-failures) with the service owner. The failed plan alone cannot tell which steps finished. |
+| Missing or uncertain records, changed units or an incomplete check | Preserve the evidence. [Check the journal](work.md#read-the-evidence) and compare the host with the original approval before proceeding. |
+
+Check both units and all containers, including stopped ones, without
+starting the filter. Keep the output private.
+
+```sh
+sudo systemctl show --no-pager --property=Id,LoadState,ActiveState,UnitFileState stacksmith-filter.socket stacksmith-filter.service
+sudo docker ps --all --format '{{.Names}} {{.Status}}'
+```
+
+Have the owner check which clients use `/run/stacksmith/docker.sock` and
+compare any remaining containers, network and volumes with the original
+installation. A matching name alone cannot establish ownership. Testing
+the filter with `init filter` can start it and does not transfer ownership.
+After resolving the discrepancy, [preview erasure](#erase-reviewed-local-data)
+if you still want to start over. If ownership remains unclear,
+[report the problem safely](release.md#report-a-problem) without sharing
+the plan, journal or credentials.
 
 ## Hand off dependencies
 
@@ -113,10 +161,14 @@ this host. For erasure, also preserve the private journal, relevant plans,
 backup and restore receipts and any offline CLI recovery information you
 need. A review contains sensitive operational details.
 
-To save a preview privately on a trusted host, choose a **new** file outside
-the Stacksmith directories. The example creates a unique file accessible
-only to your account. Copy it to approved encrypted storage and verify the
-copy before returning to the decision.
+If you already have a preview, keep its full ID. Use `sudo stacksmith work ID`
+to read that same review. Adding `--json` exports the record and its impact.
+Creating another preview adds a file to the erasure inventory and can
+invalidate your first decision.
+
+If you have **no preview yet**, you can save the erasure plan as JSON
+instead of using the terminal preview below. This example creates a
+unique file accessible only to your account outside Stacksmith's directories.
 
 ```sh
 review=$(mktemp "$HOME/stacksmith-removal.XXXXXXXX") &&
@@ -124,13 +176,18 @@ review=$(mktemp "$HOME/stacksmith-removal.XXXXXXXX") &&
   printf 'Review and secure %s\n' "$review"
 ```
 
+Copy the review to approved encrypted storage and verify the copy.
+Use `stacksmith resume --verbose` and match the full ID to return to
+that decision. Rechecking the review still leaves you a choice.
+
 Do not post the file, credentials or private journal in an issue. An
 inventory or a receipt cannot restore a database. Test the independent
 backup and its password before losing the original.
 
 ## Erase reviewed local data
 
-Use this separate preview **only** if you also intend to erase local data.
+Use this preview **only** if you also intend to erase local data and
+have not already saved an erasure plan.
 It works after ordinary service retirement when the original evidence and
 retained resources still match. If the CLI is already gone, first
 [reinstall the signed CLI](release.md#verify-removal-and-reinstall).

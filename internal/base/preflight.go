@@ -22,6 +22,11 @@ const unitsDir = "/etc/systemd/system/"
 const socketDir = "/run/stacksmith"
 const filterSocket = socketDir + "/docker.sock"
 
+// These descriptions are part of saved setup reviews. Keep the reader in
+// FilterPlan compatible when changing them.
+const installFilterChange = "Install the systemd Docker socket filter."
+const preserveFilterUnits = "existing filter units"
+
 var units = []string{"stacksmith-filter.service", "stacksmith-filter.socket"}
 
 func asset(name string) ([]byte, error) {
@@ -94,9 +99,9 @@ func planFilter(ctx context.Context, c *Change) error {
 		if _, err = run(ctx, "systemctl", "is-active", "--quiet", "stacksmith-filter.socket"); err != nil {
 			return errors.New("The existing filter socket is inactive. Check its installation before continuing.")
 		}
-		c.Impact.Preserves = append(c.Impact.Preserves, "existing filter units")
+		c.Impact.Preserves = append(c.Impact.Preserves, preserveFilterUnits)
 	} else {
-		c.Impact.Changes = append(c.Impact.Changes, "Install the systemd Docker socket filter.")
+		c.Impact.Changes = append(c.Impact.Changes, installFilterChange)
 	}
 	c.Impact.Verification = append(c.Impact.Verification, "Confirm Docker negotiation through the filtered Unix socket")
 	return nil

@@ -483,6 +483,9 @@ func (g *guide) recheckPlan(item control.WorkItem) error {
 		}
 	}
 	if err != nil {
+		if g.diag.filterProblem(err) {
+			return applyFailed
+		}
 		g.diag.warn("Cannot resume this plan. No change started.")
 		g.diag.detail(err.Error())
 		return g.recheckProblem(item)

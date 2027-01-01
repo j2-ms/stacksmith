@@ -4,13 +4,18 @@
 set -euo pipefail
 [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted &&
    ${RUNNER_OS:-} == Linux && ${CI:-} == true && $EUID != 0 ]] || exit 1
-guest=$(sudo mktemp -d /var/tmp/stacksmith-boot.XXXXXXXX)
-trap 'sudo rm -rf -- "$guest"' EXIT
+# The dynamic filter user must be able to traverse the guest root.
+# Keep the surrounding workspace private on the hosted runner.
+scratch=$(sudo mktemp -d /var/tmp/stacksmith-boot.XXXXXXXX)
+trap 'sudo rm -rf -- "$scratch"' EXIT
+guest=$scratch/rootfs
+sudo mkdir -m 0755 "$guest"
 units=$guest/etc/systemd/system
 timer=stacksmith-maintenance.timer
 assets=internal/maintenance/assets
 sudo mkdir -p "$units/timers.target.wants" "$guest"/{var/lib,usr,local/libexec,local/bin,root,tmp}
 for name in bin sbin lib lib64; do sudo ln -s "usr/$name" "$guest/$name"; done
+sudo ln -s ../run "$guest/var/run"
 sudo install -m 0644 /usr/lib/os-release "$guest/etc/os-release"
 echo 0123456789abcdef0123456789abcdef | sudo tee "$guest/etc/machine-id" >/dev/null
 sudo install -m 0755 stacksmith "$guest/local/bin/stacksmith"
@@ -80,6 +85,45 @@ if [[ ! -f /observer-boot ]]; then
   echo "Verified observer retirement, retained CLI, health report and receipt"
   exit 0
 fi
+if [[ ! -f /filter-boot ]]; then
+  # Real systemd socket activation and filter process. Docker is a local
+  # empty inventory in this guest, completely separate from the runner.
+  filter_diagnostics() {
+    echo "Filter check stopped at line $1" >&2
+    systemctl show --no-pager -p Id,LoadState,ActiveState,Result,ExecMainStatus \
+      docker.service stacksmith-filter.socket stacksmith-filter.service >&2
+  }
+  trap 'filter_diagnostics "$LINENO"' ERR
+  systemctl start docker.service
+  for ((i=0; i<50; i++)); do
+    [[ -S /run/docker.sock ]] && break
+    sleep 0.1
+  done
+  [[ -S /run/docker.sock ]]
+  task() {
+    "$ss" "$@" --json | jq -e 'if .error then error(.error.message) else . end'
+  }
+  id=$(task init filter --plan | jq -er '
+    select(.request == {"action":"init","target":"filter"} and
+      .impact.changes == ["Install the systemd Docker socket filter."]) | .id')
+  task apply --plan "$id" | jq -e '.status == "applied"' >/dev/null
+  systemctl is-active --quiet stacksmith-filter.service
+  link=/etc/systemd/system/sockets.target.wants/stacksmith-filter.socket
+  [[ -L $link && -S /run/stacksmith/docker.sock ]]
+  id=$(task uninstall services --plan | jq -er '
+    select(.request == {"action":"uninstall","target":"services"} and
+      .impact.changes == ["Retire the Traefik discovery filter service and socket."]) | .id')
+  task apply --plan "$id" | jq -e '.status == "applied"' >/dev/null
+  for unit in stacksmith-filter.{socket,service}; do
+    [[ $(systemctl show -p LoadState --value "$unit") == not-found ]]
+    [[ ! -e /etc/systemd/system/$unit && ! -L /etc/systemd/system/$unit ]]
+  done
+  [[ ! -e $link && ! -L $link && ! -e /run/stacksmith/docker.sock && -x $ss ]]
+  systemctl is-active --quiet docker.service
+  touch /filter-boot
+  echo "Verified filter retirement, socket removal and retained CLI"
+  exit 0
+fi
 timer=stacksmith-maintenance.timer
 boot=$(cat /proc/sys/kernel/random/boot_id)
 if [[ ! -f /first-boot ]]; then
@@ -103,7 +147,48 @@ else
   echo "Verified a different boot ID, disabled timer and no service start"
 fi
 CHECK
-for boot in observer first second; do
+for boot in observer filter first second; do
+  mounts=()
+  if [[ $boot == filter ]]; then
+    echo 'docker:x:993:' | sudo tee -a "$guest/etc/group" >/dev/null
+    sudo tee "$units/docker.service" >/dev/null <<'UNIT'
+[Service]
+Group=docker
+ExecStart=/usr/bin/python3 -IS /engine.py
+UNIT
+    sudo tee "$guest/engine.py" >/dev/null <<'PY'
+import os
+from http.server import BaseHTTPRequestHandler
+from socketserver import UnixStreamServer
+
+class Engine(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass  # Local Unix socket clients have no IP address to log.
+
+    def do_GET(self):
+        data = {"/version": b'{"ApiVersion":"1.44"}', "/v1.44/containers/json?all=1": b'[]', "/_ping": b'OK'}
+        if self.path not in data:
+            self.send_error(404)
+            return
+        self.send_response(200)
+        self.send_header("API-Version", "1.44")
+        self.end_headers()
+        self.wfile.write(data[self.path])
+
+with UnixStreamServer("/run/docker.sock", Engine) as server:
+    os.chmod("/run/docker.sock", 0o660)
+    server.serve_forever()
+PY
+    sudo tee "$guest/docker-cli" >/dev/null <<'DOCKER'
+#!/bin/sh
+case "$*" in
+  "volume ls --format {{.Name}}"|"network ls --format {{.Name}}"|"ps --all --quiet --no-trunc") exit 0 ;;
+  *) exit 1 ;;
+esac
+DOCKER
+    sudo chmod 0755 "$guest/docker-cli"
+    mounts+=(--bind-ro="$guest/docker-cli:/usr/bin/docker")
+  fi
   if [[ $boot == first ]]; then
     sudo install -m 0755 "$assets/maintain.py" "$guest/local/libexec/stacksmith-maintenance.py"
     sudo install -m 0644 "$assets/$timer" "$assets/stacksmith-maintenance.service" "$units/"
@@ -111,11 +196,11 @@ for boot in observer first second; do
     echo '{"status_url":"https://127.0.0.1:1/api/status"}' | sudo tee "$guest/etc/stacksmith-maintenance.json" >/dev/null
   fi
   echo "Checking the $boot guest boot"
-  # Keep /usr intact through systemd shutdown. Only /usr/local is supplied
-  # by the fixture. No host unit files from /etc or service sockets are shared.
+  # Keep /usr intact through systemd shutdown. No host unit files from /etc
+  # or service sockets are shared. The filter boot also gets a fake Docker CLI.
   sudo timeout -k 5 60 systemd-nspawn --quiet --boot --directory="$guest" \
     --settings=no --register=no --link-journal=no --private-network --resolv-conf=off --timezone=off \
-    --bind-ro=/usr --bind-ro="$guest/local:/usr/local" \
+    --bind-ro=/usr --bind-ro="$guest/local:/usr/local" "${mounts[@]}" \
     --console=read-only -- --unit=check.target --log-target=console --log-level=warning --show-status=error
   sudo test -f "$guest/$boot-boot"
 done

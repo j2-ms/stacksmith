@@ -263,3 +263,5 @@ Run `stacksmith init filter` to review installation. For a preview only, use `su
 The socket is `/run/stacksmith/docker.sock`. During a separate handoff, mount the dedicated parent directory read-only into Traefik, remove its raw Docker socket mount and point the provider at `unix:///run/stacksmith/docker.sock`.
 
 On failure, preserve the plan ID, inspect the local services and use `sudo stacksmith status` again. Check the [operation journal and saved work](work.md) before trying another change. A late port conflict, DNS, certificate, permission or connectivity failure can leave new units, private files or containers in place. Avoid repeated provisioning and volume deletion. Resolve the underlying problem, verify the deployment manually and review adoption. Bootstrap leaves existing services and timer ownership in place.
+
+To start over after a failed setup, [check who installed the filter](uninstall.md#check-who-installed-the-filter) before removing anything. A baseline does not grant permission to remove services.
