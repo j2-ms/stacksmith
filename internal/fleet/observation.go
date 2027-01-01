@@ -29,9 +29,18 @@ func (r *Result) validateObservation(args []string) {
 		r.Output = encoded
 	case "discover", "status":
 		var s discovery.Snapshot
-		if json.Unmarshal(r.Output, &s) != nil || s.SchemaVersion != 1 || s.Host != r.Name || s.Containers == nil ||
-			!s.Docker && r.Code != 2 || s.Role != r.Role && (s.Docker || s.Role != "unknown") {
+		switch {
+		case json.Unmarshal(r.Output, &s) != nil || s.SchemaVersion != 1 || s.Containers == nil || !s.Docker && r.Code != 2:
 			reject(unexpected)
+		case s.Host != r.Name:
+			reject(wrongHost.Error())
+		case s.Role == "unknown" && !s.Docker:
+			// Keep the incomplete observation. There is no confirmed role
+			// to compare with the inventory when Docker was unavailable.
+		case !knownRole(s.Role):
+			reject(unknownRole.Error())
+		case s.Role != r.Role:
+			reject(wrongRole.Error())
 		}
 	case "verify", "secrets":
 		app, roots, valid := appSelection(args)
@@ -67,9 +76,16 @@ func (r *Result) validateObservation(args []string) {
 			}
 		}
 	case "export":
-		if _, err := r.ExportedApps(r.Role); err != nil {
-			reject(unexpected)
+		apps, err := r.ExportedApps(r.Role)
+		if err != nil {
+			reject(err.Error())
+			return
 		}
+		// If another host fails, the individual rows are still returned.
+		// Never relay an unrecognized field from the original reply.
+		r.Output, _ = json.Marshal(Inventory{SchemaVersion: 1, Hosts: map[string]Host{
+			r.Name: {Address: r.Name, Role: r.Role, Applications: apps},
+		}})
 	case "catalog":
 		var entries []catalog.Entry
 		if r.Code != 0 || json.Unmarshal(r.Output, &entries) != nil || entries == nil {

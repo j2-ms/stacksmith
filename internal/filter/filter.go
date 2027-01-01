@@ -4,11 +4,14 @@ package filter
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
 	"os"
 	"regexp"
+	"runtime"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -160,6 +163,11 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // Serve accepts only a systemd-owned Unix socket. Socket activation preserves
 // the mounted socket inode across restarts of the filtering process.
 func Serve() error {
+	// File descriptor 3 is only meaningful after systemd socket activation.
+	// On Windows treating it as a kernel handle can terminate the process.
+	if runtime.GOOS != "linux" || os.Getenv("LISTEN_FDS") != "1" || os.Getenv("LISTEN_PID") != strconv.Itoa(os.Getpid()) {
+		return errors.New("Only systemd starts socket-filter. To install it on Linux, review stacksmith init filter --plan.")
+	}
 	f := os.NewFile(3, "stacksmith-filter.socket")
 	if f == nil {
 		return os.ErrInvalid

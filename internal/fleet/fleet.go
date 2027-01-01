@@ -18,7 +18,6 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
-	"github.com/j2-ms/stacksmith/internal/discovery"
 	"github.com/j2-ms/stacksmith/internal/plan"
 	"github.com/j2-ms/stacksmith/internal/progress"
 )
@@ -29,13 +28,16 @@ type Host struct {
 	Applications []string `json:"applications,omitempty" yaml:"applications"`
 	// Local evidence about this export only. Never load it from an
 	// inventory or remote response, or write it into a proposal.
-	partialExport bool
+	partialExport        bool
+	exportIssue          string
+	retainedApplications []string
 }
 type Inventory struct {
 	SchemaVersion int             `json:"schemaVersion" yaml:"schemaVersion"`
 	Hosts         map[string]Host `json:"hosts" yaml:"hosts"`
 }
 
+var sshName = regexp.MustCompile(`^([a-z_][a-z0-9_-]*@)?[a-zA-Z0-9][a-zA-Z0-9.-]{0,252}$`)
 var word = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,252}$`)
 var argument = regexp.MustCompile(`^[a-zA-Z0-9@/._=-]{1,1000}$`)
 
@@ -73,7 +75,7 @@ func (inv Inventory) Validate() error {
 	}
 	seen := map[string]bool{}
 	for n, h := range inv.Hosts {
-		if !ValidName(n) || !discovery.ValidDestination(h.Address) || seen[h.Address] || !slices.Contains([]string{"agent", "server", "combined"}, h.Role) {
+		if !ValidName(n) || !sshName.MatchString(h.Address) || seen[h.Address] || !knownRole(h.Role) {
 			return errors.New("invalid or duplicate fleet host")
 		}
 		seen[h.Address] = true
@@ -84,6 +86,10 @@ func (inv Inventory) Validate() error {
 		}
 	}
 	return nil
+}
+
+func knownRole(role string) bool {
+	return slices.Contains([]string{"agent", "server", "combined"}, role)
 }
 
 type Result struct {

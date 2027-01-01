@@ -22,6 +22,9 @@ func TestMain(m *testing.M) {
 		if last < 2 || !strings.HasPrefix(os.Args[last], "/usr/local/bin/stacksmith ") || !strings.HasSuffix(os.Args[last], " --json") {
 			os.Exit(1)
 		}
+		if expected := os.Getenv("STACKSMITH_TEST_SSH_COMMAND"); expected != "" && os.Args[last] != expected {
+			os.Exit(1)
+		}
 		result := os.Getenv("STACKSMITH_TEST_ROW_" + os.Args[last-1])
 		if len(result) < 2 {
 			os.Exit(1)
@@ -32,7 +35,8 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-func TestFleetOutputAgreesWithExit(t *testing.T) {
+func useSyntheticSSH(t *testing.T) {
+	t.Helper()
 	src, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -57,6 +61,10 @@ func TestFleetOutputAgreesWithExit(t *testing.T) {
 	if path, err := exec.LookPath("ssh"); err != nil || path != ssh {
 		t.Fatalf("synthetic SSH unavailable: %s %v", path, err)
 	}
+}
+
+func TestFleetOutputAgreesWithExit(t *testing.T) {
+	useSyntheticSSH(t)
 	const inventory = "schemaVersion: 1\nhosts:\n  alpha: {role: agent, address: alpha}\n  beta: {role: agent, address: beta}\n  gamma: {role: agent, address: gamma}\n"
 	if err := os.WriteFile("fleet.yml", []byte(inventory), 0600); err != nil {
 		t.Fatal(err)
@@ -92,6 +100,19 @@ func TestFleetOutputAgreesWithExit(t *testing.T) {
 			}
 		}
 	}
+	t.Run("installed identity and implicit status", func(t *testing.T) {
+		for _, name := range []string{"alpha", "beta", "gamma"} {
+			host := name
+			if host == "gamma" {
+				host = "wrong"
+			}
+			t.Setenv("STACKSMITH_TEST_ROW_"+name, `0{"schemaVersion":1,"host":"`+host+`","os":"linux","role":"agent","docker":true,"containers":[]}`)
+		}
+		run("--host alpha", 0, []int{0}, "alpha", "Inventory read")
+		run("--fleet", 1, []int{0, 0, 1}, "gamma", "Failed", "2 succeeded")
+		run("status --host gamma", 1, []int{1}, "gamma", "Failed")
+	})
+
 	const good = `0{"schemaVersion":1,"observedAt":"2026-01-01T01:00:00Z","role":"agent","completeDockerInventory":true,"containers":2,"checks":{"passed":{"inventory.docker":1}}}`
 	t.Setenv("STACKSMITH_TEST_ROW_alpha", good)
 	t.Setenv("STACKSMITH_TEST_ROW_beta", `2{"schemaVersion":1,"observedAt":"2026-01-01T01:00:00Z","role":"unknown","completeDockerInventory":false,"containers":0,"checks":{"unverified":{"inventory.docker":1}}}`)
@@ -126,7 +147,7 @@ func TestFleetOutputAgreesWithExit(t *testing.T) {
 			}
 		}
 		t.Setenv("STACKSMITH_TEST_ROW_gamma", "1PRIVATE")
-		run("export --fleet", 1, []int{0, 2, 1}, "Export incomplete", "beta - agent", "Partial report.")
+		run("export --fleet", 1, []int{0, 2, 1}, "Export incomplete", "beta: agent", "Partial report.")
 	})
 
 	p, err := catalog.Describe([]string{appCatalogue(t, demoDirectory)}, "demo", "/var/lib/stacksmith/services")

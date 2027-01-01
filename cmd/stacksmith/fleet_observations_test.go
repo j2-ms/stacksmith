@@ -2,9 +2,7 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
-	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -68,7 +66,7 @@ func TestFleetReadAndHealthAreIndependent(t *testing.T) {
 					totals = "1 failed, 1 partial, 3 succeeded"
 				}
 				rest := text
-				for _, part := range []string{"Requests - " + totals, "Needs attention - exposed, problem", "lost - Failed", "exposed - ", "problem - ", "blind - ", "Docker inventory unavailable", "alpha - ", "--verbose"} {
+				for _, part := range []string{"Requests: " + totals, "Needs attention: exposed, problem", "lost: Failed", "exposed: ", "problem: ", "blind: ", "Docker inventory unavailable", "alpha: ", "--verbose"} {
 					var found bool
 					_, rest, found = strings.Cut(rest, part)
 					if !found {
@@ -76,10 +74,10 @@ func TestFleetReadAndHealthAreIndependent(t *testing.T) {
 					}
 				}
 				if strings.Contains(text, "0 containers seen") || strings.Contains(text, "checks omitted") || strings.Contains(text, "sudo ") ||
-					strings.Contains(text, "blind - server") || strings.Contains(out.String(), "\nstacksmith ") {
+					strings.Contains(text, "blind: server") || strings.Contains(out.String(), "\nstacksmith ") {
 					t.Fatal(out.String())
 				}
-				if strings.Contains(text, "owner compose - project queue") != (cmd == "discover") || strings.Contains(text, "Host checks only") != (cmd == "verify") {
+				if strings.Contains(text, "owner compose: project queue") != (cmd == "discover") || strings.Contains(text, "Host checks only") != (cmd == "verify") {
 					t.Fatal(out.String())
 				}
 				if cmd == "brief" {
@@ -134,22 +132,12 @@ func TestInterruptedInspectionKeepsTheOriginalSelection(t *testing.T) {
 	inv := fleet.Inventory{Hosts: map[string]fleet.Host{
 		"alpha": {Role: "server", Address: "ops@alpha"}, "beta": {Role: "server", Address: "ops@beta"}, "gamma": {Role: "server", Address: "ops@gamma"},
 	}}
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	rows, code, err := inspectFleet(ctx, inv, "", func(_ context.Context, address string) (discovery.Snapshot, error) {
-		if address != "ops@alpha" {
-			t.Fatalf("unexpected call to %s", address)
-		}
-		cancel()
-		return fixtureObservation(address)
-	})
-	if !errors.Is(err, context.Canceled) || code != 1 || len(rows) != 3 || rows[1].Error != fleet.NotStarted || rows[2].Error != fleet.NotStarted {
-		t.Fatal(rows, code, err)
-	}
+	data, _ := json.Marshal(discovery.Snapshot{SchemaVersion: 1, Host: "alpha", Role: "server", OS: "linux"})
+	rows := append([]fleet.Result{{Name: "alpha", Role: "server", Code: 2, Output: data}}, inv.Unchecked([]string{"beta", "gamma"})...)
 	var out bytes.Buffer
-	(printer{out: &out, width: 80, ascii: true}).interruptedFleet(rows, options{args: []string{"inspect"}, all: true, inventory: "fleet.yml"})
+	(printer{out: &out, width: 80, ascii: true}).interruptedFleet(rows, options{args: []string{"status"}, all: true, inventory: "fleet.yml"})
 	text := out.String()
-	if !strings.Contains(text, "Not checked - beta, gamma") || !strings.Contains(text, "alpha - Partial inspection") ||
+	if !strings.Contains(text, "Not checked: beta, gamma") || !strings.Contains(text, "alpha: Partial inspection") ||
 		strings.Contains(out.String(), "\nstacksmith ") || strings.Contains(text, "all 1 hosts") || strings.Contains(text, "ops@") {
 		t.Fatal(text)
 	}
@@ -166,7 +154,7 @@ func TestExportAdviceDoesNotAlterTheProposal(t *testing.T) {
 		inv := fleet.Inventory{SchemaVersion: 1, Hosts: map[string]fleet.Host{"alpha": {Role: tc.role, Address: "private@alpha"}}}
 		before, _ := json.Marshal(inv)
 		var diag bytes.Buffer
-		(printer{out: &diag, width: 80, ascii: true}).exportAdvice(inv, options{args: []string{"export"}, host: tc.host}, tc.code)
+		(printer{out: &diag, width: 80, ascii: true}).exportAdvice(inv.Proposal(tc.host, false).Coverage, options{args: []string{"export"}, host: tc.host}, tc.code)
 		if (diag.Len() == 0) != (tc.want == "") || !strings.Contains(diag.String(), tc.want) || strings.Contains(diag.String(), "private@alpha") {
 			t.Fatal(tc, diag.String())
 		}
