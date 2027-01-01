@@ -66,22 +66,25 @@ func (h *displayedHost) assess(o options) {
 			return
 		}
 		h.health = &x
-		if len(x.Findings) == 0 {
-			h.priority = incompleteChecks
-		}
+		inventory := false
 		for _, f := range x.Findings {
 			switch {
 			case checkPriority(f) <= 1:
 				h.priority = urgentFailure
 			case f.Status == "failed":
 				h.priority = min(h.priority, needsAttention)
-			case f.ID == "inventory.docker" && f.Status == "unverified":
-				h.priority = min(h.priority, missingInventory)
+			case f.ID == "inventory.docker" && f.Status == "passed":
+				inventory = true
 			case f.Status == "unverified":
 				h.priority = min(h.priority, incompleteChecks)
 			case f.Status == "recommendation":
 				h.priority = min(h.priority, hasAdvice)
 			}
+		}
+		// An older host may omit inventory evidence even on exit 0.
+		// Preserve its request result but keep the gap ahead of passes.
+		if !inventory {
+			h.priority = min(h.priority, missingInventory)
 		}
 	case "brief":
 		var b brief

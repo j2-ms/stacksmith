@@ -60,7 +60,7 @@ func checkName(f discovery.Finding, host string) string {
 	if name == "" {
 		name = "Unrecognized check"
 	}
-	if f.Resource != "" && f.Resource != host {
+	if f.Resource != "" && (f.Resource != host || strings.HasPrefix(f.ID, "container.")) {
 		name += ": " + f.Resource
 	}
 	return name
@@ -75,6 +75,8 @@ func (r report) evidence(f discovery.Finding) string {
 	}
 	if f.Status == "unverified" {
 		switch f.ID {
+		case "adoption.baseline":
+			return "The baseline or current inventory was unavailable. Ask the administrator to check both before relying on a comparison."
 		case "inventory.docker":
 			return "The total is unknown. Check Docker access before setup or adoption."
 		case "maintenance.journal-unreadable":
@@ -85,12 +87,17 @@ func (r report) evidence(f discovery.Finding) string {
 			return coverageGap(f.ID) + " Ask the administrator to verify the updater before running it."
 		case "tailscale.serve-unknown", "tailscale.address-invalid", "tailscale.status-unknown":
 			return coverageGap(f.ID) + " Check Tailscale on this host before relying on private access."
+		case "traefik.dashboard":
+			return "Dashboard access controls could not be confirmed. Check the middleware and external access policy with the owner."
 		case "docker.unavailable", "docker.list-incomplete", "docker.inspect-incomplete", "docker.metadata-incomplete", "docker.inventory-changed":
 			return coverageGap(f.ID) + " Check the Docker service and repeat the inventory."
 		}
 		if gap := coverageGap(f.ID); gap != "" {
 			return gap
 		}
+	}
+	if f.ID == "tailscale.connected" && f.Status == "failed" && f.Message != "" {
+		return f.Message + " Check the Tailscale service and address on this host."
 	}
 	if f.Message != "" {
 		return f.Message
@@ -118,30 +125,45 @@ func (p printer) findings(r report, o options) bool {
 		}
 		return priority[b.Severity] - priority[a.Severity]
 	})
+	// A local snapshot lets us name the exact condition in each row and
+	// give the shared advice once. Installed hosts send only their findings.
+	conditions := make(map[string]string)
+	if r.snapshot != nil {
+		for _, c := range r.snapshot.Containers {
+			if state := workloadState(c); state != "" {
+				conditions[c.Name] = state
+			}
+		}
+	}
 	var checks []cli.Check
-	var recommendations []cli.Field
+	var recommendations []string
 	var inventory string
-	seen := make(map[string]bool)
+	var lastID, lastStatus, lastDetail string
 	for _, f := range findings {
 		if f.ID == "inventory.docker" {
 			inventory = f.Status
 		}
 		name := checkName(f, host)
-		detail := r.evidence(f)
-		key := f.Status + "/" + f.ID + "/" + detail
-		if !o.verbose && seen[key] {
+		var detail string
+		if state := conditions[f.Resource]; f.ID == "container.health" && state != "" {
+			name += ": " + state
+			detail = "Check its logs."
+		} else if !o.verbose && f.Status != "passed" {
+			detail = r.evidence(f)
+		}
+		// Only adjacent identical observations can share an explanation.
+		// A different state between two failures changes what "above" means.
+		repeated := lastID == f.ID && lastStatus == f.Status && lastDetail == detail
+		lastID, lastStatus, lastDetail = f.ID, f.Status, detail
+		if repeated || o.verbose {
 			detail = ""
 		}
-		seen[key] = true
 		if f.Status == "recommendation" {
-			if detail == "" {
-				detail = "Same advice as above."
+			if detail != "" {
+				name += ". " + detail
 			}
-			recommendations = append(recommendations, cli.Field{Label: name, Value: detail})
+			recommendations = append(recommendations, name)
 			continue
-		}
-		if f.Status == "passed" || o.verbose {
-			detail = ""
 		}
 		checks = append(checks, cli.Check{Name: name, Result: cli.Result(f.Status), Detail: detail})
 	}
@@ -152,7 +174,7 @@ func (p printer) findings(r report, o options) bool {
 			title = "1 recommendation"
 		}
 		p.raw("")
-		p.sections(cli.Section{Title: title, Fields: recommendations})
+		p.sections(cli.Section{Title: title, Text: recommendations})
 	}
 	if o.verbose {
 		p.raw("")
@@ -199,6 +221,8 @@ func (p printer) investigateBrief(o options, connection string) {
 	task, label := "doctor", "Investigate the counts"
 	if !o.verbose {
 		task, label = "brief", "Check counts again"
+	} else {
+		p.text("Doctor names resources. Review its output before sharing.")
 	}
 	args := []string{"stacksmith", task, "--verbose"}
 	if o.host != "" {
@@ -210,5 +234,16 @@ func (p printer) investigateBrief(o options, connection string) {
 		p.text("Replace FILE with the same private inventory path.")
 		args = append(args, "--inventory", "FILE")
 	}
-	p.next(label+connection, args...)
+	label += connection
+	// A custom executable path may name the operator or the directory
+	// containing the inventory. In that case show only the arguments.
+	if p.executable != nil {
+		switch p.executable() {
+		case installedCLI, "./stacksmith", `.\stacksmith.exe`:
+		default:
+			label += ". Use the same Stacksmith executable with these arguments"
+			args = args[1:]
+		}
+	}
+	p.next(label, args...)
 }

@@ -77,7 +77,7 @@ func failedMaintenance(result string) string {
 	return "Last maintenance service result: " + result + ". Review the service journal."
 }
 
-func workloadProblem(c discovery.Container) string {
+func workloadState(c discovery.Container) string {
 	problem := c.State
 	if problem != "dead" && problem != "restarting" {
 		if c.Health != "unhealthy" {
@@ -85,7 +85,7 @@ func workloadProblem(c discovery.Container) string {
 		}
 		problem = c.Health
 	}
-	return c.Name + ": " + problem + ". Check its logs."
+	return problem
 }
 
 // These observations have no dedicated v1 finding. Keep the evidence in
@@ -125,8 +125,8 @@ func hostWarnings(s discovery.Snapshot) []string {
 		warnings = append(warnings, failedMaintenance(m.ServiceResult))
 	}
 	for _, c := range s.Containers {
-		if problem := workloadProblem(c); problem != "" {
-			warnings = append(warnings, problem)
+		if problem := workloadState(c); problem != "" {
+			warnings = append(warnings, c.Name+": "+problem+". Check its logs.")
 		}
 	}
 	// Use the same diagnosis as doctor for failures without a dedicated
@@ -463,7 +463,7 @@ func checkPriority(f discovery.Finding) int {
 	switch {
 	case f.Status == "failed" && f.Severity == "critical":
 		return 0
-	case f.ID == "maintenance.pending" || f.ID == "maintenance.journal-unreadable" || f.ID == "maintenance.lock-unavailable":
+	case f.Status == "failed" && f.ID == "maintenance.pending":
 		return 1
 	case f.ID == "maintenance.service-result":
 		return 2
@@ -471,10 +471,12 @@ func checkPriority(f discovery.Finding) int {
 		return 3
 	case f.Status == "failed":
 		return 4
-	case f.Status == "unverified" && f.ID == "inventory.docker":
+	case f.Status == "unverified" && (f.ID == "maintenance.journal-unreadable" || f.ID == "maintenance.lock-unavailable"):
 		return 5
+	case f.Status == "unverified" && f.ID == "inventory.docker":
+		return 6
 	}
-	return 6 + slices.Index(checkOrder, f.Status)
+	return 7 + slices.Index(checkOrder, f.Status)
 }
 
 // Prefer the specific observed failure over a list of possible symptoms.
@@ -488,11 +490,9 @@ func (r report) problem(f discovery.Finding) string {
 		return pendingMaintenance(f.Resource)
 	case "maintenance.service-result":
 		return failedMaintenance(r.snapshot.Maintenance.ServiceResult)
-	case "container.health":
-		for _, c := range r.snapshot.Containers {
-			if c.Name == f.Resource {
-				return workloadProblem(c)
-			}
+	case "tailscale.connected":
+		if gap := tailscaleGap(r.snapshot.Tailscale); gap != "" {
+			return gap + ". Check the Tailscale service and address on this host."
 		}
 	}
 	return ""
@@ -509,6 +509,12 @@ func (p printer) reportInventory(r report, o options) {
 		if s.Docker {
 			return
 		}
+	} else if slices.ContainsFunc(r.Findings, func(f discovery.Finding) bool {
+		return f.ID == "docker.inspect-incomplete" || f.ID == "docker.metadata-incomplete" || f.ID == "docker.inventory-changed"
+	}) {
+		// The installed host read a list but could not confirm every
+		// entry. Its doctor response carries no trustworthy count.
+		p.warn("Docker inventory incomplete. The number of containers is unknown.")
 	} else {
 		p.inventory(false, 0)
 	}
