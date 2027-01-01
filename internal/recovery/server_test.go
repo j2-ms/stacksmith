@@ -184,7 +184,7 @@ func TestNativeBackupVerifiesBothRoutesBeforeSendingKey(t *testing.T) {
 				r, err := repo.save(ctx, receipt{
 					Host: s.Host, Target: server, Source: a.Origin, Created: time.Now().UTC(),
 					ContainerID: id, ImageID: image, RepoDigest: image, InstanceID: info.InstanceID, Version: info.Version,
-				}, &archive)
+				}, &archive, func(receipt) error { return nil })
 				if err != nil || r.Checksum != sum {
 					t.Fatal("encrypted backup failed", err)
 				}

@@ -216,16 +216,18 @@ func fixtureRepository(t *testing.T) (context.Context, repository) {
 func TestRestic(t *testing.T) {
 	ctx, repo := fixtureRepository(t)
 	data := archiveFixture(t, "portainer.db")
-	r, err := repo.save(ctx, receipt{Target: server, Version: "2.33.1", RepoDigest: "sha256:" + strings.Repeat("a", 64)}, bytes.NewReader(data))
-	if err != nil {
-		t.Fatal(err)
+	var recorded receipt
+	record := func(r receipt) error { recorded = r; return nil }
+	r, err := repo.save(ctx, receipt{Target: server, Version: "2.33.1", RepoDigest: "sha256:" + strings.Repeat("a", 64)}, bytes.NewReader(data), record)
+	if err != nil || recorded != r {
+		t.Fatal("missing attempt before successful readback", err)
 	}
 	var restored bytes.Buffer
 	if sum, err := repo.verify(ctx, r.Snapshot, &restored); err != nil || sum != r.Checksum || !bytes.Equal(data, restored.Bytes()) {
 		t.Fatalf("restore failed: %v", err)
 	}
-	if _, err := repo.save(ctx, receipt{Target: server}, bytes.NewReader(archiveFixture(t, "irrelevant"))); err == nil {
-		t.Fatal("approved incorrect payload")
+	if _, err := repo.save(ctx, receipt{Target: server}, bytes.NewReader(archiveFixture(t, "irrelevant")), record); err == nil || recorded == r || !sha.MatchString(recorded.Snapshot) {
+		t.Fatal("incorrect payload must leave an attempt without passing verification")
 	}
 	if err := os.WriteFile(repo.password, []byte("incorrect"), 0600); err != nil {
 		t.Fatal(err)

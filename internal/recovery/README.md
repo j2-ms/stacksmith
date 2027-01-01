@@ -6,6 +6,8 @@ Stacksmith streams a native [Portainer Server archive](https://github.com/portai
 
 ## Provision once
 
+**Expect to find backups here?** Stop before creating a repository. Check the app ID, the backup device and its mount, then recover the original settings and password. An empty path on the host can mean the device is missing. Never initialize over a missing or existing backup.
+
 Install `/usr/bin/restic` and `/usr/bin/docker` on the Docker host. Use a private, independently retained repository on a mounted backup device. Use a dedicated repository and a different password for each target. Keep the recovery password independently in a password manager. Never put a password or API key in an argument, a catalogue, or fleet exports.
 
 Create `/etc/stacksmith/recovery` as root with mode 0700. The directory and all ancestor directories of recovery inputs must be root-owned, without symlinks or group/world write access. Create files below with mode 0600. Replace example paths with canonical absolute paths. Reuse existing repositories and passwords when recovering an existing machine.
@@ -59,7 +61,7 @@ sudo stacksmith backup portainer
 
 Press Enter to decide later or answer `y` to start. For a preview only, add `--plan`. After success, the local terminal shows the **snapshot ID** and exact receipt path. Keep a private off-host copy of `/var/lib/stacksmith/recovery/<target>/<snapshot>.json`. Retain the password separately. The ID in `--json` and `work` identifies the operation. Scripts must read the protected backup receipt and use its `Snapshot` field to select the backup.
 
-After a disconnect, [check saved work](../../docs/work.md) and the private receipts before taking further action. `latest.json` can still point to an earlier verified backup. A failed capture can leave an unverified restic snapshot. Avoid selecting by timestamp alone. Keep an off-site or immutable copy beyond the source host's deletion authority. Retention, replication and pruning remain operator-controlled.
+After a disconnect, [find this attempt](#find-an-attempt-after-a-disconnect) before taking further action. Keep an off-site or immutable copy beyond the source host's deletion authority. Retention, replication and pruning remain operator-controlled.
 
 For a [local upgrade](../maintenance/README.md#upgrade-this-host), only a Portainer Server replacement requires a backup. Stacksmith compares `latest.json` with the saved snapshot receipt, verifies the host, container ID, image, administration origin and running version, then reads back that exact encrypted snapshot. The backup must be **less than 24 hours old** at replacement. The separate `update server` action also requires this check. Coordinate a window without competing writes or updates. A legacy scheduler retains its existing policy.
 
@@ -90,9 +92,30 @@ Older scripts can select the latest local receipt with bare `recover APP`. For a
 
 Check the preview and approve only the intended snapshot. The local result gives the archive and `VERIFIED.json` paths under `/var/lib/stacksmith/recovery/<target>/restore-<short-id>-*/`. The short ID is the first 12 characters of the snapshot ID.
 
-If disconnected, check [saved work](../../docs/work.md), the operation journal and the staging directories for that snapshot. Each attempt gets a new directory. Preserve unfinished attempts for review. If you cannot identify the correct attempt or its matching verification file, stop before importing anything.
+If disconnected, [find this attempt](#find-an-attempt-after-a-disconnect) before importing. Archive integrity alone cannot establish that the application works.
 
-1. Compare `snapshot` and `sha256` in `VERIFIED.json` with `Snapshot` and `Checksum` in the off-host receipt. Stop on a mismatch.
+1. Compare `target`, `snapshot` and `sha256` in the matching `VERIFIED.json` with `Target`, `Snapshot` and `Checksum` in the independent off-host receipt. Stop on any mismatch. If you transfer the archive, check its SHA-256 again at the destination.
 2. Prepare an isolated Docker environment with fresh storage and the recorded compatible image. Block access to real agents, automation, scanner inputs and live data.
 3. Import the staged Portainer archive through the fresh server's restore flow or follow the service's native importer runbook. Avoid extracting archives as root.
 4. Verify login, representative data and permissions. Record the generation and rehearsal result. Remove the staged plaintext after the rehearsal. Require a separate cutover decision. Never start an older image against migrated production data.
+
+## Find an attempt after a disconnect
+
+On the Linux host **where you ran the task**, open [saved work](../../docs/work.md). For `backup` and local `restore` use the source host. For `recover` use the replacement host. Choose the exact operation in the list. In Bash, copy its full **operation ID** into the second command.
+
+```bash
+sudo stacksmith work --verbose
+read -r -p 'Operation ID from saved work ' operation
+sudo stacksmith work "$operation"
+```
+
+The local detail view checks only that attempt. It reads the original selection and a root-private record in `/var/lib/stacksmith/recovery/<app>/attempts/<operation>.json`. It never chooses by time, short prefix or the current `latest.json`. The **snapshot ID** identifies the encrypted backup. Several tasks can stage that same snapshot into different directories.
+
+| Local evidence | Next step |
+| --- | --- |
+| Matching backup receipt | Save the indicated snapshot receipt off-host. A capture can leave an unverified snapshot or finish before publishing `latest.json`. Check the journal separately. |
+| Complete plaintext archive | Stacksmith checked the archive bytes against that attempt's `VERIFIED.json`. Compare the full snapshot, app and checksum with the independent receipt, then follow the [isolated rehearsal](#stage-and-rehearse-a-restore). |
+| Incomplete staging attempt | Preserve the private directory. Without the matching `VERIFIED.json`, even a full-sized archive is unconfirmed. Do not import or delete it. |
+| File outcome unknown | Stop. Check the host, journal, file ownership and permissions, previous cleanup, and independent records. Older releases may have saved no operation link. If the link or files disagree or you cannot identify the exact operation, preserve the evidence and leave the files alone. |
+
+A disconnect after verification can leave matching files without a final operation receipt. Keep the outcome unresolved until the host owner has reconciled the journal and private records. Do not replay the change. Reading saved work never imports live data or cleans up a staging directory. Share private file details only with authorized operators. Script receipt and work JSON formats stay unchanged.

@@ -1,10 +1,72 @@
 package main
 
 import (
+	"strings"
+
 	"github.com/j2-ms/stacksmith/internal/control"
 	"github.com/j2-ms/stacksmith/internal/egress"
 	"github.com/j2-ms/stacksmith/internal/recovery"
 )
+
+// Only the authorized, single-task view can supply this evidence. An intact
+// archive answers a different question from a final journal receipt.
+func (p printer) recoveryEvidence(item control.WorkItem) {
+	e := item.Recovery
+	if e == nil {
+		if (item.Action == "backup" || item.Action == "restore" || item.Action == "recover") &&
+			(item.Status == "uncertain" || item.Status == "failed" || item.Status == "applied") && item.StoppedBefore == "" {
+			p.warn("Cannot identify private files here. Check this task on the original host and reconcile the journal and saved records. Do not replay it.")
+		}
+		return
+	}
+	p.raw("")
+	switch e.State {
+	case recovery.SavedReceipt:
+		p.title("Matching backup receipt")
+	case recovery.CompleteArchive:
+		p.title("Complete plaintext archive")
+		p.text("The archive checksum matches VERIFIED.json.")
+	case recovery.IncompletePlaintext:
+		p.warn("Incomplete staging attempt")
+	default:
+		p.warn("File outcome unknown")
+	}
+	if e.Problem != "" {
+		p.warn(e.Problem)
+	}
+	if _, explicit, _ := strings.Cut(item.Target, "@"); e.Snapshot != "" && explicit != e.Snapshot {
+		p.text("Snapshot ID")
+		p.raw(e.Snapshot)
+	}
+	if e.Checksum != "" {
+		p.text("Archive SHA-256")
+		p.raw(e.Checksum)
+	}
+	if e.Archive != "" {
+		p.text("Recorded plaintext path")
+		p.raw(e.Archive)
+	}
+	if e.Receipt != "" {
+		if e.Archive != "" {
+			p.text("Verification file for this attempt")
+		} else {
+			p.text("Receipt path for this attempt")
+		}
+		p.raw(e.Receipt)
+	}
+	if item.Status != "applied" {
+		p.warn("The operation remains unresolved. Preserve the files and check the journal before proceeding. Do not replay it.")
+	}
+	switch e.State {
+	case recovery.SavedReceipt:
+		p.text("Keep a private off-host copy of this receipt and store the repository password separately. The latest backup may be different.")
+	case recovery.CompleteArchive:
+		p.text("Compare target, snapshot and sha256 in VERIFIED.json with Target, Snapshot and Checksum in the independent backup receipt. Stop on any mismatch.")
+		p.text("Integrity alone cannot prove recovery. Import only in isolation, check the restored data and permissions, then remove this private plaintext copy after a successful rehearsal.")
+	default:
+		p.warn("Preserve the evidence. Do not import or delete files from this attempt.")
+	}
+}
 
 func validateProtectionTarget(action, target string, interactive bool) error {
 	switch action {
