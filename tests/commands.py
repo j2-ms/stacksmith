@@ -1,0 +1,214 @@
+"""Compare both human modes of the installed CLI in a network-disabled fixture.
+
+Use the same host as the removal tests, in a separate empty container.
+A redirected change must stop at the preview. Only the explicitly selected
+file preparation and baseline tests may apply a review here.
+"""
+
+import json
+import re
+import socket
+import subprocess
+import sys
+import unittest
+
+sys.path.insert(0, "/fixture")
+from readiness import CLI, HOST, MOCK, PRIVATE, ROOT, STATE
+import terminal
+from uninstall import InstalledHost, JOURNAL
+
+
+HOSTNAME = socket.gethostname()
+ID = "a" * 64
+ENV = {"PATH": "/usr/local/bin:/usr/bin:/bin", "TERM": "dumb", "LANG": "C.UTF-8"}
+HIDDEN = (PRIVATE, "PRIVATE_VALUE", "EXISTING_VALUE")
+
+
+def label(args):
+    # Keep option names in the transcript index, never log a real review ID.
+    text = " ".join(map(str, args)).replace(HOSTNAME, "cedar")
+    return "command " + (re.sub(r"[a-f0-9]{64}", "<id>", text) or "(no arguments)")
+
+
+class Commands(InstalledHost):
+    def run_human(self, args, codes=(0,), *, cwd=MOCK):
+        p = subprocess.run([CLI, *args], cwd=cwd, env=ENV, stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True, timeout=20)
+        text = p.stdout + p.stderr
+        handoff = STATE / "services/notes/secrets.env"
+        if handoff.exists() and handoff.read_text().strip().split("=")[-1] in text:
+            self.fail("generated app value in command output")
+        if any(hidden in text for hidden in HIDDEN):
+            self.fail("private fixture value in command output")
+        self.assertIn(p.returncode, codes, (label(args), p.stdout, p.stderr))
+        self.assertTrue(text.strip(), label(args))
+        self.assertNotRegex(text, r"\x1b|(?m:^> )|\[y/N\]|Try again:|Choose \[1\]")
+        if p.returncode == 1:
+            self.assertTrue(p.stderr.strip(), label(args))
+        elif args and args[0] == "export":
+            self.assertIn("schemaVersion", json.loads(p.stdout))
+        else:
+            self.assertEqual(p.stderr, "", label(args))
+        if "licenses" not in args:
+            terminal.record_session(label(args), "pipe", p.returncode, p.stdout, p.stderr, *HIDDEN)
+        return p
+
+    def both(self, *args, codes=(0,), cwd=MOCK):
+        plain = self.run_human(args, codes, cwd=cwd)
+        extra = self.run_human((*args, "--verbose"), (plain.returncode,), cwd=cwd)
+        return plain, extra
+
+    def test_start_and_usage_errors(self):
+        for args in ((), ("--ascii",), ("version",), ("-v",), ("--version",), ("licenses",)):
+            plain, extra = self.both(*args)
+            if args and args[0] != "--ascii":
+                self.assertEqual(plain.stdout, extra.stdout)
+        for args in (("inspect",), ("doctor", "operator@node"), ("socket-filter",),
+                     ("inventory",), ("plan",), ("work", "discard"), ("apply",),
+                     ("setup",), ("init", "server", "--setup"), ("init", "combined", "--setup"),
+                     ("catalog",), ("resume",), ("join",), ("update",), ("update", "--plan"),
+                     ("rollout",), ("egress",), ("secrets",), ("catalog", "search")):
+            for run in self.both(*args, codes=(1,)):
+                self.assertEqual(run.stdout, "")
+                self.assertNotIn("apply --plan " + ID, run.stderr)
+        self.assertFalse(STATE.exists() or (MOCK / "inventory-called").exists())
+
+    def test_host_and_fleet(self):
+        self.joined_agent()
+        # The simulated peer is a second process in this same closed fixture.
+        # No shell, network or authentication. Never run an arbitrary request.
+        ssh = CLI.with_name("ssh")
+        self.assertFalse(ssh.exists())
+        self.addCleanup(ssh.unlink, missing_ok=True)
+        ssh.write_text("""#!/usr/local/bin/python3 -IS
+import os, sys
+args = sys.argv[-1].split()
+assert sys.argv[-2] == "operator@fixture"
+assert args[0] == "/usr/local/bin/stacksmith" and args[-1] == "--json"
+assert args[1] in {"status", "discover", "doctor", "verify", "brief", "export", "catalog", "secrets", "plan", "apply"}
+assert args[1] != "apply" or args[3] == open("/run/fixture/baseline").read()
+assert not {"--host", "--fleet", "--inventory"}.intersection(args)
+os.execv(args[0], args)
+""")
+        ssh.chmod(0o755)
+        inv = MOCK / "selected.yml"
+        inv.write_text(f"schemaVersion: 1\nhosts:\n  {HOSTNAME}: {{address: operator@fixture, role: agent}}\n")
+        (MOCK / "fleet.yml").write_bytes(inv.read_bytes())
+        self.both("inventory", "check")
+        self.both("inventory", "check", "--inventory", inv)
+        self.both("inventory", "check", "--inventory", "missing.yml", codes=(1,))
+        terminal.Walkthrough.catalogue_app(MOCK, "notes", "NOTES_USER")
+        single = ("--host", HOSTNAME, "--inventory", inv)
+        fleet = ("--fleet", "--inventory", inv)
+        for target in ((), single, fleet):
+            for task in ("status", "discover", "doctor", "verify", "brief", "export"):
+                self.both(task, *target, codes=(0, 2))
+            self.both("export", "--coverage", *target, codes=(0, 2))
+            self.both("verify", "notes", "--catalog", MOCK, *target)
+            self.both("plan", "adopt", "--component", "agent", *target)
+            self.both("plan", "prepare", "notes", "--catalog", MOCK, *target)
+        for target in (("--host", HOSTNAME), ("--fleet",)):
+            self.both(*target, codes=(0, 2))
+            self.both("status", *target, codes=(0, 2))
+        for args in (("catalog", "list"), ("catalog", "search", "notes"), ("secrets", "list", "notes")):
+            self.both(*args, "--catalog", MOCK, *single)
+        self.both("prepare", "notes", "--catalog", MOCK, "--plan", *single)
+        self.both("adopt", "agent", "--plan", *single)
+        self.both("status", "--host", "missing", "--inventory", inv, codes=(1,))
+        self.both("status", "--host", HOSTNAME, "--fleet", codes=(1,))
+        for task in ("status", "next", "resume", "start:" + HOSTNAME, "approve:" + ID, "discard:" + ID):
+            self.both("rollout", task, "--inventory", inv, codes=(0,) if task == "status" else (1,))
+        for flags in ((), ("--verbose",)):
+            key = self.command("adopt", "agent", "--plan")["id"]
+            (MOCK / "baseline").write_text(key)
+            run = self.run_human(("apply", "--plan", key, *single, *flags))
+            self.assertNotIn("apply --plan", run.stdout)
+        self.assertFalse((MOCK / "actions").exists())
+
+    def test_files_and_return(self):
+        other = MOCK / "second"
+        terminal.Walkthrough.catalogue_app(MOCK, "notes", "NOTES_USER", managed=True)
+        terminal.Walkthrough.catalogue_app(MOCK, "public", "CONTACT")
+        terminal.Walkthrough.catalogue_app(other, "notes", "ALT_USER")
+        one = ("--catalog", MOCK)
+        two = (*one, "--catalog", other)
+        for roots in ((), one, two):
+            self.both("catalog", "list", *roots)
+            self.both("catalog", "search", "Demo", *roots)
+            self.both("catalog", "search", "missing", *roots)
+            self.both("secrets", "list", "notes", *roots, codes=(1,) if roots == two else (0,))
+        self.both("secrets", "list", "public", *two)
+        self.both("prepare", "notes", *two, codes=(1,))
+        self.both("verify", "notes", *two, codes=(1,))
+        self.both("verify", "notes", *one, codes=(1,))
+        for args in (("prepare", "public"), ("prepare", "public", *two),
+                     ("prepare", "notes", *one), ("prepare", "notes", "--plan", *one),
+                     ("plan", "prepare", "notes", *one)):
+            self.both(*args)
+        self.assertFalse(JOURNAL.exists())
+        for flags, app in (((), "notes"), (("--verbose",), "public")):
+            review = self.command("prepare", app, *one, "--plan")
+            key = review["id"]
+            run = self.run_human(("apply", "--plan", key, *flags))
+            self.assertNotIn("apply --plan", run.stdout)
+            self.both("verify", app, *one)
+            self.both("work", key)
+            self.both("apply", "--plan", key, codes=(1,))
+        self.both("work")
+        self.both("work", "removal")
+        self.both("verify", "public", *two)
+        self.both("prepare", "notes", "--plan", *one)
+        self.both("work", "discard", ID, codes=(1,))
+        self.both("apply", "--plan", ID, "--erase", HOSTNAME, codes=(1,))
+        for flags in ((), ("--verbose",)):
+            with terminal.Terminal([CLI, "resume", *flags], ENV, 44) as term:
+                term.question()
+                term.send("view 1\n")
+                term.question()
+                term.send("\n")
+                term.finish()
+                term.record(label(["resume", *flags]) + " view", *HIDDEN)
+
+    def test_direct_and_explicit_previews(self):
+        self.write_inputs()
+        config = ("--config", ROOT / "bootstrap.yml")
+        self.both("init", "server", "--check", codes=(0, 2))
+        for args in (("init", "filter"), ("init", "server"), ("init", "combined"),
+                     ("init", "server", *config), ("init", "combined", *config),
+                     ("uninstall", "cli"), ("uninstall", "services"), ("uninstall", "all"),
+                     ("uninstall", "all", "--purge")):
+            for command in (args, ("plan", *args), (*args, "--plan")):
+                for run in self.both(*command):
+                    self.assertIn("Preview only", run.stdout)
+                    self.assertEqual(run.stdout.count("apply --plan "), 1)
+        self.both("uninstall")
+        for args in (("join", HOST), ("join", HOST, *config), ("upgrade",), ("update", "server"),
+                     ("maintenance", "install"), ("maintenance", "enable"), ("maintenance", "disable"),
+                     ("maintenance", "update"), ("maintenance", "update-server"), ("maintenance", "agent-v2.33.3"),
+                     ("backup", "portainer"), ("backup", "notes"), ("restore", "notes"),
+                     ("restore", "notes@" + ID), ("recover", "notes@" + ID), ("recover", "notes"),
+                     ("egress", "init"), ("egress", "verify"),
+                     ("uninstall", "cli", "--reconciled", ID, "--reconciled", "b" * 64)):
+            # No app backup, Iron account, updater or matching Agent settings
+            # exist here. These are real planner refusals, not success cases.
+            for command in (args, ("plan", *args), (*args, "--plan")):
+                for run in self.both(*command, codes=(1,)):
+                    self.assertNotIn("apply --plan", run.stdout + run.stderr)
+        self.both("plan", "update", codes=(1,))
+        self.assertFalse(JOURNAL.exists() or (MOCK / "actions").exists())
+
+    def test_component_selection(self):
+        self.installed_server()
+        for part in ("all", "portainer", "agent", "traefik", "maintenance", "applications"):
+            for selection in ((part,), ("--component", part)):
+                codes = (0,) if part in ("all", "portainer", "traefik") else (1,)
+                for args in (("adopt", *selection), ("adopt", *selection, "--plan"), ("plan", "adopt", *selection)):
+                    self.both(*args, codes=codes)
+        self.both("adopt")
+        self.both("plan", "adopt")
+        self.both("adopt", "--plan")
+        self.assertFalse((MOCK / "actions").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

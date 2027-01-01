@@ -151,10 +151,10 @@ jobs:
           cp "$RELEASES/v0.5.0/$binary" "$fixture/stacksmith-v0.5.0"
           cp "$RELEASES/v0.6.0/$binary" "$fixture/stacksmith-v0.6.0"
           cp "$RELEASES/v0.7.1/$binary" "$fixture/stacksmith-v0.7.1"
-          cp tests/{readiness,setup,terminal,uninstall}.py "$fixture/"
+          cp tests/{readiness,setup,terminal,uninstall,commands}.py "$fixture/"
           cp -R internal/base/assets "$fixture/assets"
           # Only this network namespace may bind the simulated Tailscale address.
-          for script in readiness setup uninstall; do
+          for script in readiness setup uninstall commands; do
             docker run --rm --network none --security-opt no-new-privileges \
               --sysctl net.ipv4.ip_nonlocal_bind=1 \
               --mount "type=bind,src=$fixture,dst=/fixture,readonly" \
