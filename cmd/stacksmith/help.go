@@ -102,7 +102,7 @@ var topics = map[string]topic{
 		"init server --check"},
 	"init combined": {
 		"Run Portainer Server with a local Agent",
-		"Traefik serves HTTPS. The Server and Agent get Docker access. Check the Agent name, private route and TCP 9001 separately. Register the Agent once in Portainer.",
+		"Traefik serves HTTPS. Only the local Agent gets the Docker socket. Register portainer_agent:9001 once in Portainer. No forwarding is needed.",
 		"init combined --setup"},
 	"init filter": {
 		"Limit what Traefik can read from Docker",
@@ -520,8 +520,10 @@ func previewTopic(name string, t topic) topic {
 	switch name {
 	case "init":
 		return topic{"Choose a role to preview", "Choose server, combined or filter. Both Server roles need private settings in advance. The filter takes no settings file.", "init server"}
-	case "init server", "init combined":
-		return topic{t.title, "Check private settings and review which services would start. This preview never collects or writes setup answers.", name}
+	case "init server":
+		return topic{t.title, "Portainer Server would get direct Docker access. Check the existing private settings. This preview never collects or writes setup answers.", name}
+	case "init combined":
+		return topic{t.title, "Only the local Agent would get the Docker socket. No forwarding is needed. This preview never collects or writes setup answers.", name}
 	case "join":
 		return topic{t.title, "Check the Server from the private settings. Use its lowercase hostname without a scheme or port. Installation would give it control of Docker through the Agent.", "join SERVER"}
 	case "maintenance":

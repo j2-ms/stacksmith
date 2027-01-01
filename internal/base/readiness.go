@@ -57,10 +57,10 @@ func (r Readiness) Err() error {
 // CheckServer does not read bootstrap settings or credentials, take the host
 // lock, create private state or stage a plan.
 func CheckServer(ctx context.Context) (Readiness, error) {
-	return checkRoleReadiness(ctx, "server")
+	return checkRoleReadiness(ctx, Change{Target: "server"})
 }
 
-func checkRoleReadiness(ctx context.Context, role string) (Readiness, error) {
+func checkRoleReadiness(ctx context.Context, c Change) (Readiness, error) {
 	if runtime.GOOS != "linux" {
 		return Readiness{}, errors.New("Check Server readiness locally on the Linux host.")
 	}
@@ -68,7 +68,7 @@ func checkRoleReadiness(ctx context.Context, role string) (Readiness, error) {
 	if err != nil {
 		return Readiness{}, err
 	}
-	r := checkHost(ctx, s, Change{Target: role})
+	r := checkHost(ctx, s, c)
 	return r, ctx.Err()
 }
 

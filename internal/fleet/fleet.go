@@ -143,7 +143,7 @@ func Run(ctx context.Context, inv Inventory, name string, args []string) ([]Resu
 	out := []Result{}
 	for i, n := range names {
 		if ctx.Err() != nil {
-			if name == "" && args[0] != "plan" {
+			if name == "" {
 				out = append(out, inv.Unchecked(names[i:])...)
 			}
 			return out, ctx.Err()

@@ -166,6 +166,8 @@ func credential(target string) (string, error) {
 	return string(b), nil
 }
 
+var errRoutingToken = errors.New("Routing needs a dedicated Cloudflare token in " + TokenFile + ", owned by root with mode 0600.")
+
 func tokenGuidance(role string) string {
 	if role == "join" {
 		return "Use the Server's existing AGENT_SECRET. Ask its administrator to confirm the value privately. It must contain 32 to 256 letters, digits, underscores or hyphens."
@@ -329,7 +331,7 @@ func Plan(ctx context.Context, s discovery.Snapshot, target, path, requested str
 			token, e := credential("cloudflare")
 			if e != nil {
 				if errors.Is(e, os.ErrNotExist) {
-					return c, errors.New("Routing needs a dedicated Cloudflare token in /etc/stacksmith/cloudflare-token, owned by root with mode 0600.")
+					return c, errRoutingToken
 				}
 				return c, e
 			}

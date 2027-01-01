@@ -322,6 +322,10 @@ func execute(ctx context.Context, args []string, out, errOut io.Writer) int {
 	if err == nil {
 		err = o.routeUpdate(interactive)
 	}
+	if err == nil && interactive && (o.host != "" || o.all) {
+		cmd, target := o.localCommand()
+		err = validateProtectionTarget(cmd, target, true)
+	}
 	if err == nil && task {
 		g := newGuide(ctx, os.Stdin, p, diag, o)
 		return g.startTask(o, runtime.GOOS != "linux")
@@ -366,6 +370,12 @@ func execute(ctx context.Context, args []string, out, errOut io.Writer) int {
 				return code
 			}
 			err = e
+			if !o.asJSON && (o.all || o.host != "") && o.args[0] == "plan" && errors.Is(e, context.Canceled) {
+				if rows, ok := result.([]fleet.Result); ok {
+					diag.interruptedPreviews(rows, o)
+					return 1
+				}
+			}
 			if !o.asJSON && (o.all || o.host != "" && o.args[0] == "export") && errors.Is(e, context.Canceled) &&
 				slices.Contains([]string{"status", "discover", "doctor", "brief", "export", "verify"}, o.args[0]) {
 				if rows, ok := result.([]fleet.Result); ok && len(rows) > 0 {
@@ -468,7 +478,7 @@ func dispatch(ctx context.Context, o options) (any, int, error) {
 			return nil, 1, e
 		}
 		rows, e := fleet.Run(ctx, inv, o.host, o.remote)
-		if o.args[0] == "export" && ctx.Err() != nil {
+		if ctx.Err() != nil && (o.args[0] == "export" || o.args[0] == "plan" && !o.asJSON) {
 			return rows, 1, ctx.Err()
 		}
 		code := 0

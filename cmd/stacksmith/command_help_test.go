@@ -350,3 +350,69 @@ func TestErasureReturnsToTheSeparateReceipt(t *testing.T) {
 		}
 	}
 }
+
+// Exercise every selector against every topic offline. Both accepted and
+// rejected combinations are user paths. A rejection must never produce a
+// partial command on stdout or echo a private approval token.
+func TestHelpSelectionMatrix(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	const sha = "0123456789abcdef0123456789abcdef01234567"
+	id := strings.Repeat("de", 32)
+	selectors := []string{
+		"--ascii", "--verbose", "--plan", "--check", "--setup", "--coverage", "--purge",
+		"--inventory choices.yml", "--host cedar", "--fleet", "--host cedar --inventory choices.yml",
+		"--catalog /reviewed", "--config /etc/private.yml", "--component agent",
+		"--tag v1.2.3 --commit " + sha, "--tag v1.2.3", "--commit " + sha, "--candidate v1.2.3",
+		"--reconciled " + id, "--erase cedar", "--host cedar --fleet", "--invalid",
+	}
+	type response struct {
+		code     int
+		out, err string
+	}
+	read := func(line string) response {
+		var out, diag bytes.Buffer
+		code := execute(t.Context(), strings.Fields(line), &out, &diag)
+		return response{code, out.String(), diag.String()}
+	}
+	accepted, rejected := 0, 0
+	for _, selection := range selectors {
+		for name := range topics {
+			task := name + " " + selection
+			suffix := read(task + " --help")
+			prefix := read("help " + task)
+			machine := read(task + " -h --json")
+			if prefix.code != suffix.code || suffix.code != machine.code || prefix.out != suffix.out ||
+				strings.Contains(suffix.out+suffix.err+prefix.err+machine.out, id) ||
+				machine.err != "" || !json.Valid([]byte(machine.out)) || strings.Count(machine.out, "\n") != 1 {
+				t.Fatalf("inconsistent help for %s: prefix %+v, suffix %+v, JSON %+v", task, prefix, suffix, machine)
+			}
+			switch suffix.code {
+			case 0:
+				var doc string
+				if suffix.out == "" || suffix.err != "" || prefix.err != "" ||
+					json.Unmarshal([]byte(machine.out), &doc) != nil || doc != suffix.out {
+					t.Fatalf("unexpected help for %s: %+v, JSON %+v", task, suffix, machine)
+				}
+				accepted++
+			case 1:
+				if suffix.out != "" || prefix.err == "" || suffix.err == "" || !strings.Contains(machine.out, `"error"`) {
+					t.Fatalf("missing explanation for %s: %+v, JSON %+v", task, suffix, machine)
+				}
+				rejected++
+			default:
+				t.Fatalf("help unexpectedly attempted an inspection for %s", task)
+			}
+		}
+	}
+	t.Logf("%d topics, %d selections: %d answers, %d rejections", len(topics), len(selectors), accepted, rejected)
+}
+
+func TestCombinedExplainsWhoGetsDockerAccess(t *testing.T) {
+	for _, cmd := range []string{"init combined", "init combined --setup", "init combined --plan", "plan init combined --host cedar"} {
+		got := strings.Join(strings.Fields(helpText(t, 44, strings.Fields(cmd)...)), " ")
+		if !strings.Contains(got, "Only the local Agent") || !strings.Contains(got, "No forwarding") ||
+			strings.Contains(got, "Server and Agent get Docker access") {
+			t.Fatal(cmd, got)
+		}
+	}
+}

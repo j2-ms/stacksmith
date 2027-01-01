@@ -521,8 +521,8 @@ func (g *guide) recheckPlan(item control.WorkItem) error {
 		progress.Step(g.ctx, "Rechecking "+savedTaskName(item))
 	}
 	x, err := g.recheck(g.ctx, item.ID, version)
-	if canReselect(x.Request) && x.Matches(item.ID) && x.Host == item.Host &&
-		x.Request.Action == item.Action && x.Request.Target == item.Target && item.Config == "" {
+	matches := x.Matches(item.ID) && x.Host == item.Host && x.Request.Action == item.Action && x.Request.Target == item.Target
+	if canReselect(x.Request) && matches && item.Config == "" {
 		switch {
 		case errors.Is(err, base.ErrDevicesChanged):
 			return g.task([]string{"init", item.Target, "--setup"})
@@ -545,9 +545,21 @@ func (g *guide) recheckPlan(item control.WorkItem) error {
 		}
 		g.diag.warn("Cannot resume this plan. No change started.")
 		g.diag.detail(err.Error())
+		if matches && errors.Is(err, plan.ErrChanged) && item.Action == "join" && setupChoice(item) && x.Request.Config == item.Config {
+			// Setup would select the same unused plan again. A named
+			// preview also supports explicit forwarding. Never retry
+			// contact or carry over approval from the stale review.
+			args := []string{"sudo", installedCLI, "join", item.Target}
+			if item.Config != "" {
+				args = append(args, "--config", item.Config)
+			}
+			g.diag.text("To check " + item.Target + " over HTTPS and save a new Agent review")
+			g.diag.command(append(args, "--plan")...)
+			return applyFailed
+		}
 		return g.recheckProblem(item)
 	}
-	if !x.Matches(item.ID) || x.Host != item.Host || x.Request.Action != item.Action || x.Request.Target != item.Target {
+	if !matches {
 		g.diag.warn("The selected plan no longer matches. Check the host and saved work.")
 		return g.recheckProblem(item)
 	}
@@ -577,7 +589,7 @@ func (g *guide) recheckProblem(item control.WorkItem) error {
 	} else {
 		g.diag.raw(sudoCLI + "work")
 	}
-	if setup {
+	if setup && item.Action != "join" {
 		if item.Config != "" {
 			g.diag.text("Check the original settings before reviewing again")
 			if validArgument(item.Config) && validArgument(item.Target) {

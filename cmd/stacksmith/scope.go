@@ -66,7 +66,7 @@ func (o *options) validateScope(args []string) error {
 		if target != "check" || o.host != "" || o.all {
 			return errors.New("Use inventory check --inventory FILE to validate one file locally. This check never connects to a host.")
 		}
-	case "status", "discover", "export", "brief":
+	case "status", "discover", "export", "brief", "doctor":
 		if target != "" {
 			return errors.New("Choose a destination with --host NAME or omit it to check this host.")
 		}

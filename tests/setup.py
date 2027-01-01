@@ -257,6 +257,46 @@ class Setup(ServerFixture):
                 self.assertFalse((MOCK / "inventory-called").exists() or STATE.exists())
                 self.assertEqual([(p.read_bytes(), p.stat().st_ino) for p in (AGENT_SECRET, TOKEN, path)], before)
 
+    def test_routed_agent_checks_local_requirements_before_collecting_a_missing_secret(self):
+        self.write_inputs()
+        CONFIG.write_text("server: remote.mydomain.test\nrouting: true\nemail: ops@mydomain.test\n")
+        original = CONFIG.read_bytes(), CONFIG.stat().st_ino
+        with listening("127.0.0.2", 443), self.terminal(command=("join",)) as term:
+            term.finish(1)
+            self.assertIn(b"127.0.0.2:443", term.transcript[term.stderr])
+            self.assertNotIn(b"(hidden)", term.transcript[term.stdout])
+        TOKEN.unlink()
+        with self.terminal(command=("setup",)) as term:
+            term.finish(1)
+            error = " ".join(term.transcript[term.stderr].decode().split())
+            self.assertIn("Routing needs a dedicated Cloudflare token", error)
+            self.assertIn("stacksmith join", error)
+            self.assertNotIn(b"(hidden)", term.transcript[term.stdout])
+        self.assertFalse(AGENT_SECRET.exists())
+        TOKEN.write_text(SECRET + "_routing\n")
+        TOKEN.chmod(0o600)
+        with self.terminal(command=("join",)) as term:
+            before = self.prompt(term, "Shared Agent secret", SECRET)
+            self.assertIn("Traefik for local apps", before)
+            self.prompt(term, SAVE, "details")
+            self.prompt(term, str(TOKEN))
+            TOKEN.write_text(SECRET + "_changed\n")
+            term.send("y\n")
+            term.finish(1)
+            self.assertIn("private inputs changed during review", " ".join(term.transcript[term.stderr].decode().split()))
+        self.assertFalse(AGENT_SECRET.exists())
+        with self.terminal(command=("join",)) as term:
+            self.prompt(term, "Shared Agent secret", SECRET)
+            self.prompt(term, SAVE, "y")
+            contact = self.prompt(term, "Check remote.mydomain.test? [y/N]", "")
+            self.assertIn("includes Traefik for local apps", contact)
+            term.expect("No Server contacted.")
+            term.finish()
+        self.assertEqual(AGENT_SECRET.read_text(), SECRET + "\n")
+        self.assertEqual(TOKEN.read_text(), SECRET + "_changed\n")
+        self.assertEqual((CONFIG.read_bytes(), CONFIG.stat().st_ino), original)
+        self.assertFalse(any((STATE / "plans").glob("*.json")))
+
     def test_token_alone_does_not_imply_a_settings_file(self):
         self.write_inputs()
         CONFIG.unlink()

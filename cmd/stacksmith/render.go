@@ -653,7 +653,7 @@ func (p printer) success(x control.Receipt, o options) {
 	case x.Action == "upgrade" || x.Action == "update" || x.Action == "maintenance" && (x.Target == "update" || x.Target == "update-server" || strings.HasPrefix(x.Target, "agent-v")):
 		title := "Service upgrade complete"
 		switch {
-		case maintenance.ValidResults(x.Components) && !slices.ContainsFunc(x.Components, func(c maintenance.Result) bool { return c.Status != "current" }):
+		case x.Action == "upgrade" && maintenance.ValidResults(x.Components) && !slices.ContainsFunc(x.Components, func(c maintenance.Result) bool { return c.Status != "current" }):
 			title = "Managed services are current"
 		case x.Target == "server" || x.Target == "update-server":
 			title = "Portainer Server update check finished"
@@ -671,17 +671,29 @@ func (p printer) success(x control.Receipt, o options) {
 		p.text("A missed run may start immediately when you resume.")
 	case x.Action == "maintenance" && x.Target == "install":
 		p.title(x.Host + p.sep() + "Updater installed. Scheduling is off.")
-		p.next("Review the schedule", "stacksmith", "maintenance")
+		if o.host != "" {
+			p.next("Check the schedule on "+o.host, o.command("status")...)
+		} else {
+			p.next("Review the schedule", "stacksmith", "maintenance")
+		}
 	case x.Action == "maintenance" && x.Target == "enable":
 		p.title(x.Host + p.sep() + "Scheduled maintenance enabled")
 		p.next("Check active work and the next run", o.command("status")...)
 	case x.Action == "adopt":
 		p.title(x.Host + p.sep() + "Saved and verified " + taskName(x.Action, x.Target))
 	case x.Action == "prepare":
-		p.title(x.Host + p.sep() + x.Target)
+		if x.Application == nil {
+			p.title(x.Host + p.sep() + "Preparation complete for " + x.Target)
+		} else {
+			p.title(x.Host + p.sep() + x.Target)
+		}
 		p.prepared(x, o)
 	case x.Action == "backup" || x.Action == "recover" || x.Action == "restore" || x.Action == "egress":
 		p.protectionReceipt(x, o.verbose)
+		if o.host != "" && x.Host == o.host && plan.ValidID.MatchString(o.id) && x.ID == o.id && x.Action != "egress" {
+			p.text("Find the private record on " + o.host)
+			p.raw(sudoCLI + "work " + o.id)
+		}
 	default:
 		p.title(x.Host + p.sep() + taskName(x.Action, x.Target) + " complete")
 	}
@@ -732,7 +744,7 @@ func (p printer) rollout(x rollout.Progress, o options) {
 	if strings.HasPrefix(action, "approve:") {
 		p.text(x.Impact)
 	}
-	p.rolloutHosts(x, o.verbose, action == "")
+	p.rolloutHosts(x, o.verbose, action == "" || action == "next")
 	if action != "" {
 		p.rolloutAction(x, o, action)
 	}

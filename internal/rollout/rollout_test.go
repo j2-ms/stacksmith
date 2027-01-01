@@ -151,6 +151,59 @@ func TestHaltOnUncertainApply(t *testing.T) {
 	}
 }
 
+func TestVerificationSaveFailureKeepsPendingHost(t *testing.T) {
+	for _, tc := range []struct{ status, host, next string }{
+		{"verified", "bravo", "rollout next"},
+		{"complete", "charlie", "rollout status"},
+	} {
+		for _, when := range []string{"before write", "after write"} {
+			t.Run(tc.status+"/"+when, func(t *testing.T) {
+				h := newHarness(t)
+				h.must(t, "start:alpha")
+				h.must(t, "approve:"+h.stored.Approval)
+				h.must(t, "next")
+				approval := "approve:" + h.stored.Approval
+				save := h.save
+				h.save = func(p Progress) error {
+					if p.Status != tc.status {
+						return save(p)
+					}
+					if when == "after write" {
+						if err := save(p); err != nil {
+							t.Fatal(err)
+						}
+					}
+					return errors.New("PRIVATE storage diagnostic")
+				}
+				p, err := h.run(t.Context(), h.stored, approval)
+				if _, ok := errors.AsType[ReviewError](err); !ok || !strings.Contains(err.Error(), tc.host) ||
+					!strings.Contains(err.Error(), "saved") || strings.Contains(err.Error(), "PRIVATE") ||
+					!p.canResume() || p.Pending != tc.host || p.Batch[0].PlanID != h.plans[tc.host] || p.Approval != "" {
+					t.Fatal("lost an unconfirmed save", p, err)
+				}
+				want := []string{"alpha", "bravo"}
+				if tc.status == "complete" {
+					want = append(want, "charlie")
+				}
+				h.save = save
+				if !slices.Equal(h.applied, want) || h.step(approval) == nil {
+					t.Fatal("continued or reused an approval", h.applied)
+				}
+				if when == "before write" {
+					if status := h.savedStatus(h.stored); status.Pending != tc.host || status.Next != "rollout resume" || status.Discard != "" {
+						t.Fatal("did not retain the pending host", status)
+					}
+					h.must(t, "resume")
+				}
+				if status := h.savedStatus(h.stored); status.Pending != "" || status.Status != tc.status ||
+					status.Next != tc.next || !slices.Equal(h.applied, want) {
+					t.Fatal("lost verified progress or repeated an apply", status, h.applied)
+				}
+			})
+		}
+	}
+}
+
 func TestEarlierPlanExpiresDuringStaging(t *testing.T) {
 	h := newHarness(t)
 	h.legacy = true

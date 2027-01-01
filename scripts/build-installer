@@ -48,7 +48,8 @@ awk '
   $0 == "    if records:" {
     if (++discards != 1) exit 1
     print "    discard = path.with_suffix(\".discarded\")"
-    print "    if protected(discard, optional=True):"
+    print "    discarded = protected(discard, optional=True)"
+    print "    if discarded:"
     print "        check(not version_one(plan) and marker is None and not records and"
     print "              discard.stat().st_size == 65 and discard.read_bytes() == (plan_id + \"\\n\").encode(),"
     print "              \"Invalid discard or conflict with the start marker or journal.\")"
@@ -59,6 +60,59 @@ awk '
     print "        check(created <= started and (not version_one(plan) or started < expires),"
     print "              \"Start outside the approval window.\")"
     next
+  }
+  # Report a single outcome only after the file and receipt checks. No
+  # recorded start does not tell us whether this review is still usable.
+  $0 == "    print(\"Reviewed plan and host match. Operation:\", action, \"cli\")" {
+    print "    print(\"CLI update.\" if action == \"update\" else \"CLI removal.\", \"Review and host match.\")"
+    reports++
+    next
+  }
+  $0 == "    print(\"Consumed marker:\", \"present\" if marker else \"absent\")" ||
+  $0 == "    print(\"Journal:\", result if records else \"no receipt for this ID\")" ||
+  $0 == "    if result == \"failed\":" ||
+  $0 == "        print(\"A failed operation can still change the path.\")" ||
+  $0 == "        print(\"Durability unconfirmed. No change to the live path was attempted by this operation.\")" {
+    reports++
+    next
+  }
+  $0 == "    print(\"Live file:\", label, \"-\", live)" {
+    print "    print(\"Live file:\", label)"
+    print "    print(live)"
+    reports++
+    next
+  }
+  $0 == "        print(\"Recovery copy:\", \"absent\" if saved is None else \"old\" if saved == old else \"unknown\", \"-\", previous)" {
+    print "        print(\"Recovery copy:\", \"absent\" if saved is None else \"old\" if saved == old else \"unknown\")"
+    print "        if saved is not None or marker is not None:"
+    print "            print(previous)"
+    reports++
+    next
+  }
+  $0 == "    print(\"Outcome:\", result)" {
+    if (++outcomes != 1) exit 1
+    print "    if marker is None:"
+    print "        print(\"Review discarded. No start recorded.\" if discarded else \"No start recorded for this review.\")"
+    print "        raise SystemExit(2)"
+    next
+  }
+  $0 == "    print(\"Durability unconfirmed. Check the filesystem and reconcile privately before further work.\")" {
+    print "    print(\"Journal: \" + result if records else \"Start marker only. No receipt.\")"
+    print "    print(\"Durability unconfirmed. Check storage and the journal privately. Do not replay this plan.\")"
+    reports++
+    next
+  }
+  # Offline mode ends here. Let the reader handle an interrupt at a prompt
+  # or during the check without leaving a child waiting for input.
+  $0 == "  python3 -ISB - 3<&0 <<\047PY\047" {
+    if (++readers != 1) exit 1
+    sub(/^  python3/, "  exec python3")
+  }
+  $0 == "except BlockingIOError:" {
+    if (++interrupts != 1) exit 1
+    print "except KeyboardInterrupt:"
+    print "    print(\"\\nOffline check interrupted. Discard partial results and check again.\", file=sys.stderr)"
+    print "    sys.exit(130)"
   }
   $0 == "if [[ $mode == install ]]; then" {
     if (++hooks != 1) exit 1
@@ -71,6 +125,7 @@ awk '
   { print }
   END {
     if (phases != 1 || skipped != 6 || summaries != 3) exit 1
+    if (reports != 9 || outcomes != 1 || readers != 1 || interrupts != 1) exit 1
     if (hooks != 1 || !size || schemas != 1 || windows != 1 || starts != 1 || discards != 1) exit 1
   }
 ' start

@@ -101,3 +101,47 @@ func TestSavedPlanFixture(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestInterruptedPreviewsDoNotOfferOrTrustAnApproval(t *testing.T) {
+	o := options{args: []string{"plan", "adopt", "maintenance"}, all: true}
+	x := plan.New(time.Now(), plan.Request{Action: "adopt", Target: "maintenance"}, discovery.Snapshot{Host: "compute"}, nil, testPlan().Impact)
+	data, err := json.Marshal(x)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := []fleet.Result{
+		{Name: "compute", Output: data},
+		{Name: "wrong", Output: data},
+		{Name: "busy", Error: "Interrupted during SSH.", Code: 1},
+		{Name: "last", Error: fleet.NotStarted, Code: 1},
+	}
+	for _, width := range []int{20, 44, 80} {
+		var out bytes.Buffer
+		(printer{out: &out, width: width, ascii: true}).interruptedPreviews(rows, o)
+		text := strings.Join(strings.Fields(out.String()), " ")
+		for _, want := range []string{"Review saved: compute", "Review unconfirmed: wrong, busy", "Not contacted: last", "sudo stacksmith work --verbose"} {
+			if !strings.Contains(text, want) || strings.Contains(text, x.ID) || strings.Contains(text, "apply") {
+				t.Fatal(out.String())
+			}
+		}
+	}
+}
+
+func TestRemoteReceiptsKeepTheirOriginalHost(t *testing.T) {
+	id := strings.Repeat("a", 64)
+	o := options{args: []string{"apply"}, host: "compute", inventory: "edge.yml", id: id}
+	for _, tc := range []struct{ action, target, want, avoid string }{
+		{"maintenance", "install", "stacksmith status --host compute --inventory edge.yml", "stacksmith maintenance"},
+		{"prepare", "scanner", "Preparation complete for scanner", "Created and verified"},
+		{"backup", "portainer", "sudo stacksmith work " + id, "stacksmith restore"},
+		{"recover", "portainer", "sudo stacksmith work " + id, "stacksmith apply"},
+	} {
+		var out bytes.Buffer
+		data, err := json.Marshal(map[string]any{"schemaVersion": 1, "host": o.host, "id": id, "status": "applied", "action": tc.action, "target": tc.target})
+		p := printer{out: &out, width: 44, ascii: true}
+		if err != nil || !p.remoteResult(fleet.Result{Name: o.host, Output: data}, o) ||
+			!strings.Contains(strings.Join(strings.Fields(out.String()), " "), tc.want) || strings.Contains(out.String(), tc.avoid) {
+			t.Fatal(tc, out.String(), err)
+		}
+	}
+}

@@ -663,6 +663,38 @@ func (p printer) interruptedFleet(rows []fleet.Result, o options) {
 	}
 }
 
+// SSH may have saved a review even when its reply was lost. Never offer
+// approval from an interrupted selection or rely on an unverified reply.
+func (p printer) interruptedPreviews(rows []fleet.Result, o options) {
+	p.title("Preview interrupted. No changes requested.")
+	var saved, unknown, skipped []string
+	for _, r := range rows {
+		switch {
+		case r.Error == fleet.NotStarted || strings.Contains(r.Error, "No remote request sent."):
+			skipped = append(skipped, r.Name)
+		default:
+			if _, ok := o.remotePlan(r); ok {
+				saved = append(saved, r.Name)
+			} else {
+				unknown = append(unknown, r.Name)
+			}
+		}
+	}
+	if len(saved) > 0 {
+		p.field("Review saved", strings.Join(saved, ", "))
+	}
+	if len(unknown) > 0 {
+		p.warn("Review unconfirmed" + p.sep() + strings.Join(unknown, ", "))
+	}
+	if len(skipped) > 0 {
+		p.field("Not contacted", strings.Join(skipped, ", "))
+	}
+	if len(saved)+len(unknown) > 0 {
+		p.text("Check saved work on each contacted host before starting over")
+		p.raw(sudoCLI + "work --verbose")
+	}
+}
+
 // Check the complete plan against the local request before reporting a
 // successful row to scripts or suggesting an apply command to an operator.
 func (o options) remotePlan(r fleet.Result) (plan.Plan, bool) {

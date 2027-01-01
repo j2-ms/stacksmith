@@ -15,6 +15,7 @@ import (
 // can refuse a request, never authorize it or replace the saved plan checks.
 type selectedInputs struct {
 	role, path, settings, credential, host, address string
+	routingDigest                                   string
 }
 type selectionKey struct{}
 
@@ -50,6 +51,7 @@ func (s *Setup) selection() selectedInputs {
 	return selectedInputs{
 		role: s.role, path: SetupFile, host: s.Host, address: s.Address,
 		settings: plan.Digest([]byte(s.saved.config)), credential: plan.Digest(s.saved.token),
+		routingDigest: s.saved.routingDigest,
 	}
 }
 
@@ -107,6 +109,9 @@ func (c *Change) checkServer(ctx context.Context, host, requested string, lookup
 		}
 		if reviewed && (sel.address != "" && sel.address != c.Address || sel.credential != "" && sel.credential != c.Credential) {
 			return errors.New("The Agent address or secret changed after review. No Server contacted. Check this host and review the settings again.")
+		}
+		if reviewed && sel.routingDigest != "" && sel.routingDigest != c.RoutingToken {
+			return errors.New("The routing token changed after review. No Server contacted. Check the private Cloudflare token and review the settings again.")
 		}
 	} else if reviewed &&
 		(sel.role != c.Target || sel.path != c.path || sel.settings != c.Settings ||

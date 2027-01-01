@@ -29,6 +29,7 @@ func TestJoinChecksSelectionBeforeContact(t *testing.T) {
 		{"match", 1, 1}, {"explicit match", 1, 1}, {"different request", 0, 0},
 		{"different file", 0, 0}, {"edited file", 0, 0}, {"changed Server", 0, 0}, {"changed host", 0, 0},
 		{"forwarding added", 0, 0}, {"unsafe name", 0, 0}, {"empty name", 0, 0},
+		{"saved routing", 1, 1}, {"changed routing token", 0, 0},
 		{"cancelled", 0, 0}, {"unavailable DNS", 1, 0}, {"DNS interrupted", 1, 0},
 		{"public IP", 1, 0}, {"same host", 1, 0}, {"multiple IPs", 1, 0},
 		{"failed TLS", 1, 1}, {"redirect", 1, 1}, {"interrupted status", 1, 1},
@@ -43,6 +44,16 @@ func TestJoinChecksSelectionBeforeContact(t *testing.T) {
 				ctx = selected.Reviewed(ctx, host)
 			}
 			switch tc.name {
+			case "saved routing", "changed routing token":
+				c.ServerConfig.Routing = true
+				s := Setup{role: "join", Host: host, Address: local, Config: c.ServerConfig,
+					saved: existingInputs{directory: true, config: "approved", token: "agent secret", routingDigest: plan.Digest("original token")}}
+				ctx = s.JoinSettings().Reviewed(ctx, host)
+				c.Settings, c.Credential = plan.Digest([]byte(s.saved.config)), plan.Digest(s.saved.token)
+				c.RoutingToken = s.saved.routingDigest
+				if tc.name == "changed routing token" {
+					c.RoutingToken = plan.Digest("different token")
+				}
 			case "different request":
 				requested = other
 			case "different file":
@@ -111,7 +122,7 @@ func TestJoinChecksSelectionBeforeContact(t *testing.T) {
 				})
 			}
 			err := c.checkServer(ctx, host, requested, lookup, transport)
-			ok := tc.name == "match" || tc.name == "explicit match"
+			ok := tc.name == "match" || tc.name == "explicit match" || tc.name == "saved routing"
 			if (err == nil) != ok || ok && (c.ServerAddress != remote || c.Version != "2.33.1") {
 				t.Fatal("unexpected status result", err)
 			}

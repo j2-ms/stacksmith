@@ -110,6 +110,10 @@ IDs, individual host plan IDs and verification times with your records.
 The coordinator only offers approval for the current batch. If a host
 change is unconfirmed, [check that host first](#recovery).
 
+If a fresh batch is needed, save any remaining host plan IDs shown before
+running `rollout next` or stopping the rollout. Either action removes the
+old IDs from coordinator progress. Unused reviews stay on the Agent hosts.
+
 With `--json`, read `scope` and `next` together. The saved `status` describes
 the last recorded step. Only a `matched` scope can offer an action. An
 expired unstarted batch has `expired: true` and `next: "rollout next"`.
@@ -163,8 +167,11 @@ private journal and actual container. Never repeat the approval.
 
 Once you have confirmed the outcome, use the displayed `rollout resume`
 on the coordinator. It verifies the Agent through Portainer and records
-the result without requesting another replacement. Use `rollout next`
-to review any remaining hosts for separate approval.
+the result without requesting another replacement. If saving that result
+failed, check `rollout status` and the journals again. The coordinator
+may already list that Agent as verified. Use `rollout resume` only if
+the host is still pending. Use `rollout next` to review any remaining
+hosts for separate approval.
 
 On unresolved rollback, identity drift or management failure, halt and
 reconcile the host independently. Preserve the root-private

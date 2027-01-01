@@ -615,6 +615,18 @@ def subsequent(case, old, new, successor):
     case.assertEqual(digest(helper), digest(fixture / "recover"))
     case.assertEqual(helper.stat().st_mode & 0o777, 0o755)
     case.assertIn("No update review", run(case, code=2))
+    for task in ("export", "restore"):
+        empty = subprocess.run([helper, task], text=True, capture_output=True, timeout=10)
+        case.assertEqual(empty.returncode, 1)
+        case.assertEqual(empty.stdout, "")
+        case.assertIn("No update review", empty.stderr)
+        case.assertNotIn("Never replay", empty.stderr)
+    for args in (["export"], ["restore"], ["history", "a" * 64]):
+        denied = subprocess.run([helper, *args], user=65534, group=65534, text=True, capture_output=True, timeout=10)
+        case.assertEqual(denied.returncode, 1)
+        case.assertEqual(denied.stdout, "")
+        case.assertIn("sudo stacksmith-recover " + args[0], denied.stderr)
+        case.assertNotIn("a" * 64, denied.stderr)
     for arg in ("--help", "-h", "help"):
         case.assertIn("sudo stacksmith-recover restore", run(case, arg))
     case.assertIn("stacksmith-recover --help", run(case, "resotre", code=2))
@@ -811,6 +823,18 @@ def conflicts(case, old, new):
     run(case, "restore", code=2)
     live.unlink()
     replacement.rename(live)
+    journal.write_bytes(start + end)
+    with case.terminal([helper, "restore"]) as term:
+        term.expect("> ")
+        journal.write_bytes(start)
+        term.send("restore\n")
+        term.finish(2)
+        error = term.transcript[term.stderr].decode()
+        case.assertIn("Restore stopped", error)
+        case.assertIn("sudo stacksmith-recover", error)
+        case.assertNotIn("Restored Stacksmith", term.transcript[term.stdout].decode())
+        term.record("restore stopped when the applied receipt disappeared")
+    case.assertEqual(identity(live), before)
     journal.write_bytes(start + end)
     with case.terminal([helper, "restore"]) as term:
         term.expect("> ")

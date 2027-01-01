@@ -18,6 +18,9 @@ func (p printer) taskOutcome(item control.WorkItem, host string, complete bool) 
 	if hasRecoveryOutcome(item) {
 		return
 	}
+	// The reader already selected a record. Read-only checks still belong
+	// here, even when the surrounding list suppresses action suggestions.
+	p.guided = false
 	p.componentResults(item.Components)
 	switch item.Status {
 	case "failed", "uncertain":
@@ -69,7 +72,7 @@ func (p printer) taskOutcome(item control.WorkItem, host string, complete bool) 
 			}
 		case "update", "upgrade", "maintenance":
 			if item.Action == "update" && item.Target == "cli" {
-				p.next("Check which version is installed now", installedCLI, "version")
+				p.next("Check which version is installed now", installedCLI, "-v")
 			} else {
 				p.next("Check the services now", installedCLI, "status")
 			}
@@ -87,8 +90,19 @@ func (p printer) taskOutcome(item control.WorkItem, host string, complete bool) 
 			}
 		} else if item.Status == "expired" && !(item.Action == "maintenance" && strings.HasPrefix(item.Target, "agent-v")) {
 			p.text("For a fresh review, check the original choices for " + savedTaskName(item) + ".")
-			if slices.Contains([]string{"maintenance", "adopt", "prepare", "backup", "restore", "recover", "upgrade", "egress", "update", "uninstall"}, item.Action) {
-				p.command("stacksmith", item.Action, "--help")
+			switch {
+			case item.Action == "update" && item.Target == "":
+				// An older bare update reviewed routine services. Never
+				// direct that operator to today's CLI replacement.
+				p.raw("stacksmith plan update --help")
+			case item.Action == "uninstall" && item.Target == "purge":
+				p.raw("stacksmith uninstall all --purge --help")
+			case slices.Contains([]string{"maintenance", "egress", "update", "uninstall"}, item.Action):
+				if _, known := topics[item.Action+" "+item.Target]; known {
+					p.command(installedCLI, item.Action, item.Target, "--help")
+				}
+			case slices.Contains([]string{"adopt", "prepare", "backup", "restore", "recover", "upgrade"}, item.Action):
+				p.command(installedCLI, item.Action, "--help")
 			}
 		}
 	}

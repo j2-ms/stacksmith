@@ -262,8 +262,9 @@ func (h history) checkUpdate(r plan.Request, read func(string) ([]byte, error)) 
 // rules out acting without a question.
 type replacement struct {
 	*cliupdate.Change
-	Affected  map[string]string `json:",omitempty"`
-	otherWork bool
+	Affected    map[string]string `json:",omitempty"`
+	otherWork   bool
+	unconfirmed bool
 }
 
 func (h history) replacement(c cliupdate.Change, current string, ctx context.Context) operation {
@@ -323,7 +324,7 @@ func (h history) replacement(c cliupdate.Change, current string, ctx context.Con
 	if len(lines) != 0 && len(warnings) != 0 {
 		impact = impact.WithReview(append(warnings, lines...)...)
 	}
-	in := &replacement{Change: &c, Affected: affected, otherWork: len(warnings) != 0}
+	in := &replacement{Change: &c, Affected: affected, otherWork: len(warnings) != 0, unconfirmed: unknown}
 	return operation{impact, in, func() error { return c.Apply(ctx) }}
 }
 
@@ -616,6 +617,9 @@ func revalidate(ctx context.Context, id, version string) (plan.Plan, operation, 
 	fresh = operations.bind(fresh)
 	approvedAt := time.Now().UTC()
 	if e = p.Verify(approvedAt, id, fresh); e != nil {
+		if c, ok := op.inputs.(*replacement); ok && c.unconfirmed && errors.Is(e, plan.ErrChanged) {
+			return p, operation{}, errors.New("Earlier work is unconfirmed. Check offline recovery and saved work on this host before updating.")
+		}
 		return p, operation{}, e
 	}
 	// Both resume and apply need the independent inventory. Don't offer

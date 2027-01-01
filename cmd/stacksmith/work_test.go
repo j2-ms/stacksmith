@@ -181,7 +181,7 @@ func TestWorkEvidenceIsAvailableWithoutInvitingUnsafeActions(t *testing.T) {
 				strings.Contains(text, "work discard "+item.ID) != (state == "ready") ||
 				strings.Contains(text, "stacksmith resume") != (state == "ready") ||
 				strings.Contains(outcome, "sudo stacksmith-recover") != (state == "failed" || state == "uncertain") ||
-				strings.Contains(outcome, "stacksmith version") != (state == "applied") {
+				strings.Contains(outcome, "stacksmith -v") != (state == "applied") {
 				t.Fatal(state, out.String())
 			}
 		}

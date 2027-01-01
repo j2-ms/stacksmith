@@ -35,9 +35,9 @@ func rolloutTitle(x rollout.Progress, action string) string {
 	}
 }
 
-// Keep the selected hosts visible by default. Verbose output adds the
-// identifiers an operator can compare with Docker and each host's journal.
-func (p printer) rolloutHosts(x rollout.Progress, verbose, blocked bool) {
+// Show any remaining host plan IDs before a fresh batch or a stop
+// removes them from coordinator progress. Keep Docker IDs in verbose output.
+func (p printer) rolloutHosts(x rollout.Progress, verbose, showPlanIDs bool) {
 	for i, b := range x.Batch {
 		label := b.Host
 		if b.Host == x.Canary {
@@ -56,7 +56,7 @@ func (p printer) rolloutHosts(x rollout.Progress, verbose, blocked bool) {
 		if verbose && plan.ValidID.MatchString(b.PreviousID) {
 			p.raw("Previous container ID: " + b.PreviousID)
 		}
-		if (verbose || blocked || x.Pending != "") && (i != 0 || b.Host != x.Pending) && plan.ValidID.MatchString(b.PlanID) {
+		if (verbose || showPlanIDs || x.Pending != "") && (i != 0 || b.Host != x.Pending) && plan.ValidID.MatchString(b.PlanID) {
 			p.raw("Host plan ID: " + b.PlanID)
 		}
 	}
@@ -109,6 +109,9 @@ func (p printer) rolloutAction(x rollout.Progress, o options, action string) {
 	case action == "resume":
 		p.next("On the coordinator, verify without repeating the change", o.command("rollout", action)...)
 	case action == "next":
+		if len(x.Batch) > 0 {
+			p.text("Save the remaining host plan IDs privately before continuing. Unused reviews stay on the Agent hosts.")
+		}
 		label := "Review a fresh batch"
 		if x.Status == "verified" {
 			label = "After checking Portainer, review the next batch"

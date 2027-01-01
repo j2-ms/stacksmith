@@ -61,6 +61,9 @@ func (g *guide) collectInputs(s *base.Setup, agent bool) error {
 		fields = append(fields, "access")
 	} else if s.HasConfig() {
 		g.p.text("Keeping the saved settings for " + s.Config.Server + ".")
+		if agent && s.Config.Routing {
+			g.p.text("These settings include Traefik for local apps.")
+		}
 	} else if agent {
 		fields = append(fields, "server")
 	} else {
@@ -348,5 +351,9 @@ func (p printer) setupFiles(s *base.Setup) {
 		}
 		p.text(action + " (root, " + file.mode + ")")
 		p.raw(file.path)
+	}
+	if s.Config.Routing {
+		p.text("Keep the Cloudflare token for local routing (root, 0600)")
+		p.raw(base.TokenFile)
 	}
 }

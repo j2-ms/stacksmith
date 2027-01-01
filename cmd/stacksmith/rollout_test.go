@@ -115,6 +115,9 @@ func TestStopBetweenVerifiedBatches(t *testing.T) {
 		}
 		p.rollout(x, o)
 		message := strings.Join(strings.Fields(buf.String()), " ")
+		if strings.Contains(message, "host plan IDs") {
+			t.Fatal("no unused reviews remain", buf.String())
+		}
 		for _, want := range []string{"stop this rollout", "Verified Agents stay in place", "rollout next --inventory 'private fleet.yml'", "rollout discard:" + id + " --inventory 'private fleet.yml'"} {
 			if !strings.Contains(message, want) {
 				t.Errorf("missing %q at %d columns: %s", want, w, buf.String())
@@ -125,6 +128,54 @@ func TestStopBetweenVerifiedBatches(t *testing.T) {
 		p.rollout(x, o)
 		if strings.Contains(buf.String(), "discard:") || strings.Contains(buf.String(), "rollout next") {
 			t.Fatal(buf.String())
+		}
+	}
+}
+
+func TestRolloutShowsRemainingPlanIDsBeforeReplacingOrStoppingABatch(t *testing.T) {
+	for _, state := range []string{"expired", "changed coordinator", "after resume", "saved after resume"} {
+		x := rolloutPreview(t)
+		stale := x.Approval
+		x.Scope, x.Approval = "matched", ""
+		x.Discard = "rollout discard:" + plan.Digest("stop")
+		switch state {
+		case "expired":
+			x.Expired = true
+		case "changed coordinator":
+			x.ReviewChanged = true
+		default:
+			x.Status, x.Canary = "verified", "first"
+			if err := json.Unmarshal([]byte(`{"verified":[{"host":"first"}]}`), &x); err != nil {
+				t.Fatal(err)
+			}
+			x.Verified[0].PlanID = plan.Digest("verified")
+			if state == "after resume" {
+				x.Scope, x.Discard = "", ""
+			}
+		}
+		before := plan.Digest(x)
+		for _, width := range []int{20, 44, 80} {
+			for _, verbose := range []bool{false, true} {
+				o := options{args: []string{"rollout", "status"}, inventory: "selected.yml", verbose: verbose}
+				got := inspectionScreen(t, width, o, x, 0)
+				text := strings.Join(strings.Fields(got), " ")
+				id := "Host plan ID: " + x.Batch[0].PlanID
+				if strings.Count(got, id) != 1 || strings.Contains(got, stale) || strings.Contains(got, "approve:") ||
+					strings.Contains(got, x.Batch[0].PreviousID) != verbose || plan.Digest(x) != before {
+					t.Fatal(state, width, got)
+				}
+				last := "sudo stacksmith " + x.Discard + " --inventory selected.yml"
+				if state == "after resume" {
+					last = "sudo stacksmith rollout status --verbose --inventory selected.yml"
+				}
+				for _, part := range []string{id, "Save the remaining host plan IDs", "Unused reviews stay on the Agent hosts",
+					"sudo stacksmith rollout next --inventory selected.yml", last} {
+					var ok bool
+					if _, text, ok = strings.Cut(text, part); !ok {
+						t.Fatal(state, width, part, got)
+					}
+				}
+			}
 		}
 	}
 }

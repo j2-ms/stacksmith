@@ -289,16 +289,24 @@ func (c coordinator) verify(ctx context.Context, p *Progress) error {
 	if err != nil {
 		return err
 	}
-	p.Verified = append(p.Verified, verified{x.Host, a.ID, x.PlanID, c.now().UTC()})
-	p.Pending = ""
-	p.Batch = p.Batch[1:]
-	p.Status = "verified"
-	p.Next = "rollout next"
-	if len(p.Verified) == len(c.config.Endpoints) {
-		p.Status = "complete"
-		p.Next = "rollout status"
+	// A failed save may have replaced the progress file before the audit
+	// failed. Keep the pending host and its plan visible to the caller
+	// until the entire write succeeds. Only status can tell what survived.
+	next := *p
+	next.Verified = append(next.Verified, verified{x.Host, a.ID, x.PlanID, c.now().UTC()})
+	next.Pending = ""
+	next.Batch = next.Batch[1:]
+	next.Status = "verified"
+	next.Next = "rollout next"
+	if len(next.Verified) == len(c.config.Endpoints) {
+		next.Status = "complete"
+		next.Next = "rollout status"
 	}
-	return c.save(*p)
+	if err := c.save(next); err != nil {
+		return ReviewError(fmt.Sprintf("The Agent on %s passed verification. Could not confirm that the coordinator saved this result.", x.Host))
+	}
+	*p = next
+	return nil
 }
 
 func (c coordinator) approve(ctx context.Context, p *Progress, id string) error {

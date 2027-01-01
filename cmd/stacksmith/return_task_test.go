@@ -117,7 +117,7 @@ func TestReturnProvidesOnlyTheOriginalSafeNextStep(t *testing.T) {
 		}
 		item.Action, item.Target = "update", "cli"
 		if got := render(false); !strings.Contains(got, "\nsudo stacksmith-recover\n") ||
-			strings.Contains(got, "stacksmith doctor") || strings.Contains(got, "stacksmith version") {
+			strings.Contains(got, "stacksmith doctor") || strings.Contains(got, "stacksmith -v") {
 			t.Fatal(got)
 		}
 		item.Action, item.Target = "uninstall", "all"
@@ -131,6 +131,39 @@ func TestReturnProvidesOnlyTheOriginalSafeNextStep(t *testing.T) {
 		if got := render(false); !strings.Contains(got, "sudo grep -F "+item.ID) ||
 			!strings.Contains(got, "\nls -ld /usr/local/bin/stacksmith\n") || strings.Contains(got, "sudo stacksmith") {
 			t.Fatal(got)
+		}
+	}
+}
+
+func TestBothWaysOfOpeningARecordKeepReadOnlyChecks(t *testing.T) {
+	for _, tc := range []struct{ action, target, status, want string }{
+		{"update", "cli", "applied", "-v"},
+		{"maintenance", "update", "applied", "status"},
+		{"adopt", "agent", "failed", "doctor"},
+		{"update", "", "expired", "plan update --help"},
+		{"update", "server", "expired", "update server --help"},
+		{"update", "cli", "expired", "update cli --help"},
+		{"maintenance", "update-server", "expired", "maintenance update-server --help"},
+		{"uninstall", "purge", "expired", "uninstall all --purge --help"},
+	} {
+		for _, view := range []bool{false, true} {
+			item := control.WorkItem{ID: plan.Digest(tc), Host: "cedar", Action: tc.action, Target: tc.target, Status: tc.status, Marker: "absent", Journal: "absent"}
+			if tc.status != "expired" {
+				item.Journal, item.Marker = tc.status, "present"
+			}
+			var out bytes.Buffer
+			g := simulatedTask(t, &out, "")
+			g.run = func(_ context.Context, o options) (any, int, error) {
+				if !slices.Equal(o.args, []string{"work", item.ID}) {
+					t.Fatal("unexpected change", o)
+				}
+				return savedList(item), 0, nil
+			}
+			if err := g.inspectChoice(savedList(item), item, view); err != nil ||
+				strings.Count(out.String(), "\nstacksmith "+tc.want+"\n") != 1 ||
+				strings.Contains(out.String(), "\nstacksmith update --help\n") || strings.Contains(out.String(), "apply --plan") {
+				t.Fatal(tc, view, err, out.String())
+			}
 		}
 	}
 }

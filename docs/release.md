@@ -418,7 +418,8 @@ The offline check takes a shared, nonblocking host lock and compares the live fi
 | --- | --- |
 | Applied receipt agrees with the new file or removed path (exit 0) | Confirm this is the intended host and review the service impact. |
 | Stopped before dispatch, rename or unlink and the original file is live (exit 2) | The plan is consumed. No interruption needs reconciliation for this ID. Resolve the cause before reviewing a fresh plan. A recovery copy may exist after a stopped update. |
-| Other failed, unused or incomplete operation (exit 2) | The observed old, new or absent path and crash durability are separate facts. A directory sync can fail after rename or unlink. Check the filesystem and [reconcile any interruption](#reconcile-interrupted-work-before-removal). |
+| Review discarded or no start recorded, with the original file still installed (exit 2) | No change is recorded from this review. A discarded review cannot be used again. If you expected an update, confirm the host and ID before acting. |
+| Other failed or incomplete operation (exit 2) | The observed old, new or absent path and crash durability are separate facts. A directory sync can fail after rename or unlink. Check the filesystem and [reconcile any interruption](#reconcile-interrupted-work-before-removal). |
 | Unknown bytes, unsafe path, conflicting evidence or unavailable check (exit 1) | Stop and preserve the evidence. [Ask for help privately](../SECURITY.md) if needed. |
 
 ## Interruption and rollback

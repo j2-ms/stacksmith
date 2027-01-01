@@ -623,8 +623,17 @@ def restore(lock, pointer, info):
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     # Do not accept the approval for different files, work or a new host.
     check_lock(lock)
-    with redirect_stdout(io.StringIO()):
-        check(inspect() == (pointer, info), "The selected update or newer work changed while you decided.")
+    try:
+        with redirect_stdout(io.StringIO()):
+            selected = inspect()
+    except SystemExit as stop:
+        # An incomplete receipt has a normal diagnostic on stdout, which
+        # this second check suppresses to avoid repeating the review.
+        if stop.code == 2:
+            print("Restore stopped. The update is no longer confirmed. Check again on this host\n" + command,
+                  file=sys.stderr)
+        raise
+    check(selected == (pointer, info), "The selected update or newer work changed while you decided.")
     check_lock(lock)
     publish(reviews / (key + ".restoring"), encode(pointer))
     with tempfile.TemporaryDirectory(dir=live.parent, prefix=".stacksmith-restore.") as temp:
@@ -750,7 +759,8 @@ def main(args):
         print("Unknown option. Check the available commands\nstacksmith-recover --help", file=sys.stderr)
         sys.exit(2)
     if os.geteuid() != 0:
-        sys.exit("Administrator access required. Check the original Linux host\n" + command)
+        suffix = " history ID" if history else " " + args[0] if args in (["export"], ["restore"]) else ""
+        sys.exit("Administrator access required on the original Linux host\n" + command + suffix)
     if sys.version_info < (3, 10):
         sys.exit("Ask the administrator for Python 3.10 or newer.")
     for path in (Path("/"), Path("/usr"), Path("/usr/local"), live.parent, Path("/var"), Path("/var/lib")):
@@ -778,10 +788,12 @@ def main(args):
         else:
             check(inspect(proving=True)["id"] == key)
         return
-    if not args or history:
-        if not protected(state, directory=True, optional=True) or not protected(reviews, directory=True, optional=True):
-            print("No update review here. If you expected one, check the original host and journal.")
-            sys.exit(2)
+    if not protected(state, directory=True, optional=True) or not protected(reviews, directory=True, optional=True):
+        message = "No update review here. If you expected one, check the original host and journal."
+        if args in (["restore"], ["export"]):
+            sys.exit(message)
+        print(message)
+        sys.exit(2)
     with locked(args == ["restore"]) as lock:
         protected(reviews, directory=True)
         if args == ["export"]:
@@ -810,7 +822,7 @@ def main(args):
             restore(lock, *result)
         elif result:
             print("\nAfter matching the host and full ID to your review, check startup as your usual user")
-            print("stacksmith -v")
+            print("stacksmith --version" if re.fullmatch(r"v0\.[0-4]\.[0-9]+", result[1]["tag"]) else "stacksmith -v")
             print("Paths and hashes (keep private)\n" + command + " export")
             print("If startup fails, check", result[1]["current"], "can read your settings and data before restoring")
             print(command + " restore")

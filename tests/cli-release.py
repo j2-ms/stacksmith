@@ -831,9 +831,9 @@ exec /usr/bin/sync "$@"
         self.assertIn("did not attempt", text)
         self.assertIn("Do not replay", text)
         self.assertNotIn("may have changed", text)
-        output = self.check_evidence(self.save_tool(old), plan, digest(live), proposed, 2)
-        self.assertIn(f"Stopped before {step}", output)
-        self.assertNotIn("reconcile", output)
+        output = self.check_evidence(self.save_tool(old), plan, digest(live), proposed, 2,
+                                     no_change=f"Stopped before {step}")
+        self.assertIn("Do not replay", output)
         self.cli("apply", "--plan", plan, ok=False)
         return failure["message"]
 
@@ -1213,7 +1213,7 @@ exec /usr/bin/sync "$@"
         self.assertEqual(digest(directory / "install.sh"), digest(fixtures / tag / "install.sh"))
         return directory
 
-    def check_evidence(self, directory, plan, before, after, code=0):
+    def check_evidence(self, directory, plan, before, after, code=0, *, no_change=None):
         def snapshot():
             files = [live, self.prev, *directory.iterdir(), state / "operations.jsonl",
                      state / "lock", *(state / "plans").iterdir()]
@@ -1228,9 +1228,16 @@ exec /usr/bin/sync "$@"
         self.assertNotIn("Traceback", proc.stderr)
         self.assertNotIn("example.invalid", proc.stdout + proc.stderr)
         self.assertFalse(Path("/executed").exists())
+        if code != 1:
+            self.assertEqual(proc.stderr, "")
         if code == 0:
             self.assertIn("Applied receipt agrees", proc.stdout)
-        if code == 2:
+        elif no_change:
+            self.assertEqual(code, 2)
+            self.assertIn(no_change, proc.stdout)
+            for warning in ("Durability unconfirmed", "reconcile", "Outcome:", "Journal:"):
+                self.assertNotIn(warning, proc.stdout)
+        elif code == 2:
             self.assertIn("Durability unconfirmed", proc.stdout)
         self.assertEqual(snapshot(), original)
         return proc.stdout + proc.stderr
@@ -1380,17 +1387,50 @@ exec /usr/bin/sync "$@"
             shutil.copyfile(fixtures / old / native, payload)
             sign_fixture(old)
 
+    def test_offline_interrupt_while_entering_the_review(self):
+        directory = self.save_tool(old)
+        with self.terminal(["/bin/bash", "-p", directory / "install.sh", "--offline"], width=20) as term:
+            term.expect("Reviewed plan ID", error=True)
+            term.process.send_signal(signal.SIGINT)
+            term.expect("Offline check interrupted", error=True)
+            term.finish(130)
+            self.assertNotIn(b"Traceback", term.transcript[term.stderr])
+            term.record("interrupt the signed offline check")
+        self.assertFalse(live.exists() or state.exists())
+
+    def test_offline_discarded_removal_still_checks_the_installed_file(self):
+        directory = self.save_tool(old)
+        self.install()
+        before = digest(live)
+        plan = self.cli("uninstall", "cli")["id"]
+        self.assertEqual(self.cli("work", "discard", plan)["items"][0]["status"], "discarded")
+        output = self.check_evidence(directory, plan, before, "-", 2, no_change="Review discarded. No start recorded.")
+        self.assertIn("CLI removal", output)
+        self.assertIn("Live file: old", output)
+        live.unlink()  # A discarded review cannot explain a missing file.
+        conflict = self.check_evidence(directory, plan, before, "-", 1)
+        self.assertIn("Path changed without a consumed marker", conflict)
+        self.assertNotIn("Review discarded", conflict)
+
     def test_offline_interrupted_rename_and_conflicting_evidence(self):
         directory = self.save_tool(old)
         self.install()
         plan = self.plan()
         before, after = (digest(fixtures / t / native) for t in (old, new))
-        self.assertIn("Live file: old", self.check_evidence(directory, plan, before, after, 2))
+        unused = self.check_evidence(directory, plan, before, after, 2, no_change="No start recorded for this review.")
+        self.assertIn("CLI update", unused)
+        self.assertIn("Live file: old", unused)
+        self.assertNotIn("discarded", unused)
+        self.assertNotIn(str(self.prev), unused)
         self.cli("apply", "--plan", plan)
         journal = state / "operations.jsonl"
         start, end = journal.read_bytes().splitlines(keepends=True)
         live.chmod(0o644)
-        self.assertIn("Live file: new", self.check_evidence(directory, plan, before, after))
+        applied = self.check_evidence(directory, plan, before, after)
+        self.assertIn("Live file: new", applied)
+        self.assertNotIn("Journal: applied", applied)
+        self.assertIn(str(live), applied.splitlines())
+        self.assertIn(str(self.prev), applied.splitlines())
         journal.write_bytes(start)  # Lose the final receipt after rename.
         self.assertIn("Journal: started", self.check_evidence(directory, plan, before, after, 2))
         journal.write_bytes(b"")
@@ -1399,6 +1439,8 @@ exec /usr/bin/sync "$@"
         output = self.check_evidence(directory, plan, before, after, 2)
         self.assertIn("Live file: new", output)
         self.assertIn("Journal: failed", output)
+        self.assertNotIn("Outcome:", output)
+        self.assertIn("Do not replay", output)
         for invalid in (start + end[:-1], end, start + end + end, start + end.replace(b'"cli"', b'"other"')):
             journal.write_bytes(invalid)
             self.check_evidence(directory, plan, before, after, 1)
@@ -1984,7 +2026,7 @@ exec /usr/bin/sync "$@"
         with self.terminal(["stacksmith", "apply", "--plan", plan]) as term:
             term.finish()
             receipt = term.transcript[term.stdout].decode().replace("\r", "")
-            self.assertEqual(receipt.strip(), f"Stacksmith {new} installed.")
+            self.assertEqual(" ".join(receipt.split()), f"Stacksmith {new} installed. Offline recovery ready.")
             self.assertNotIn("> ", receipt)
         self.check_live(new)
         self.cli("apply", "--plan", plan, ok=False)

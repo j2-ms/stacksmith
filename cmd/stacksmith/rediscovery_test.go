@@ -205,3 +205,68 @@ func TestChangedSetupCannotClaimAValidPlan(t *testing.T) {
 		t.Fatal(err, out.String())
 	}
 }
+
+func TestStaleAgentReviewOffersOnlyAnExplicitNewPreview(t *testing.T) {
+	const server = "admin.mydomain.test"
+	for _, tc := range []struct {
+		name, config string
+		changed      bool
+		err          error
+	}{
+		{"default", "", false, plan.ErrChanged},
+		{"custom forwarding", "/private/agent settings.yml", false, plan.ErrChanged},
+		{"different review", "", true, plan.ErrChanged},
+		{"already consumed", "/private/agent settings.yml", false, errors.New("plan already consumed")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := plan.Request{Action: "join", Target: server, Config: tc.config}
+			impact := plan.Impact{}
+			if tc.config != "" {
+				impact.Changes = []string{"Forward Tailscale TCP 9001."}
+			}
+			x := plan.New(time.Now(), req, discovery.Snapshot{Host: "cedar"}, "previous review", impact)
+			item := savedItem(x)
+			item.Config, item.Source = tc.config, req
+			var out bytes.Buffer
+			g := simulatedTask(t, &out, "yes\n", freshAnswer{"Recheck on cedar?", "y\njoin\ny\n"})
+			reads, checks := 0, 0
+			g.run = func(_ context.Context, o options) (any, int, error) {
+				reads++
+				if tc.config == "" || reads != 1 || len(o.args) != 2 || o.args[0] != "work" || o.args[1] != item.ID {
+					t.Fatal("unexpected dispatch", o)
+				}
+				return savedList(item), 0, nil
+			}
+			g.recheck = func(_ context.Context, id, build string) (plan.Plan, error) {
+				checks++
+				if id != item.ID || build != version || !strings.Contains(out.String(), server+" over HTTPS") {
+					t.Fatal("recheck without the original destination", id, out.String())
+				}
+				if tc.changed {
+					return withChangedInputs(x), tc.err
+				}
+				return x, tc.err
+			}
+			if err := g.resumeSetup(item); !errors.Is(err, applyFailed) || checks != 1 || (reads == 1) != (tc.config != "") {
+				t.Fatal(err, checks, reads, out.String())
+			}
+			got := out.String()
+			if strings.Contains(got, "stacksmith setup") || strings.Contains(got, "apply --plan") {
+				t.Fatal(got)
+			}
+			if tc.changed || !errors.Is(tc.err, plan.ErrChanged) {
+				if strings.Contains(got, "stacksmith join") || !strings.Contains(got, "sudo stacksmith work "+item.ID) {
+					t.Fatal(got)
+				}
+				return
+			}
+			want := "sudo stacksmith join " + server
+			if tc.config != "" {
+				want += " --config '" + tc.config + "'"
+			}
+			if !strings.Contains(got, "\n"+want+" --plan\n") || !strings.Contains(got, "save a new Agent review") {
+				t.Fatal(got)
+			}
+		})
+	}
+}

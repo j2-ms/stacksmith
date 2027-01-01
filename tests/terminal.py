@@ -825,6 +825,55 @@ sys.exit(2)
             self.assertNotIn("untrusted remote stderr", result.stdout)
             self.assertEqual(len(self.log.read_text().splitlines()), 1)
 
+    def test_remote_recovery_requires_the_receipt_before_ssh(self):
+        for destination in (["--host", "compute"], ["--fleet"]):
+            with Terminal([self.cli, "plan", "recover", "portainer", *destination, "--inventory", self.inv],
+                          {**self.env, "TERM": "dumb"}, 44) as term:
+                term.finish(1)
+                error = " ".join(term.transcript[term.stderr].decode().split())
+                self.assertIn("APP@SNAPSHOT", error)
+                self.assertIn("independent backup receipt", error)
+                self.assertFalse(term.transcript[term.stdout])
+                self.assert_offline()
+
+    def test_interrupted_fleet_preview_accounts_for_every_host(self):
+        fixture = subprocess.run([self.helper, "-test.run=^TestSavedPlanFixture$"],
+                                 env={**self.env, "STACKSMITH_TEST_PLAN": "1"},
+                                 text=True, capture_output=True, check=True, timeout=15)
+        saved = json.loads(fixture.stdout.splitlines()[0])
+        calls = self.log.with_name("preview-calls")
+        env = {**self.env, "SAVED_PLAN": json.dumps(saved), "CALLS": str(calls), "TERM": "dumb"}
+        ready = Path(str(calls) + ".ready")
+        inventory = self.inv.with_name("partial.yml")
+        inventory.write_text(self.inv.read_text().replace("operator@lost", "operator@busy") +
+                             "  tail: {address: operator@tail, role: agent}\n")
+        for machine in (False, True):
+            calls.write_text("")
+            ready.unlink(missing_ok=True)
+            args = [self.cli, "plan", "adopt", "--component", "maintenance", "--fleet", "--inventory", inventory]
+            if machine:
+                args.append("--json")
+            with Terminal(args, env, 44) as term:
+                deadline = time.monotonic() + 10
+                while not ready.exists():
+                    self.assertLess(time.monotonic(), deadline)
+                    time.sleep(0.02)
+                term.process.send_signal(signal.SIGINT)
+                term.finish(1)
+                out, error = (s.decode() for s in term.transcript.values())
+                self.assertEqual(len(calls.read_text().splitlines()), 2)
+                self.assertNotIn(saved["id"], out + error)
+                if machine:
+                    self.assertIn("error", json.loads(out))
+                    self.assertFalse(error)
+                else:
+                    self.assertFalse(out)
+                    for fact in ("Review saved: compute", "Review unconfirmed: lost", "Not contacted: tail",
+                                 "sudo stacksmith work --verbose"):
+                        self.assertIn(fact, " ".join(error.split()))
+                    self.assertNotIn("apply --plan", error)
+                    term.record("fleet preview interrupted after one host")
+
     def test_named_host_plan(self):
         fixture = subprocess.run([self.helper, "-test.run=^TestSavedPlanFixture$"],
                                  env={**self.env, "STACKSMITH_TEST_PLAN": "1"},
