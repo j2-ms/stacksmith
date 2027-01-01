@@ -1506,7 +1506,12 @@ exec /usr/bin/sync "$@"
                 live.with_name("stacksmith-extra"), Path("/srv/test-volume/data")]
         for path in data:
             path.parent.mkdir(parents=True, exist_ok=True)
+            self.assertFalse(path.exists() or path.is_symlink())
             path.write_text("unrelated-private-data")
+            if not path.is_relative_to(state):
+                # tearDown archives state. Keep unrelated fixture files
+                # out of the next simulated host's removal inventory.
+                self.addCleanup(path.unlink)
             path.chmod(0o600)
         retained = {p: (p.stat().st_ino, digest(p)) for p in [self.prev, *data]}
         audit = journal.read_bytes()

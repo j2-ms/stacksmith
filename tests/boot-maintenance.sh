@@ -4,8 +4,12 @@
 set -euo pipefail
 [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted &&
    ${RUNNER_OS:-} == Linux && ${CI:-} == true && $EUID != 0 ]] || exit 1
-guest=$(sudo mktemp -d /var/tmp/stacksmith-boot.XXXXXXXX)
-trap 'sudo rm -rf -- "$guest"' EXIT
+# The dynamic filter user must be able to traverse the guest root.
+# Keep the surrounding workspace private on the hosted runner.
+scratch=$(sudo mktemp -d /var/tmp/stacksmith-boot.XXXXXXXX)
+trap 'sudo rm -rf -- "$scratch"' EXIT
+guest=$scratch/rootfs
+sudo mkdir -m 0755 "$guest"
 units=$guest/etc/systemd/system
 timer=stacksmith-maintenance.timer
 assets=internal/maintenance/assets
@@ -84,6 +88,12 @@ fi
 if [[ ! -f /filter-boot ]]; then
   # Real systemd socket activation and filter process. Docker is a local
   # empty inventory in this guest, completely separate from the runner.
+  filter_diagnostics() {
+    echo "Filter check stopped at line $1" >&2
+    systemctl show --no-pager -p Id,LoadState,ActiveState,Result,ExecMainStatus \
+      docker.service stacksmith-filter.socket stacksmith-filter.service >&2
+  }
+  trap 'filter_diagnostics "$LINENO"' ERR
   systemctl start docker.service
   for ((i=0; i<50; i++)); do
     [[ -S /run/docker.sock ]] && break
@@ -152,6 +162,9 @@ from http.server import BaseHTTPRequestHandler
 from socketserver import UnixStreamServer
 
 class Engine(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass  # Local Unix socket clients have no IP address to log.
+
     def do_GET(self):
         data = {"/version": b'{"ApiVersion":"1.44"}', "/v1.44/containers/json?all=1": b'[]', "/_ping": b'OK'}
         if self.path not in data:
