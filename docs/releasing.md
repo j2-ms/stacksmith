@@ -59,7 +59,7 @@ The workflow builds on a read-only runner, signs on a separate OIDC-enabled runn
 
 ## Try a candidate, then decide on promotion
 
-Use one fresh numeric tag for the entire trial. For example, a candidate for `v0.7.0` reports `v0.7.0` even before promotion. The public GitHub release shows **Pre-release**. The tag, release ID, embedded version, commit, signing workflow identity and twelve uploaded files stay the same on promotion. Any correction needs a higher version, a new tag, fresh approval and another trial.
+Use one fresh numeric tag for the entire trial. For example, a candidate for the fictional version `v1.2.4` reports `v1.2.4` even before promotion. The public GitHub release shows **Pre-release**. The tag, release ID, embedded version, commit, signing workflow identity and twelve uploaded files stay the same on promotion. Any correction needs a higher version, a new tag, fresh approval and another trial.
 
 ### Before publishing
 

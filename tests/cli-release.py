@@ -535,9 +535,9 @@ class Release(unittest.TestCase):
         return self.terminal(["/bin/bash", "-p", "-c", self.save if save else self.bootstrap])
 
     def test_same_readme_command_follows_stable_across_the_release(self):
-        # Change only the published records, as on two fresh hosts on either
-        # side of publication. A v0.4.0 CLI does not have a setup command.
-        for tag in (current, v050, candidate):
+        # Same launcher before and after the signed installer adds recovery.
+        helper = live.with_name("stacksmith-recover")
+        for tag in (current, v050, candidate, new):
             with self.subTest(tag=tag):
                 self.publish(tag)
                 with self.launcher() as term:
@@ -548,6 +548,11 @@ class Release(unittest.TestCase):
                 self.assertIn(f"Installed Stacksmith {tag}\n{live}\n", out)
                 self.assertIn("\nhash -r\ntype -a stacksmith\n", out)
                 self.check_live(tag)
+                if tag == new:
+                    self.assertIn("\nsudo stacksmith-recover\n", out)
+                    self.assertEqual(digest(helper), digest(fixtures / "recover"))
+                else:
+                    self.assertFalse(helper.exists())
                 if tag == current:
                     self.assertIn("\nstacksmith --version\nstacksmith status\n", out)
                     self.assertNotIn("stacksmith setup", out)
@@ -555,7 +560,7 @@ class Release(unittest.TestCase):
                     self.assertIn("\nstacksmith setup\n", out)
                     self.assertIn("\nstacksmith\n", out)
                     help_text = subprocess.check_output([live], text=True, timeout=10)
-                    self.assertIn("stacksmith setup\n", help_text)
+                    self.assertRegex(help_text, r"stacksmith setup\s")
                     self.assertIn("stacksmith --help --verbose\n", help_text)
                 self.assertFalse(state.exists())
                 live.unlink()

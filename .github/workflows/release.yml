@@ -304,16 +304,6 @@ jobs:
           sha256sum stacksmith-linux-amd64 stacksmith-linux-arm64 | cmp - SHA256SUMS
           source="https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA"
           guide="$source/docs/release.md"
-          updating=
-          if [[ "$GITHUB_REF_NAME" == v0.6.0 ]]; then
-            updating="
-
-          **Updating** — [Save the recovery tool]($guide#save-the-recovery-tool) first. On v0.5.0, use \`stacksmith update\` for a stable CLI update. For earlier versions, [check the migration instructions]($guide#before-upgrading). This stable release adds support for a later [one-time CLI trial]($guide#try-one-cli-candidate) on an existing installation. Ordinary updates skip prereleases. No trial or service upgrade starts automatically."
-          elif [[ "$GITHUB_REF_NAME" != v0.5.0 ]]; then
-            updating="
-
-          **Recover after a disconnect** — On v0.5.0 or v0.6.0, [prepare your first update]($guide#prepare-the-first-update) before replacing the CLI. Use \`stacksmith resume\` for that saved plan. For earlier versions, [check the migration instructions]($guide#before-upgrading). New installs include offline recovery. Later \`stacksmith update\` runs prepare it automatically. Services stay up. Save an independent copy of the review privately. If the CLI cannot start, run \`sudo stacksmith-recover\` on the same host for a read-only check. [Restoring the previous CLI]($guide#interruption-and-rollback) requires a separate decision."
-          fi
           if [[ "$GITHUB_REF_NAME" == v0.5.0 ]]; then
             highlights="**New in v0.5.0** — Run \`stacksmith\` for the version and common tasks. Use \`stacksmith setup\` to prepare a Linux host for Portainer over HTTPS. Run \`stacksmith update\` to review a signed stable CLI update. For services on that host, use \`stacksmith upgrade\`. A one-time upgrade checks managed images and can offer a separately approved [Portainer backup]($source/internal/recovery/README.md#operation-and-verification) before Server replacement. Applications and schedules stay in place.
 
@@ -329,9 +319,23 @@ jobs:
 
           **First sign-in** — Saving settings and installing services are separate decisions. Both default to no. For a new Server, set a temporary password privately after approving installation. Sign in as \`admin\`, change it under **My account** and verify the Docker hostname before deploying. Explicit apply and automation still generate the initial password.
 
-          **Returning** — After a disconnect or [CLI reinstall]($guide#verify-removal-and-reinstall), run \`stacksmith setup\` again. Check retained services before resuming management. Keep private files and volumes in place. Existing IP lists still work. Earlier CLIs cannot read a file containing the new \`browserDevices\` and \`accessHost\` fields. Preserve the reviewed configuration if you roll the CLI back."
+          **Returning** — After a disconnect or [CLI reinstall]($guide#verify-removal-and-reinstall), run \`stacksmith setup\` again. Check retained services before resuming management. Keep private files and volumes in place. Existing IP lists still work. Earlier CLIs cannot read a file containing the new \`browserDevices\` and \`accessHost\` fields. Preserve the reviewed configuration if you roll the CLI back.
+
+          **Updating** — [Save the recovery tool]($guide#save-the-recovery-tool) first. On v0.5.0, use \`stacksmith update\` for a stable CLI update. For earlier versions, [check the migration instructions]($guide#before-upgrading). This stable release adds support for a later [one-time CLI trial]($guide#try-one-cli-candidate) on an existing installation. Ordinary updates skip prereleases. No trial or service upgrade starts automatically."
+          elif [[ "$GITHUB_REF_NAME" == v0.7.0 ]]; then
+            highlights="**New in v0.7.0** — Plans created with this version have no decision deadline. Use [\`stacksmith resume\`]($source/docs/work.md#continue-a-task) to pick up a saved change. Stacksmith rechecks the host before acting. If the CLI or services are already current, the interactive check finishes without asking for approval.
+
+          **Updating from v0.5.0 or v0.6.0** — Check \`sudo stacksmith work\` and [prepare the first update]($guide#prepare-the-first-update). Wait for **Recovery ready**, [save the review privately]($guide#keep-an-independent-review) and select that exact update in \`stacksmith resume\`. This first update plan still expires after 15 minutes. [Earlier versions]($guide#before-upgrading) have separate instructions.
+
+          **Interrupted CLI update** — Run \`sudo stacksmith-recover\` on the original host. This read-only check works offline even if the CLI cannot start. Stop if the files and receipt disagree. A [separate restore]($guide#interruption-and-rollback) replaces only the executable. **v0.6.0 and earlier cannot read v2 reviews**, even unused or discarded ones. Check compatibility before going back.
+
+          **Scripts** — [Migrate \`inspect\` and \`doctor LOGIN\`]($source/docs/operators.md#migrate-pre-install-scripts). They now exit 1 before connecting. Update scripts, workstations and rollout coordinators to read [v2 plans]($source/docs/work.md#scripts) before requesting new previews. Health reports and receipts remain v1. [\`export --host\`]($source/docs/operators.md#reuse-an-export) now keeps unselected hosts in the inventory.
+
+          **Services and data** — New installs include offline recovery. Once on v0.7.0, \`stacksmith update\` prepares recovery automatically. [\`stacksmith upgrade\`]($source/internal/maintenance/README.md#upgrade-this-host) checks images and managed Compose settings. A settings change alone can restart a service. [\`stacksmith uninstall\`]($source/docs/uninstall.md) checks dependencies before removing the CLI, services or both. It keeps private data unless you separately approve erasure."
           else
-            highlights="Run \`stacksmith\` in a terminal for the version and common tasks or \`stacksmith setup --help\` for one task. On an installed Linux host you can preview a signed CLI update or check what would block removal."
+            highlights="Run \`stacksmith\` in a terminal for the version and common tasks or \`stacksmith setup --help\` for one task. On an installed Linux host you can preview a signed CLI update or check what would block removal.
+
+          **Recover after a disconnect** — On v0.5.0 or v0.6.0, [prepare your first update]($guide#prepare-the-first-update) before replacing the CLI. Use \`stacksmith resume\` for that saved plan. For earlier versions, [check the migration instructions]($guide#before-upgrading). New installs include offline recovery. Later \`stacksmith update\` runs prepare it automatically. Services stay up. Save an independent copy of the review privately. If the CLI cannot start, run \`sudo stacksmith-recover\` on the same host for a read-only check. [Restoring the previous CLI]($guide#interruption-and-rollback) requires a separate decision."
           fi
           flags=()
           channel=
@@ -346,20 +350,22 @@ jobs:
           cat > "$RUNNER_TEMP/notes.md" <<EOF
           ${channel}Set up Portainer over HTTPS on your own Linux host. Stacksmith prepares and maintains the host. Use Portainer to deploy your apps.
 
-          Sign in to the Linux host using your usual method and run \`stacksmith status\` or \`stacksmith doctor\` there. For installed hosts, use [ordinary SSH and a private inventory]($source/docs/operators.md#inspect-a-fleet). [Migrate older commands]($source/docs/operators.md#first-look-before-installation) before updating scripts.
+          **New host?** [Install the stable CLI]($source/README.md#install-the-cli), then run \`stacksmith setup\` to [sign in to Portainer]($source/README.md#sign-in-to-portainer).
 
-          ${highlights}${updating}
+          **Already installed?** Sign in to the Linux host and run \`stacksmith status\` or \`stacksmith doctor\` there. For several hosts, use [ordinary SSH and a private inventory]($source/docs/operators.md#inspect-a-fleet).
+
+          ${highlights}
 
           **Compatibility** — Signed builds for Linux AMD64 and ARM64. Build from source for Windows and macOS workstations. Host changes require authorized Linux root access. Finish outstanding work first and review fresh plans after replacing the executable. The CLI update leaves services and stored data in place.
 
           **Fleet compatibility** — Human output can change. Use the [JSON contract]($source/docs/operators.md#agent-contract) for scripts. For \`status --fleet\` and \`discover --fleet\`, a hostname or observed role that differs from the inventory fails that row and the command with exit 1. Other hosts' results remain available. A matching host with Docker unavailable and an unknown role stays partial (exit 2).
 
-          [First install]($guide#first-install) · [First check]($guide#first-check) · [Workstation builds]($source/CONTRIBUTING.md#build-and-test) · [Upgrade]($guide#update-the-cli) · [Check the installed file]($guide#check-the-installed-file) · [Rollback]($guide#interruption-and-rollback) · [Uninstall and reinstall]($guide#uninstall-the-cli) · [Get help]($guide#troubleshooting) · [Contribute]($source/CONTRIBUTING.md)
+          [First install]($guide#first-install) · [First check]($guide#first-check) · [Workstation builds]($source/CONTRIBUTING.md#build-and-test) · [Update the CLI]($guide#update-the-cli) · [Check the installed file]($guide#check-the-installed-file) · [Rollback]($guide#interruption-and-rollback) · [Uninstall and reinstall]($guide#uninstall-the-cli) · [Get help]($guide#troubleshooting) · [Contribute]($source/CONTRIBUTING.md)
 
           Reviewed commit $GITHUB_SHA. For strict selection, confirm the tag and full commit independently. Verify install.sh before execution.
           EOF
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
-            "${flags[@]}" --title "Stacksmith Core $GITHUB_REF_NAME" \
+            "${flags[@]}" --title "Stacksmith $GITHUB_REF_NAME" \
             --generate-notes --notes-file "$RUNNER_TEMP/notes.md" \
             install.sh{,.sigstore.json} stacksmith-linux-amd64{,.sigstore.json} stacksmith-linux-arm64{,.sigstore.json} \
             SHA256SUMS{,.sigstore.json} LICENSE{,.sigstore.json} NOTICE{,.sigstore.json}

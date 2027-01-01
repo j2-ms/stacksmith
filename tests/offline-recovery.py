@@ -225,6 +225,11 @@ def migrate_update(case, published, current, successor):
     # successor, rather than anything from the next download, migrates it.
     first = prepare_first(case, published)
     case.check_live(current)
+    case.check_licenses()
+    # Confirm the update receipt from the published client before saving v2 work.
+    item, = case.cli("work", first["id"])["items"]
+    case.assertEqual((item["id"], item["status"], item["expires"]),
+                     (first["id"], "applied", first["expires"]))
     earlier = retained_tool(case)
     evidence = reviews / (first["id"] + ".json")
     original = {p: identity(p) for p in (case.prev, evidence)}

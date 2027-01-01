@@ -202,11 +202,35 @@ class Docs(unittest.TestCase):
         for other in ("v0.5.0", "v0.6.1"):
             self.assertNotIn("New in v0.6.0", self.render_introduction(other))
 
+    @unittest.skipUnless(shutil.which("bash"), "Bash required to render the release introduction")
+    def test_v070_upgrade_and_breaking_changes(self):
+        notes = self.render_introduction("v0.7.0")
+        self.assertIn("New in v0.7.0", notes)
+        self.assertNotIn("New in v0.6.0", notes)
+        self.assertNotIn("Pre-release", notes)
+        steps = ("README.md#install-the-cli", "`stacksmith setup`", "README.md#sign-in-to-portainer",
+                 "Updating from v0.5.0 or v0.6.0", "prepare-the-first-update", "Recovery ready",
+                 "keep-an-independent-review", "`stacksmith resume`", "15 minutes", "`sudo stacksmith-recover`")
+        remaining = notes
+        for step in steps:
+            self.assertIn(step, remaining)
+            remaining = remaining.split(step, 1)[1]
+        for expected in ("v0.6.0 and earlier cannot read v2 reviews", "discarded", "no decision deadline",
+                         "`inspect`", "`doctor LOGIN`", "exit 1 before connecting", "migrate-pre-install-scripts",
+                         "docs/work.md#scripts", "`stacksmith upgrade`", "upgrade-this-host", "Compose",
+                         "`stacksmith uninstall`", "docs/uninstall.md"):
+            self.assertIn(expected, notes)
+        for other in ("v0.6.0", "v0.7.1"):
+            other_notes = self.render_introduction(other)
+            self.assertNotIn("New in v0.7.0", other_notes)
+            self.assertNotIn("Recovery ready", other_notes)
+
     def test_release_links_use_the_approved_commit(self):
         workflow = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
         self.assertIn('source="https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA"', workflow)
         self.assertIn('guide="$source/docs/release.md"', workflow)
         self.assertIn('gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag', workflow)
+        self.assertIn('--title "Stacksmith $GITHUB_REF_NAME"', workflow)
         self.assertIn('--generate-notes --notes-file "$RUNNER_TEMP/notes.md"', workflow)
         notes = workflow.split('cat > "$RUNNER_TEMP/notes.md" <<EOF\n')[1].split("\n          EOF")[0]
         self.assertNotRegex(notes, r"(?i)\bsince v\d+\.\d+\.\d+\b")
@@ -226,7 +250,8 @@ class Docs(unittest.TestCase):
         script = textwrap.dedent(workflow[start:workflow.index("          gh release create", start)])
         commit = "a" * 40
         with tempfile.TemporaryDirectory() as work:
-            result = subprocess.run(["bash", "-peu", "-c", script], cwd=work, capture_output=True,
+            # Git Bash can truncate a long -c argument before the closing EOF.
+            result = subprocess.run(["bash", "-peu"], input=script.encode(), cwd=work, capture_output=True,
                                     env={"GITHUB_REPOSITORY": "j2-ms/stacksmith", "GITHUB_SHA": commit,
                                          "GITHUB_REF_NAME": tag, "RUNNER_TEMP": ".", "OPERATION": operation})
             self.assertEqual((result.returncode, result.stderr), (0, b""))
@@ -266,10 +291,11 @@ class Docs(unittest.TestCase):
         self.assertNotIn("New in v0.5.0", later)
         self.assertNotIn("Upgrading from v0.3.0", later)
         self.assertNotIn("Pre-release", later)
-        candidate = self.render_introduction("v0.7.0", "candidate")
+        candidate = self.render_introduction("v1.2.4", "candidate")
         self.assertTrue(candidate.startswith("**While marked Pre-release**"))
         self.assertIn("one-time trial", candidate)
-        for text in (candidate, self.render_introduction("v0.7.0")):
+        self.assertNotIn("New in v0.7.0", candidate)
+        for text in (candidate, self.render_introduction("v1.2.4")):
             self.assertIn("prepare-the-first-update", text)
             self.assertIn("sudo stacksmith-recover", text)
             self.assertIn("stacksmith resume", text)
