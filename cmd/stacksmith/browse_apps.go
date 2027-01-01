@@ -62,7 +62,7 @@ func (g *guide) browseApps(entries []catalog.Entry, o options) error {
 			if chooseFolder && answer != "*" {
 				showList = false
 				if !safeAbsolutePath(answer) {
-					g.diag.warn("Try again with an absolute catalogue path.")
+					g.diag.warn("Use an absolute catalogue path.")
 					continue
 				}
 				next.roots = []string{answer}

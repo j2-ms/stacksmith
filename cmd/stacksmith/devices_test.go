@@ -29,7 +29,8 @@ func TestBrowserChoicesAndReview(t *testing.T) {
 	if !slices.Equal(s.Config.Devices, peers) || !slices.Equal(s.Config.AdminIPs, []string{"100.64.0.2", "100.64.0.3", "100.64.0.4"}) {
 		t.Fatal("the mixed selection must bind the name and number but keep the explicit IP manual")
 	}
-	if !strings.Contains(out.String(), "1. desk") || !strings.Contains(out.String(), "2. tablet") || !strings.Contains(diag.String(), "Try again") {
+	if !strings.Contains(out.String(), "1. desk") || !strings.Contains(out.String(), "2. tablet") ||
+		!strings.Contains(diag.String(), "Choose a listed device") || strings.Contains(diag.String(), "Try again") {
 		t.Fatal("the plain-text list and a correction must be visible before review")
 	}
 	if strings.Contains(out.String(), "private-") {

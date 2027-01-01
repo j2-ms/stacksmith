@@ -52,7 +52,7 @@ func (g *guide) browserAccess(s *base.Setup, peers []discovery.Device) error {
 			}
 			bad, ok := errors.AsType[badChoice](err)
 			if !ok || len(parts) < 2 {
-				g.diag.warn("Try again" + g.p.sep() + err.Error())
+				g.diag.warn(err.Error())
 				break
 			}
 			g.diag.warn(fmt.Sprintf("Choice %d of %d. %s", bad.index+1, len(parts), err))

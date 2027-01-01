@@ -170,7 +170,7 @@ func (g *guide) ask(q question) (string, error) {
 			return s, nil
 		}
 		if err = q.validate(s); err != nil {
-			g.diag.warn("Try again" + g.p.sep() + err.Error())
+			g.diag.warn(err.Error())
 			continue
 		}
 		return s, nil

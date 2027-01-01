@@ -384,7 +384,9 @@ func TestReviewAndFreshDecision(t *testing.T) {
 				t.Errorf("%s missing %q", out.String(), want)
 			}
 		}
-		if !strings.Contains(diag.String(), "Try again") || tc.applied && (!strings.Contains(diag.String(), sudoCLI+"work "+x.ID) || !strings.Contains(diag.String(), "Do not replay")) || !tc.applied && !strings.Contains(out.String(), "Saved the review") {
+		if !strings.Contains(diag.String(), "Choose ") || strings.Contains(diag.String(), "Try again") ||
+			tc.applied && (!strings.Contains(diag.String(), sudoCLI+"work "+x.ID) || !strings.Contains(diag.String(), "Do not replay")) ||
+			!tc.applied && !strings.Contains(out.String(), "Saved the review") {
 			t.Fatal(out.String(), diag.String())
 		}
 	}

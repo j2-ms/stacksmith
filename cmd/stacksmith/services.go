@@ -209,7 +209,7 @@ func (g *guide) chooseBaseline() ([]string, error) {
 		if s == initial || slices.Contains(detected, s) {
 			return nil
 		}
-		return errors.New("choose " + strings.Join(detected, ", ") + " or press Enter")
+		return errors.New("Choose " + strings.Join(detected, ", ") + " or press Enter.")
 	}})
 	if err != nil || target == "" {
 		return nil, backOr(err)

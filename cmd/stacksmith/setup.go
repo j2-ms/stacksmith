@@ -263,7 +263,7 @@ func (g *guide) setupField(s *base.Setup, field string) error {
 					}
 					g.diag.text("Correct the name or press Enter to retry.")
 				} else {
-					g.diag.warn("Try again" + g.p.sep() + err.Error())
+					g.diag.warn(err.Error())
 				}
 				continue
 			}
@@ -316,7 +316,7 @@ func (g *guide) setupField(s *base.Setup, field string) error {
 			if err = s.SetToken(value); err == nil {
 				return nil
 			}
-			g.diag.warn("Try again" + g.p.sep() + err.Error())
+			g.diag.warn(err.Error())
 		}
 	}
 	return errors.New("unknown setup field")

@@ -82,7 +82,7 @@ func TestAdoptionOffersOnlyObservedComponents(t *testing.T) {
 		{"verify before maintenance", unverified, "maintenance\n", "", "stacksmith adopt --component maintenance --plan", "> ", applyFailed},
 		{"verified maintenance", verified, "", "all", "Found only maintenance", "> ", nil},
 		{"complete", known, "\n", "all", "portainer, applications", "applications, applications", nil},
-		{"absent component", known, "agent\napplications\n", "applications", "Try again", "maintenance or applications", nil},
+		{"absent component", known, "agent\napplications\n", "applications", "Choose portainer, applications or press Enter.", "Try again", nil},
 		{"partial", incomplete, "all\nmaintenance\nportainer\n", "portainer", "Maintenance checks are incomplete", "Enter for all", nil},
 		{"partial cancelled", incomplete, "\n", "", "Enter cancels.", "Enter for all", back},
 		{"change of mind", known, "b\n", "", "portainer, applications", "Checking all", back},

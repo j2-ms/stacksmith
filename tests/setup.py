@@ -491,20 +491,23 @@ class Setup(ServerFixture):
     def test_first_plan_corrections_and_hidden_entry(self):
         with self.terminal() as term:
             self.prompt(term, "Portainer hostname", "https://" + HOST)
-            term.expect("Try again", error=True)
+            term.expect("Use the full lowercase", error=True)
             self.prompt(term, "Portainer hostname", HOST)
             self.prompt(term, "Certificate contact email", "typo")
-            term.expect("Try again", error=True)
+            term.expect("Use an email address", error=True)
             self.prompt(term, "Certificate contact email", "admin@mydomain.test")
-            for invalid in (IP, "100.64.0.0/10", "", "0.0.0.0"):
+            for invalid, reason in ((IP, "Choose a different device"),
+                                    ("100.64.0.0/10", "Enter the device's"),
+                                    ("", "Enter the device's"),
+                                    ("0.0.0.0", "Enter an individual")):
                 self.prompt(term, "Browser devices", invalid)
-                term.expect("Try again", error=True)
+                term.expect(reason, error=True)
             self.prompt(term, "Browser devices", "100.64.0.2, 100.64.0.3")
             self.prompt(term, "local processes", "n")
             self.prompt(term, ASK_TOKEN)
             self.assertFalse(termios.tcgetattr(term.stdout)[3] & termios.ECHO)
             term.send(SECRET + "!\n")
-            term.expect("Try again", error=True)
+            term.expect("Use a dedicated token", error=True)
             self.prompt(term, ASK_TOKEN, SECRET)
             first = self.prompt(term, SAVE, "details")
             self.assertNotIn("0600", first)
@@ -520,7 +523,7 @@ class Setup(ServerFixture):
             # Optional peer access stays off unless chosen during review.
             term.send("peers\n")
             self.prompt(term, "Status-only peers", "100.64.0.3")
-            term.expect("Try again", error=True)
+            term.expect("Use distinct individual", error=True)
             self.prompt(term, "Status-only peers", "")
             self.prompt(term, SAVE)
             # A pasted second line must not save settings after a typo.
@@ -537,6 +540,7 @@ class Setup(ServerFixture):
             term.finish()
             text = " ".join(term.transcript[term.stdout].decode().split())
             self.assertIn("Private settings saved. Services have not started.", text)
+            self.assertNotIn(b"Try again", term.transcript[term.stderr])
             term.record("Server settings, correct a field and inspect permissions", SECRET, PASSWORD)
         for path, mode in [(ROOT, 0o700), (CONFIG, 0o600), (TOKEN, 0o600)]:
             info = path.lstat()
@@ -767,7 +771,7 @@ class Setup(ServerFixture):
             self.assertIn("Found private Server settings.", text)
             text = self.prompt(term, ASK_TOKEN, str(source))
             self.assertNotIn("Portainer hostname", text)
-            term.expect("Try again", error=True)
+            term.expect("Use an absolute path", error=True)
             source.chmod(0o600)
             self.prompt(term, ASK_TOKEN, " " + str(source) + " ")
             self.prompt(term, SAVE, "details")
