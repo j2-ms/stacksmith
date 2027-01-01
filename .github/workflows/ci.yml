@@ -130,6 +130,7 @@ jobs:
           fixture=$(mktemp -d "$RUNNER_TEMP/server.XXXXXXXX")
           cp "$CANDIDATE" "$fixture/stacksmith"
           cp tests/{readiness,setup,terminal,uninstall}.py "$fixture/"
+          cp -R internal/base/assets "$fixture/assets"
           # Only this network namespace may bind the simulated Tailscale address.
           for script in readiness setup uninstall; do
             docker run --rm --network none --security-opt no-new-privileges \
