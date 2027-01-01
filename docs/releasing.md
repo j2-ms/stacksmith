@@ -14,8 +14,6 @@ GitHub appends a change list for the selected release tag to this introduction u
 
 ## Maintainer procedure
 
-**Before publishing a stable release or candidate**, resolve the missing license for [j2-ms/cli v0.1.0](https://github.com/j2-ms/cli/tree/6a688eef0b12f0db40d58f7c10e37f4f5bae815b) with its owner. The [dependency check](../tests/verify-licenses.py) identifies this revision but cannot confirm distribution terms. Review a licensed revision, update the module pin and checksums, and include its license and attribution in [NOTICE](../NOTICE) and the check before tagging.
-
 A maintainer may explicitly delegate tagging and publication for one named version and independently reviewed commit. Confirm both values, the channel and consent to public Sigstore logging before proceeding. A merge or a green CI run alone does not authorize publication. Keep the approval record independent of the release.
 
 Ship trial support through a regular stable release first. A trial requires an immutable stable version for rollback. Confirm immutability **before publishing that stable release**. For a later [candidate and its promotion](#try-a-candidate-then-decide-on-promotion), use the same tagging checks but different dispatches. Each is a separate decision.
@@ -156,7 +154,7 @@ Use the clean tagged source on Linux with Go 1.27.5. The workflow rebuilds with 
 )
 ```
 
-When changing Go or dependencies, review the licenses and update `NOTICE` with the applicable texts and attributions. [The license check](../tests/verify-licenses.py) covers the Apache text, the Go toolchain, YAML, [j2-ms/cli v0.1.0](https://github.com/j2-ms/cli/tree/6a688eef0b12f0db40d58f7c10e37f4f5bae815b) and `golang.org/x/text` v0.37.0 for both architectures. Review the exact module revisions in [go.mod](../go.mod) and their checksums in [go.sum](../go.sum).
+When changing Go or dependencies, review the licenses and update `NOTICE` with the applicable texts and attributions. [The license check](../tests/verify-licenses.py) covers the Apache text, the Go toolchain, YAML, [j2-ms/cli v0.1.1](https://github.com/j2-ms/cli/tree/dd36dd9acbd0a893b5abd8b73efeaf50f31ac9dd) and `golang.org/x/text` v0.37.0 for both architectures. The shared CLI uses the same Apache license text as Stacksmith. The check compares both files byte for byte and checks the attribution in `NOTICE`. Review the exact module revisions in [go.mod](../go.mod) and their checksums in [go.sum](../go.sum).
 
 Core CI runs actionlint and ShellCheck. `python3 tests/docs.py` renders the operator introduction and checks links without publishing. `go test -count=1 ./tests` parses the release workflow and exercises its Bash checks with jq and simulated GitHub responses. `bash tests/verify-release.sh` exercises installer policy and tampering checks offline.
 

@@ -21,7 +21,8 @@ def require(text, source):
 
 # https://www.apache.org/licenses/LICENSE-2.0.txt
 apache_sha256 = "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
-if hashlib.sha256(Path("LICENSE").read_bytes()).hexdigest() != apache_sha256:
+apache = Path("LICENSE").read_bytes()
+if hashlib.sha256(apache).hexdigest() != apache_sha256:
     raise SystemExit("LICENSE differs from the Apache License, Version 2.0")
 
 version = go("env", "GOVERSION").removeprefix("go")
@@ -52,8 +53,10 @@ for module, names in modules.items():
     for name in names:
         require((directory / name).read_bytes(), f"{module} {name}")
     if module == "github.com/j2-ms/cli":
-        # The reviewed release has no separate license or notice files.
-        # Recheck the source and terms before adopting another revision.
-        if info["Version"] != "v0.1.0" or any(directory.glob("LICENSE*")) or any(directory.glob("NOTICE*")):
+        # Stacksmith ships the same Apache text in LICENSE and the binary.
+        # Review the exact revision and any new notices on the next update.
+        if (info["Version"] != "v0.1.1" or list(directory.glob("LICENSE*")) != [directory / "LICENSE"]
+                or (directory / "LICENSE").read_bytes() != apache or any(directory.glob("NOTICE*"))):
             raise SystemExit("Review shared CLI sources and notices before updating the pin")
-        require(b"https://github.com/j2-ms/cli/tree/6a688eef0b12f0db40d58f7c10e37f4f5bae815b", module)
+        require(b"https://github.com/j2-ms/cli/tree/dd36dd9acbd0a893b5abd8b73efeaf50f31ac9dd", module)
+        require(b"j2-ms CLI is licensed under the Apache License, Version 2.0 (see LICENSE).", module)
