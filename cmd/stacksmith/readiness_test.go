@@ -155,7 +155,7 @@ func TestFirstHostReadinessOnlyShowsActionableOrVerboseEvidence(t *testing.T) {
 			text := strings.Join(strings.Fields(out.String()), " ")
 			stop := unchecked && os.Geteuid() == 0
 			if stop && !errors.Is(err, applyFailed) || !stop && err != nil ||
-				strings.Contains(text, "Clear: Management network") != verbose ||
+				strings.Contains(text, "Clear Management network") != verbose ||
 				strings.Contains(text, "Docker inventory") != (unchecked && (verbose || stop)) || strings.Contains(text, "Tailscale Serve") != (unchecked && (verbose || stop)) ||
 				strings.Contains(text, "Check local access") != (unchecked && (verbose || stop)) ||
 				strings.Contains(text, "100.64.0.1") ||
@@ -207,7 +207,9 @@ func TestInitShowsAllFindingsInPlaceWithoutRepeatingChecks(t *testing.T) {
 					t.Fatal("expected a local readiness check", o)
 				}
 				return base.Readiness{Host: "cedar", Checks: []base.ReadinessCheck{
-					{Status: "clear", Resource: "Docker inventory"},
+					{Status: "clear", Resource: "Docker Compose"},
+					{ID: "docker.inventory", Status: "unchecked", Resource: "Docker inventory", Message: "Check local Docker inventory access."},
+					{ID: "docker.network.app", Status: "unchecked", Resource: "network app", Message: "Check access to the Docker network list."},
 					{Status: "unchecked", Resource: "Tailscale Serve", Message: "Check Serve access."},
 					{Status: "blocked", Resource: "Portainer data", Message: "Keep the existing volume."},
 					{Status: "blocked", Resource: "TCP 443", Message: "Identify the owner."},
@@ -217,7 +219,8 @@ func TestInitShowsAllFindingsInPlaceWithoutRepeatingChecks(t *testing.T) {
 			plain := strings.Join(strings.Fields(out.String()), " ")
 			if err != nil || calls != 1 || !slices.Equal(role, []string{"init", "filter"}) ||
 				strings.Contains(plain, "Combined") || strings.Contains(plain, "Type details") == verbose ||
-				strings.Contains(plain, "Docker inventory") != verbose || strings.Count(plain, "TCP 443") != 1 ||
+				strings.Contains(plain, "Docker Compose") != verbose || strings.Count(plain, "TCP 443") != 1 ||
+				!strings.Contains(plain, "network app") || strings.Contains(plain, "--verbose") ||
 				!strings.Contains(plain, "Check Serve access.") || !strings.Contains(plain, "Keep the existing volume.") ||
 				strings.Index(plain, "Portainer data") > strings.Index(plain, "Tailscale Serve") {
 				t.Fatal(width, verbose, role, calls, err, out.String())
@@ -263,5 +266,87 @@ func TestServerReadinessHelpAndReports(t *testing.T) {
 	if !strings.Contains(s, "5 blocked, 1 unchecked, 1 clear") || !strings.Contains(s, "No plan saved") ||
 		strings.Contains(s, "Local checks passed") || strings.Index(s, "Tailscale Serve") < strings.Index(s, "100.64.0.1:443") {
 		t.Fatal(s)
+	}
+}
+
+func TestReadinessSharesAdviceWithoutLosingResources(t *testing.T) {
+	r := base.Readiness{Host: "cedar", Checks: []base.ReadinessCheck{
+		{Status: "clear", Resource: "Docker inventory"},
+		{Status: "unchecked", Resource: "Tailscale Serve", Message: "Check local access"},
+		{Status: "blocked", Resource: "TCP 443", Message: "Identify the owner"},
+		{Status: "clear", Resource: "Docker Compose"},
+		{Status: "blocked", Resource: "TCP 8082", Message: "Identify the owner"},
+		{Status: "blocked", Resource: "Server data", Message: "Keep the existing volume"},
+	}}
+	for _, width := range []int{20, 44, 80} {
+		for _, verbose := range []bool{false, true} {
+			var out bytes.Buffer
+			p := printer{out: &out, width: width, ascii: true}
+			p.render(r, options{args: []string{"init", "server"}, check: true, verbose: verbose}, 2)
+			text := strings.Join(strings.Fields(out.String()), " ")
+			for _, want := range []string{"TCP 443", "TCP 8082", "Identify the owner.", "Server data",
+				"Keep the existing volume.", "Tailscale Serve", "Check local access.", "No plan saved."} {
+				if strings.Count(text, want) != 1 {
+					t.Fatalf("expected %q once at %d columns: %s", want, width, out.String())
+				}
+			}
+			if !strings.Contains(text, "TCP 443 TCP 8082 For each: Identify the owner.") ||
+				strings.Contains(text, "Docker inventory") != verbose || strings.Contains(text, "Docker Compose") != verbose ||
+				strings.Count(text, "Clear") > 1 || strings.Contains(text, "stacksmith setup") {
+				t.Fatal(width, verbose, out.String())
+			}
+
+			out.Reset()
+			g := guide{diag: p, defaults: options{firstHost: true, verbose: verbose}}
+			if err := g.stopSetup(r); !errors.Is(err, applyFailed) ||
+				strings.Count(out.String(), "\nstacksmith setup\n") != 1 ||
+				strings.Count(out.String(), "\nstacksmith status\n") != 1 ||
+				strings.Contains(out.String(), "Resolve these issues") || strings.Contains(out.String(), "> ") {
+				t.Fatal(err, out.String())
+			}
+		}
+	}
+}
+
+func TestSetupReadinessStartsWithMissingPrerequisites(t *testing.T) {
+	r := base.Readiness{Host: "cedar"}
+	gap := func(id, resource, message string) {
+		r.Checks = append(r.Checks, base.ReadinessCheck{ID: id, Status: "unchecked", Resource: resource, Message: message})
+	}
+	gap("docker.inventory", "Docker containers and published ports", "Check local Docker inventory access")
+	gap("tailscale", "Tailscale", "Check local Tailscale status and access")
+	gap("tailscale.serve", "Tailscale Serve", "Confirm Serve status on this host")
+	gap("docker.compose", "Docker Compose", "Check that Compose v2 is available")
+	gap("docker.labels", "Traefik provider", "Check access to container labels")
+	gap("docker.volume.one", "volume one", "Check access to the Docker volume list")
+	gap("docker.volume.two", "volume two", "Check access to the Docker volume list")
+	gap("docker.network.app", "network app", "Check access to the Docker network list")
+	for _, port := range []string{"80", "443"} {
+		gap("host.tailscale."+port, "Host Tailscale TCP "+port, "Confirm the intended IPv4 address first")
+		gap("host.secondary."+port, "Host TCP 127.0.0.2:"+port, "Check local address assignment and permission to bind")
+	}
+	gap("host.health.8082", "Host TCP 127.0.0.2:8082", "Check local address assignment and permission to bind")
+	for _, verbose := range []bool{false, true} {
+		var out bytes.Buffer
+		g := guide{diag: printer{out: &out, width: 44, ascii: true}, defaults: options{firstHost: true, verbose: verbose}}
+		if !g.setupBlocked(r.Err(), "server") {
+			t.Fatal("expected to stop before collecting credentials")
+		}
+		text := strings.Join(strings.Fields(out.String()), " ")
+		for _, want := range []string{dockerAccessAdvice, "Check Tailscale access and this host's Tailscale IPv4 address.",
+			"Confirm Serve status", "Check that Compose v2 is available.", "Check local address assignment",
+			"No settings changed. No services started.", "stacksmith setup"} {
+			if strings.Count(text, want) != 1 {
+				t.Fatalf("expected %q once: %s", want, out.String())
+			}
+		}
+		for _, name := range []string{"Traefik provider", "volume one", "volume two", "network app", "Host Tailscale TCP 80", "Host Tailscale TCP 443"} {
+			if strings.Contains(text, name) != verbose {
+				t.Fatal(verbose, name, out.String())
+			}
+		}
+		if strings.Contains(text, "--verbose") == verbose || !verbose && rowsUsed(out.String(), 44) > 24 {
+			t.Fatal(verbose, out.String())
+		}
 	}
 }

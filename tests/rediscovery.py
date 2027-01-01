@@ -356,8 +356,8 @@ esac
         case.assertNotIn(b"> ", term.transcript[term.stdout])
         case.assertIn("sudo program is missing", " ".join(term.transcript[term.stderr].decode().split()))
     case.assertEqual(calls, [])
-    for width in (20, 44, 80):
-        with case.terminal([live, "setup"], width=width) as term:
+    for width, flags in ((20, ()), (44, ()), (80, ()), (44, ("--verbose",))):
+        with case.terminal([live, "setup", *flags], width=width) as term:
             prompt = term.question()
             for part in (host, "Agent is already running", "once over HTTPS", f"Check {name}? [y/N]"):
                 case.assertIn(part, prompt)
@@ -369,6 +369,11 @@ esac
             text = " ".join(term.transcript[term.stdout].decode().split())
             case.assertIn("No Server contacted. Nothing changed.", text)
             case.assertNotIn(secret, text)
+            detail = " ".join(term.transcript[term.stderr].decode().split())
+            case.assertEqual("Checking protected service settings" in detail, bool(flags))
+            case.assertNotIn(secret, detail)
+            if width == 44 and not with_portainer:
+                term.record("setup, decline Server contact after Agent reinstall" + (" --verbose" if flags else ""), secret)
     case.assertTrue(calls)
     case.assertEqual(snapshot(), before)
     check_workload()

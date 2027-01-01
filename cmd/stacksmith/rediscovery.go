@@ -110,7 +110,7 @@ func (g *guide) earlierSettings(x control.SetupState) (bool, error) {
 	p := g.p
 	p.out = &view
 	p.title("Earlier setup choices on " + x.Host)
-	p.text("No services started. Choose a number for the command to review those settings again.")
+	p.text("No services started. Select a file to see its review command.")
 	for i, item := range x.EarlierCustom {
 		p.title(strconv.Itoa(i+1) + ". " + savedTaskName(item))
 		p.workSources(item)
@@ -139,7 +139,7 @@ func (g *guide) savedServerRole(host string) (string, error) {
 	p := g.p
 	p.out = &view
 	p.heading("Which service should manage Docker on " + host + "?")
-	p.text("Both choices run Portainer here after you approve installation.")
+	p.text("Both run Portainer here after approval.")
 	p.text("1. Server (s). Portainer gets direct Docker access.")
 	p.text("2. Combined (c). A local Agent gets Docker access. Register it in Portainer.")
 	p.heading("Choose 1 or 2. Enter keeps the settings and quits.")
@@ -239,7 +239,7 @@ func (g *guide) resumeManagement(host, role, server, login string, reconnect fun
 	yes, err := g.confirm(cli.Question{
 		Review: cli.Section{
 			Title: service + " is already running on " + host + ".",
-			Text:  []string{"This checks status once over HTTPS without credentials. Services, settings and ownership stay unchanged."},
+			Text:  []string{"Check status once over HTTPS without credentials. Services, settings and ownership stay unchanged."},
 		},
 		Prompt: "Check " + server + "?", OnEnter: "skip the Server check",
 	})
@@ -247,7 +247,7 @@ func (g *guide) resumeManagement(host, role, server, login string, reconnect fun
 		g.p.text("No Server contacted. Nothing changed.")
 		return err
 	}
-	g.diag.text("Checking the installation and Portainer status.")
+	g.diag.text("Checking installation and Server status.")
 	observed, err := reconnect(g.returnContext())
 	if err != nil {
 		return g.returnProblem(err)
@@ -263,13 +263,25 @@ func (g *guide) resumeManagement(host, role, server, login string, reconnect fun
 			g.p.text("Sign in with your existing account on an allowed device")
 		}
 		g.p.raw(login)
+		g.p.heading("First sign-in?")
+		if g.defaults.verbose {
+			g.p.text("If Stacksmith generated the password, read it privately as root. Keep the file mounted.")
+			g.p.raw("/etc/stacksmith/core/admin-password")
+		}
+		g.p.text("Use admin and the temporary password.")
+		if g.defaults.verbose && role == "server" {
+			g.p.environmentWizard()
+		}
+		g.p.text("Change it under My account. Sign in again.")
+		g.p.raw(bootstrapGuide + "complete-sign-in")
+		g.p.raw("")
 	}
 	if role == "server" {
 		g.p.text("On Home, open local.")
 	} else {
 		g.p.text("On Home, open the existing environment. Never add it twice.")
 		if role == "combined" {
-			g.p.text("First registration only, use the local Agent")
+			g.p.text("First registration? Use the local Agent")
 			g.p.raw("portainer_agent:9001")
 		} else {
 			g.p.text("For a first registration, check the private route to the Agent")
@@ -277,17 +289,5 @@ func (g *guide) resumeManagement(host, role, server, login string, reconnect fun
 		g.p.raw(bootstrapGuide + "register-the-agent")
 	}
 	g.p.verifyDockerHost(host)
-	if role != "agent" {
-		g.p.heading("First sign-in?")
-		g.p.text("Use admin and the temporary password. Change it under My account, then sign in again.")
-		if g.defaults.verbose {
-			g.p.text("If Stacksmith generated the password, read it privately as an administrator. Keep the file mounted.")
-			g.p.raw("/etc/stacksmith/core/admin-password")
-			if role == "server" {
-				g.p.environmentWizard()
-			}
-		}
-		g.p.raw(bootstrapGuide + "complete-sign-in")
-	}
 	return nil
 }

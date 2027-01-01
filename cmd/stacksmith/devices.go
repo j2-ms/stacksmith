@@ -16,7 +16,7 @@ import (
 func (g *guide) browserAccess(s *base.Setup, peers []discovery.Device) error {
 	g.p.heading("Which devices can reach sign-in and the API?")
 	if len(peers) == 0 {
-		g.p.text("No verified device names available. Check your browser device's Tailscale IPv4 before entering it.")
+		g.p.text("No verified names. Enter each device's Tailscale IPv4, separated by commas.")
 	} else {
 		g.p.text("Online Tailscale devices")
 		var choices []string
@@ -24,8 +24,9 @@ func (g *guide) browserAccess(s *base.Setup, peers []discovery.Device) error {
 			choices = append(choices, fmt.Sprintf("%d. %s", i+1, d.Name))
 		}
 		g.p.deviceRows(choices)
-		g.p.text("Choose names or numbers, separated by commas. For other devices, verify and enter each Tailscale IPv4.")
+		g.p.text("Enter names, numbers or Tailscale IPv4 addresses, separated by commas.")
 	}
+	g.p.text("Verify manual IPs yourself. Stacksmith cannot identify those devices.")
 	g.p.text("For a restricted TCP forward, type loopback.")
 	initial := deviceAnswer(s, peers)
 	for {
@@ -56,7 +57,7 @@ func (g *guide) browserAccess(s *base.Setup, peers []discovery.Device) error {
 				break
 			}
 			g.diag.warn(fmt.Sprintf("Choice %d of %d. %s", bad.index+1, len(parts), err))
-			g.p.text("Keep the others. Type - to remove this device or b to replace the list.")
+			g.p.text("Type - to remove this entry or b to replace the list.")
 			replacement, err := g.read("Replacement device")
 			for err == nil && strings.Contains(replacement, ",") {
 				g.diag.warn("Enter just one replacement.")
@@ -114,10 +115,12 @@ func chooseDevices(s *base.Setup, peers []discovery.Device, answer string) error
 	cfg.AdminAccess, cfg.AdminIPs, cfg.Devices = "", nil, nil
 	for i, part := range strings.Split(answer, ",") {
 		value := strings.ToLower(strings.TrimSpace(part))
-		if ip, err := netip.ParseAddr(value); err == nil && ip.Is4() {
+		if ip, err := netip.ParseAddr(value); err == nil {
 			if !netip.MustParsePrefix(discovery.TailnetRange).Contains(ip) {
 				return badChoice{i, errors.New("Enter an individual Tailscale IPv4.")}
 			}
+		} else if _, err := netip.ParsePrefix(value); err == nil {
+			return badChoice{i, errors.New("Enter the device's Tailscale IPv4 without a network prefix.")}
 		} else {
 			idx := slices.IndexFunc(peers, func(d discovery.Device) bool { return d.Name == value })
 			if n, err := strconv.Atoi(value); err == nil && strconv.Itoa(n) == value {
@@ -125,7 +128,7 @@ func chooseDevices(s *base.Setup, peers []discovery.Device, answer string) error
 			}
 			if idx < 0 || idx >= len(peers) {
 				if len(peers) == 0 {
-					return badChoice{i, errors.New("Enter the device's Tailscale IPv4. No verified names are available.")}
+					return badChoice{i, errors.New("Enter the device's Tailscale IPv4.")}
 				}
 				return badChoice{i, errors.New("Choose a listed device or enter its Tailscale IPv4.")}
 			}
@@ -135,8 +138,11 @@ func chooseDevices(s *base.Setup, peers []discovery.Device, answer string) error
 		if value == s.Address {
 			return badChoice{i, errors.New("Choose a different device. Local backups have a separate choice.")}
 		}
-		if slices.Contains(cfg.AdminIPs, value) || slices.Contains(cfg.AgentIPs, value) {
-			return badChoice{i, errors.New("That device is already on the access list.")}
+		if slices.Contains(cfg.AgentIPs, value) {
+			return badChoice{i, errors.New("This device has status access only. Choose another device for sign-in.")}
+		}
+		if slices.Contains(cfg.AdminIPs, value) {
+			return badChoice{i, errors.New("You already selected this device.")}
 		}
 		cfg.AdminIPs = append(cfg.AdminIPs, value)
 	}
@@ -155,7 +161,7 @@ func (g *guide) backupAccess(s *base.Setup) error {
 	yes, err := g.confirm(cli.Question{
 		Review:  cli.Section{Text: []string{"Local backups and Server upgrades need the Portainer API."}},
 		Prompt:  "Let local processes reach sign-in and the API?",
-		OnEnter: "keep local access to status only",
+		OnEnter: "limit local access to status",
 	})
 	if err != nil {
 		return err

@@ -56,16 +56,19 @@ func TestReinstallNeedsFreshPermissionToContactTheExistingServer(t *testing.T) {
 	for _, role := range []string{"server", "agent", "combined"} {
 		for _, width := range []int{20, 44, 80} {
 			for _, tc := range []struct {
-				input string
-				check bool
-				err   error
+				input   string
+				check   bool
+				err     error
+				verbose bool
 			}{
-				{"\n", false, nil}, {"no\n", false, nil}, {"y", false, io.EOF},
-				{"q\n", false, quit}, {"yes\n", true, nil}, {"Y\n", true, nil},
+				{"\n", false, nil, false}, {"no\n", false, nil, false}, {"y", false, io.EOF, false},
+				{"q\n", false, quit, false}, {"yes\n", true, nil, false}, {"Y\n", true, nil, false},
+				{"\n", false, nil, true}, {"yes\n", true, nil, true},
 			} {
 				var out bytes.Buffer
 				g := simulatedTask(t, &out, "yes\n", freshAnswer{"[y/N]", "typo\ny\n"}, freshAnswer{"[y/N]", tc.input})
 				g.p.width = width
+				g.defaults.verbose = tc.verbose
 				login := "https://" + name
 				if role == "combined" {
 					login += ":9443"
@@ -99,7 +102,15 @@ func TestReinstallNeedsFreshPermissionToContactTheExistingServer(t *testing.T) {
 					tc.check && login != "" && !strings.Contains(out.String(), "\n"+login+"\n") {
 					t.Fatal(role, width, tc, err, out.String())
 				}
-				if tc.check && width >= 44 {
+				firstLogin := tc.check && role != "agent"
+				if strings.Contains(text, "/etc/stacksmith/core/admin-password") != (firstLogin && tc.verbose) ||
+					strings.Contains(text, "Environment Wizard?") != (tc.check && role == "server" && tc.verbose) ||
+					firstLogin && (strings.Index(text, "First sign-in?") < 0 || strings.Index(text, "My account") > strings.Index(text, "On Home, open")) ||
+					firstLogin && strings.Index(text, "Environment Wizard?") > strings.Index(text, "My account") ||
+					tc.check && !strings.HasSuffix(text, "stop before deploying.") {
+					t.Fatal(role, width, tc, out.String())
+				}
+				if tc.check && width >= 44 && !tc.verbose {
 					_, result, ok := strings.Cut(out.String(), "cedar: Portainer")
 					if !ok {
 						t.Fatal("missing result", out.String())

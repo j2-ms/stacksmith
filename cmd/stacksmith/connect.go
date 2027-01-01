@@ -61,18 +61,18 @@ func (g *guide) reviewJoin(o *options, host string, settings base.JoinSettings) 
 		return base.ErrAgentForwarding
 	}
 	review := cli.Section{
-		Title: "Connect " + host + " to Portainer",
+		Title: "Review Agent access",
 		Text:  []string{"The Agent would let this Server administer Docker on " + host + "."},
 	}
 	if settings.Routing {
 		review.Text = append(review.Text, "Setup includes Traefik for local apps.")
 	}
-	review.Text = append(review.Text, "This checks HTTPS without credentials and can save a plan. Installation needs separate approval. No forwarding will be enabled.")
+	review.Text = append(review.Text, "An HTTPS check without credentials can save a plan. Installation needs separate approval. No forwarding changes.")
 	if o.config != "" || o.verbose {
 		review.Steps = []cli.NextStep{{Title: "Selected Agent settings", Literal: path}}
 	}
 	yes, err := g.confirm(cli.Question{
-		Review: review, Prompt: "Check " + settings.Server + "?", OnEnter: "stop without contacting the Server",
+		Review: review, Prompt: "Check " + settings.Server + "?", OnEnter: "skip Server contact",
 	})
 	if err != nil || !yes {
 		g.p.text("No Server contacted. No Agent installed.")
@@ -138,7 +138,7 @@ func (p printer) bootstrapReceipt(x control.Receipt, o options) {
 			p.text("Tailscale forwarding passed its local check. Verify that only the reviewed Server can connect.")
 		default:
 			p.text("127.0.0.1:9001 only. No forwarding added.")
-			p.text("Set up a private route for this Server only")
+			p.text("Set up and verify a private route for this Server only")
 			p.raw(bootstrapGuide + "register-the-agent")
 		}
 	}

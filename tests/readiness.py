@@ -79,7 +79,7 @@ case "$0 $*" in
   "/usr/bin/tailscale status --json --peers=false") cat status ;;
   "/usr/bin/tailscale status --json") if [ -f peers ]; then cat peers; else cat status; fi ;;
   "/usr/bin/tailscale serve status --json") cat serve ;;
-  "/usr/bin/docker compose version") echo "Docker Compose version v2.40.0" ;;
+  "/usr/bin/docker compose version") test ! -f no-compose; echo "Docker Compose version v2.40.0" ;;
   "/usr/bin/docker ps -aq --filter label=traefik.enable") cat labels ;;
   "/usr/bin/docker volume ls --format {{.Name}}") cat volumes ;;
   "/usr/bin/docker network ls --format {{.Name}}") cat networks ;;
@@ -306,24 +306,35 @@ sys.exit(1)
                 "docker.volume." + VOLUMES[0], "docker.volume." + VOLUMES[1],
                 "docker.network." + NETWORK, "host.tailscale.80", "host.tailscale.443",
                 "host.secondary.443", "host.health.8082"})
-            result = self.run_cli("init", "server", "--check", code=2)
-            for name in [*VOLUMES, NETWORK, "127.0.0.2:8082", IP + ":443", IP + ":80"]:
-                self.assertIn(name, result.stdout)
-            terminal = runpy.run_path("/fixture/terminal.py")["Terminal"]
+            helpers = runpy.run_path("/fixture/terminal.py")
+            terminal = helpers["Terminal"]
             env = {"TERM": "dumb", "PATH": "/usr/local/bin:/usr/bin:/bin"}
-            with terminal([CLI, "init"], env, 44) as term:
-                first = term.question()
-                self.assertIn("Type details", first)
-                self.assertNotIn("Combined", first)
-                (MOCK / "inventory-called").unlink()
-                term.send("details\n")
-                all_findings = term.question()
-                for name in [*VOLUMES, NETWORK, "127.0.0.2:8082", IP + ":443", IP + ":80"]:
-                    self.assertIn(name, all_findings)
-                self.assertNotIn("Combined", all_findings)
-                self.assertFalse((MOCK / "inventory-called").exists())
-                term.send("\n")
-                term.finish()
+            for flags in ((), ("--verbose",)):
+                label = " --verbose" if flags else ""
+                result = self.run_cli("init", "server", "--check", *flags, code=2)
+                self.assertEqual("Docker container inventory" in result.stdout, bool(flags))
+                self.assertNotIn("stacksmith setup", result.stdout)
+                helpers["record_session"]("init server --check, conflicts" + label, "pipe", 2,
+                                          result.stdout, result.stderr, PRIVATE)
+                with terminal([CLI, "init", *flags], env, 44) as term:
+                    first = term.question()
+                    self.assertEqual("Type details" in first, not flags)
+                    self.assertNotIn("Combined", first)
+                    (MOCK / "inventory-called").unlink()
+                    if flags:
+                        all_findings = first
+                    else:
+                        term.send("details\n")
+                        all_findings = term.question()
+                    for text in (all_findings, " ".join(result.stdout.split())):
+                        for name in [*VOLUMES, NETWORK, "127.0.0.2:8082", IP + ":443", IP + ":80",
+                                     "Identify the owner", "Preserve it and confirm its owner"]:
+                            self.assertEqual(text.count(name), 1, text)
+                    self.assertNotIn("Combined", all_findings)
+                    self.assertFalse((MOCK / "inventory-called").exists())
+                    term.send("\n")
+                    term.finish()
+                    term.record("init, only the filter available" + label, PRIVATE)
             # Doctor remains a health check, without readiness conflicts.
             self.assertIn("init server --check", self.run_cli("doctor").stdout)
             self.assertFalse(ROOT.exists() or STATE.exists())

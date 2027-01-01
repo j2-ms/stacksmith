@@ -12,6 +12,20 @@ import (
 	"github.com/j2-ms/stacksmith/internal/discovery"
 )
 
+const dockerAccessAdvice = "Check that Docker is running and its local socket is accessible."
+
+func readinessAdvice(check base.ReadinessCheck) string {
+	if check.Status == "unchecked" {
+		switch check.ID {
+		case "docker.inventory":
+			return dockerAccessAdvice
+		case "tailscale":
+			return "Check Tailscale access and this host's Tailscale IPv4 address."
+		}
+	}
+	return check.Message
+}
+
 func (p printer) readinessSummary(r base.Readiness) (blocked, unchecked int) {
 	counts := map[string]int{}
 	for _, check := range r.Checks {
@@ -27,26 +41,97 @@ func (p printer) readinessSummary(r base.Readiness) (blocked, unchecked int) {
 }
 
 func (p printer) readinessChecks(r base.Readiness, verbose bool) {
-	for _, status := range []string{"blocked", "unchecked", "clear"} {
-		if status == "clear" && !verbose {
-			continue
-		}
-		for _, check := range r.Checks {
-			if check.Status != status {
-				continue
+	p.readinessFindings(r, !verbose)
+	if !verbose {
+		return
+	}
+	started := false
+	for _, check := range r.Checks {
+		if check.Status == "clear" {
+			if !started {
+				p.heading("Clear")
+				started = true
 			}
-			switch status {
-			case "blocked":
-				p.heading("Blocked" + p.sep() + check.Resource)
-			case "unchecked":
-				p.heading("Unchecked" + p.sep() + check.Resource)
-			case "clear":
-				p.field("Clear", check.Resource)
-				continue
-			}
-			p.text(explanation(check.Message))
+			p.text(check.Resource)
 		}
 	}
+}
+
+func (p printer) readinessFindings(r base.Readiness, compact bool) {
+	for _, group := range []struct{ status, title string }{
+		{"blocked", "Blocked"}, {"unchecked", "Unchecked"},
+	} {
+		var checks []base.ReadinessCheck
+		for _, check := range r.Checks {
+			if check.Status == group.status {
+				check.Message = readinessAdvice(check)
+				checks = append(checks, check)
+			}
+		}
+		if len(checks) == 0 {
+			continue
+		}
+		p.heading(group.title)
+		all := len(checks)
+		if group.status == "unchecked" && compact {
+			checks = uncheckedPrerequisites(checks, r.Address)
+		}
+		p.readinessGroup(checks, len(checks) < all)
+		if len(checks) < all {
+			p.raw("")
+			p.text("--verbose lists each unchecked resource.")
+		}
+	}
+}
+
+// Give each remedy once, in discovery order, even when two affected
+// ports have an unrelated check between them.
+func (p printer) readinessGroup(checks []base.ReadinessCheck, brief bool) {
+	var actions []string
+	resources := map[string][]string{}
+	for _, check := range checks {
+		if brief {
+			// These instructions already name the prerequisite.
+			switch check.ID {
+			case "docker.inventory", "tailscale", "tailscale.serve", "docker.compose":
+				p.text(explanation(check.Message))
+				continue
+			}
+		}
+		if _, seen := resources[check.Message]; !seen {
+			actions = append(actions, check.Message)
+		}
+		resources[check.Message] = append(resources[check.Message], check.Resource)
+	}
+	for i, action := range actions {
+		if i > 0 || brief {
+			p.raw("")
+		}
+		for _, resource := range resources[action] {
+			p.text(resource)
+		}
+		if action == "" {
+			continue
+		}
+		if len(resources[action]) > 1 {
+			p.field("For each", explanation(action))
+		} else {
+			p.text(explanation(action))
+		}
+	}
+}
+
+// Only collapse follow-on checks when their prerequisite is itself
+// unchecked. An occupied port or a name collision is always a blocker.
+func uncheckedPrerequisites(checks []base.ReadinessCheck, address string) []base.ReadinessCheck {
+	needDocker := slices.ContainsFunc(checks, func(c base.ReadinessCheck) bool { return c.ID == "docker.inventory" })
+	needAddress := address == "" && slices.ContainsFunc(checks, func(c base.ReadinessCheck) bool { return c.ID == "tailscale" })
+	return slices.DeleteFunc(checks, func(c base.ReadinessCheck) bool {
+		if needDocker && (c.ID == "docker.labels" || strings.HasPrefix(c.ID, "docker.volume.") || strings.HasPrefix(c.ID, "docker.network.")) {
+			return true
+		}
+		return needAddress && strings.HasPrefix(c.ID, "host.tailscale.")
+	})
 }
 
 func (p printer) readiness(r base.Readiness, verbose bool) {
@@ -57,13 +142,13 @@ func (p printer) readiness(r base.Readiness, verbose bool) {
 			p.text("The required Docker names and TCP ports 80, 443 and 8082 are available.")
 		}
 		p.text("Nothing reserved. No plan saved.")
-		p.next("Once the Portainer hostname resolves to "+r.Address+", choose to run Portainer here", installedCLI, "setup")
+		p.next("When the Portainer hostname resolves to "+r.Address+", start setup", installedCLI, "setup")
 		return
 	}
 	p.raw("")
 	p.text("No plan saved. No services started.")
 	if canSetUpServer(r) {
-		p.next("Choose to run Portainer here to recheck with sudo before entering private settings", installedCLI, "setup")
+		p.next("To recheck with sudo, choose to run Portainer here", installedCLI, "setup")
 	} else {
 		p.text("Preserve existing resources. Resolve these issues before setup.")
 	}
@@ -97,7 +182,10 @@ func (g *guide) stopSetup(r base.Readiness) error {
 	diag := g.diag
 	diag.guided = false
 	if g.defaults.verbose {
-		diag.readiness(r, true)
+		diag.readinessSummary(r)
+		diag.readinessChecks(r, true)
+		diag.raw("")
+		diag.text("No plan saved. No services started.")
 	} else {
 		diag.title(r.Host + diag.sep() + "Before setup")
 		if os.Geteuid() != 0 {
@@ -112,8 +200,8 @@ func (g *guide) stopSetup(r base.Readiness) error {
 			retry = append(retry, "--config", g.defaults.config)
 		}
 	}
-	diag.next("After resolving these issues, continue with", retry...)
-	diag.next("If you already run Portainer, inspect this host", installedCLI, "status")
+	diag.next("After resolving the blockers, continue with", retry...)
+	diag.next("Already running Portainer? Check this host", installedCLI, "status")
 	return applyFailed
 }
 
@@ -225,7 +313,7 @@ func (g *guide) chooseSetup() ([]string, error) {
 			if finding.Status == status {
 				g.p.warn(finding.Resource)
 				if !narrow {
-					g.p.text(finding.Message)
+					g.p.text(explanation(readinessAdvice(finding)))
 				}
 				break
 			}
@@ -278,7 +366,7 @@ func (g *guide) chooseSetup() ([]string, error) {
 			return nil, back
 		case "details":
 			if details {
-				g.p.readinessChecks(r, false)
+				g.p.readinessFindings(r, false)
 				details = false
 				showRoles()
 				continue

@@ -36,6 +36,16 @@ func (r *Readiness) add(id, resource, status, message string) {
 	r.Checks = append(r.Checks, ReadinessCheck{id, resource, status, message})
 }
 
+// ReadinessError retains each check for the terminal while keeping the
+// original failure description and classification for other callers.
+type ReadinessError struct {
+	Report Readiness
+	cause  progress.Failure
+}
+
+func (e *ReadinessError) Error() string { return e.cause.Error() }
+func (e *ReadinessError) Unwrap() error { return e.cause }
+
 // Err returns only fixed descriptions and validated addresses. Apply can
 // safely include these in diagnostics without exposing subprocess output.
 func (r Readiness) Err() error {
@@ -49,7 +59,7 @@ func (r Readiness) Err() error {
 		}
 	}
 	if len(issues) != 0 {
-		return progress.Failure(strings.Join(issues, ". ") + ".")
+		return &ReadinessError{Report: r, cause: progress.Failure(strings.Join(issues, ". ") + ".")}
 	}
 	return nil
 }

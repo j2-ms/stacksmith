@@ -12,26 +12,54 @@ import (
 
 var errHiddenUnavailable = errors.New("cannot confirm hidden terminal input. Use a private Linux terminal")
 
+func (g *guide) setupBlocked(err error, role string) bool {
+	failure, ok := errors.AsType[*base.ReadinessError](err)
+	if !ok {
+		return false
+	}
+	title := "Setup stopped"
+	if failure.Report.Host != "" {
+		title = failure.Report.Host + g.diag.sep() + title
+	}
+	g.diag.title(title)
+	g.diag.readinessChecks(failure.Report, g.defaults.verbose)
+	g.diag.raw("")
+	g.diag.text("No settings changed. No services started.")
+	g.retrySetup(role)
+	return true
+}
+
+func (g *guide) retrySetup(role string) {
+	g.diag.text("After resolving this, continue with")
+	switch role {
+	case "join":
+		g.diag.shell("stacksmith join")
+	case "combined":
+		g.diag.shell("stacksmith init combined --setup")
+	default:
+		if g.defaults.firstHost {
+			g.diag.shell("stacksmith setup")
+		} else {
+			g.diag.shell("stacksmith init server --setup")
+		}
+	}
+}
+
 func (g *guide) setupInputs(role string) (*base.Setup, error) {
 	s, err := base.ReadSetup(g.ctx, role)
 	if err != nil {
 		if g.ctx.Err() != nil {
 			return nil, g.ctx.Err()
 		}
+		if g.setupBlocked(err, role) {
+			return nil, applyFailed
+		}
 		g.diag.warn(explanation(err.Error()))
 		if errors.Is(err, base.ErrAgentForwarding) {
 			g.diag.raw(bootstrapGuide + "join-an-agent")
 			return nil, applyFailed
 		}
-		g.diag.text("After resolving this, continue with")
-		switch role {
-		case "join":
-			g.diag.shell("stacksmith join")
-		case "combined":
-			g.diag.shell("stacksmith init combined --setup")
-		default:
-			g.diag.shell("stacksmith setup")
-		}
+		g.retrySetup(role)
 		return nil, applyFailed
 	}
 	if s.HasConfig() && s.HasToken() && !s.NeedsDevices() {
@@ -39,7 +67,7 @@ func (g *guide) setupInputs(role string) (*base.Setup, error) {
 		if g.defaults.verbose {
 			g.p.setupFiles(s)
 		}
-	} else if err := g.collectInputs(s, role == "join"); err != nil {
+	} else if err := g.collectInputs(s, role); err != nil {
 		// The caller distinguishes deferring a partial setup from a
 		// refused correction. Only success may use the reviewed values.
 		return s, err
@@ -48,7 +76,8 @@ func (g *guide) setupInputs(role string) (*base.Setup, error) {
 	return s, nil
 }
 
-func (g *guide) collectInputs(s *base.Setup, agent bool) error {
+func (g *guide) collectInputs(s *base.Setup, role string) error {
+	agent := role == "join"
 	var fields []string
 	if s.NeedsDevices() {
 		g.diag.warn(base.ErrDevicesChanged.Error())
@@ -125,7 +154,7 @@ func (g *guide) collectInputs(s *base.Setup, agent bool) error {
 			return back
 		}
 		if choice == "y" || choice == "yes" {
-			err := g.saveInputs(s)
+			err := g.saveInputs(s, role)
 			if field := slices.Index(fields, "access"); field >= 0 && errors.Is(err, base.ErrDevicesChanged) {
 				g.diag.warn(err.Error())
 				i, editing = field, true
@@ -158,7 +187,7 @@ func (g *guide) settingsChoice(s *base.Setup, agent bool, fields []string) (stri
 	if agent {
 		p.heading(s.Host + p.sep() + "Agent settings")
 		p.field("Portainer Server", s.Config.Server)
-		p.text("The shared secret stays private. No Server contacted.")
+		p.text("Saving keeps the secret local. No Server contacted.")
 	} else {
 		p.reviewServer(s)
 	}
@@ -203,13 +232,20 @@ func (g *guide) settingsChoice(s *base.Setup, agent bool, fields []string) (stri
 	}
 }
 
-func (g *guide) saveInputs(s *base.Setup) error {
+func (g *guide) saveInputs(s *base.Setup, role string) error {
 	hadDir, hadConfig, hadToken := s.HasDirectory(), s.HasConfig(), s.HasToken()
+	replacingDevices := s.NeedsDevices()
 	if err := s.Save(g.ctx); err != nil {
 		if errors.Is(err, base.ErrDevicesChanged) {
 			return err
 		}
+		if g.setupBlocked(err, role) {
+			return applyFailed
+		}
 		g.diag.warn("Could not confirm the save. No services started.")
+		if replacingDevices && !s.NeedsDevices() {
+			g.diag.text("The revised device list was saved.")
+		}
 		switch {
 		case !hadToken && s.HasToken():
 			g.diag.text("The private credential was saved.")
@@ -229,7 +265,7 @@ func (g *guide) setupField(s *base.Setup, field string) error {
 	cfg := &s.Config
 	switch field {
 	case "server":
-		g.p.text("Use your existing Server's DNS name without https:// or a port. You'll decide when to contact it.")
+		g.p.text("Use the Server's full lowercase DNS name. Omit https:// and the port. You'll decide when to contact it.")
 		name, err := g.ask(question{"Portainer hostname", cfg.Server, func(v string) error { return s.CheckName(g.ctx, v) }})
 		if err == nil {
 			cfg.Server = name
@@ -294,8 +330,8 @@ func (g *guide) setupField(s *base.Setup, field string) error {
 	case "token", "secret":
 		label := "Cloudflare token"
 		if field == "secret" {
-			g.p.text("Confirm that " + s.Address + " can read GET /api/status over HTTPS on " + cfg.Server + ". Ask for status access only.")
-			g.p.text("Before registering the environment in Portainer, check the private route. Only this Server should reach the Agent on TCP 9001.")
+			g.p.text("Ask for status access only. Verify that " + cfg.Server + " allows GET /api/status over HTTPS from " + s.Address + ".")
+			g.p.text("Check the private route now. Only this Server should reach the Agent on TCP 9001.")
 			g.p.text("Get AGENT_SECRET privately from that Server's administrator.")
 			label = "Shared Agent secret"
 		} else {
@@ -345,7 +381,7 @@ func (p printer) reviewServer(s *base.Setup) {
 	p.heading(s.Host + p.sep() + "Server settings")
 	p.field("Certificate contact", s.Config.Email)
 	p.setupLines(s.Config.AccessSummary(s.Address))
-	p.text("Cloudflare permissions are still unchecked.")
+	p.text("Cloudflare token permissions are unchecked.")
 	if !s.HasConfig() {
 		p.text("Type peers for Agents that need only status.")
 	}

@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/j2-ms/stacksmith/internal/discovery"
+	"github.com/j2-ms/stacksmith/internal/progress"
 )
 
 func TestDockerReadinessReportsEveryConflictAndGap(t *testing.T) {
@@ -48,6 +49,13 @@ func TestDockerReadinessReportsEveryConflictAndGap(t *testing.T) {
 		if !strings.Contains(r.Err().Error(), part) {
 			t.Error("missing", part, r.Err())
 		}
+	}
+	blocked, ok := errors.AsType[*ReadinessError](r.Err())
+	if !ok || !slices.Equal(blocked.Report.Checks, r.Checks) {
+		t.Fatal("lost the individual findings", r.Err())
+	}
+	if cause, ok := errors.AsType[progress.Failure](blocked); !ok || !errors.Is(blocked, cause) || blocked.Error() != cause.Error() {
+		t.Fatal("lost the original failure", blocked)
 	}
 }
 
