@@ -14,6 +14,8 @@ GitHub appends a change list for the selected release tag to this introduction u
 
 ## Maintainer procedure
 
+**Before publishing a stable release or candidate**, resolve the missing license for [j2-ms/cli v0.1.0](https://github.com/j2-ms/cli/tree/6a688eef0b12f0db40d58f7c10e37f4f5bae815b) with its owner. The [dependency check](../tests/verify-licenses.py) identifies this revision but cannot confirm distribution terms. Review a licensed revision, update the module pin and checksums, and include its license and attribution in [NOTICE](../NOTICE) and the check before tagging.
+
 A maintainer may explicitly delegate tagging and publication for one named version and independently reviewed commit. Confirm both values, the channel and consent to public Sigstore logging before proceeding. A merge or a green CI run alone does not authorize publication. Keep the approval record independent of the release.
 
 Ship trial support through a regular stable release first. A trial requires an immutable stable version for rollback. Confirm immutability **before publishing that stable release**. For a later [candidate and its promotion](#try-a-candidate-then-decide-on-promotion), use the same tagging checks but different dispatches. Each is a separate decision.

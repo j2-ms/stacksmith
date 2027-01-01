@@ -376,6 +376,8 @@ sudo stacksmith-recover restore
 
 Expect the host and previous version. Type `restore` to replace only the CLI, or press Enter to cancel. The tool rechecks the evidence under the host lock. It keeps the recovery tool, prior link, services, credentials, data, settings and journal. Check `stacksmith --version` and `stacksmith status` afterward. Confirm Portainer access from the intended devices and check any Docker filter, observer and scheduled jobs that use the CLI. After an interruption during restore, repeat the read-only check and investigate any uncertain outcome before acting again.
 
+**If the restored CLI cannot confirm offline recovery**, it may not recognize the newer `stacksmith-recover` left in place. Keep the tool and its saved evidence. Have the administrator check both versions against the independent review and [confirm compatibility](#before-upgrading) before another update. Never replace the tool with an older copy to bypass this check.
+
 **Check an earlier update.** After another update, use `sudo stacksmith-recover history ID` with the full ID from the private export. This read-only check compares a retained selection with its saved plan, recovery copy and receipts. It cannot select that version for restore. The original tool can export its reviews but lacks the history command. If a selection predates retained history, use a [compatible saved installer](#check-the-installed-file) and your independent record.
 
 ### Manual recovery for earlier updates

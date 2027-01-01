@@ -67,9 +67,9 @@ Stacksmith compares the saved plan, its `.used` marker and the operation journal
 
 | Status | What to do |
 | --- | --- |
-| `unused` | No marker or journal entry was found for the intact plan. Check the original host, executable, inputs, impact and [required authorization](operators.md#agent-contract) before starting the change. A CLI replacement or other change requires a fresh plan. |
+| `unused` | No marker or journal entry was found for the intact plan. Check the original host, executable, inputs, impact and [required authorization](operators.md#agent-contract) before starting the change. Reinstalling the CLI outside Stacksmith can leave an old review listed as `unused`. If the executable changed, recheck and apply refuse it. Review a fresh plan. |
 | `expired` | A legacy v1 review passed its original 15-minute limit. Check the role and settings. For a custom setup, use the displayed `--config` path to preview the original role again. |
-| `superseded` | Another operation started on these resources, the CLI changed, or this version cannot use the earlier review. Check the latest outcome and review the task again. |
+| `superseded` | The journal shows a new operation on these resources, a CLI update or a removal. An earlier review format can also require a fresh review. Check the latest outcome and review the task again. |
 | `discarded` | This review was withdrawn without starting it. The original settings remain available. |
 | `applied` | The marker and both receipts agree. Verify the actual result on the host. |
 | `failed` | The plan is consumed. If the report says no action started or no replacement or removal was attempted, resolve the cause before reviewing a fresh plan. Otherwise **the host may have changed**. Inspect the affected files or services. |

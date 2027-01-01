@@ -97,7 +97,6 @@ Format changed Go files with `gofmt`. On Linux, run the following as an ordinary
 go test -race -count=1 ./...
 python3 tests/terminal.py
 python3 tests/docs.py
-python3 -m unittest discover -s internal/discovery -v
 python3 -m unittest discover -s internal/maintenance/assets -v
 bash tests/verify-release.sh
 shellcheck scripts/start scripts/build-installer scripts/recover tests/verify-release.sh
