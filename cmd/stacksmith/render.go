@@ -144,20 +144,21 @@ func (p printer) failure(o options, err error) {
 	}
 	if suggested := correction(args); suggested != "" {
 		p.text("Check the spelling. No command was run.")
-		cmd := append(strings.Fields(suggested), "--help")
-		if (o.preview || len(args) > 1 && args[0] == "plan") && isChange(cmd[0]) {
-			cmd = append([]string{"plan"}, cmd...)
+		if (o.preview || len(args) > 1 && args[0] == "plan") && isChange(strings.Fields(suggested)[0]) {
+			suggested = "plan " + suggested
 		}
-		if (o.all || o.host != "") && !o.validHelpSelection() {
-			return
-		}
-		p.next("Did you mean this task?", o.command(cmd...)...)
+		p.suggestHelp(o, "Did you mean this task?", suggested)
 		return
 	}
 	switch {
 	case topic == "update server" && (errors.Is(err, cliupdate.ErrReleaseSyntax) || errors.Is(err, cliupdate.ErrCandidateSyntax)):
 		p.text("Portainer Server uses the installed service updater. It accepts no CLI release options.")
-		p.next("Preview Portainer Server maintenance", "stacksmith", "update", "server", "--plan")
+		if o.validHelpSelection() {
+			p.next("Preview Portainer Server maintenance on the selection", o.command("plan", "update", "server")...)
+		} else if o.host == "" && !o.all {
+			p.title("Preview Portainer Server maintenance on the Linux host")
+			p.raw("stacksmith update server --plan")
+		}
 		return
 	case topic == "resume" && (o.asJSON || !o.guidedTask() || !p.guided):
 		p.text("Run this in a terminal on the original Linux host")
@@ -167,7 +168,8 @@ func (p printer) failure(o options, err error) {
 		return
 	case errors.Is(err, cliupdate.ErrReleaseSyntax):
 		p.text("Supply a stable tag and its independently approved 40-character commit SHA together. Replace vX.Y.Z and SHA in this preview.")
-		p.next("Preview the specific CLI release", "stacksmith", "update", "cli", "--tag", "vX.Y.Z", "--commit", "SHA", "--plan")
+		p.title("Preview the specific CLI release on the Linux host")
+		p.raw("stacksmith update cli --tag vX.Y.Z --commit SHA --plan")
 		return
 	case errors.Is(err, errAmbiguousUpdate):
 		if o.all {
@@ -256,13 +258,7 @@ func (p printer) failure(o options, err error) {
 	}
 	switch {
 	case len(o.args) > 0 && topics[topic].usage != "":
-		if o.all || o.host != "" {
-			if o.validHelpSelection() {
-				p.next("Review usage", o.command(append(strings.Fields(usage), "--help")...)...)
-			}
-		} else {
-			p.next("Review usage", append([]string{"stacksmith"}, append(strings.Fields(usage), "--help")...)...)
-		}
+		p.suggestHelp(o, "Review usage", usage)
 	default:
 		p.next("See all commands", "stacksmith", "--help", "--verbose")
 	}

@@ -124,16 +124,11 @@ func (o *options) validateScope(args []string) error {
 	if o.host == "" && !o.all {
 		return nil
 	}
-	if o.config != "" && (!path.IsAbs(o.config) || path.Clean(o.config) != o.config || !fleet.ValidArgument(o.config)) {
-		return errors.New("Use a clean absolute Linux path without spaces for --config on the remote host.")
-	}
 	if cmd == "prepare" && !o.preview && o.args[0] != "plan" {
 		return errors.New("Preview remote file preparation with prepare APP --host NAME --catalog PATH --plan. Use the catalogue path on that Linux host.")
 	}
-	for _, root := range o.roots {
-		if !path.IsAbs(root) || path.Clean(root) != root || !fleet.ValidArgument(root) {
-			return errors.New("Use a clean absolute Linux path without spaces for --catalog on the remote host.")
-		}
+	if err := o.remotePaths(); err != nil {
+		return err
 	}
 	// The SSH transport recognizes the command by its first word. Keep
 	// option/value pairs and the relative order of catalogue roots intact.
@@ -151,6 +146,21 @@ func (o *options) validateScope(args []string) error {
 			end++
 		}
 		o.remote = slices.Concat(o.remote[i:end], o.remote[:i], o.remote[end:])
+	}
+	return nil
+}
+
+func (o options) remotePaths() error {
+	valid := func(value string) bool {
+		return path.IsAbs(value) && path.Clean(value) == value && fleet.ValidArgument(value)
+	}
+	if o.config != "" && !valid(o.config) {
+		return errors.New("Use a clean absolute Linux path without spaces for --config on the remote host.")
+	}
+	for _, root := range o.roots {
+		if !valid(root) {
+			return errors.New("Use a clean absolute Linux path without spaces for --catalog on the remote host.")
+		}
 	}
 	return nil
 }

@@ -305,6 +305,14 @@ func (p printer) topicHelp(args []string, o options) error {
 		switch name {
 		case "init":
 			return errors.New("Choose init server, init combined or init filter. For help choosing, use stacksmith setup on the Linux host.")
+		case "work":
+			if correction(task) != "" {
+				return errors.New("Use work removal, work discard ID or work ID.")
+			}
+		case "secrets":
+			if task[1] != "list" {
+				return errors.New("Use secrets list APP to see the required inputs.")
+			}
 		case "catalog", "egress", "inventory", "maintenance", "update", "rollout", "uninstall":
 			return errors.New("Unknown action for " + name + ".")
 		}
@@ -325,6 +333,8 @@ func (p printer) topicHelp(args []string, o options) error {
 			t.usage = "plan maintenance ACTION"
 			t.effect = "Choose install, enable, disable or update. Only update proposes a one-time run of routine maintenance."
 		case "uninstall":
+			t.usage = "plan uninstall cli | services | all"
+			t.example = "stacksmith uninstall services"
 			t.effect = "Choose cli, services or all to preview removal. Use work removal to check CLI dependencies without saving a plan."
 		case "update":
 			t.effect = "This previews routine services. For the CLI itself use plan update cli. " + topics["maintenance update"].effect
@@ -345,6 +355,9 @@ func (p printer) topicHelp(args []string, o options) error {
 		return nil
 	}
 	if o.host != "" || o.all || o.customInventory() && command != "inventory" && command != "rollout" {
+		if !preview && remotePreview(name) {
+			return p.topicHelp(append([]string{"plan"}, args...), o)
+		}
 		return p.selectedHelp(o, name, t, preview, task)
 	}
 	if o.customInventory() {
@@ -555,6 +568,24 @@ func (o options) customInventory() bool {
 	return o.inventory != "" && o.inventory != defaultInventory
 }
 
+// Installed hosts accept explicit previews for these changes. Reading
+// their help must never imply the interactive task itself runs over SSH.
+func remotePreview(name string) bool {
+	command, _, _ := strings.Cut(name, " ")
+	return isChange(command) && command != "plan" && name != "update cli" && command != "upgrade" && command != "uninstall"
+}
+
+func supportsRemoteHelp(name string, all bool) bool {
+	command, _, _ := strings.Cut(name, " ")
+	switch command {
+	case "status", "doctor", "discover", "export", "brief", "verify", "plan":
+		return true
+	case "apply", "catalog", "secrets":
+		return !all
+	}
+	return remotePreview(name)
+}
+
 // A retired positional login never selects an inventory host, even when
 // combined with a valid --host or --fleet. Keep the fallback offline.
 func (p printer) retiredHelp(o options, args []string) {
@@ -583,11 +614,10 @@ func (p printer) selectedHelp(o options, name string, t topic, preview bool, tas
 		preview = true
 		t.effect = "Preview routine service maintenance, leaving Portainer Server and the CLI in place."
 	}
-	if preview && (name == "update cli" || command == "upgrade" || command == "uninstall") ||
-		!preview && !slices.Contains([]string{"status", "doctor", "discover", "export", "brief", "verify", "plan", "apply", "catalog", "secrets"}, command) {
+	if !supportsRemoteHelp(name, false) {
 		return errors.New("This command needs a local Linux session. No connection was requested.")
 	}
-	if o.all && (command == "apply" || command == "catalog" || command == "secrets") {
+	if !supportsRemoteHelp(name, o.all) {
 		return errors.New("Choose one installed host with --host NAME.")
 	}
 	if !o.validHelpSelection() {
@@ -601,6 +631,9 @@ func (p printer) selectedHelp(o options, name string, t topic, preview bool, tas
 	}
 	if len(task) > 1 && slices.Contains([]string{"status", "discover", "brief", "export"}, command) {
 		return errors.New("Use --host NAME to select one inventory host. Omit any additional destination.")
+	}
+	if err := o.remotePaths(); err != nil {
+		return err
 	}
 	args := strings.Fields(name)
 	app := func(index int) string {

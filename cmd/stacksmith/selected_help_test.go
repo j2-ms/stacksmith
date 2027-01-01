@@ -49,6 +49,21 @@ func TestSelectedHelpKeepsTheTaskAndInventory(t *testing.T) {
 	}
 }
 
+func TestSelectedHelpDoesNotOfferRejectedRemotePaths(t *testing.T) {
+	for _, bad := range [][]string{
+		{"verify", "demo", "--catalog", "C:\\Reviewed Apps"},
+		{"init", "server", "--config", "relative.yml"},
+		{"plan", "join", "admin.example", "--config", "/etc/../agent.yml"},
+	} {
+		var out, diag bytes.Buffer
+		args := append(bad, "--host", "cedar", "--help")
+		if code := execute(t.Context(), args, &out, &diag); code != 1 || out.Len() != 0 ||
+			!strings.Contains(diag.String(), "absolute Linux path") || strings.Contains(diag.String(), bad[len(bad)-1]) {
+			t.Fatal(args, code, out.String(), diag.String())
+		}
+	}
+}
+
 func TestInventoryHelpDoesNotChooseAnotherFileOrHost(t *testing.T) {
 	const file = "my hosts.yml"
 	for _, command := range []string{"--help", "help status", "help export", "inventory check --help", "help update --plan"} {

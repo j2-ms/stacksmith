@@ -14,7 +14,12 @@ func correction(args []string) string {
 	typed, prefix := args[0], ""
 	if topics[typed].usage != "" {
 		switch typed {
-		case "catalog", "init", "inventory", "maintenance", "uninstall", "update", "egress", "rollout":
+		case "secrets":
+			if len(args) > 1 && args[1] != "list" && nearWord(strings.ToLower(args[1]), "list") {
+				return "secrets list"
+			}
+			return ""
+		case "catalog", "init", "inventory", "maintenance", "uninstall", "update", "egress", "rollout", "work":
 			prefix, typed = typed+" ", args[1]
 		default:
 			return ""
@@ -45,6 +50,31 @@ func correction(args []string) string {
 		}
 	}
 	return match
+}
+
+// A help request is always local and needs no privilege. Keep only options
+// that make sense for this topic, so following a correction cannot repeat a
+// scope error, switch inventories or turn an example into an operation.
+func (p printer) suggestHelp(o options, label, usage string) {
+	task := strings.TrimPrefix(usage, "plan ")
+	command, _, _ := strings.Cut(task, " ")
+	args := append(strings.Fields(usage), "--help")
+	if o.host != "" || o.all {
+		if !o.validHelpSelection() {
+			return
+		}
+		if supportsRemoteHelp(task, o.all) {
+			if usage == task && remotePreview(task) {
+				args = append([]string{"plan"}, args...)
+			}
+			p.next(label, o.command(args...)...)
+			return
+		}
+	}
+	if (command == "rollout" || command == "inventory") && o.customInventory() && safeInventoryPath(o.inventory) {
+		args = append(args, "--inventory", o.inventory)
+	}
+	p.next(label, append([]string{installedCLI}, args...)...)
 }
 
 // Commands use ASCII. Match a single insertion, deletion, substitution

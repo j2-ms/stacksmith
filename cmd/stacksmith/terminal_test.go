@@ -105,11 +105,44 @@ func TestSuggestionsDoNotExecuteCorrections(t *testing.T) {
 		{"docotr", "doctor --help"}, {"init sever --help", "init server --help"},
 		{"maintenanc disable", "maintenance disable --help"},
 		{"help uninstall servics", "uninstall services --help"},
+		{"work dicard --help", "work discard --help"},
+		{"secrets lits --help", "secrets list --help"},
+		{"rollout statu --help", "rollout status --help"},
 	} {
 		var out, diag bytes.Buffer
 		code := execute(t.Context(), strings.Fields(tc.args), &out, &diag)
 		if code != 1 || out.Len() != 0 || !strings.Contains(diag.String(), tc.want) {
 			t.Errorf("%q: exit %d, stdout %q, stderr %q", tc.args, code, out.String(), diag.String())
+		}
+	}
+}
+
+func TestHelpCorrectionsGiveUsableOfflineCommands(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	for _, tc := range []struct{ request, hint string }{
+		{"help upgrade --host cedar", "stacksmith upgrade --help"},
+		{"help update cli --fleet", "stacksmith update cli --help"},
+		{"help apply --fleet", "stacksmith apply --help"},
+		{"help rollout statu --inventory selected.yml", "stacksmith rollout status --help --inventory selected.yml"},
+		{"help maintenance updat --host cedar --inventory selected.yml", "stacksmith plan maintenance update --help --host cedar --inventory selected.yml"},
+		{"help plan uninstal --host cedar", "stacksmith plan uninstall --help"},
+	} {
+		var out, diag bytes.Buffer
+		if code := execute(t.Context(), strings.Fields(tc.request), &out, &diag); code != 1 || out.Len() != 0 ||
+			!strings.Contains(diag.String(), "\n"+tc.hint+"\n") || strings.Contains(diag.String(), "sudo stacksmith") {
+			t.Fatal(tc.request, code, out.String(), diag.String())
+		}
+		diag.Reset()
+		if code := execute(t.Context(), strings.Fields(tc.hint)[1:], &out, &diag); code != 0 || diag.Len() != 0 || out.Len() == 0 {
+			t.Fatal("the suggested help failed", tc.hint, code, out.String(), diag.String())
+		}
+	}
+	for _, scope := range []string{"--host cedar", "--fleet"} {
+		var out, diag bytes.Buffer
+		cmd := "maintenance update --help " + scope + " --inventory selected.yml"
+		if code := execute(t.Context(), strings.Fields(cmd), &out, &diag); code != 0 || diag.Len() != 0 ||
+			!strings.Contains(out.String(), "\nstacksmith plan maintenance update "+scope+" --inventory selected.yml\n") {
+			t.Fatal(cmd, code, out.String(), diag.String())
 		}
 	}
 }
