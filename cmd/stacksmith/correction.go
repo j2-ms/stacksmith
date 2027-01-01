@@ -36,6 +36,14 @@ func correction(args []string) string {
 			match = topic
 		}
 	}
+	// Preserve an exact subcommand when only its parent was misspelled.
+	// Look it up in the index so a target, ID or path cannot be echoed.
+	if match != "" && prefix == "" && len(args) > 1 {
+		action := match + " " + args[1]
+		if _, known := topics[action]; known {
+			return action
+		}
+	}
 	return match
 }
 

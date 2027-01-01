@@ -58,9 +58,17 @@ func (p printer) gettingStarted(workstation bool) {
 	sections = append(sections, start)
 	if workstation {
 		sections[0].Commands = append(sections[0].Commands, task("uninstall", "Review removal and retained data"))
-		sections = append(sections, p.commands("On this workstation",
-			task("status --help", "Check installed hosts over SSH"),
-			task("catalog", "Explore a local app catalogue")))
+		// A long, quoted executable can consume several physical rows.
+		// Keep the full index copyable and avoid repeating the path.
+		if len(p.invocation("stacksmith --help --verbose"))+2 > p.width {
+			sections = append(sections, cli.Section{Title: "On this workstation", Text: []string{
+				"Use status with an inventory or browse a local app catalogue.",
+			}})
+		} else {
+			sections = append(sections, p.commands("On this workstation",
+				task("status --help", "Check installed hosts over SSH"),
+				task("catalog", "Explore a local app catalogue")))
+		}
 	} else {
 		sections = append(sections, host.commands("Maintain this host",
 			task("update", "Update the CLI"),

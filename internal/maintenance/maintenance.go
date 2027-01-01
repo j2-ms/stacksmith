@@ -45,6 +45,17 @@ var (
 	digest       = regexp.MustCompile("^sha256:[a-f0-9]{64}$")
 )
 
+// ValidTarget also recognizes the coordinator's version-specific Agent
+// request so a workstation can reject incomplete previews before SSH.
+func ValidTarget(target string) bool {
+	switch target {
+	case "install", "enable", "disable", "update", "update-server":
+		return true
+	}
+	version, ok := strings.CutPrefix(target, "agent-v")
+	return ok && agentVersion.MatchString("portainer/agent:"+version)
+}
+
 // Normalize Windows working trees to the LF format used by Linux installs.
 func lf(b []byte) []byte  { return bytes.ReplaceAll(b, []byte("\r\n"), []byte("\n")) }
 func sum(b []byte) string { return fmt.Sprintf("%x", sha256.Sum256(b)) }
@@ -250,7 +261,7 @@ func prepare(s discovery.Snapshot, target string, cfgBytes []byte, verify func(s
 		Verification: []string{"validate Compose ownership and HTTPS status or agent health"},
 	}
 	if version, ok := strings.CutPrefix(target, "agent-v"); ok {
-		if !agentVersion.MatchString("portainer/agent:"+version) || cfg.Core != nil || s.Role != "agent" ||
+		if !ValidTarget(target) || cfg.Core != nil || s.Role != "agent" ||
 			!m.Disabled() || !c.WithAgent {
 			return fail("a rollout requires a numeric target, agent-only configuration and inactive, disabled maintenance timer")
 		}

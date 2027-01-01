@@ -10,6 +10,7 @@ import (
 	"github.com/j2-ms/stacksmith/internal/base"
 	"github.com/j2-ms/stacksmith/internal/catalog"
 	"github.com/j2-ms/stacksmith/internal/fleet"
+	"github.com/j2-ms/stacksmith/internal/maintenance"
 	"github.com/j2-ms/stacksmith/internal/plan"
 )
 
@@ -25,6 +26,9 @@ func terminalRequired(command string) error {
 // must never silently broaden a request to the whole fleet.
 func (o *options) validateScope(args []string) error {
 	if len(args) == 0 {
+		if len(o.args) != 0 && o.args[0] == "plan" {
+			return errors.New("Name the change to preview. For example, use plan adopt to check a baseline.")
+		}
 		return nil
 	}
 	cmd, target := o.localCommand()
@@ -86,6 +90,13 @@ func (o *options) validateScope(args []string) error {
 		if !adopt.ValidComponent(target) {
 			return errors.New("Choose portainer, agent, traefik, maintenance, applications or all.")
 		}
+	case "maintenance":
+		if target == "" && !o.preview && o.args[0] != "plan" && !o.all && o.host == "" {
+			break // choose a local schedule action interactively
+		}
+		if !maintenance.ValidTarget(target) {
+			return errors.New("Choose maintenance install, enable, disable or update. To check the schedule, use status on the host.")
+		}
 	case "join":
 		if target == "" && (o.preview || o.args[0] == "plan" || o.host != "" || o.all) || target != "" && !base.ValidServer(target) {
 			return errors.New("Use the configured Server's lowercase hostname without a scheme or port. Use join in a local Linux terminal for help.")
@@ -112,6 +123,9 @@ func (o *options) validateScope(args []string) error {
 	}
 	if o.host == "" && !o.all {
 		return nil
+	}
+	if o.config != "" && (!path.IsAbs(o.config) || path.Clean(o.config) != o.config || !fleet.ValidArgument(o.config)) {
+		return errors.New("Use a clean absolute Linux path without spaces for --config on the remote host.")
 	}
 	if cmd == "prepare" && !o.preview && o.args[0] != "plan" {
 		return errors.New("Preview remote file preparation with prepare APP --host NAME --catalog PATH --plan. Use the catalogue path on that Linux host.")

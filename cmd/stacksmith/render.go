@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -147,7 +148,7 @@ func (p printer) failure(o options, err error) {
 		if (o.preview || len(args) > 1 && args[0] == "plan") && isChange(cmd[0]) {
 			cmd = append([]string{"plan"}, cmd...)
 		}
-		if (o.all || o.host != "") && (!safeInventoryPath(o.inventory) || o.host != "" && (!fleet.ValidName(o.host) || o.all)) {
+		if (o.all || o.host != "") && !o.validHelpSelection() {
 			return
 		}
 		p.next("Did you mean this task?", o.command(cmd...)...)
@@ -175,7 +176,7 @@ func (p printer) failure(o options, err error) {
 		}
 		if o.host != "" {
 			p.text("No remote update started. Update Stacksmith locally on the intended host. For routine maintenance, request a named service preview.")
-			if safeInventoryPath(o.inventory) && validArgument(o.host) {
+			if o.validHelpSelection() {
 				p.next("Preview routine services on the selected host", o.command("plan", "update")...)
 			}
 			return
@@ -196,8 +197,7 @@ func (p printer) failure(o options, err error) {
 		return
 	}
 	if errors.Is(err, errRetired) {
-		p.text(errRetired.Error())
-		p.workstationAdvice()
+		p.retiredHelp(o, o.args)
 		return
 	}
 	if failure, ok := errors.AsType[inventoryError](err); ok {
@@ -257,7 +257,7 @@ func (p printer) failure(o options, err error) {
 	switch {
 	case len(o.args) > 0 && topics[topic].usage != "":
 		if o.all || o.host != "" {
-			if safeInventoryPath(o.inventory) && (o.host == "" || fleet.ValidName(o.host) && !o.all) {
+			if o.validHelpSelection() {
 				p.next("Review usage", o.command(append(strings.Fields(usage), "--help")...)...)
 			}
 		} else {
@@ -267,6 +267,8 @@ func (p printer) failure(o options, err error) {
 		p.next("See all commands", "stacksmith", "--help", "--verbose")
 	}
 }
+
+var revision = regexp.MustCompile(`^[a-f0-9]{40}$`)
 
 // Impact descriptions can contain absolute paths or long digests. Keep
 // these on their own logical lines even in a narrow terminal.
@@ -293,7 +295,7 @@ func (p printer) detail(s string) {
 			start = i + 1
 			continue
 		}
-		if !strings.HasPrefix(word, "/") && !strings.HasPrefix(word, "https://") && len(word) != 40 && !plan.ValidID.MatchString(word) {
+		if !strings.HasPrefix(word, "/") && !strings.HasPrefix(word, "https://") && !revision.MatchString(word) && !plan.ValidID.MatchString(word) {
 			continue
 		}
 		if i > start {

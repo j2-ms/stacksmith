@@ -83,6 +83,9 @@ func TestRejectInvalidScopeBeforeAccess(t *testing.T) {
 		"version extra", "init typo", "plan apply", "plan rollout status", "rollout approve:abc",
 		"rollout start", "rollout start:bad/name", "rollout next:bad", "rollout other", "catalog list --fleet",
 		"secrets list demo --fleet", "prepare demo --host cedar --catalog /apps", "verify demo --host cedar --catalog C:/apps",
+		"plan --fleet", "plan --host cedar", "plan maintenance --host cedar", "maintenance --plan --host cedar",
+		"plan maintenance pause --fleet", "plan maintenance agent-vlatest --host cedar",
+		"plan init server --host cedar --config local.yml", "plan init combined --fleet --config /srv/../server.yml",
 	} {
 		args := append(strings.Fields(line), "--inventory", "never-open-this-file.yml", "--json")
 		o, err := parse(args)

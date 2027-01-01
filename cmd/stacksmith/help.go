@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/j2-ms/stacksmith/internal/adopt"
 	"github.com/j2-ms/stacksmith/internal/fleet"
 	"github.com/j2-ms/stacksmith/internal/recovery"
 )
@@ -17,8 +18,8 @@ type topic struct {
 var topics = map[string]topic{
 	"inspect": {
 		"inspect (retired)",
-		"Remote inspection over Tailscale SSH has retired. Sign in to the Linux host in your usual way and run status there. For installed hosts, use a private inventory and ordinary SSH from your workstation.",
-		"stacksmith status --host compute --inventory fleet.yml"},
+		"Remote inspection has retired. Sign in to the Linux host as usual. You can still use Tailscale networking for private access without Tailscale SSH.",
+		"stacksmith inventory --help"},
 	"status": {
 		"status [--fleet | --host NAME] [--verbose]",
 		"Read Docker, Tailscale and maintenance on Linux. Check the timer at boot, its next run and the separate service result. To pause scheduling, see maintenance disable --help. For installed hosts use SSH with --inventory FILE. Missing evidence exits 2.",
@@ -29,11 +30,11 @@ var topics = map[string]topic{
 		"stacksmith discover --verbose"},
 	"doctor": {
 		"doctor [--fleet | --host NAME] [--verbose]",
-		"Check health and access on the Linux host. Use --verbose for check IDs and evidence. Exit 2 means failed or incomplete checks. For a fresh Server, use init server --check on that host. From a workstation, use an inventory name and ordinary SSH to the installed CLI.",
+		"Check health and access on the Linux host. Use --verbose for check IDs and evidence. For counts without resource names, use brief. Exit 2 means failed or incomplete checks. For a fresh Server, use init server --check on that host. From a workstation, use an inventory name and ordinary SSH to the installed CLI.",
 		"stacksmith doctor --host compute --inventory fleet.yml"},
 	"brief": {
 		"brief [--fleet | --host NAME]",
-		"Read health counters. The summary omits resource names, addresses, labels and messages. Results with --host or --fleet still identify inventory hosts. Keep the whole result private.",
+		"Read health counters. The summary omits resource names, addresses, labels and messages. Results with --host or --fleet still identify inventory hosts. Keep the whole result private. Use doctor privately to identify the affected resources.",
 		"stacksmith brief --json"},
 	"export": {
 		"export [--fleet | --host NAME] [--inventory FILE] [--coverage]",
@@ -256,12 +257,15 @@ func helpTopic(args []string) string {
 
 func (p printer) commandHelp(o options) error {
 	if len(o.args) == 1 {
+		if o.host != "" || o.all || o.customInventory() {
+			return p.topicHelp([]string{"status"}, o)
+		}
 		p.commandIndex(o.verbose)
 		return nil
 	}
 	args := o.args[1:]
 	if o.preview && args[0] != "plan" && isChange(args[0]) {
-		if len(args) == 1 && args[0] == "update" && o.host == "" && !o.all {
+		if len(args) == 1 && args[0] == "update" && o.host == "" && !o.all && !o.customInventory() {
 			p.title("Choose what to preview on the Linux host")
 			p.text("Stacksmith itself")
 			p.raw(sudoCLI + "update cli --plan")
@@ -335,21 +339,26 @@ func (p printer) topicHelp(args []string, o options) error {
 		}
 		t.example = sudoCLI + "plan " + strings.TrimPrefix(strings.TrimPrefix(strings.TrimSuffix(t.example, " --plan"), "sudo "), "stacksmith ")
 	}
-	if (o.host != "" || o.all) && name != "inspect" {
-		return p.selectedHelp(o, name, t, preview)
+	if retired(args) {
+		p.title("Stacksmith: " + name)
+		p.retiredHelp(o, args)
+		return nil
+	}
+	if o.host != "" || o.all || o.customInventory() && command != "inventory" && command != "rollout" {
+		return p.selectedHelp(o, name, t, preview, task)
+	}
+	if o.customInventory() {
+		if !safeInventoryPath(o.inventory) {
+			return errors.New("Check the selected inventory path.")
+		}
+		// Rollout examples run on the Linux coordinator, even when
+		// someone reads this help from a Windows workstation.
+		t.example = strings.TrimSuffix(t.example, defaultInventory) + quoteArg(o.inventory, command == "inventory" && runtime.GOOS == "windows")
 	}
 	if preview {
 		p.title("Stacksmith: plan " + name)
 	} else {
 		p.title("Stacksmith: " + name)
-	}
-	if name == "inspect" {
-		p.text(t.effect)
-		p.title("On the Linux host")
-		p.raw("stacksmith status")
-		p.title("Example")
-		p.shell(t.example)
-		return nil
 	}
 	if name == "socket-filter" {
 		p.text(t.effect)
@@ -382,8 +391,7 @@ func (p printer) topicHelp(args []string, o options) error {
 		p.raw(inventoryGuide)
 	}
 	if command == "export" {
-		p.text("Exit 0 covers the selection. Exit 2 means partial evidence. Keep the existing file. Exit 1 has no proposal.")
-		p.text("An unknown local role is an observation only. With --coverage, a null inventory means there is no usable proposal. Never redirect into the file you are reading.")
+		p.exportHelp()
 	}
 	if name == "setup" {
 		p.text("If you run a new Server here, setup checks this host before asking for credentials. For a separate readiness report before setup, run")
@@ -534,13 +542,42 @@ func (p printer) topicHelp(args []string, o options) error {
 
 const inventoryGuide = "https://github.com/j2-ms/stacksmith/blob/main/docs/operators.md#inspect-a-fleet"
 
+func (p printer) exportHelp() {
+	p.text("Exit 0 covers the selection. Exit 2 means partial evidence. Keep the existing file. Exit 1 has no proposal.")
+	p.text("An unknown local role is an observation only. With --coverage, a null inventory means there is no usable proposal. Never redirect into the file you are reading.")
+}
+
+func (o options) validHelpSelection() bool {
+	return safeInventoryPath(o.inventory) && (o.all && o.host == "" || !o.all && fleet.ValidName(o.host))
+}
+
+func (o options) customInventory() bool {
+	return o.inventory != "" && o.inventory != defaultInventory
+}
+
+// A retired positional login never selects an inventory host, even when
+// combined with a valid --host or --fleet. Keep the fallback offline.
+func (p printer) retiredHelp(o options, args []string) {
+	t := topics["inspect"]
+	p.text(t.effect)
+	p.title("On the Linux host")
+	p.raw("stacksmith status")
+	if args[0] == "doctor" {
+		p.raw("stacksmith doctor")
+	}
+	p.text("For installed hosts, use a private inventory and ordinary SSH from your workstation.")
+	p.title("Example")
+	if len(args) == 1 && o.validHelpSelection() {
+		p.command(o.command("status")...)
+		return
+	}
+	p.shell(t.example)
+}
+
 // Never turn a remote preview into a local one in help. Use trusted examples,
 // preserving the explicit selection and quoting paths for the client's shell.
 // Help is offline and never has to open the selected file.
-func (p printer) selectedHelp(o options, name string, t topic, preview bool) error {
-	if o.host != "" && (!fleet.ValidName(o.host) || o.all) || !safeInventoryPath(o.inventory) {
-		return errors.New("Choose one inventory name with --host or use --fleet. Check the inventory path.")
-	}
+func (p printer) selectedHelp(o options, name string, t topic, preview bool, task []string) error {
 	command, _, _ := strings.Cut(name, " ")
 	if command == "update" && name == "update" {
 		preview = true
@@ -553,7 +590,25 @@ func (p printer) selectedHelp(o options, name string, t topic, preview bool) err
 	if o.all && (command == "apply" || command == "catalog" || command == "secrets") {
 		return errors.New("Choose one installed host with --host NAME.")
 	}
+	if !o.validHelpSelection() {
+		if o.host != "" || o.all || !safeInventoryPath(o.inventory) {
+			return errors.New("Choose one inventory name with --host or use --fleet. Check the inventory path.")
+		}
+		p.title("Choose a host from the inventory")
+		p.text("Check the file offline first. Use --host NAME with a Linux hostname listed under hosts.")
+		p.command("stacksmith", "inventory", "check", "--inventory", o.inventory)
+		return nil
+	}
+	if len(task) > 1 && slices.Contains([]string{"status", "discover", "brief", "export"}, command) {
+		return errors.New("Use --host NAME to select one inventory host. Omit any additional destination.")
+	}
 	args := strings.Fields(name)
+	app := func(index int) string {
+		if len(task) == index+1 && appID.MatchString(task[index]) {
+			return task[index]
+		}
+		return "APP"
+	}
 	if preview {
 		args = append([]string{"plan"}, args...)
 		switch name {
@@ -564,9 +619,18 @@ func (p printer) selectedHelp(o options, name string, t topic, preview bool) err
 		case "join":
 			args = append(args, "SERVER")
 		case "adopt":
-			args = append(args, "--component", "maintenance")
+			if len(task) > 1 {
+				if len(task) != 2 || !adopt.ValidComponent(task[1]) {
+					return errors.New("Choose portainer, agent, traefik, maintenance, applications or all.")
+				}
+				args = append(args, "--component", task[1])
+			}
 		case "prepare", "backup", "restore":
-			args = append(args, "APP")
+			if name == "restore" && len(task) > 1 && strings.Contains(task[1], "@") {
+				args = append(args, "APP@SNAPSHOT")
+			} else {
+				args = append(args, app(1))
+			}
 		case "recover":
 			args = append(args, "APP@SNAPSHOT")
 		case "egress":
@@ -583,10 +647,10 @@ func (p printer) selectedHelp(o options, name string, t topic, preview bool) err
 		case "catalog search":
 			args = append(args, "TERM")
 		case "secrets":
-			args = append(args, "list", "APP")
+			args = append(args, "list", app(2))
 		case "verify":
-			if len(o.roots) != 0 {
-				args = append(args, "APP")
+			if len(task) > 1 || len(o.roots) != 0 {
+				args = append(args, app(1))
 			}
 		}
 	}
@@ -603,6 +667,9 @@ func (p printer) selectedHelp(o options, name string, t topic, preview bool) err
 	}
 	p.title("From this computer over SSH")
 	p.text(t.effect)
+	if command == "export" {
+		p.exportHelp()
+	}
 	if preview || command == "plan" {
 		p.text("This saves a review on each selected host. No change starts.")
 	}

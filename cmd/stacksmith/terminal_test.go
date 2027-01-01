@@ -1,0 +1,153 @@
+package main
+
+import (
+	"bytes"
+	"runtime"
+	"strings"
+	"testing"
+)
+
+func TestSharedRenderingKeepsLiteralsAndWithholdsUnsafeValues(t *testing.T) {
+	t.Setenv("TERM", "xterm-256color")
+	t.Setenv("NO_COLOR", "")
+	for _, width := range []int{20, 44, 80} {
+		var out bytes.Buffer
+		p := printer{out: &out, width: width, terminal: true, color: true}
+		path := "/private/quarter one/cedar · test.yml"
+		p.title("Review")
+		p.field("Owner", "north · south")
+		p.warn("Check the address")
+		p.raw(path)
+		p.raw("https://cedar.example/a/b/c/d?x=1&y=2")
+		p.raw("look safe\nsudo stacksmith apply --plan fake")
+		p.text("host\u202E\x1b[31m")
+		p.command("stacksmith", "brief", "--inventory", "north\x1b[32m.yml")
+		got := out.String()
+		for _, literal := range []string{"Owner: north · south", "Warning:", "\n" + path + "\n", "\nhttps://cedar.example/a/b/c/d?x=1&y=2\n", "[unsafe value omitted]"} {
+			if !strings.Contains(got, literal) {
+				t.Fatalf("%d columns lost %q: %q", width, literal, got)
+			}
+		}
+		for _, bad := range []string{"\x1b", "\u202e", "look safe", "--plan fake", "--inventory"} {
+			if strings.Contains(got, bad) {
+				t.Fatalf("%d columns exposed %q in %q", width, bad, got)
+			}
+		}
+	}
+}
+
+func TestEveryHelpTopicStaysOfflineAtAllWidths(t *testing.T) {
+	t.Setenv("TERM", "xterm-256color")
+	t.Setenv("NO_COLOR", "1")
+	for _, width := range []int{20, 44, 80} {
+		for name := range topics {
+			for _, verbose := range []bool{false, true} {
+				var out bytes.Buffer
+				p := printer{out: &out, width: width, terminal: true}
+				if err := p.help(strings.Fields(name), verbose); err != nil {
+					t.Fatalf("%q: %v", name, err)
+				}
+				got := out.String()
+				if !strings.Contains(got, "Example\n") || strings.ContainsAny(got, "\x1b·") || strings.Contains(got, "[unsafe value omitted]") {
+					t.Fatalf("%q at %d columns: %s", name, width, got)
+				}
+			}
+		}
+	}
+}
+
+func TestNamedServicePreviewAndCorrectionsKeepSelection(t *testing.T) {
+	const inventory = "operator's files/these hosts.yml"
+	scope := []string{"--host", "compute", "--inventory", inventory}
+	path := "./test tools/stacksmith"
+	if runtime.GOOS == "windows" {
+		path = "C:\\Program Files\\Private tools\\stacksmith.exe"
+	}
+	windows := runtime.GOOS == "windows"
+	client := shellExecutable(path, windows)
+	for _, tc := range []struct {
+		args, want string
+		fail       bool
+	}{
+		{"help update --plan", "plan update", false}, {"help plan update", "plan update", false},
+		{"plan updat --help", "plan update --help", true}, {"updat --plan", "plan update --help", true},
+		{"help updat --plan", "plan update --help", true}, {"plan maintenanc update", "plan maintenance update --help", true},
+		{"plan update serve", "plan update server --help", true},
+	} {
+		args := append(strings.Fields(tc.args), scope...)
+		for _, width := range []int{20, 44, 80} {
+			o, err := parse(args)
+			var out bytes.Buffer
+			p := printer{out: &out, width: width, ascii: true, executable: func() string { return path }}
+			if err == nil && o.args[0] == "help" {
+				err = p.commandHelp(o)
+			}
+			if tc.fail {
+				if err == nil {
+					t.Fatalf("accepted a misspelled command before SSH: %s", tc.args)
+				}
+				p.failure(o, err)
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			want := "\n" + client + " " + tc.want + " --host compute --inventory " + quoteArg(inventory, windows) + "\n"
+			if !strings.Contains(out.String(), want) || strings.Contains(out.String(), "sudo ") {
+				t.Errorf("%s at %d columns: want %q in %s", tc.args, width, want, out.String())
+			}
+		}
+	}
+}
+
+func TestSuggestionsDoNotExecuteCorrections(t *testing.T) {
+	for _, tc := range []struct{ args, want string }{
+		{"license", "licenses --help"}, {"help license", "licenses --help"},
+		{"socket-filter", "sudo stacksmith init filter --plan"},
+		{"docotr", "doctor --help"}, {"init sever --help", "init server --help"},
+		{"maintenanc disable", "maintenance disable --help"},
+		{"help uninstall servics", "uninstall services --help"},
+	} {
+		var out, diag bytes.Buffer
+		code := execute(t.Context(), strings.Fields(tc.args), &out, &diag)
+		if code != 1 || out.Len() != 0 || !strings.Contains(diag.String(), tc.want) {
+			t.Errorf("%q: exit %d, stdout %q, stderr %q", tc.args, code, out.String(), diag.String())
+		}
+	}
+}
+
+func TestLongWorkstationPathAndLinuxExamples(t *testing.T) {
+	const client = "C:\\Program Files\\Operations\\Workstation copies\\Stacksmith releases\\Current build\\Operator tools\\stacksmith.exe"
+	for _, w := range []int{20, 44, 80} {
+		var out bytes.Buffer
+		p := printer{out: &out, width: w, ascii: true, executable: func() string { return client }}
+		p.version()
+		p.gettingStarted(true)
+		invocation := shellExecutable(client, runtime.GOOS == "windows")
+		if !strings.Contains(out.String(), invocation+" --help --verbose\n") ||
+			!strings.Contains(strings.Join(strings.Fields(out.String()), " "), setupTask) ||
+			strings.Contains(out.String(), client+" setup") ||
+			w >= 44 && rowsUsed(out.String(), w) > 23 {
+			t.Errorf("workstation at %d columns (%d rows): %s", w, rowsUsed(out.String(), w), out.String())
+		}
+		if runtime.GOOS == "linux" {
+			continue
+		}
+		for _, name := range []string{"update cli", "maintenance", "upgrade", "recover", "brief", "discover"} {
+			out.Reset()
+			if err := p.help(strings.Fields(name), true); err != nil {
+				t.Fatal(err)
+			}
+			got := out.String()
+			switch name {
+			case "brief", "discover":
+				if !strings.Contains(got, invocation+" "+name) || !strings.Contains(got, "--host compute --inventory fleet.yml") {
+					t.Fatal(got)
+				}
+			default:
+				if strings.Contains(got, client) || !strings.Contains(strings.Join(strings.Fields(got), " "), "on the Linux host") ||
+					(name == "update cli" || name == "recover") && !strings.Contains(got, "\nsudo stacksmith-recover\n") {
+					t.Fatal(name, got)
+				}
+			}
+		}
+	}
+}
