@@ -135,15 +135,15 @@ func (g *guide) earlierSettings(x control.SetupState) (bool, error) {
 }
 
 func (g *guide) savedServerRole(host string) (string, error) {
+	var view bytes.Buffer
+	p := g.p
+	p.out = &view
+	p.heading("Which service should manage Docker on " + host + "?")
+	p.text("Both choices run Portainer here after you approve installation.")
+	p.text("1. Server (s). Portainer gets direct Docker access.")
+	p.text("2. Combined (c). A local Agent gets Docker access. Register it in Portainer.")
+	p.heading("Choose 1 or 2. Enter keeps the settings and quits.")
 	for {
-		var view bytes.Buffer
-		p := g.p
-		p.out = &view
-		p.heading("Which service should manage Docker on " + host + "?")
-		p.text("Both choices run Portainer here after you approve installation.")
-		p.text("1. Server (s). Portainer gets direct Docker access.")
-		p.text("2. Combined (c). A local Agent gets Docker access. Register it in Portainer.")
-		p.heading("Choose 1 or 2. Enter keeps the settings and quits.")
 		answer, err := g.readDecision(&view)
 		if err != nil || answer == "" {
 			return "", backOr(err)
@@ -154,7 +154,7 @@ func (g *guide) savedServerRole(host string) (string, error) {
 		case "2", "c", "combined":
 			return "combined", nil
 		}
-		g.diag.warn("Choose 1 for Server or 2 for Combined.")
+		p.title("Choose 1 for Server or 2 for Combined. Enter quits.")
 	}
 }
 

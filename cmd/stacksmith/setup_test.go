@@ -26,13 +26,37 @@ func TestServerSettingsWithoutAPlanRequireAFreshDockerChoice(t *testing.T) {
 		{"\n", "", back}, {"q\n", "", quit}, {"2", "", io.EOF},
 	} {
 		var out bytes.Buffer
-		g := simulatedTask(t, &out, "1\n", freshAnswer{"Docker on cedar?", "join\n2\n"}, freshAnswer{"Docker on cedar?", tc.input})
+		g := simulatedTask(t, &out, "1\n", freshAnswer{"Docker on cedar?", "join\n2\n"}, freshAnswer{"Choose 1 for Server", tc.input})
 		g.p.width = 44
 		role, err := g.savedServerRole("cedar")
 		text := strings.Join(strings.Fields(out.String()), " ")
 		if !errors.Is(err, tc.err) || role != tc.role || !strings.Contains(text, "Portainer gets direct Docker access") ||
-			!strings.Contains(text, "A local Agent gets Docker access") || !strings.Contains(text, "Enter keeps the settings") {
+			strings.Count(text, "A local Agent gets Docker access") != 1 || !strings.Contains(text, "Enter keeps the settings") {
 			t.Fatal(tc, role, err, text)
+		}
+	}
+}
+
+func TestSettingsCorrectionKeepsTheReviewAndDiscardsPastedApproval(t *testing.T) {
+	s := &base.Setup{Host: "cedar", Address: "100.64.0.1", Config: base.Config{Server: "admin.orchard.test", Email: "ops@orchard.test"}}
+	for _, verbose := range []bool{false, true} {
+		var out bytes.Buffer
+		g := simulatedTask(t, &out, "yes\n",
+			freshAnswer{"Save private settings", "details\nyes\n"},
+			freshAnswer{base.TokenFile, "typo\nyes\n"},
+			freshAnswer{"Save private settings", "email\n"})
+		g.defaults.verbose = verbose
+		g.p.width = 44
+		choice, err := g.settingsChoice(s, false, []string{"email", "access", "token"})
+		text := strings.Join(strings.Fields(out.String()), " ")
+		files := 1
+		if verbose {
+			files++ // one verbose display and one explicit request
+		}
+		if choice != "email" || err != nil || strings.Count(text, s.Config.Email) != 1 ||
+			strings.Count(text, "To edit,") != 1 || strings.Count(text, "Save private settings") != 3 ||
+			strings.Count(text, base.TokenFile) != files || strings.Contains(text, "Type details for file paths") == verbose {
+			t.Fatal(choice, err, out.String())
 		}
 	}
 }

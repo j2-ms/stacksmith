@@ -127,23 +127,14 @@ func (g *guide) firstUse(o options) error {
 		return err
 	}
 	for {
-		var view bytes.Buffer
-		p := g.p
-		p.out = &view
-		p.title("How do you want to manage Docker on " + host + "?")
-		p.raw("")
-		p.text("1. Run Portainer here. Open it over HTTPS.")
-		p.text("2. Connect to Portainer elsewhere. Install only the Agent here.")
-		p.heading("Choose 1 or 2. Enter quits.")
-		choice, err := g.readDecision(&view)
+		agent, err := g.chooseAgent(host)
 		if err != nil {
 			return err
 		}
 		task := o
-		switch strings.ToLower(choice) {
-		case "":
-			return quit
-		case "1", "server":
+		if agent {
+			task.args, task.setup = []string{"join"}, false
+		} else {
 			g.p.text("Checking this host for Portainer and Traefik.")
 			// A privileged ReadSetup already performs the full check.
 			if !g.local || os.Geteuid() != 0 || o.verbose {
@@ -151,16 +142,37 @@ func (g *guide) firstUse(o options) error {
 					return g.taskError(o, err)
 				}
 			}
-		case "2", "agent":
-			task.args, task.setup = []string{"join"}, false
-		default:
-			g.diag.warn("Choose 1 to run Portainer or 2 to connect this host.")
-			continue
 		}
 		if err := g.perform(task); !errors.Is(err, changeGoal) {
 			return err
 		}
 		g.p.text("Nothing saved. No services started.")
+	}
+}
+
+func (g *guide) chooseAgent(host string) (bool, error) {
+	var view bytes.Buffer
+	p := g.p
+	p.out = &view
+	p.title("How do you want to manage Docker on " + host + "?")
+	p.raw("")
+	p.text("1. Run Portainer here. Open it over HTTPS.")
+	p.text("2. Connect to Portainer elsewhere. Install only the Agent here.")
+	p.heading("Choose 1 or 2. Enter quits.")
+	for {
+		choice, err := g.readDecision(&view)
+		if err != nil {
+			return false, err
+		}
+		switch strings.ToLower(choice) {
+		case "":
+			return false, quit
+		case "1", "server":
+			return false, nil
+		case "2", "agent":
+			return true, nil
+		}
+		p.title("Choose 1 to run Portainer or 2 to connect this host. Enter quits.")
 	}
 }
 

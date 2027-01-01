@@ -83,7 +83,6 @@ func (g *guide) collectInputs(s *base.Setup, agent bool) error {
 	g.p.text("b goes back. q quits.")
 	var err error
 	localAnswered := s.HasConfig() && s.Config.AccessHost == s.Address
-	details := g.defaults.verbose
 	// On first entry, ask in order. From the review, edit just one answer.
 	for i, editing := 0, false; ; {
 		if i < len(fields) {
@@ -114,36 +113,7 @@ func (g *guide) collectInputs(s *base.Setup, agent bool) error {
 			}
 			continue
 		}
-		var view bytes.Buffer
-		p := g.p
-		p.out = &view
-		if agent {
-			p.heading(s.Host + p.sep() + "Agent settings")
-			p.field("Portainer Server", s.Config.Server)
-			p.text("The shared secret stays private. No Server contacted.")
-		} else {
-			p.reviewServer(s)
-		}
-		if details {
-			p.setupFiles(s)
-		}
-		edits := fields
-		if slices.Contains(fields, "access") && s.Config.AdminAccess != base.Loopback {
-			edits = append(slices.Clone(fields), "backups")
-		}
-		p.raw("")
-		p.text("To edit, type " + strings.Join(edits, ", ") + ".")
-		if !details {
-			p.text("Type details for file paths and permissions.")
-		}
-		p.raw("")
-		p.text("Saving starts no services. Enter cancels.")
-		if s.NeedsDevices() {
-			p.title("Replace the saved device list on " + s.Host + " and save missing settings? [y/N]")
-		} else {
-			p.title("Save private settings on " + s.Host + "? [y/N]")
-		}
-		choice, err := g.readDecision(&view)
+		choice, err := g.settingsChoice(s, agent, fields)
 		if errors.Is(err, back) {
 			i, editing = len(fields)-1, true
 			continue
@@ -151,7 +121,6 @@ func (g *guide) collectInputs(s *base.Setup, agent bool) error {
 		if err != nil {
 			return err
 		}
-		choice = strings.ToLower(choice)
 		if choice == "" || choice == "n" || choice == "no" {
 			return back
 		}
@@ -164,28 +133,73 @@ func (g *guide) collectInputs(s *base.Setup, agent bool) error {
 			}
 			return err
 		}
-		if choice == "details" {
-			details = true
-			continue
-		}
-		if choice == "backups" && slices.Contains(edits, choice) {
+		if choice == "backups" {
 			if err := g.backupAccess(s); err != nil && !errors.Is(err, back) {
 				return err
 			}
 			continue
 		}
-		if choice == "peers" && !agent && !s.HasConfig() {
+		if choice == "peers" {
 			if err := g.setupField(s, choice); err != nil && !errors.Is(err, back) {
 				return err
 			}
 			continue
 		}
-		field := slices.Index(fields, choice)
-		if field < 0 {
-			g.diag.warn("Type y, a listed field name, details or Enter to cancel.")
+		i, editing = slices.Index(fields, choice), true
+	}
+}
+
+// Show the settings after each edit. A typo changes nothing, and details
+// asks only for file paths and permissions. Every answer needs fresh input.
+func (g *guide) settingsChoice(s *base.Setup, agent bool, fields []string) (string, error) {
+	var view bytes.Buffer
+	p := g.p
+	p.out = &view
+	if agent {
+		p.heading(s.Host + p.sep() + "Agent settings")
+		p.field("Portainer Server", s.Config.Server)
+		p.text("The shared secret stays private. No Server contacted.")
+	} else {
+		p.reviewServer(s)
+	}
+	if g.defaults.verbose {
+		p.setupFiles(s)
+	}
+	edits := fields
+	if slices.Contains(fields, "access") && s.Config.AdminAccess != base.Loopback {
+		edits = append(slices.Clone(fields), "backups")
+	}
+	p.raw("")
+	p.text("To edit, type " + strings.Join(edits, ", ") + ".")
+	if !g.defaults.verbose {
+		p.text("Type details for file paths and permissions.")
+	}
+	for {
+		if view.Len() > 0 {
+			p.raw("")
+			p.text("Saving starts no services. Enter cancels.")
+		}
+		if s.NeedsDevices() {
+			p.title("Replace the saved device list on " + s.Host + " and save missing settings? [y/N]")
+		} else {
+			p.title("Save private settings on " + s.Host + "? [y/N]")
+		}
+		choice, err := g.readDecision(&view)
+		if err != nil {
+			return "", err
+		}
+		choice = strings.ToLower(choice)
+		switch choice {
+		case "", "n", "no", "y", "yes":
+			return choice, nil
+		case "details":
+			p.setupFiles(s)
 			continue
 		}
-		i, editing = field, true
+		if slices.Contains(edits, choice) || choice == "peers" && !agent && !s.HasConfig() {
+			return choice, nil
+		}
+		g.diag.warn("Type y, a listed field name, details or Enter to cancel.")
 	}
 }
 

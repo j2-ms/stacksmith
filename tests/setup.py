@@ -122,6 +122,10 @@ class Setup(ServerFixture):
             self.assertIn("Install only the Agent here", opening)
             self.assertFalse((MOCK / "inventory-called").exists())
             self.assertNotIn("Combined", opening)
+            term.send("typo\n2\n")
+            correction = self.prompt(term, "Choose 1 to run Portainer")
+            self.assertNotIn("How do you want to manage Docker", correction)
+            self.assertFalse((MOCK / "inventory-called").exists())
             term.send("1\n")
             first = self.prompt(term, "Portainer hostname", "wrong.mydomain.test")
             self.assertNotIn("Server readiness", first)
@@ -505,8 +509,12 @@ class Setup(ServerFixture):
             first = self.prompt(term, SAVE, "details")
             self.assertNotIn("0600", first)
             review = self.prompt(term, SAVE)
-            for item in (HOST, "100.64.0.2", "100.64.0.3", str(ROOT), str(CONFIG), str(TOKEN), "0700", "0600"):
+            for item in (HOST, "100.64.0.2", "100.64.0.3"):
+                self.assertIn(item, first)
+                self.assertNotIn(item, review)
+            for item in (str(ROOT), str(CONFIG), str(TOKEN), "0700", "0600"):
                 self.assertIn(item, review)
+            self.assertNotIn("Type details", review)
             self.assertTrue(termios.tcgetattr(term.stdout)[3] & termios.ECHO)
             self.assertFalse(ROOT.exists() or STATE.exists())
             # Optional peer access stays off unless chosen during review.
@@ -518,7 +526,9 @@ class Setup(ServerFixture):
             # A pasted second line must not save settings after a typo.
             term.send("typo\ny\n")
             term.expect("listed field", error=True)
-            self.prompt(term, SAVE)
+            retry = self.prompt(term, SAVE)
+            for repeated in (HOST, "100.64.0.2", str(CONFIG), "Type details", "To edit"):
+                self.assertNotIn(repeated, retry)
             self.assertFalse(ROOT.exists() or STATE.exists())
             term.send("email\n")
             self.prompt(term, "Certificate contact email", "ops@mydomain.test")
@@ -527,6 +537,7 @@ class Setup(ServerFixture):
             term.finish()
             text = " ".join(term.transcript[term.stdout].decode().split())
             self.assertIn("Private settings saved. Services have not started.", text)
+            term.record("Server settings, correct a field and inspect permissions", SECRET, PASSWORD)
         for path, mode in [(ROOT, 0o700), (CONFIG, 0o600), (TOKEN, 0o600)]:
             info = path.lstat()
             self.assertEqual((info.st_uid, stat.S_IMODE(info.st_mode)), (0, mode))
