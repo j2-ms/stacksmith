@@ -55,6 +55,10 @@ func (c Change) checkSelection(ctx context.Context) error {
 }
 
 var (
+	// ErrInstallation names only the expected path, never the path of an
+	// unexpected executable or a private filesystem diagnostic.
+	ErrInstallation = errors.New("Cannot confirm the protected installation at " + binary + ". Check which copy runs. The file and its parent directories must be owned by root and writable only by root.")
+
 	// ErrBeforeChange means Apply stopped before attempting rename or unlink.
 	// Staging and a recovery copy may already exist.
 	ErrBeforeChange = errors.New("stopped before changing the installed CLI path")

@@ -181,7 +181,7 @@ func taskIdentity(mode, selection string, args []string) (string, string, error)
 	}
 	installation, err := cliupdate.InstalledIdentity()
 	if err != nil {
-		return "", "", errors.New("Cannot confirm this is the protected installation. Check the active copy and restart the installed Stacksmith on this host.")
+		return "", "", cliupdate.ErrInstallation
 	}
 	return host, plan.Digest([]any{host, installation, mode, selection, args}), nil
 }

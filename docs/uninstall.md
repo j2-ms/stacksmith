@@ -27,6 +27,12 @@ does not approve a change. Use `stacksmith resume` to revisit an ordinary
 unused review. A changed installation, newer operation or discarded review
 can require a fresh decision.
 
+If the protected installation cannot be confirmed, [check which copy
+runs](release.md#find-the-active-copy). Ask the administrator to check
+`/usr/local/bin/stacksmith` and each directory in that path. Stacksmith
+requires root ownership and rejects group or other write access. Keep
+unrelated directories and other installed copies intact.
+
 ## Hand off dependencies
 
 - Move SSH and fleet callers, external jobs, monitoring readers and custom

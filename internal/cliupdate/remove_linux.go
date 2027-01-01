@@ -67,7 +67,7 @@ func inspectRemoval(ctx context.Context) (Removal, RemovalChecks, func()) {
 	}
 	id, err := InstalledIdentity()
 	if err != nil {
-		checks.Unavailable = append(checks.Unavailable, "cannot confirm the active, protected installation at "+binary)
+		checks.Unavailable = append(checks.Unavailable, strings.TrimSuffix(ErrInstallation.Error(), "."))
 	}
 	return Removal(id), checks, unlock
 }

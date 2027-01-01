@@ -55,7 +55,7 @@ func inspect(ctx context.Context, e Evidence, s discovery.Snapshot, target, curr
 	}
 	installed, err := cliupdate.InstalledIdentity()
 	if err != nil {
-		return Change{}, errors.New("Use the protected installation at /usr/local/bin/stacksmith on the original Linux host.")
+		return Change{}, cliupdate.ErrInstallation
 	}
 	if jobs := cliupdate.CheckJobs(target != "services", true); !jobs.Clear() {
 		return Change{}, jobs.Err()

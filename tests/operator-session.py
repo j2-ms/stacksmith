@@ -124,7 +124,10 @@ sys.exit(1 if mode in ("denied", "queued") else 0)
     case.addCleanup(other.unlink)
     with terminal([other, "upgrade"], env, 80, uid=uid) as term:
         term.finish(1)
-        case.assertIn(b"protected installation", term.transcript[term.stderr])
+        message = b" ".join(term.transcript[term.stderr].split())
+        case.assertIn(b"protected installation at /usr/local/bin/stacksmith", message)
+        case.assertIn(b"parent directories must be owned by root", message)
+        case.assertNotIn(bytes(other), message)
     for args in (["update", "--json"], ["update", "cli", "--json"], ["upgrade", "--plan", "--json"]):
         result = subprocess.run([live, *args], capture_output=True, env=env, user=uid, group=uid, extra_groups=[])
         case.assertEqual(result.returncode, 1)
