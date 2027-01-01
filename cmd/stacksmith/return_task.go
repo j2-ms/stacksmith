@@ -59,7 +59,6 @@ func (p printer) taskOutcome(item control.WorkItem, host string, complete bool) 
 		case "prepare":
 			if !item.CatalogMatches || len(item.Catalogs) == 0 {
 				p.warn("Cannot match the original catalogue. Check the selected files and revision before verifying anything.")
-				p.planSources("", item.Catalogs)
 				return
 			}
 			p.text("Check the prepared files using the original catalogue. Deployment and runtime health are separate.")

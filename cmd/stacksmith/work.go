@@ -501,18 +501,20 @@ func (g *guide) offerRecheck(view *bytes.Buffer, item control.WorkItem, canRetur
 	p.out, p.guided = view, true
 	p.text(recheckNotice(item))
 	p.text("The change needs separate approval.")
+	if item.Impact != nil {
+		p.text("Type details for the saved review.")
+	}
 	for {
 		if now := time.Now(); !reviewOpen(item, now) {
 			g.diag.warn("This plan is outside its approval window. No recheck or change started. Review a new plan.")
 			return g.recheckProblem(item)
 		}
-		if item.Impact != nil {
-			p.text("Type details for the saved review.")
-		}
-		if canReturn {
-			p.text("Enter or n stops here. Type back for the list.")
-		} else {
-			p.text("Enter or n stops here.")
+		if view.Len() > 0 {
+			if canReturn {
+				p.text("Enter or n stops here. Type back for the list.")
+			} else {
+				p.text("Enter or n stops here.")
+			}
 		}
 		p.title("Recheck on " + item.Host + "? [y/N]")
 		s, err := g.readDecision(view)

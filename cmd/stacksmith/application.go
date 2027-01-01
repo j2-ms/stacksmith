@@ -218,7 +218,7 @@ func (p printer) emptyCatalogue(o options, query string) {
 		return
 	}
 	if p.guided {
-		p.text("No matching apps. Choose the folder containing APP/stacksmith.yml.")
+		p.text("No matching apps. Look for APP/stacksmith.yml.")
 	} else {
 		p.text("Choose the folder containing APP/stacksmith.yml.")
 	}
@@ -245,6 +245,9 @@ func (p printer) preparation(x catalog.Preparation, o options) {
 		p.text("No managed files declared.")
 	case catalog.FilesProposed:
 		p.text("Catalogue only. Host files, deployment and runtime health unchecked.")
+		if !p.guided && o.verbose && o.host == "" && !o.all {
+			p.existingApp()
+		}
 	case catalog.FilesVerified:
 		p.text("Files and permissions verified.")
 	default:
@@ -267,7 +270,7 @@ func (p printer) preparation(x catalog.Preparation, o options) {
 	}
 	p.operatorInputs(x.Inputs)
 	if o.verbose && len(x.Inputs) > 0 {
-		p.text("Check the app guide and .env.example for input formats.")
+		p.text("Check .env.example and the app guide.")
 	}
 	if len(x.Secrets) > 0 {
 		if x.FileStatus == catalog.FilesVerified {
@@ -319,12 +322,11 @@ func (p printer) preparation(x catalog.Preparation, o options) {
 			p.text("Existing app? Keep its credentials and volumes. Check stacksmith resume on the original host.")
 			p.text("Add --verbose for file comparison and preparation steps.")
 		case runtime.GOOS == "linux":
-			p.text(missingAppFiles)
-			p.appReturnHelp()
+			p.text("Missing files can mean another deployment.")
 			p.next("Check existing files", "sudo", installedCLI, "verify", x.Entry.ID, "--catalog", x.Entry.Root)
 			p.next("Preview files for a new app", "sudo", installedCLI, "prepare", x.Entry.ID, "--catalog", x.Entry.Root, "--plan")
 		default:
-			p.linuxAppSteps(x.Entry.ID)
+			p.linuxFileChecks(x.Entry.ID)
 		}
 	}
 }
@@ -342,14 +344,13 @@ func (p printer) fileFingerprint(e catalog.Entry) {
 	}
 }
 
-func (p printer) linuxAppSteps(id string) {
-	p.heading("On the Linux Docker host")
+func (p printer) existingApp() {
 	p.text("Keep existing credentials and volumes.")
 	p.appReturnHelp()
-	p.linuxFileChecks(id)
 }
 
 func (p printer) linuxFileChecks(id string) {
+	p.heading("On the Linux Docker host")
 	p.text("Compare inputs and fingerprint in the same reviewed checkout. Stop if they differ.")
 	p.linuxExample(false, "secrets", "list", id, "--verbose")
 	p.text("Check existing files")

@@ -17,7 +17,9 @@ Enter a displayed number to read the inputs. Another number selects an app
 from the same list. Enter finishes. On a workstation, type `?` when offered
 to compare the selected app files and see Linux checks. If the files change, search again or
 type `*` to reload all apps. Review the new list before choosing a number.
-Stacksmith never switches sources for a selection.
+Stacksmith never switches sources for a selection. If a single folder is
+empty, enter the absolute path of another checkout at the prompt. To
+change several paths, finish and run again with one `--catalog` per path.
 
 For a search without prompts, run `stacksmith catalog search paper`.
 The suggested `secrets list` command includes the checkout path. To compare

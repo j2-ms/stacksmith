@@ -81,6 +81,26 @@ func TestInspectSameMinuteChoicesAndReturnToOriginalList(t *testing.T) {
 	}
 }
 
+func TestChangedCatalogueShowsEachOriginalPathOnce(t *testing.T) {
+	item := savedItem(testPlan())
+	item.Action, item.Target, item.Status = "prepare", "demo", "applied"
+	item.Marker, item.Journal = "present", "applied"
+	item.Catalogs = []string{"/srv/team apps", "/srv/second"}
+	item.Source.Catalogs = item.Catalogs
+	for _, verbose := range []bool{false, true} {
+		var out bytes.Buffer
+		p := printer{width: 44, out: &out, ascii: true, guided: true}
+		p.workReport(savedList(item), true, verbose)
+		got := out.String()
+		for _, path := range item.Catalogs {
+			if strings.Count(got, path) != 1 || strings.Contains(got, "stacksmith verify") ||
+				!strings.Contains(strings.Join(strings.Fields(got), " "), "Cannot match the original catalogue") {
+				t.Fatal(got)
+			}
+		}
+	}
+}
+
 func TestReturnProvidesOnlyTheOriginalSafeNextStep(t *testing.T) {
 	const settings = "/etc/custom settings/host's choice.yml"
 	roots := []string{"/srv/team apps", "/srv/operator's files"}

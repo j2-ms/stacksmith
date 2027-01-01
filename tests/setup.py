@@ -654,7 +654,9 @@ class Setup(ServerFixture):
                     if command == ("setup",) and not CONFIG.exists():
                         self.prompt(term, "Choose 1 or 2", "1")
                     if command == ("setup",) and CONFIG.exists():
-                        term.expect("Settings saved.")
+                        returning = term.expect("Installation hasn't started.")
+                        self.assertIn("Server setup saved on", " ".join(returning.split()))
+                        self.assertNotIn("Settings saved.", returning)
                     elif CONFIG.exists():
                         term.expect("Reusing the private settings")
                     else:

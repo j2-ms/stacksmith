@@ -28,6 +28,18 @@ awk '
     summaries++
     next
   }
+  # A path can belong to another program or an old CLI that needs a
+  # recovery tool before its first update. Never run it to find out.
+  $0 == "      die \047installation already exists at /usr/local/bin/stacksmith\047 \047Check ownership and the active version. Use update cli for a trusted installation.\047" {
+    if (++existing != 1) exit 1
+    print "      {"
+    print "        printf \047%s\\n\047 \047Installation stopped. Path already exists\047 \"$destination\" \\"
+    print "          \047Check ownership and follow the steps for the installed version\047 \\"
+    print "          \047https://github.com/j2-ms/stacksmith/blob/main/docs/release.md#update-the-cli\047 >&2"
+    print "        exit 1"
+    print "      }"
+    next
+  }
   # Only the signed installer reads new review formats. Preserve the exact
   # expiry and receipt checks for old reviews, including fractional seconds.
   # These edits are anchored to exact lines in the immutable launcher.
@@ -124,7 +136,7 @@ awk '
   }
   { print }
   END {
-    if (phases != 1 || skipped != 6 || summaries != 3) exit 1
+    if (phases != 1 || skipped != 6 || summaries != 3 || existing != 1) exit 1
     if (reports != 9 || outcomes != 1 || readers != 1 || interrupts != 1) exit 1
     if (hooks != 1 || !size || schemas != 1 || windows != 1 || starts != 1 || discards != 1) exit 1
   }

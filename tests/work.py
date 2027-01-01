@@ -192,6 +192,7 @@ printf 'LoadState=not-found\\nActiveState=inactive\\n'
             term.send("details\nyes\n")
             detail = " ".join(term.expect("> ").split())
             case.assertIn("Original plan", detail)
+            case.assertNotIn("Type details for the saved review.", detail)
             case.assertIn(original, detail)
             case.assertNotIn("Approval expiry", detail)
             case.assertNotIn("work discard", detail)

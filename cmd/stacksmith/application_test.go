@@ -226,7 +226,7 @@ func TestReadOnlyCatalogueCorrectionAndExistingFiles(t *testing.T) {
 	}
 }
 
-func TestDesktopFileComparisonKeepsFingerprintAndChecksTogether(t *testing.T) {
+func TestDesktopFileComparisonKeepsInputsAndChecksTogether(t *testing.T) {
 	if runtime.GOOS == "linux" {
 		t.Skip("the workstation compares its files with the Linux host")
 	}
@@ -240,9 +240,9 @@ func TestDesktopFileComparisonKeepsFingerprintAndChecksTogether(t *testing.T) {
 		p := printer{out: &out, width: width, ascii: true}
 		p.preparation(x, options{verbose: true})
 		s := out.String()
-		start := strings.Index(s, "App file fingerprint")
-		if start < 0 || rowsUsed(s[start:], width) > 24 ||
-			!strings.Contains(s[:start], "DEMO_TOKEN") || !strings.Contains(s[:start], "DEMO_DIR") ||
+		start := strings.Index(s, "Supply privately")
+		if start < 0 || rowsUsed(s[start:], width) > 24 || strings.Count(s, "stacksmith resume") != 1 ||
+			!strings.Contains(s[start:], "DEMO_TOKEN") || !strings.Contains(s[start:], "DEMO_DIR") || !strings.Contains(s[start:], x.Entry.Digest) ||
 			!strings.Contains(s[start:], "stacksmith secrets list demo --verbose") || !strings.Contains(s[start:], "sudo stacksmith prepare demo --plan") {
 			t.Fatal(width, s)
 		}

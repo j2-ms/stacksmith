@@ -353,7 +353,8 @@ func TestResumeRequiresFreshPermissionBeforeRecheck(t *testing.T) {
 			details := strings.Contains(tc.name, "details")
 			if strings.Contains(text, "Original plan") != details || strings.Contains(text, x.Impact.Recovery) != details ||
 				strings.Contains(text, "0001-01-01") ||
-				strings.Count(text, "Enter or n stops here.") != len(tc.answers) ||
+				strings.Count(text, "Type details for the saved review.") != 1 ||
+				strings.Count(text, "Enter or n stops here.") != 1+strings.Count(text, "Original plan") ||
 				strings.Count(text, "Recheck on") != len(tc.answers) ||
 				strings.Contains(text, "Single-use plan ID") || strings.Count(text, "> ") != 1+len(tc.answers) {
 				t.Fatal(text)

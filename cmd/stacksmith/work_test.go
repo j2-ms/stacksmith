@@ -77,6 +77,7 @@ func TestResumeUsesListedIDAndCannotApplyBySelection(t *testing.T) {
 		}{
 			{"99\n1\n\n", []string{"work", "work " + id}, 0},
 			{"1\ndetails\n\n", []string{"work", "work " + id}, 0},
+			{"1\ntypo\ndetails\n\n", []string{"work", "work " + id}, 0},
 			{"r\nb\nq\n0\n-1\n01\n+1\n\n", []string{"work"}, 0},
 			{"\n", []string{"work"}, 0},
 			{"1", []string{"work"}, 1},
@@ -108,6 +109,7 @@ func TestResumeUsesListedIDAndCannotApplyBySelection(t *testing.T) {
 				t.Fatal("resume must identify the host and explain how to open a record", text)
 			}
 			if strings.Contains(text, "\n"+id+"\n") != strings.Contains(tc.input, "details") || strings.Contains(text, "apply --plan") || strings.Contains(text, "Decision") ||
+				strings.Count(text, "Type details for the saved review.") > 1 ||
 				strings.Contains(text, "Type details for the saved review.") != slices.Contains(tc.want, "work "+id) ||
 				strings.Contains(text, "Original impact") != strings.Contains(tc.input, "details") {
 				t.Fatal(text)

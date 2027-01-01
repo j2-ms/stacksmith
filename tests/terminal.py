@@ -511,6 +511,39 @@ sys.exit(2)
                 self.check_catalogue_read_only(term, Path(work), before)
                 term.record("app in one of two checkouts, correct selection")
 
+    def test_correct_empty_explicit_catalogue_without_losing_other_sources(self):
+        env = {**self.env, "TERM": "dumb", "STACKSMITH_TEST_WORKSTATION": "1"}
+        with tempfile.TemporaryDirectory() as work:
+            first, second, apps = [Path(work) / part for part in ("first", "second", "team apps")]
+            for folder in (first, second, apps):
+                folder.mkdir()
+            self.catalogue_app(apps, "notes", "NOTES_USER")
+            before = self.catalogue_state(apps)
+            argv = [self.helper, "-test.run=^TestWorkstationPTY$", "--", "catalog", "--catalog", first]
+            with Terminal(argv, env, 44, cwd=work) as term:
+                self.assertIn("Absolute catalogue path", term.question())
+                term.send(str(apps) + "\n")
+                self.assertIn("1 notes", term.question())
+                term.send("1\n")
+                detail = term.question()
+                self.assertIn(str(apps), detail)
+                self.assertIn("NOTES_USER", detail)
+                term.send("\n")
+                term.finish()
+                self.check_catalogue_read_only(term, apps, before)
+            with Terminal([*argv, "--catalog", second], env, 80, cwd=work) as term:
+                self.assertIn("To change --catalog paths", term.question())
+                term.send(str(apps) + "\n")
+                term.expect("Use * or Enter", error=True)
+                term.question()
+                term.send("*\n")
+                checked = term.question()
+                self.assertIn(str(first), checked)
+                self.assertIn(str(second), checked)
+                self.assertNotIn("1 notes", checked)
+                term.send("\n")
+                term.finish()
+
     def test_workstation_catalogue_search_keeps_the_filter_and_never_offers_preparation(self):
         env = {**self.env, "TERM": "dumb", "STACKSMITH_TEST_WORKSTATION": "1"}
         for width in (20, 44, 80):
@@ -530,9 +563,8 @@ sys.exit(2)
                     self.catalogue_app(root, "notes", "NOTES_USER", managed=True)
                     self.catalogue_app(root, "queue", "QUEUE_USER", managed=True)
                     before = self.catalogue_state(root)
-                    if not flags:
-                        term.send("*\n")
-                        self.assertIn("3 apps", term.question())
+                    term.send("*\n")
+                    self.assertIn("3 apps", term.question())
                     term.send("DaTaBaSe\n")
                     matches = term.question()
                     for part in ("2 apps", "1 notes", "2 queue"):

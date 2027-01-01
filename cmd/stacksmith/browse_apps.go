@@ -18,7 +18,9 @@ func (g *guide) browseApps(entries []catalog.Entry, o options) error {
 	var opened *catalog.Entry
 	for {
 		filtered := catalog.Filter(entries, query)
-		chooseFolder := len(entries) == 0 && len(g.defaults.roots) == 0
+		// An explicit new path can replace an empty single checkout.
+		// Never drop one of several sources or switch a listed selection.
+		chooseFolder := len(entries) == 0 && len(o.roots) <= 1
 		prompt := "App number or search term. Enter finishes."
 		if showList {
 			g.p.catalogue(filtered, o, query)
@@ -27,6 +29,8 @@ func (g *guide) browseApps(entries []catalog.Entry, o options) error {
 		}
 		if chooseFolder {
 			prompt = "Absolute catalogue path or * to reload. Enter finishes."
+		} else if len(entries) == 0 {
+			prompt = "Type * to reload. To change --catalog paths, press Enter and run again."
 		} else if len(filtered) == 0 {
 			prompt = "Search or type * to reload. Enter finishes."
 		}
@@ -42,16 +46,21 @@ func (g *guide) browseApps(entries []catalog.Entry, o options) error {
 			// Keep the selected inputs on screen with the comparison. The
 			// existing-app warning is already beside the selected entry.
 			g.p.fileFingerprint(*opened)
-			g.p.heading("On the Linux Docker host")
 			g.p.linuxFileChecks(opened.ID)
 			opened, showList = nil, false
 			continue
 		}
 		opened = nil
+		if len(entries) == 0 && !chooseFolder && answer != "*" {
+			g.diag.warn("Use * or Enter.")
+			showList = false
+			continue
+		}
 		index, err := strconv.Atoi(answer)
 		if err != nil || len(filtered) == 0 {
 			next := o
 			if chooseFolder && answer != "*" {
+				showList = false
 				if !safeAbsolutePath(answer) {
 					g.diag.warn("Try again with an absolute catalogue path.")
 					continue
@@ -74,7 +83,8 @@ func (g *guide) browseApps(entries []catalog.Entry, o options) error {
 				return catalog.ErrChanged
 			}
 			o, entries, query = next, fresh, answer
-			if chooseFolder || query == "*" {
+			showList = true
+			if chooseFolder || len(entries) == 0 || query == "*" {
 				query = ""
 			}
 			continue
@@ -121,9 +131,8 @@ func (g *guide) appInputs(selected catalog.Entry, index int) (bool, error) {
 	}
 	canPrepare := !g.workstation && runtime.GOOS == "linux" && info.FileStatus == catalog.FilesProposed
 	g.p.title(appLabel(selected, index))
-	if !canPrepare && !o.verbose && info.FileStatus == catalog.FilesProposed {
-		g.p.text("Existing app? Keep credentials and volumes.")
-		g.p.appReturnHelp()
+	if !canPrepare && info.FileStatus == catalog.FilesProposed {
+		g.p.existingApp()
 	}
 	g.p.preparation(info, o)
 	if !canPrepare {
@@ -131,7 +140,7 @@ func (g *guide) appInputs(selected catalog.Entry, index int) (bool, error) {
 			return false, nil
 		}
 		if o.verbose {
-			g.p.linuxAppSteps(selected.ID)
+			g.p.linuxFileChecks(selected.ID)
 			return false, nil
 		}
 		return true, nil

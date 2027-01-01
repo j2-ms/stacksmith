@@ -519,7 +519,17 @@ class Release(unittest.TestCase):
         live.unlink()
         self.install()
         existing = self.install(ok=False)
+        # The published launcher still has its original advice. A new
+        # installer run directly must account for earlier installed versions.
         self.assertIn("installation already exists", existing.stderr)
+        refused = subprocess.run(["/bin/bash", "-p", fixtures / new / "install.sh",
+                                  "--install", new, commits[new]], text=True,
+                                 capture_output=True, timeout=30)
+        self.assertEqual(refused.returncode, 1, refused)
+        self.assertFalse(refused.stdout)
+        self.assertIn("Path already exists\n" + str(live) + "\n", refused.stderr)
+        self.assertIn("docs/release.md#update-the-cli", refused.stderr)
+        self.assertNotIn("Use update cli", refused.stderr)
         self.check_live(old)
 
     def test_first_install_missing_signature_bundle(self):
