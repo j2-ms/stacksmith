@@ -9,8 +9,44 @@ import (
 
 	"github.com/j2-ms/stacksmith/internal/base"
 	"github.com/j2-ms/stacksmith/internal/maintenance"
+	"github.com/j2-ms/stacksmith/internal/plan"
 	"github.com/j2-ms/stacksmith/internal/recovery"
 )
+
+func TestEarlierCustomSetupDoesNotChooseADefaultRole(t *testing.T) {
+	custom := WorkItem{Host: "cedar", ID: "latest", Action: "init", Target: "combined", Status: "expired",
+		Marker: "absent", Journal: "absent", customConfig: true, Source: plan.Request{Config: "/private/previous.yml"}}
+	duplicate, secondRole, secondFile := custom, custom, custom
+	duplicate.ID = "older"
+	secondRole.ID, secondRole.Target = "server", "server"
+	secondFile.ID, secondFile.Source.Config = "other", "/private/other.yml"
+	work := WorkReport{Host: "cedar", Items: []WorkItem{custom, duplicate, secondRole, secondFile}}
+	read := func(files base.SetupFiles) SetupState {
+		x, err := readSetup(t.Context(), work, func() (base.SetupFiles, error) { return files, nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		return x
+	}
+	for _, files := range []base.SetupFiles{{}, {Role: "server", SecretOnly: true}} {
+		x := read(files)
+		var choices []string
+		for _, item := range x.EarlierCustom {
+			choices = append(choices, item.ID)
+		}
+		if !slices.Equal(choices, []string{"latest", "server", "other"}) || x.Role != "" || len(x.Pending) != 0 {
+			t.Fatal("expired custom choices selected a default role or lost distinct sources", x)
+		}
+	}
+	if x := read(base.SetupFiles{Role: "server"}); len(x.EarlierCustom) != 0 || !x.ChooseServerRole {
+		t.Fatal("custom choices hid a default settings file", x)
+	}
+	custom.Status, custom.ID = "unused", "fresh"
+	work.Items = append([]WorkItem{custom}, work.Items...)
+	if x := read(base.SetupFiles{}); len(x.EarlierCustom) != 0 || len(x.Pending) != 1 || x.Pending[0].ID != "fresh" {
+		t.Fatal("older settings hid a new review", x)
+	}
+}
 
 func TestReadSetupMatchesFilesToSetupHistory(t *testing.T) {
 	status := base.SetupFiles{StatusOnly: true}

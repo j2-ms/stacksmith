@@ -6,29 +6,56 @@
 sudo stacksmith-recover
 ```
 
-Lost a terminal or deferred a decision? On the **original Linux host**, run `stacksmith resume` to choose a saved plan. System sudo may ask you to sign in to read private records. For a direct read-only check on v0.3.0 or later, use an administrator account.
+## Continue a task
 
-```sh
-sudo stacksmith work
-```
+On the **original Linux host**, choose the task you were doing.
 
-The newest changes appear first. The list includes every unused or uncertain item and up to ten completed or expired items. Use `sudo stacksmith work --verbose` for all records with full IDs and times, including completed and expired work. In `stacksmith resume`, choose a record by number. A later change to the list cannot redirect your choice. Enter alone stops. Reading a record never starts a change.
+| Where you stopped | What to do next |
+| --- | --- |
+| Setting up Portainer or reconnecting after reinstall | Run `stacksmith setup`. Check the host and role. Saved settings can be reused. If services already exist, confirm them before signing in with your existing account. |
+| Reviewing a change | Run `stacksmith resume`. Find the task under **Ready to review**. Check the settings path, catalogue or pinned commit where shown. |
+| During a change or after losing the reply | Read **Check before continuing** or **History** in `stacksmith resume`. Inspect the result and journal before doing anything else. |
+| Preparing application files | Open the completed task. When the original catalogue still matches, use the displayed `verify APP` command with the same paths. Check deployment and runtime health in Portainer separately. |
+| Backing up or staging an archive | Open that attempt on the host where it ran. Compare the [exact files and independent backup receipt](../internal/recovery/README.md) before an isolated restore rehearsal. |
 
-To see the original impact, expiry and receipt evidence directly, supply the full 64-character ID from the list. In Bash, read it into a variable to keep the ID out of the command history.
-
-```bash
-read -r -p 'Full saved plan ID ' id && sudo stacksmith work "$id"
-```
-
-Keep this output private. The list and details can identify hosts, projects, local paths and real approvals. These commands read local records only. They create no state, extend no deadlines and never replay work.
+In `resume`, select a number to open a task. Type `view 2` to inspect the
+second record and return to the list. Your numbers stay bound to the
+original entries. Enter stops. Your system may ask for sudo access to
+read these private records. Keep paths, identifiers and approvals private.
 
 ## Resume an unused plan
 
-1. Confirm the host and task. Type `details` to see the original impact and ID. Answer **y** to recheck the selection. This can contact a service or download signed files. Rechecking alone never applies a change or extends the 15-minute window. If the host or devices changed, [guided setup](bootstrap.md#guided-server-setup) can offer a separate review of corrected settings.
-2. Review the current effect. Type `details` where offered to check the full ID and expiry. If authorized, answer the question on screen. A local Server or combined installation then asks for a temporary password in private. Enter without a password cancels. Stacksmith checks the reviewed plan again under the host lock before starting.
-3. Enter leaves it for later. If another session acted first, the executable changed, evidence is missing or the time ran out, stop and [check the evidence](#read-the-evidence). Only a new review can authorize a different change. An Agent rollout belongs to its [coordinator](../internal/rollout/README.md#recovery).
+1. Confirm the host and original settings. Type `details` to see the full review. Answer **y** to recheck it. This can contact services or download signed files. The change still needs a separate decision.
+2. Take the time you need. For a change, check the effects and recovery, then answer the question if authorized. Enter keeps your choices for later. A local Server installation asks for a temporary password in private. Enter without a password cancels.
+3. Stacksmith checks everything again under the host lock. A changed executable, device, input, host or effect can require a new review. An unavailable service can time out. A required backup still needs to match and be recent. Neither condition sets a time limit for your decision.
 
-The direct `work` commands stay read-only. For an approved script or a direct preview, use the full ID and [separate apply command](operators.md#agent-contract). It starts the change without a confirmation prompt.
+A **plan** records the proposed change and the original observations. It
+gives no permission to act. **Approval** lets Stacksmith attempt that
+exact change once. A **receipt** records what the host confirmed. Keep
+independent evidence of both approval and outcome.
+
+An administrator can read recent records with `sudo stacksmith work`.
+The list includes all unused and uncertain items plus up to ten other
+recent items. Use `--verbose` to include older history, times and full
+IDs. In a private Bash session, inspect the original effects and receipts.
+
+```bash
+sudo stacksmith work --verbose
+read -r -p 'Full review ID ' id && sudo stacksmith work "$id"
+```
+
+These reads never start a change. To abandon the selected unused review
+while keeping the settings and original record, check the full ID first.
+Then run this separate command on that host.
+
+```bash
+sudo stacksmith work discard "$id"
+```
+
+Stacksmith records the discard under the operation lock. It refuses to
+discard a task that may have started. For a coordinated Agent batch,
+use [the coordinator](../internal/rollout/README.md#read-saved-progress).
+Never remove evidence to force a fresh start.
 
 ## Read the evidence
 
@@ -36,8 +63,10 @@ Stacksmith compares the saved plan, its `.used` marker and the operation journal
 
 | Status | What to do |
 | --- | --- |
-| `unused` | No marker or journal entry was found for the intact, unexpired plan. Check the original host, executable, inputs, impact and [required authorization](operators.md#agent-contract) before starting the change. A CLI replacement or other change requires a fresh plan. |
-| `expired` | The unused plan's 15-minute window ended. Review a fresh plan if the change is still wanted. |
+| `unused` | No marker or journal entry was found for the intact plan. Check the original host, executable, inputs, impact and [required authorization](operators.md#agent-contract) before starting the change. A CLI replacement or other change requires a fresh plan. |
+| `expired` | A legacy v1 review passed its original 15-minute limit. Check the role and settings. For a custom setup, use the displayed `--config` path to preview the original role again. |
+| `superseded` | Another operation started on these resources, the CLI changed, or this version cannot use the earlier review. Check the latest outcome and review the task again. |
+| `discarded` | This review was withdrawn without starting it. The original settings remain available. |
 | `applied` | The marker and both receipts agree. Verify the actual result on the host. |
 | `failed` | The plan is consumed. If the report says no action started or no replacement or removal was attempted, resolve the cause before reviewing a fresh plan. Otherwise **the host may have changed**. Inspect the affected files or services. |
 | `uncertain` | A record is missing, damaged or inconsistent, or a consumed plan has no final receipt. Stop, preserve the evidence and check the host and journal. Never replay the ID. |
@@ -50,7 +79,7 @@ An absent state directory can mean a fresh installation or moved or lost records
 sudo stacksmith work removal
 ```
 
-Run `sudo stacksmith work removal` for a read-only check. The report separates known blockers, unavailable evidence and callers you must review with their owners. It checks saved work, rollout progress, the installed CLI, filter and observer dependencies, and maintenance journals. An unused plan can block removal until expiry, including a previously deferred removal. A missing receipt needs [independent reconciliation](release.md#reconcile-interrupted-work-before-removal).
+Run `sudo stacksmith work removal` for a read-only check. The report separates known blockers, unavailable evidence and callers you must review with their owners. It checks saved work, rollout progress, the installed CLI, filter and observer dependencies, and maintenance journals. An unused review alone never blocks removal. Check [removal choices and retained data](uninstall.md) before proceeding. A missing receipt needs [independent reconciliation](release.md#reconcile-interrupted-work-before-removal).
 
 `stacksmith uninstall cli` checks the same dependencies. After moving any external callers, answer **y** to review removal. Enter at this first question exits without saving anything. Record the digest and ID off-host, then type `remove` to remove the CLI or press Enter to defer. Use `stacksmith resume` to return to an ordinary removal. An unresolved earlier outcome needs [independent reconciliation](release.md#reconcile-interrupted-work-before-removal) and can block resumption.
 
@@ -58,7 +87,22 @@ Hand off fleet calls, external jobs and custom services even when local checks p
 
 ## Scripts
 
-Add `--json` for one private v1 document. Exit 1 means the request failed or was refused. Exit 2 means incomplete evidence or a removal blocker. Exit 0 reports a completed check. Inspect `items[].status` even on exit 0, since a confirmed `failed` receipt is a known outcome. The `state` field distinguishes `present`, `absent` and `unavailable` at the expected location.
+New previews use `schemaVersion: 2`. Their `expires` value is exactly
+`0001-01-01T00:00:00Z`. It means **no decision deadline** only for v2.
+Where present, `history` binds the ID to prior relevant operation starts.
+Retain the entire document including any catalogue digest. Older tools
+that assume v1 must reject unknown versions. An earlier v1 review retains
+its original 15-minute limit and is never converted into a v2 approval.
+Read earlier evidence with `work` and obtain a fresh review with the current CLI.
+
+Use the [explicit apply command](operators.md#agent-contract) only after
+independent authorization. Applying consumes the ID before dispatch. Even
+after a rollback, a later operation on the same resources or a CLI
+replacement or removal invalidates earlier reviews. Check the result
+before requesting a fresh decision. **Never auto-retry.**
+
+
+For `work`, add `--json` for one private v1 document. The optional `items[].expires` is absent for v2 previews. Exit 1 means the request failed or was refused. Exit 2 means incomplete evidence or a removal blocker. Exit 0 reports a completed check. Inspect `items[].status` even on exit 0, since a confirmed `failed` receipt is a known outcome. The `state` field distinguishes `present`, `absent` and `unavailable` at the expected location.
 
 On a failed receipt, `items[].stoppedBefore` can identify a step Stacksmith never attempted. `dispatch` means no host action started. `rename` means the CLI replacement stopped before swapping files. A recovery copy may exist. `unlink` means removal stopped before deleting the CLI. If the field is absent, including on older failures, check the outcome on the host. Never replay a consumed ID.
 

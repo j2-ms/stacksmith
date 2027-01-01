@@ -18,6 +18,9 @@ import (
 func savedWork() (plan.Plan, Receipt) {
 	p := plan.New(time.Date(2026, 12, 25, 15, 4, 0, 0, time.UTC),
 		plan.Request{Action: "uninstall", Target: "cli"}, discovery.Snapshot{Host: "compute"}, nil, plan.Impact{Recovery: "Retain state"})
+	// Use a genuine pre-migration document for the legacy evidence table.
+	p.SchemaVersion, p.Expires, p.ID = 1, p.Created.Add(plan.Lifetime), ""
+	p.ID = plan.Digest(p)
 	return p, Receipt{SchemaVersion: 1, ID: p.ID, Action: p.Request.Action, Target: p.Request.Target, Host: p.Host, Status: "started", Time: p.Created.Add(time.Minute)}
 }
 
@@ -152,13 +155,13 @@ func TestRemovalChecksKeepEveryBlocker(t *testing.T) {
 		}, Unavailable: []string{"unfinished write"}},
 		interrupted: map[string]Receipt{p.ID: r},
 	}
-	checks := h.blockers("", nil)
-	if len(checks.Blockers) != 3 || len(checks.Unavailable) != 2 || checks.Err() == nil {
+	checks := h.blockers(nil)
+	if len(checks.Blockers) != 1 || len(checks.Unavailable) != 2 || checks.Err() == nil {
 		t.Fatal(checks)
 	}
-	// Only the current plan and explicitly reconciled interruption are exempt.
-	checks = h.blockers(current, h.interrupted)
-	if len(checks.Blockers) != 1 || !strings.Contains(checks.Blockers[0], other) || len(checks.Unavailable) != 2 {
+	// Unused previews never block removal. An interrupted operation still needs reconciliation.
+	checks = h.blockers(h.interrupted)
+	if len(checks.Blockers) != 0 || len(checks.Unavailable) != 2 {
 		t.Fatal(checks)
 	}
 }
@@ -269,6 +272,9 @@ func TestWorkOnlyTrustsConsistentStops(t *testing.T) {
 		}
 		records, err := scanJournal(t.Context(), strings.NewReader(journal), p.ID)
 		item, interrupted := inspectItem(p.ID, records[p.ID], err == nil, p.Expires, true, func(path string) ([]byte, error) {
+			if strings.HasSuffix(path, ".discarded") {
+				return nil, os.ErrNotExist
+			}
 			if strings.HasSuffix(path, ".used") {
 				return []byte(marker), nil
 			}

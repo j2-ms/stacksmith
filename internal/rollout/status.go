@@ -10,8 +10,8 @@ import (
 // ValidSaved recognizes the persisted v1 format. A status projection may
 // suppress an approval ID and must never stand in for the saved record.
 func (p Progress) ValidSaved() bool {
-	return p.SchemaVersion == 1 && p.Scope == "" && !p.Expired && p.Advice == "" &&
-		slices.Contains([]string{"approval-required", "verification-required", "verified", "complete"}, p.Status)
+	return p.SchemaVersion == 1 && p.Scope == "" && !p.Expired && !p.ReviewChanged && p.Advice == "" &&
+		slices.Contains([]string{"approval-required", "verification-required", "verified", "complete", "discarded"}, p.Status)
 }
 
 // savedStatus projects the saved record onto the operator's current choices.
@@ -30,6 +30,7 @@ func (c coordinator) savedStatus(p Progress) Progress {
 		p.Scope = "matched"
 	}
 	p.Expired = p.batchExpired(now)
+	p.ReviewChanged = p.Status == "approval-required" && p.Executable != c.executable
 	action, advice := p.Guidance(now)
 	p.Advice = advice
 	p.Next = ""
@@ -44,7 +45,7 @@ func (c coordinator) savedStatus(p Progress) Progress {
 
 func (p Progress) batchExpired(now time.Time) bool {
 	return p.Status == "approval-required" && p.Pending == "" &&
-		slices.ContainsFunc(p.Batch, func(b batchPlan) bool { return !now.Before(b.Expires) })
+		slices.ContainsFunc(p.Batch, func(b batchPlan) bool { return !b.Expires.IsZero() && !now.Before(b.Expires) })
 }
 
 func (p Progress) canResume() bool {
@@ -68,6 +69,9 @@ func (p Progress) Guidance(now time.Time) (action, advice string) {
 	}
 	switch p.Status {
 	case "approval-required":
+		if p.ReviewChanged {
+			return "next", "Coordinator changed. Stage a fresh batch for review"
+		}
 		if p.Expired || p.batchExpired(now) {
 			return "next", "Expired. Stage for fresh review"
 		}
@@ -77,6 +81,8 @@ func (p Progress) Guidance(now time.Time) (action, advice string) {
 		return "approve:" + p.Approval, "Only after batch approval"
 	case "verified":
 		return "next", "Stage the next batch for review"
+	case "discarded":
+		return "status", "Batch withdrawn. Verified Agents remain in place. Check separate host reviews locally with work --verbose."
 	case "complete":
 		return "status", "Confirm the environments in Portainer."
 	}
@@ -84,6 +90,6 @@ func (p Progress) Guidance(now time.Time) (action, advice string) {
 }
 
 func (p Progress) approvalID() string {
-	p.Approval, p.Next, p.Scope, p.Advice, p.Expired = "", "", "", "", false
+	p.Approval, p.Next, p.Scope, p.Advice, p.Expired, p.ReviewChanged = "", "", "", "", false, false
 	return plan.Digest(p)
 }

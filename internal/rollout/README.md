@@ -90,11 +90,11 @@ Approve each subsequent batch separately. Hosts update serially in
 hostname order. Server, Traefik and application changes stay outside
 this rollout.
 
-Approval binds the inventory, endpoint configuration and exact short-lived
-remote plan IDs. The server version is checked again by the updater under
+Approval binds the coordinator executable, inventory, endpoint settings and
+exact remote plan IDs. The server version is checked again by the updater under
 its transaction lock. Each host must pass an authenticated management check
-before advancing. Prior successes are checked again. An expired unstarted
-batch can be restaged with `rollout next`. That invalidates the old batch ID.
+before advancing. Prior successes are checked again. New v2 reviews have no decision deadline. A legacy Agent can issue a
+time-limited v1 review. An expired unstarted batch can be restaged with `rollout next`. That invalidates the old batch ID.
 
 ## Read saved progress
 
@@ -110,6 +110,21 @@ For `mismatch`, select the original inventory and check endpoint settings.
 For `unknown`, check access to both files and their format. In either case
 `next` is empty and `advice` explains the correction. Preserve any
 `pending` host and check its journal first.
+
+If the coordinator changed, `reviewChanged: true` directs you to a fresh
+batch. To stop before any pending dispatch, record the separate host IDs
+with `rollout status --verbose` and withdraw the batch on the trusted
+coordinator. Use the same protected inventory and the full batch ID.
+
+```bash
+read -r -p 'Unused batch ID ' batch &&
+  sudo stacksmith rollout "discard:$batch" --inventory fleet.yml
+```
+
+This withdraws the coordinator approval. It preserves verified progress
+and leaves host records untouched. To withdraw a host's separate review,
+check it locally with `sudo stacksmith work ID`, then use `sudo stacksmith
+work discard ID` there. Never discard or repeat an unconfirmed attempt.
 
 ## Recovery
 
@@ -127,4 +142,4 @@ A new rollout cannot overwrite an active one. If authorized recovery
 requires abandoning a rollout, first verify all pending operations have
 stopped, preserve the progress file separately under operator control,
 then begin a fresh canary review. Existing remote plans remain subject to
-their own expiry and single-use checks.
+their own revalidation and single-use checks.

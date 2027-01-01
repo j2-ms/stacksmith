@@ -4,9 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
-	"time"
 
 	"github.com/j2-ms/stacksmith/internal/cliupdate"
 	"github.com/j2-ms/stacksmith/internal/progress"
@@ -19,6 +17,7 @@ import (
 type removalHistory struct {
 	JournalDigest []byte
 	Reviewed      map[string]Receipt
+	work          WorkReport
 }
 
 type RemovalReport struct {
@@ -52,7 +51,7 @@ func RemovalReadiness(ctx context.Context) (RemovalReport, error) {
 	err = state.ReadLocked(func() {
 		h := inspectHistory(ctx, host, "")
 		report.State = h.State
-		report.RemovalChecks = h.blockers("", nil)
+		report.RemovalChecks = h.blockers(nil)
 		checkRollout(&report.RemovalChecks)
 	})
 	if err != nil {
@@ -76,7 +75,7 @@ func RemovalReadiness(ctx context.Context) (RemovalReport, error) {
 // removal plan. Bind approval to the exact journal and reviewed markers.
 func checkRetirement(ctx context.Context, current, host string, ids []string) (removalHistory, error) {
 	h := inspectHistory(ctx, host, "")
-	approval := removalHistory{JournalDigest: h.digest, Reviewed: make(map[string]Receipt)}
+	approval := removalHistory{JournalDigest: h.digest, Reviewed: make(map[string]Receipt), work: h.WorkReport}
 	if err := ctx.Err(); err != nil {
 		return approval, err
 	}
@@ -93,19 +92,15 @@ func checkRetirement(ctx context.Context, current, host string, ids []string) (r
 		}
 		approval.Reviewed[id] = marker
 	}
-	checks := h.blockers(current, approval.Reviewed)
+	checks := h.blockers(approval.Reviewed)
 	checkRollout(&checks)
 	return approval, checks.Err()
 }
 
-func (h history) blockers(current string, reviewed map[string]Receipt) cliupdate.RemovalChecks {
+func (h history) blockers(reviewed map[string]Receipt) cliupdate.RemovalChecks {
 	checks := cliupdate.RemovalChecks{Blockers: []string{}, Unavailable: h.Unavailable}
 	for _, item := range h.Items {
 		switch item.Status {
-		case "unused":
-			if item.ID != current {
-				checks.Blockers = append(checks.Blockers, fmt.Sprintf("pending plan %s expires at %s. Finish approved work or wait for expiry", item.ID, item.Expires.Format(time.RFC3339)))
-			}
 		case "uncertain":
 			if _, ok := reviewed[item.ID]; ok {
 				continue
@@ -129,7 +124,7 @@ func checkRollout(checks *cliupdate.RemovalChecks) {
 	switch {
 	case err != nil || json.Unmarshal(data, &r) != nil || !r.ValidSaved():
 		checks.Unavailable = append(checks.Unavailable, "cannot read rollout progress. Check rollout status before removal")
-	case r.Status != "complete" || r.Pending != "" || len(r.Batch) > 0 || r.Approval != "":
+	case r.Status != "complete" && r.Status != "discarded" || r.Pending != "" || len(r.Batch) > 0 || r.Approval != "":
 		checks.Blockers = append(checks.Blockers, "unfinished rollout. Check rollout status and finish recovery before removal")
 	}
 }

@@ -37,6 +37,7 @@ func TestSavedStatus(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t)
+			h.legacy = tc.name == "expired"
 			h.must(t, "start:alpha")
 			approval := h.stored.Approval
 			if tc.pending {
@@ -89,7 +90,7 @@ func TestSavedStatus(t *testing.T) {
 				t.Fatalf("unexpected read %q", path)
 				return nil, os.ErrPermission
 			}
-			got, err := run(t.Context(), h.inv, "status", read, h.now)
+			got, err := run(t.Context(), h.inv, "status", read, h.now, h.executable)
 			if err != nil || !slices.Equal(reads, []string{progressPath, settingsPath}) {
 				t.Fatal(err, reads)
 			}
@@ -121,6 +122,7 @@ func TestSavedStatus(t *testing.T) {
 
 func TestStatusCannotConsumeOrExtendAnApproval(t *testing.T) {
 	h := newHarness(t)
+	h.legacy = true
 	h.must(t, "start:bravo")
 	first := h.stored.Approval
 	h.must(t, "status")
@@ -149,7 +151,7 @@ func TestIdleStatusNeedsOnlyProgress(t *testing.T) {
 			t.Fatalf("unexpected read %q", path)
 		}
 		return nil, os.ErrNotExist
-	}, h.now)
+	}, h.now, h.executable)
 	if err != nil || got.Status != "idle" {
 		t.Fatal(got, err)
 	}

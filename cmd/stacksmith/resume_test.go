@@ -83,7 +83,7 @@ func TestResumeRechecksCurrentServicesWithoutConsumingPreview(t *testing.T) {
 	}
 	if err := g.chooseWork(savedList(saved)); err != nil || !rechecked ||
 		!strings.Contains(out.String(), "All managed services are up to date.") ||
-		!strings.Contains(out.String(), "preview stays unused") || strings.Contains(out.String(), "Type details for the full review") {
+		!strings.Contains(out.String(), "review is still available") || strings.Contains(out.String(), "Type details for the full review") {
 		t.Fatal(err, out.String())
 	}
 }
@@ -153,8 +153,8 @@ func TestDeferredRemovalCanBeResumedByNumber(t *testing.T) {
 	}
 	text := strings.Join(strings.Fields(out.String()), " ")
 	for _, part := range []string{"Read only. Nothing saved or removed.", "Hand off external jobs", "Are external callers", "Review Stacksmith removal",
-		"No change on compute.", "Saved until", "stacksmith resume", "Saved work", "Selected - Stacksmith removal", "Type details for the saved review.",
-		"Recheck on compute? [y/N]", "Review Stacksmith removal", "Remove only the local executable", "to decide as of", "Type remove", "Removed the CLI only"} {
+		"Saved the review for Stacksmith removal", "No change started.", "stacksmith resume", "Saved work", "Selected: Stacksmith removal", "Type details for the saved review.",
+		"Recheck on compute? [y/N]", "Review Stacksmith removal", "Remove only the local executable", "Type remove", "Removed the CLI only"} {
 		var found bool
 		_, text, found = strings.Cut(text, part)
 		if !found {
@@ -320,7 +320,7 @@ func TestSavedWorkRechecksBeforeTakingFreshInput(t *testing.T) {
 			if err := g.chooseWork(savedList(savedItem(x))); !errors.Is(err, expected) || rechecks != 1 ||
 				strings.Contains(out.String(), "Single-use plan ID") != (len(answer) > 0) ||
 				strings.Contains(out.String(), "match the saved plan") ||
-				strings.Contains(out.String(), "Saved until") != (len(answer) > 0) {
+				strings.Contains(out.String(), "Saved the review") != (len(answer) > 0) {
 				t.Fatal(err, rechecks, out.String())
 			}
 		})
@@ -356,7 +356,7 @@ func TestResumeRequiresFreshPermissionBeforeRecheck(t *testing.T) {
 			text := out.String()
 			details := strings.Contains(tc.name, "details")
 			if strings.Contains(text, "Original plan") != details || strings.Contains(text, x.Impact.Recovery) != details ||
-				strings.Contains(text, x.Expires.Format(time.RFC3339)) != details ||
+				strings.Contains(text, "0001-01-01") ||
 				strings.Count(text, "Enter or n stops here.") != len(tc.answers) ||
 				strings.Count(text, "Recheck on") != len(tc.answers) ||
 				strings.Contains(text, "Single-use plan ID") || strings.Count(text, "> ") != 1+len(tc.answers) {
@@ -366,13 +366,13 @@ func TestResumeRequiresFreshPermissionBeforeRecheck(t *testing.T) {
 	}
 }
 
-func TestSavedDetailsDoNotExtendTheRecheckWindow(t *testing.T) {
+func TestLegacyDetailsDoNotExtendTheRecheckWindow(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		x := testPlan()
+		x := legacyReview(testPlan())
 		var out bytes.Buffer
 		g := simulatedTask(t, &out, "1\n",
-			freshAnswer{"15 min 0 sec to decide as of", "details\ny\n"},
-			freshAnswer{"13 min 0 sec to decide as of", "yes\n"})
+			freshAnswer{"Recheck on", "details\ny\n"},
+			freshAnswer{"Original plan", "yes\n"})
 		next := g.fresh
 		g.fresh = func() error {
 			// Two minutes before asking for the record. The remaining

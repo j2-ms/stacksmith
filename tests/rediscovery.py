@@ -105,6 +105,98 @@ def update_and_recover(case, live, journal, check_retained):
         observer.result()
 
 
+def retire_agent(case, live, agent, inventory, journal, check_workload):
+    """Only exact inspection, stop and removal commands exist in this fake."""
+    require_fixture()
+    docker = Path("/usr/bin/docker")
+    mock = Path("/run/stacksmith-agent-fixture")
+    if docker.exists() or docker.is_symlink() or mock.exists() or mock.is_symlink():
+        raise RuntimeError("needs an empty network-disabled Agent fixture")
+    mock.mkdir(mode=0o700)
+    case.addCleanup(shutil.rmtree, mock)
+    network = dict(Name="stacksmith_agent", Id="d"*64, Driver="bridge", Scope="local",
+                   Labels={"io.stacksmith.managed": "true"}, Containers={agent["Id"]: {}})
+    (mock / "network-id").write_text(network["Id"])
+    (mock / "id").write_text(agent["Id"])
+    (mock / "running").write_text(json.dumps(agent))
+    (mock / "stopped").write_text(json.dumps(dict(agent, State={"Status": "exited"})))
+    (mock / "empty-network").write_text(json.dumps(dict(network, Containers={})))
+    (mock / "network").write_text(json.dumps(dict(network, Containers={agent["Id"]: {}, "f"*64: {}})))
+    log = mock / "actions"
+    docker.write_text(r'''#!/bin/sh
+set -eu
+cd /run/stacksmith-agent-fixture
+agent=$(cat id)
+network=$(cat network-id)
+case "$*" in
+  "ps --all --quiet --no-trunc") if [ ! -f removed ]; then cat id; fi ;;
+  "ps --all --format {{.Names}}") if [ ! -f removed ]; then echo portainer_agent; fi ;;
+  "volume ls --format {{.Name}}") : ;;
+  "network ls --format {{.Name}}") if [ ! -f retired ]; then echo stacksmith_agent; fi ;;
+  "container inspect --format {{json .}} $agent")
+    test ! -f removed
+    if [ -f inactive ]; then cat stopped; else cat running; fi ;;
+  "network inspect --format {{json .}} stacksmith_agent")
+    test ! -f retired
+    if [ -f removed ]; then cat empty-network; else cat network; fi ;;
+  "container stop $agent")
+    test ! -f removed
+    test ! -f inactive
+    if [ -f interrupted ]; then echo interrupted >>actions; exit 1; fi
+    echo stop >>actions; touch inactive ;;
+  "container rm $agent")
+    test -f inactive; test ! -f removed
+    echo remove >>actions; touch removed ;;
+  "network rm $network")
+    test -f removed; test ! -f retired
+    echo network >>actions; touch retired ;;
+  *) touch unexpected; exit 1 ;;
+esac
+''')
+    docker.chmod(0o755)
+    case.addCleanup(docker.unlink)
+    # A second endpoint blocks even the preview. Ordinary services can
+    # still be running, including our unrelated independent workload.
+    before = journal.read_bytes()
+    case.cli("uninstall", "services", "--plan", ok=False)
+    case.assertFalse(log.exists())
+    case.assertEqual(journal.read_bytes(), before)
+    (mock / "network").write_text(json.dumps(network))
+    with case.terminal([live, "uninstall", "services"], width=44) as term:
+        review = term.question()
+        for part in ("portainer_agent", "stacksmith_agent", "registration", "remove services"):
+            case.assertIn(part, review)
+        term.send("\n")
+        term.finish()
+    case.assertFalse(log.exists())
+    review = case.cli("uninstall", "services", "--plan")
+    (mock / "interrupted").touch()
+    case.cli("apply", "--plan", review["id"], ok=False)
+    case.assertEqual(log.read_text().splitlines(), ["interrupted"])
+    case.assertEqual(case.cli("work", review["id"])["items"][0]["status"], "failed")
+    case.cli("apply", "--plan", review["id"], ok=False)
+    case.assertEqual(log.read_text().splitlines(), ["interrupted"])
+    case.assertFalse((mock / "inactive").exists() or (mock / "removed").exists())
+    check_workload()
+    (mock / "interrupted").unlink()
+    fresh = case.cli("uninstall", "services", "--plan")
+    case.assertNotEqual(fresh["id"], review["id"])
+    result = case.cli("apply", "--plan", fresh["id"])
+    case.assertEqual(result["status"], "applied")
+    case.assertEqual(result["retirement"]["reviewed"], ["portainer_agent", "stacksmith_agent"])
+    case.assertEqual(log.read_text().splitlines(), ["interrupted", "stop", "remove", "network"])
+    case.assertFalse((mock / "unexpected").exists())
+    case.assertTrue(live.exists() and journal.exists() and Path("/etc/stacksmith/agent-secret").exists())
+    inventory["/v1.44/containers/json?all=1"] = []
+    with case.terminal([live, "setup"], width=44) as term:
+        term.finish()
+        text = " ".join(term.transcript[term.stdout].decode().split())
+        case.assertIn("intentional service retirement", text)
+        case.assertIn("#reuse-retained-data", text)
+        case.assertNotIn("> ", text)
+    check_workload()
+
+
 def run(case, *, with_portainer=False):
     require_fixture()
     settings = Path("/etc/stacksmith")
@@ -127,7 +219,8 @@ def run(case, *, with_portainer=False):
                  HostConfig={"NetworkMode": "stacksmith_agent"}, State={"Status": "running"},
                  NetworkSettings=dict(Networks={"stacksmith_agent": {}},
                                       Ports={"9001/tcp": [dict(HostIp="127.0.0.1", HostPort="9001")]}),
-                 Mounts=[dict(Type="bind", Source=str(sock), Destination=str(sock))])
+                 Mounts=[dict(Type="bind", Source=source, Destination=source, RW=True)
+                         for source in (str(sock), "/var/lib/docker/volumes")])
     inventory = {
         "/version": {"ApiVersion": "1.44"},
         "/v1.44/containers/json?all=1": [{"Id": agent["Id"]}],
@@ -255,11 +348,14 @@ esac
             if code:
                 case.assertIn("sudo program is missing", " ".join(term.transcript[term.stderr].decode().split()))
     case.assertEqual(calls, [])
-    for width in (44, 80):
+    for width in (20, 44, 80):
         with case.terminal([live, "setup"], width=width) as term:
             prompt = term.question()
             for part in (host, name, "Agent is already running", "Resume managing it here? [y/N]"):
                 case.assertIn(part, prompt)
+            case.assertIn("without credentials", prompt)
+            case.assertNotIn("Environment Wizard", prompt)
+            case.assertNotIn("install the Agent", prompt)
             term.send("\n")
             term.finish()
             text = " ".join(term.transcript[term.stdout].decode().split())
@@ -312,12 +408,18 @@ esac
     agent["Config"]["Labels"] = {}
     blocked("ownership")
     agent["Config"]["Labels"] = {"io.stacksmith.managed": "true"}
+    intact = journal.read_text()
     journal.write_text(start)
     blocked("sudo stacksmith work")
     journal.write_text('{"schemaVersion":999}\n')
     blocked("sudo stacksmith work")
     case.assertEqual(snapshot(), before)
     check_workload()
+    if not with_portainer:
+        # Restore only the synthetic journal altered by the two refusal cases.
+        journal.write_text(intact)
+        retire_agent(case, live, agent, inventory, journal, check_workload)
+        case.assertEqual(snapshot(), before)
 
 
 if __name__ == "__main__":

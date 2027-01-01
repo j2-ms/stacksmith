@@ -10,10 +10,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/j2-ms/stacksmith/internal/catalog"
 	"github.com/j2-ms/stacksmith/internal/discovery"
 	"github.com/j2-ms/stacksmith/internal/maintenance"
 	"github.com/j2-ms/stacksmith/internal/plan"
 	"github.com/j2-ms/stacksmith/internal/progress"
+	"github.com/j2-ms/stacksmith/internal/recovery"
 	"github.com/j2-ms/stacksmith/internal/state"
 )
 
@@ -29,9 +31,13 @@ type WorkReport struct {
 }
 
 type WorkItem struct {
-	// Preserve this distinction for setup without exposing a custom path
-	// in the normal list of saved work.
+	CatalogMatches bool `json:"-"`
+	// Keep the full selection available to the authorized local picker.
+	// The v1 summary never exports private file names or release pins.
 	customConfig  bool
+	history       string
+	Source        plan.Request         `json:"-"`
+	Recovery      *recovery.Evidence   `json:"-"`
 	ID            string               `json:"id"`
 	Status        string               `json:"status"`
 	Host          string               `json:"host,omitempty"`
@@ -79,12 +85,25 @@ func Work(ctx context.Context, id string, all bool) (WorkReport, error) {
 	if err != nil {
 		return report, err
 	}
-	progress.Report(ctx, "Reading saved plans and operation receipts on "+host)
+	progress.Report(ctx, "Checking earlier tasks on "+host)
+	var interrupted bool
 	err = state.ReadLocked(func() {
-		report = inspectHistory(ctx, host, id).WorkReport
+		h := inspectHistory(ctx, host, id)
+		report = h.WorkReport
+		_, interrupted = h.interrupted[id]
+		if id != "" && len(report.Items) == 1 {
+			report.Items[0].checkSource()
+		}
 	})
 	if err != nil {
 		return WorkReport{SchemaVersion: 1, Host: host, State: "unavailable", Items: []WorkItem{}, Unavailable: []string{stateProblem(err)}}, nil
+	}
+	// Reading a large staged archive can take time. Only check a selected
+	// attempt, without holding the host lock or changing the journal result.
+	if id != "" && len(report.Items) == 1 && report.Items[0].canCheckRecovery(host, interrupted) {
+		item := &report.Items[0]
+		e := recovery.FindEvidence(ctx, host, id, item.Source, *item.Impact)
+		item.Recovery = &e
 	}
 	if ctx.Err() != nil {
 		return report, ctx.Err()
@@ -96,6 +115,12 @@ func Work(ctx context.Context, id string, all bool) (WorkReport, error) {
 		report.recent()
 	}
 	return report, nil
+}
+
+func (item WorkItem) canCheckRecovery(host string, interrupted bool) bool {
+	return (item.Action == "backup" || item.Action == "restore" || item.Action == "recover") &&
+		item.Host == host && item.Impact != nil && item.Marker == "present" && item.StoppedBefore == "" &&
+		(item.Status == "applied" || item.Status == "failed" || interrupted)
 }
 
 func (r *WorkReport) recent() {
@@ -139,15 +164,18 @@ func inspectHistory(ctx context.Context, host, requested string) history {
 		h.State = "absent"
 		return h
 	}
-	journal, digest, err := loadJournal(ctx, requested)
+	journal, digest, err := loadJournal(ctx, "")
 	h.digest = digest
 	journalKnown := err == nil
 	if err != nil {
 		h.Unavailable = append(h.Unavailable, err.Error())
 	}
 	ids := make(map[string]bool)
+	operations := operationsByScope(journal)
 	for id := range journal {
-		ids[id] = true
+		if requested == "" || requested == id {
+			ids[id] = true
+		}
 	}
 	var files []os.DirEntry
 	if err = state.CheckPrivateDir(plans); err == nil {
@@ -166,6 +194,9 @@ func inspectHistory(ctx context.Context, host, requested string) history {
 		id, ok := strings.CutSuffix(name, ".json")
 		if !ok {
 			id, ok = strings.CutSuffix(name, ".used")
+			if !ok {
+				id, ok = strings.CutSuffix(name, ".discarded")
+			}
 			if !ok {
 				h.Unavailable = append(h.Unavailable, "unexpected entry in the plans directory. Check for renamed records")
 				continue
@@ -186,6 +217,7 @@ func inspectHistory(ctx context.Context, host, requested string) history {
 			continue
 		}
 		item, interrupted := inspectItem(id, journal[id], journalKnown, now, requested != "", state.Read)
+		operations.classify(&item)
 		h.Items = append(h.Items, item)
 		if interrupted != nil {
 			h.interrupted[id] = *interrupted
@@ -212,6 +244,7 @@ func inspectItem(id string, entry journalRecord, journalKnown bool, now time.Tim
 		item.Host, item.Action, item.Target = p.Host, p.Request.Action, p.Request.Target
 		item.Created, item.Expires = p.Created, p.Expires
 		item.customConfig = p.Request.Config != ""
+		item.Source, item.history = p.Request, p.History
 		if item.Action == "update" && item.Target == "cli" {
 			item.Tag, item.Candidate, item.PublishedStable = p.Request.Tag, p.Request.Candidate, p.Request.PublishedStable
 		}
@@ -244,16 +277,24 @@ func inspectItem(id string, entry journalRecord, journalKnown bool, now time.Tim
 		item.Journal = "started"
 	}
 
+	discard, discardErr := read(discarded(id))
 	switch {
 	case !planKnown:
 		item.Explanation = "Saved plan missing, unreadable or inconsistent with its ID."
 	case !journalKnown || entry.conflict:
 		item.Explanation = "Journal incomplete or conflicting."
+	case !errors.Is(discardErr, os.ErrNotExist):
+		if discardErr != nil || string(discard) != id+"\n" || item.Marker != "absent" || entry.start != nil || p.SchemaVersion != 2 {
+			item.Explanation = "The discard record is unreadable or conflicts with operation evidence."
+		} else {
+			item.Status = "discarded"
+			item.Explanation = "Review discarded. No action started from it. Settings were kept."
+		}
 	case item.Marker == "absent" && entry.start == nil:
 		switch {
 		case now.Before(p.Created):
 			item.Explanation = "Plan creation is in the future. Check the host clock."
-		case now.Before(p.Expires):
+		case p.Current(now):
 			item.Status = "unused"
 			item.Explanation = "Apply rechecks the host, executable and inputs. If any have changed, review a fresh plan."
 		default:
@@ -284,8 +325,15 @@ func inspectItem(id string, entry journalRecord, journalKnown bool, now time.Tim
 }
 
 func (r Receipt) matches(p plan.Plan) bool {
+	if p.Request.Action == "uninstall" && p.Request.Target != "cli" {
+		if r.Retirement == nil || !r.Retirement.Matches(p) {
+			return false
+		}
+	} else if r.Retirement != nil {
+		return false
+	}
 	if r.Host != p.Host || r.Action != p.Request.Action || r.Target != p.Request.Target ||
-		r.Tag != p.Request.Tag || r.Commit != p.Request.Commit || r.Time.Before(p.Created) || !r.Time.Before(p.Expires) {
+		r.Tag != p.Request.Tag || r.Commit != p.Request.Commit || !p.Current(r.Time) {
 		return false
 	}
 	if p.Request.Action == "update" && p.Request.Target == "cli" {
@@ -293,4 +341,14 @@ func (r Receipt) matches(p plan.Plan) bool {
 		return ok && plan.ValidID.MatchString(digest) && strings.HasSuffix(p.Impact.Recovery, " "+r.Previous)
 	}
 	return r.Previous == ""
+}
+
+// Compare only the local catalogue inputs on an authorized detail read.
+// Do not probe Docker, run hooks or read the private handoff.
+func (item *WorkItem) checkSource() {
+	if item.Action != "prepare" || item.Status != "applied" || item.Source.CatalogDigest == "" || len(item.Catalogs) == 0 {
+		return
+	}
+	current, err := catalog.Describe(item.Catalogs, item.Target, ServiceBase)
+	item.CatalogMatches = err == nil && current.Entry.Digest == item.Source.CatalogDigest
 }

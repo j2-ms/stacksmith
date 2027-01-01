@@ -43,29 +43,29 @@ func TestWorkAndFleetScreenSizes(t *testing.T) {
 		s := discovery.Snapshot{SchemaVersion: 1, Host: name, OS: "linux", Arch: "amd64", Role: "agent", Docker: true,
 			Containers: []discovery.Container{{Name: "worker", State: "running"}, {Name: "portainer_agent", Kind: "agent", State: "running"}},
 			Tailscale:  discovery.Tailscale{Known: true, Connected: true, IPs: []string{"100.64.0.2"}},
-			Issues:     []string{"remote.credentials-unverified", "remote.journals-unverified"}}
+			Issues:     []string{}}
 		data, err := json.Marshal(s)
 		if err != nil {
 			t.Fatal(err)
 		}
-		rows = append(rows, fleet.Result{Name: name, Role: s.Role, Code: 2, Output: data})
+		rows = append(rows, fleet.Result{Name: name, Role: s.Role, Code: 0, Output: data})
 	}
 	for _, width := range []int{44, 80} {
 		var out bytes.Buffer
 		p := printer{out: &out, width: width, ascii: true}
 		p.render(records, options{args: []string{"work"}}, 0)
 		t.Logf("work %d: %d rows", width, rowsUsed(out.String(), width))
-		if rowsUsed(out.String(), width) > 23 || strings.Count(out.String(), "applied - backup of portainer") != 10 ||
+		if rowsUsed(out.String(), width) > 23 || strings.Count(out.String(), "applied: backup of portainer") != 10 ||
 			!strings.Contains(out.String(), "\nsudo stacksmith work --verbose\n") {
 			t.Fatal(out.String())
 		}
 		out.Reset()
-		p.render(rows, options{args: []string{"inspect"}, all: true, inventory: "fleet.yml"}, 2)
+		p.render(rows, options{args: []string{"status"}, all: true, inventory: "fleet.yml"}, 0)
 		t.Logf("fleet %d: %d rows", width, rowsUsed(out.String(), width))
-		if rowsUsed(out.String(), width) > 23 || strings.Count(out.String(), "agent - 2 containers seen") != 10 ||
-			strings.Count(out.String(), "Credentials and journals unchecked") != 1 ||
+		if rowsUsed(out.String(), width) > 23 || strings.Count(out.String(), "agent: 2 containers seen") != 10 ||
+			strings.Contains(out.String(), "Credentials and journals unchecked") ||
 			strings.Count(out.String(), "Tailscale connected") != 1 ||
-			!strings.Contains(out.String(), "\nstacksmith inspect --verbose --fleet --inventory fleet.yml\n") {
+			!strings.Contains(out.String(), "\nstacksmith doctor --fleet --inventory fleet.yml\n") {
 			t.Fatal(out.String())
 		}
 	}

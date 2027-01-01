@@ -27,8 +27,8 @@ CLI, the guides and the implementation.
 | **Connect a host** | Install an Agent for an existing Server. Finish by registering the environment in Portainer and checking that it connects. |
 | **Record a baseline** | Save the current setup for comparison. The `adopt` command leaves ownership and running services unchanged. |
 | **Prepare an app** | Prepare local files and secrets for the operator to use in Portainer. Portainer deploys the application. |
-| **Plan** | A saved proposal for one host. The operator can review it now or return to it before it expires. |
-| **Resume a plan** | `stacksmith resume` lets the operator select an unexpired plan on its original host, recheck it and make a fresh decision. Investigate interrupted changes before another attempt. |
+| **Plan** | A saved proposal for one host. New plans have no decision deadline. Host changes can require a fresh review. |
+| **Resume a plan** | `stacksmith resume` lets the operator select an unused review on its original host, recheck it and make a fresh decision. Investigate interrupted changes before another attempt. |
 | **Resume management** | On a recognized installation, `stacksmith setup` asks before checking the existing Server over HTTPS. This permission lasts for one check. Ownership, credentials and services stay in place. |
 | **Apply** | Carry out the reviewed plan after checking that the host and inputs still match. Signing in with sudo only grants access. |
 | **Update Stacksmith** | Replace the CLI on this host. Services and their schedules stay in place. |

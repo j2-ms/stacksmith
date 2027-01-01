@@ -129,7 +129,9 @@ printf 'LoadState=not-found\\nActiveState=inactive\\n'
     case.assertIn(saved["request"]["tag"], text)
     detail, text = read(item["id"])
     case.assertEqual(detail["items"][0]["impact"], saved["impact"])
-    case.assertEqual(detail["items"][0]["expires"], saved["expires"])
+    case.assertEqual(saved["schemaVersion"], 2)
+    case.assertEqual(saved["expires"], "0001-01-01T00:00:00Z")
+    case.assertNotIn("expires", detail["items"][0])
     case.assertIn("Apply rechecks the host, executable and inputs", " ".join(text.split()))
     case.assertNotIn("apply --plan", text)
     case.assertNotIn("Decision", text)
@@ -163,13 +165,13 @@ printf 'LoadState=not-found\\nActiveState=inactive\\n'
     before = snapshot()
     env = {"TERM": "dumb", "PATH": "/usr/local/bin:/usr/bin:/bin"}
     with terminal([live, "resume"], env, 80) as term:
-        case.assertIn(original, term.expect("> "))
+        case.assertNotIn(original, term.expect("> "))
         term.send("\n")
         term.finish()
         case.assertNotIn(b"Single-use plan ID", term.transcript[term.stdout])
     for width in (20, 44, 80):
         with terminal([live, "resume"], env, width) as term:
-            case.assertIn(original, term.expect("> "))
+            case.assertNotIn(original, term.expect("> "))
             term.send("1\nyes\n")
             review = " ".join(term.expect("> ").split())
             case.assertIn("Type details for the saved review.", review)
@@ -184,23 +186,24 @@ printf 'LoadState=not-found\\nActiveState=inactive\\n'
             detail = " ".join(term.expect("> ").split())
             case.assertIn("Original plan", detail)
             case.assertIn(original, detail)
-            case.assertIn("Approval expiry", detail)
+            case.assertNotIn("Approval expiry", detail)
+            case.assertIn("work discard " + original, detail)
             case.assertIn("Recheck on " + saved["host"] + "? [y/N]", detail)
             case.assertNotIn("Single-use plan ID", detail)
             term.send("\n")
             term.finish()
             case.assertIn("No recheck or change started.", " ".join(term.transcript[term.stdout].decode().split()))
         with terminal([live, "work", "removal"], env, width) as term:
-            term.finish(2)
+            term.finish()
             checks = " ".join(term.transcript[term.stdout].decode().split())
-            case.assertIn("Confirmed blockers", checks)
+            case.assertIn("No local blockers", checks)
             case.assertNotIn("Are external callers", checks)
             case.assertNotIn("> ", checks)
     case.assertEqual(before, snapshot())
 
     def expired_plan(day):
         date = f"2020-01-{day:02d}"
-        entry = dict(saved, id="", created=date+"T00:00:00Z", expires=date+"T00:15:00Z")
+        entry = dict(saved, schemaVersion=1, id="", created=date+"T00:00:00Z", expires=date+"T00:15:00Z")
         canonical = json.dumps(entry, separators=(",", ":"), ensure_ascii=False)
         for ch in "<>&":
             canonical = canonical.replace(ch, f"\\u{ord(ch):04x}")
@@ -215,7 +218,8 @@ printf 'LoadState=not-found\\nActiveState=inactive\\n'
     before = snapshot()
     with terminal([live, "resume"], env, 80) as term:
         summary = term.expect("> ")
-        case.assertIn(original, summary)
+        case.assertNotIn(original, summary)
+        case.assertIn(saved["request"]["tag"], summary)
         case.assertNotIn(expired["id"], summary)
         case.assertNotIn(extra[-1]["id"], summary)
         case.assertEqual(summary.count("expired"), 10)
@@ -230,7 +234,7 @@ printf 'LoadState=not-found\\nActiveState=inactive\\n'
         term.send("12\n")
         term.finish()
         output = term.transcript[term.stdout].decode()
-        case.assertIn("This plan has expired.", output)
+        case.assertIn("For a fresh review", output)
         case.assertNotIn("Recheck on", output)
     case.assertEqual(before, snapshot())
     for entry in extra:
@@ -254,7 +258,7 @@ printf 'LoadState=not-found\\nActiveState=inactive\\n'
         case.assertNotIn("fresh plan", message)
         case.assertEqual(before, snapshot())
         artifact.unlink()
-    case.assertIn("15 minute window", case.cli("apply", "--plan", expired["id"], ok=False)["error"]["message"])
+    case.assertIn("expired", case.cli("apply", "--plan", expired["id"], ok=False)["error"]["message"])
 
     # A pending plan must not hide a service dependency or missing evidence.
     unit = Path("/etc/systemd/system/stacksmith-observer.timer")
@@ -276,12 +280,14 @@ printf 'LoadState=not-found\\nActiveState=inactive\\n'
                 private(path, content)
             checks, text = read("removal", code=2)
             case.assertFalse(checks["localChecksPassed"])
-            for wanted in (original, unit.name, "filter socket", "unfinished rollout", "agent maintenance journal"):
+            for wanted in (unit.name, "filter socket", "unfinished rollout", "agent maintenance journal"):
                 case.assertIn(wanted, " ".join(checks["blockers"]))
                 case.assertIn(wanted, text)
             blocked = case.cli("uninstall", "cli", ok=False)["error"]["message"]
-            for wanted in (original, unit.name, "filter socket", "unfinished rollout", "agent maintenance journal"):
+            for wanted in (unit.name, "filter socket", "unfinished rollout", "agent maintenance journal"):
                 case.assertIn(wanted, blocked)
+            case.assertNotIn(original, blocked)
+            case.assertNotIn(original, text)
             case.assertIn("traefik maintenance journal", " ".join(checks["unavailable"]))
             case.assertIn("fleet callers", " ".join(checks["externalReview"]))
             case.assertNotIn(expired["id"], text)
@@ -295,12 +301,29 @@ printf 'LoadState=not-found\\nActiveState=inactive\\n'
             for path in extras:
                 path.unlink(missing_ok=True)
 
+    # Withdrawing an unused review takes the same lock as approval and
+    # cannot manufacture operation evidence, overwrite a marker or be replayed.
+    unused = case.plan()
+    with (state / "lock").open("rb") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        case.cli("work", "discard", unused, ok=False)
+    case.assertEqual(read(unused)[0]["items"][0]["status"], "unused")
+    case.assertEqual(case.cli("work", "discard", unused)["items"][0]["status"], "discarded")
+    case.assertEqual(read(unused)[0]["items"][0]["status"], "discarded")
+    case.assertIn("discarded", case.cli("apply", "--plan", unused, ok=False)["error"]["message"])
+    case.cli("work", "discard", unused, ok=False)
+    case.assertFalse(journal.exists() or (plans / (unused + ".used")).exists())
+    case.assertTrue((plans / (unused + ".json")).exists())
+    case.assertTrue(read("removal")[0]["localChecksPassed"])
+
     # Lose the receipt after a real fixture update. A new process must
     # distinguish saved completion, a failed receipt and both crash windows.
     stale = case.plan()
     case.assertEqual(case.cli("apply", "--plan", original)["status"], "applied")
     details, text = read(stale)
-    case.assertEqual(details["items"][0]["status"], "unused")
+    case.assertEqual(details["items"][0]["status"], "superseded")
+    case.assertIn("superseded",case.cli("apply","--plan",stale,ok=False)["error"]["message"])
+    case.cli("work","discard",original,ok=False)
     case.assertNotIn("apply --plan", text)
     details, text = read(original)
     case.assertEqual(details["items"][0]["status"], "applied")
@@ -330,7 +353,6 @@ printf 'LoadState=not-found\\nActiveState=inactive\\n'
     case.assertIn("already recorded", case.cli("apply", "--plan", original, ok=False)["error"]["message"])
     case.assertFalse(read("removal", code=2)[0]["localChecksPassed"])
     marker.with_suffix(".saved").rename(marker)
-    checks, _ = read("removal", code=2)
-    case.assertEqual(len(checks["blockers"]), 1)
-    case.assertIn(stale, checks["blockers"][0])
+    checks, _ = read("removal")
+    case.assertEqual(checks["blockers"], [])
     case.assertEqual(checks["unavailable"], [])

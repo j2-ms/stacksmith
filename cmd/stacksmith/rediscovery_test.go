@@ -14,6 +14,31 @@ import (
 	"github.com/j2-ms/stacksmith/internal/plan"
 )
 
+func TestEarlierCustomSetupCanOpenTheOriginalCommandOrLeaveIt(t *testing.T) {
+	const source = "/private/combined.yml"
+	item := control.WorkItem{Host: "cedar", ID: strings.Repeat("d", 64), Action: "init", Target: "combined", Status: "expired",
+		Config: source, Marker: "absent", Journal: "absent"}
+	for _, answer := range []string{"\n", "default\n", "1\n"} {
+		var out bytes.Buffer
+		g := simulatedTask(t, &out, "1\n", freshAnswer{source, answer})
+		calls := 0
+		g.run = func(_ context.Context, o options) (any, int, error) {
+			calls++
+			if len(o.args) != 2 || o.args[0] != "work" || o.args[1] != item.ID {
+				t.Fatal(o)
+			}
+			return savedList(item), 0, nil
+		}
+		useDefault, err := g.earlierSettings(control.SetupState{Host: item.Host, EarlierCustom: []control.WorkItem{item}})
+		opened := answer == "1\n"
+		if err != nil || useDefault != (answer == "default\n") || (calls == 1) != opened || calls > 1 ||
+			strings.Contains(out.String(), "sudo stacksmith init combined --config "+source+" --plan") != opened ||
+			strings.Contains(out.String(), "apply --plan") {
+			t.Fatal(answer, calls, err, out.String())
+		}
+	}
+}
+
 func TestMaintenanceOnlyOffersUnprivilegedStatus(t *testing.T) {
 	for _, width := range []int{20, 44, 80} {
 		var out bytes.Buffer
@@ -71,11 +96,11 @@ func TestReinstallNeedsFreshPermissionToContactTheExistingServer(t *testing.T) {
 					t.Fatal(role, width, tc, err, out.String())
 				}
 				if tc.check && role != "combined" && width >= 44 {
-					_, result, ok := strings.Cut(out.String(), "cedar - Portainer")
+					_, result, ok := strings.Cut(out.String(), "cedar: Portainer")
 					if !ok {
 						t.Fatal("missing result", out.String())
 					}
-					checkReceiptRows(t, "cedar - Portainer"+result, width)
+					checkReceiptRows(t, "cedar: Portainer"+result, width)
 				}
 			}
 		}

@@ -27,7 +27,7 @@ Workstations can browse local catalogues. For a new app, use the same
 reviewed revision on the Linux Docker host. In its catalogue menu, answer
 **y** to review file preparation. Check the paths, credentials policy,
 volumes and owners. Type `details` for the full plan. Enter defers the
-decision. Use `stacksmith resume` on that host within 15 minutes.
+decision. Use `stacksmith resume` on that host when ready. Stacksmith rechecks the selected catalogue.
 
 If the files already pass their checks or the app needs no managed files,
 an interactive `prepare` reports that result without creating a new plan

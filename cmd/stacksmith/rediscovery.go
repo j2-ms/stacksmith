@@ -5,8 +5,10 @@ import (
 	"context"
 	"errors"
 	"os"
+	"strconv"
 	"strings"
 
+	"github.com/j2-ms/cli"
 	"github.com/j2-ms/stacksmith/internal/control"
 	"github.com/j2-ms/stacksmith/internal/discovery"
 	"github.com/j2-ms/stacksmith/internal/progress"
@@ -55,11 +57,17 @@ func (g *guide) rediscover(o options) (bool, error) {
 	if err != nil {
 		return true, g.returnProblem(err)
 	}
+	if len(x.EarlierCustom) > 0 {
+		useDefault, err := g.earlierSettings(x)
+		if !useDefault || err != nil {
+			return true, g.savedResult(err)
+		}
+	}
 	switch {
 	case x.Installed.Target.Host() != "":
 		return true, g.resumeManagement(x.Host, x.Role, x.Installed.Target.Host(), x.Installed.LoginURL, x.Reconnect)
 	case len(x.Pending) > 1:
-		g.p.text("I found several setup plans. Open the one you want to check.")
+		g.p.text("I found several setup choices. Open the one you want to check.")
 		return true, g.savedResult(g.chooseWork(control.WorkReport{Host: x.Host, Items: x.Pending}))
 	case len(x.Pending) == 1:
 		return true, g.savedResult(g.resumeSetup(x.Pending[0]))
@@ -95,6 +103,38 @@ func (g *guide) rediscover(o options) (bool, error) {
 			return true, changeGoal
 		}
 		return false, nil
+	}
+}
+
+// An old custom review can identify settings without granting permission
+// to use them. Opening one is read-only. A different setup has a separate
+// path and must still review its own Server or Agent access.
+func (g *guide) earlierSettings(x control.SetupState) (bool, error) {
+	var view bytes.Buffer
+	p := g.p
+	p.out = &view
+	p.title("Earlier setup choices on " + x.Host)
+	p.text("No services started from these reviews. Choose a number to see how to review those settings again.")
+	for i, item := range x.EarlierCustom {
+		p.title(strconv.Itoa(i+1) + ". " + savedTaskName(item))
+		p.workSources(item)
+	}
+	for {
+		p.title("Enter a number or type default for ordinary setup. Enter stops.")
+		answer, err := g.readDecision(&view)
+		if err != nil || answer == "" {
+			return false, err
+		}
+		if answer == "default" {
+			return true, nil
+		}
+		n, err := strconv.Atoi(answer)
+		if err != nil || n < 1 || n > len(x.EarlierCustom) || strconv.Itoa(n) != answer {
+			g.diag.warn("Use a number from the list or type default.")
+			continue
+		}
+		item := x.EarlierCustom[n-1]
+		return false, g.openWork(control.WorkReport{Host: x.Host, Items: x.EarlierCustom}, item)
 	}
 }
 
@@ -140,6 +180,11 @@ func (g *guide) returnContext() context.Context {
 }
 
 func (g *guide) returnProblem(err error) error {
+	if errors.Is(err, control.ErrRetiredSetup) {
+		g.p.text(err.Error())
+		g.p.raw("https://github.com/j2-ms/stacksmith/blob/main/docs/uninstall.md#reuse-retained-data")
+		return nil
+	}
 	// Joined errors separate their messages with a newline. Keep a word
 	// boundary when the terminal strips control characters.
 	g.diag.warn(explanation(strings.ReplaceAll(err.Error(), "\n", " ")))
@@ -156,27 +201,9 @@ func (g *guide) returnProblem(err error) error {
 }
 
 func (g *guide) confirmReturn(lines []string, question string) (bool, error) {
-	var view bytes.Buffer
-	p := g.p
-	p.out = &view
-	for _, line := range lines {
-		p.text(line)
-	}
-	for {
-		p.raw("")
-		p.title(question + " [y/N]")
-		s, err := g.readDecision(&view)
-		if err != nil {
-			return false, err
-		}
-		switch strings.ToLower(s) {
-		case "", "n", "no":
-			return false, nil
-		case "y", "yes":
-			return true, nil
-		}
-		g.diag.warn("Type y for yes or press Enter for no.")
-	}
+	return g.confirm(cli.Question{
+		Review: cli.Section{Text: lines}, Prompt: question, OnEnter: "leave things as they are",
+	})
 }
 
 func (g *guide) resumeSetup(item control.WorkItem) error {
@@ -220,21 +247,20 @@ func (g *guide) resumeManagement(host, role, server, login string, reconnect fun
 	}
 	g.p.title(host + g.p.sep() + "Portainer " + observed + " answered over HTTPS")
 	if role == "agent" {
-		g.p.text("Sign in to " + server + " using your usual administrator address.")
+		g.p.text("In your browser, sign in to " + server + " using your usual administrator address.")
 	} else {
 		if strings.HasSuffix(login, ":9443") {
 			g.p.text("For remote sign-in, verify your restricted forward to 127.0.0.1:9443 first.")
 		} else {
-			g.p.text("Use your account on an allowed device.")
+			g.p.text("In your browser on an allowed device, sign in with your existing account.")
 		}
 		g.p.raw(login)
 		g.p.text("For first sign-in, use admin and the temporary password you set or the one Stacksmith generated. Change it under My account. Keep the file mounted.")
 		g.p.raw(bootstrapGuide + "complete-sign-in")
 		if role == "server" {
-			g.p.text("If the wizard opens, wait for Docker and choose Get Started.")
+			g.p.environmentWizard()
 		}
 	}
-	g.p.raw("")
 	if role == "server" {
 		g.p.text("On Home, open the local Docker environment.")
 	} else {
@@ -243,7 +269,6 @@ func (g *guide) resumeManagement(host, role, server, login string, reconnect fun
 		g.p.raw(bootstrapGuide + "register-the-agent")
 	}
 	g.p.verifyDockerHost(host)
-	g.p.raw("")
 	g.p.text("Check sign-in from another device.")
 	g.p.text("To check local health")
 	g.p.raw(sudoCLI + "doctor")
