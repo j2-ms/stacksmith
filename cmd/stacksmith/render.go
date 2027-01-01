@@ -116,6 +116,9 @@ func (p printer) applyFailure(o options, r control.Receipt, err error) {
 }
 
 func (p printer) failure(o options, err error) {
+	if p.filterProblem(err) {
+		return
+	}
 	args := o.args
 	if len(args) > 1 && args[0] == "help" {
 		args = args[1:]

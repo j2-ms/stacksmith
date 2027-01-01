@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/j2-ms/stacksmith/internal/base"
 	"github.com/j2-ms/stacksmith/internal/plan"
 	"github.com/j2-ms/stacksmith/internal/retire"
 	"github.com/j2-ms/stacksmith/internal/state"
@@ -74,7 +75,8 @@ func ownership(work WorkReport, current, machine string, read func(string) ([]by
 			return e, invalid
 		}
 		e.Plans = append(e.Plans, item.ID)
-		if item.Status != "applied" && !item.retiredServices() {
+		failedSetup := item.Status == "failed" && item.StoppedBefore == "" && (item.Action == "init" || item.Action == "join")
+		if item.Status != "applied" && !item.retiredServices() && !failedSetup {
 			continue
 		}
 		if !slices.Contains([]string{"init", "join", "maintenance", "prepare", "update", "uninstall", "backup", "restore", "recover"}, item.Action) {
@@ -92,6 +94,15 @@ func ownership(work WorkReport, current, machine string, read func(string) ([]by
 		}
 		switch item.Action {
 		case "init", "join":
+			install, reuse := base.FilterPlan(p)
+			if failedSetup {
+				// A failed attempt can identify a review to inspect, never
+				// which resources the operation actually created.
+				if install && !e.Filter {
+					e.FailedFilterID = item.ID
+				}
+				continue
+			}
 			if role := setupRole(item); role != "" {
 				e.SetupID, e.Role, e.Retired, e.Server = item.ID, role, nil, ""
 				if role == "agent" {
@@ -102,8 +113,10 @@ func ownership(work WorkReport, current, machine string, read func(string) ([]by
 				})
 			}
 			// A test of a pre-existing filter does not transfer ownership.
-			if slices.Contains(p.Impact.Changes, "Install the systemd Docker socket filter.") {
-				e.Filter = true
+			if install {
+				e.Filter, e.FailedFilterID, e.ReusedFilterID = true, "", ""
+			} else if reuse && !e.Filter {
+				e.ReusedFilterID = item.ID
 			}
 		case "maintenance":
 			if item.Target == "install" {
@@ -128,6 +141,7 @@ func ownership(work WorkReport, current, machine string, read func(string) ([]by
 				return e, invalid
 			}
 			e.Retired, e.Scheduler, e.Forward, e.Filter = r.Retirement, false, false, false
+			e.FailedFilterID, e.ReusedFilterID = "", ""
 		}
 	}
 	return e, nil

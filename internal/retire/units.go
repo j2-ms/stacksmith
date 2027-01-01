@@ -17,6 +17,30 @@ const (
 
 var errUnit = errors.New("Cannot confirm the installed units and their consumers. Check systemd for overrides, aliases, activation links, running jobs or shared dependencies.")
 
+// FilterError points to a relevant local review, never a removal approval.
+// Do not include systemd output, private paths or the ID in the error text.
+type FilterError struct {
+	ReviewID string
+	message  string
+}
+
+func (e *FilterError) Error() string { return e.message }
+
+func (e Evidence) checkFilter(intact bool) error {
+	switch {
+	case !intact:
+		return &FilterError{e.FailedFilterID, "Cannot verify the Docker socket filter. Check stacksmith-filter.socket and stacksmith-filter.service for missing files, changes or overrides."}
+	case e.Filter:
+		return nil
+	case e.FailedFilterID != "":
+		return &FilterError{e.FailedFilterID, "Setup included the Docker socket filter but failed. The record cannot confirm which steps finished. Check the remaining services with their owner."}
+	case e.ReusedFilterID != "":
+		return &FilterError{e.ReusedFilterID, "Setup reused an existing Docker socket filter. Stacksmith found no completed installation for it. Arrange a handoff with its owner."}
+	default:
+		return &FilterError{message: "No completed setup record confirms that Stacksmith installed the Docker socket filter. Check the original setup history and who uses the filter."}
+	}
+}
+
 func partner(name string) string {
 	stem, _, _ := strings.Cut(name, ".")
 	return stem + ".service"

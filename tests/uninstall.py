@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 import shutil
 import socket
@@ -14,7 +15,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, "/fixture")
-from readiness import CLI, HOST, IP, MOCK, NETWORK, PRIVATE, ROOT, STATE, VOLUMES, Inventory, ServerFixture
+from readiness import CLI, HISTORY, HOST, IP, MOCK, NETWORK, PRIVATE, ROOT, STATE, VOLUMES, Inventory, ServerFixture
 from terminal import Terminal
 
 
@@ -96,7 +97,7 @@ class Uninstall(ServerFixture):
 
     def clean_fixture(self):
         self.assertFalse((MOCK / "unexpected").exists(), "unexpected service command")
-        for path in (ROOT, STATE, MOCK):
+        for path in (ROOT, STATE, HISTORY, MOCK):
             if path.exists():
                 shutil.rmtree(path)
 
@@ -109,26 +110,71 @@ class Uninstall(ServerFixture):
         self.assertEqual(result.stdout.count("\n"), 1)
         return json.loads(result.stdout)
 
-    def completed_setup(self, action, target, changes):
-        # A completed earlier installation, as in the rediscovery fixture.
-        # Never run setup or contact a Server to obtain this record.
-        self.enterContext(patch.object(Inventory, "do_GET", docker_inventory))
-        STATE.mkdir(mode=0o700)
-        PLANS.mkdir(mode=0o700)
-        private(ROOT / "status-url", f"https://{HOST}/api/status\n")
-        plan = dict(schemaVersion=1, id="", request=dict(action=action, target=target),
-                    host=socket.gethostname(), created="2026-01-01T00:00:00Z",
-                    expires="2026-01-01T00:15:00Z", fingerprint="b" * 64,
-                    impact=dict(changes=changes, preserves=[], restarts=[], downtime="",
-                                recovery="", backupRequired=False, verification=[]))
+    def saved_review(self, request, changes=(), preserves=(), recovery=""):
+        # Match the original field order and Go's RFC3339 timestamp precision.
+        def stamp(when):
+            return when.strftime("%Y-%m-%dT%H:%M:%S.%f").rstrip("0").rstrip(".") + "Z"
+
+        created = datetime.now(UTC)
+        plan = dict(schemaVersion=1, id="", request=request, host=socket.gethostname(),
+                    created=stamp(created), expires=stamp(created + timedelta(minutes=15)), fingerprint="b" * 64,
+                    impact=dict(changes=changes, preserves=preserves, restarts=[], downtime="",
+                                recovery=recovery, backupRequired=False, verification=[]))
         plan["id"] = hashlib.sha256(json.dumps(plan, separators=(",", ":")).encode()).hexdigest()
-        start = dict(schemaVersion=1, id=plan["id"], action=action, target=target, host=plan["host"],
-                     status="started", time="2026-01-01T00:01:00Z")
-        end = dict(start, status="applied", time="2026-01-01T00:02:00Z")
         private(PLANS / (plan["id"] + ".json"), json.dumps(plan))
+        return plan
+
+    def record_outcome(self, plan, status="applied", *, previous=None, components=None):
+        # Simulate the consumed marker and both receipts, never real provisioning.
+        request = plan["request"]
+        start = dict(schemaVersion=1, id=plan["id"], action=request["action"], host=plan["host"],
+                     status="started", time=plan["created"])
+        for key in ("target", "tag", "commit"):
+            if key in request:
+                start[key] = request[key]
+        if previous:
+            start["previous"] = str(previous)
+        end = dict(start, status=status)
+        if components:
+            end["components"] = components
         private(PLANS / (plan["id"] + ".used"), json.dumps(start))
-        private(JOURNAL, json.dumps(start) + "\n" + json.dumps(end) + "\n")
+        JOURNAL.touch(mode=0o600)
+        with JOURNAL.open("a") as journal:
+            print(json.dumps(start), json.dumps(end), sep="\n", file=journal)
         return plan["id"]
+
+    def setup_record(self, action, target, changes, *, preserves=(), status="applied", published=False):
+        self.enterContext(patch.object(Inventory, "do_GET", docker_inventory))
+        if published:
+            # Use the checksum-verified v0.5.0 planner in the isolated container.
+            # Keep the exact saved bytes, including the historical filter wording.
+            shutil.copyfile("/fixture/stacksmith-v0.5.0", CLI)
+            try:
+                plan = self.command(action, target, "--plan")
+            finally:
+                shutil.copyfile("/fixture/stacksmith", CLI)
+            self.assertEqual(plan["schemaVersion"], 1)
+            self.assertIn("Install systemd socket and Docker discovery filter", plan["impact"]["changes"])
+        else:
+            STATE.mkdir(mode=0o700)
+            PLANS.mkdir(mode=0o700)
+            plan = self.saved_review(dict(action=action, target=target), changes, preserves)
+        if target != "filter" and status == "applied":
+            private(ROOT / "status-url", f"https://{HOST}/api/status\n")
+        return self.record_outcome(plan, status)
+
+    def cli_update(self, before, after):
+        source = Path("/fixture/stacksmith-" + before)
+        digest = hashlib.sha256(source.read_bytes()).hexdigest()
+        previous = CLI.with_name("stacksmith.previous-" + digest)
+        self.assertFalse(previous.exists() or previous.is_symlink())
+        shutil.copyfile(source, previous)
+        previous.chmod(0o755)
+        self.addCleanup(previous.unlink, missing_ok=True)
+        request = dict(action="update", target="cli", tag=after, commit="a" * 40, publishedStable=True)
+        plan = self.saved_review(request, [f"Replace {before} with {after}"], recovery="Restore from " + str(previous))
+        self.record_outcome(plan, previous=previous)
+        return previous
 
     def container(self, data, *, managed=False):
         identifier, name = data["Id"], data["Name"].removeprefix("/")
@@ -165,7 +211,7 @@ class Uninstall(ServerFixture):
         ROOT.mkdir(mode=0o700)
         private(ROOT / "bootstrap.yml", f"server: {HOST}\n")
         private(ROOT / "agent-secret", PRIVATE * 2 + "\n")
-        setup_id = self.completed_setup("join", HOST, [])
+        setup_id = self.setup_record("join", HOST, [])
         mounts = [dict(Type="bind", Source=path, Destination=path, RW=True)
                   for path in ("/var/run/docker.sock", "/var/lib/docker/volumes")]
         agent = dict(Id=AGENT_ID, Name="/portainer_agent", Image="sha256:" + "c" * 64,
@@ -244,9 +290,9 @@ class Uninstall(ServerFixture):
         })
         return dict(Type="volume", Name=name, Source=str(data), Destination=target, RW=True)
 
-    def installed_server(self):
+    def installed_server(self, *, published=False):
         self.write_inputs()
-        setup_id = self.completed_setup("init", "server", ["Install the systemd Docker socket filter."])
+        setup_id = self.setup_record("init", "server", ["Install the systemd Docker socket filter."], published=published)
         units = self.installed_filter()
         for path in (CORE, CORE / "dynamic", CORE / "certs"):
             path.mkdir(mode=0o700)
@@ -296,6 +342,85 @@ class Uninstall(ServerFixture):
         self.bridge(NETWORK, SERVER_ID, {"com.docker.compose.project": "stacksmith",
                                          "com.docker.compose.network": "management-web"})
         return setup_id, units, data
+
+    def check_blocked_filter(self, units, reason, lookup):
+        originals = {p: p.read_bytes() for p in PLANS.glob("*")}
+        journal = JOURNAL.read_bytes() if JOURNAL.exists() else None
+        for args in (("uninstall", "all", "--plan"), PURGE):
+            error = self.command(*args, code=1)["error"]
+            self.assertEqual(error["code"], "operation.failed")
+            self.assertIn(reason, error["message"])
+            self.assertNotIn(lookup, error["message"])
+        plain = self.run_cli("uninstall", "all", "--plan", code=1)
+        self.assertEqual(plain.stdout, "")
+        self.assertIn("This request removed nothing.", plain.stderr)
+        self.assertIn("sudo stacksmith work " + lookup, plain.stderr.splitlines())
+        self.assertNotIn("apply --plan", plain.stderr)
+        self.assertTrue(CLI.exists() and all(p.exists() for p in units))
+        self.assertFalse((MOCK / "actions").exists())
+        self.assertEqual({p: p.read_bytes() for p in PLANS.glob("*")}, originals)
+        self.assertEqual(JOURNAL.read_bytes() if JOURNAL.exists() else None, journal)
+
+    def test_failed_setup_is_not_proof_of_filter_installation(self):
+        self.write_inputs()
+        identifier = self.setup_record("init", "server", ["Install the systemd Docker socket filter."], status="failed")
+        self.check_blocked_filter(self.installed_filter(), "but failed", identifier)
+        self.assertFalse((ROOT / "status-url").exists())
+        self.assertEqual(self.command("work", identifier)["items"][0]["status"], "failed")
+
+    def test_reused_filter_is_not_a_new_installation(self):
+        identifier = self.setup_record("init", "filter", [], preserves=["Existing Stacksmith filter units"])
+        self.check_blocked_filter(self.installed_filter(), "reused", identifier)
+        env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "TERM": "dumb", "LANG": "C.UTF-8"}
+        for width in (20, 44, 80):
+            for flags in ([], ["--verbose"]):
+                with Terminal([CLI, "uninstall", "all", *flags], env, width) as terminal:
+                    terminal.finish(1)
+                    error = terminal.transcript[terminal.stderr].decode()
+                    self.assertIn("reused", error)
+                    self.assertIn("sudo stacksmith work " + identifier, error.splitlines())
+                    self.assertNotIn(PRIVATE, error)
+                    self.assertNotIn("apply --plan", error)
+        self.assertFalse((MOCK / "actions").exists())
+
+    def test_no_installation_record_and_incomplete_filter(self):
+        units = self.installed_filter()
+        self.check_blocked_filter(units, "No completed setup record", "--verbose")
+        service = UNITS / "stacksmith-filter.service"
+        service.unlink()
+        units.remove(service)
+        self.check_blocked_filter(units, "Cannot verify the Docker socket filter", "--verbose")
+        self.assertFalse(service.exists())
+
+    def test_erase_earlier_server_after_cli_and_service_upgrades(self):
+        setup_id, units, _ = self.installed_server(published=True)
+        first = self.cli_update("v0.5.0", "v0.6.0")
+        self.record_outcome(self.saved_review(dict(action="upgrade")), components=[
+            dict(component="portainer", status="current"), dict(component="traefik", status="changed")])
+        HISTORY.mkdir(mode=0o700)
+        private(HISTORY / "one-time", "Stacksmith one-time service upgrades v1\n")
+        private(HISTORY / "lock", "")
+        private(HISTORY / "traefik.json", json.dumps(dict(previous_image="sha256:" + "e" * 64, retired_images=[])))
+        second = self.cli_update("v0.6.0", "v0.7.0")
+        self.assertEqual(self.command("work", setup_id)["items"][0]["status"], "applied")
+        ordinary = self.command("uninstall", "all", "--plan")
+        self.assertIn("Retire the Traefik discovery filter service and socket.", ordinary["impact"]["changes"])
+        for name in VOLUMES:
+            self.assertIn("Docker volume " + name, ordinary["impact"]["preserves"])
+        review = self.command(*PURGE)
+        for path in (first, second, HISTORY / "traefik.json"):
+            self.assertIn(str(path), review["impact"]["changes"])
+        self.assertFalse((MOCK / "actions").exists())
+        result = self.command("apply", "--plan", review["id"], "--erase", review["host"])
+        self.assertEqual(result["retirement"]["setupId"], setup_id)
+        self.assertEqual([v["name"] for v in result["retirement"]["volumes"]], VOLUMES)
+        self.assertEqual((MOCK / "volumes").read_text(), "")
+        self.assertFalse(any(p.exists() or p.is_symlink() for p in
+                             [CLI, first, second, JOURNAL, HISTORY, CORE, ROOT / "cloudflare-token", *units]))
+        self.assertFalse(list(PLANS.iterdir()))
+        self.reinstall()
+        self.assertTrue(self.command("uninstall")["localChecksPassed"])
+        self.assertEqual(self.command("work")["items"], [])
 
     def test_retire_server_and_filter_before_separate_volume_erasure(self):
         setup_id, units, data = self.installed_server()

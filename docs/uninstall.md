@@ -17,7 +17,11 @@ make service removal the right first step.
 | Keep running services | `stacksmith uninstall cli` | Everything except the installed CLI. Local dependencies can block this choice. |
 | Stop managing this host | `stacksmith uninstall services` | CLI, private files, volumes, certificates, backups and history |
 | Retire the installation | `stacksmith uninstall all` | The same private data and history. The CLI goes after the services. |
-| Retire and permanently erase the reviewed local data | [Review erasure separately](#erase-reviewed-local-data) | Independent backups, other applications and external records |
+| Start over and permanently erase the reviewed local data | [`sudo stacksmith uninstall all --purge --plan`](#erase-reviewed-local-data) | Independent backups, other applications and external records |
+
+If removal stops at **Check who installed the filter**, [check the setup
+record](#check-who-installed-the-filter) before trying another command.
+Erasure requires the same ownership checks.
 
 You can add `--plan` to a scoped command for a separate preview. A preview
 saves a private review. It never stops a service. In a terminal, review the
@@ -32,6 +36,50 @@ runs](release.md#find-the-active-copy). Ask the administrator to check
 `/usr/local/bin/stacksmith` and each directory in that path. Stacksmith
 requires root ownership and rejects group or other write access. Keep
 unrelated directories and other installed copies intact.
+
+## Check who installed the filter
+
+A blocked preview removes nothing. Keep the CLI, filter and setup records
+in place. Traefik can still need the filter, and Stacksmith checks it
+while identifying a running project. If you already approved a removal
+and lost the reply, [check its outcome first](#check-a-disconnect-without-stacksmith).
+
+On the original host, use the read-only `work` command printed with the
+refusal. If you have no command or need earlier records, run these checks
+in a private terminal.
+
+```sh
+stacksmith --version
+sudo stacksmith work --verbose
+```
+
+Find the original Portainer setup, Agent connection or Docker socket
+filter installation. Use `sudo stacksmith work ID` with its full ID.
+Check the outcome and **Original plan** together.
+
+| What you find | What to do |
+| --- | --- |
+| `applied` with a filter installation under **Changes** | v0.7.0 can miss the wording `Install systemd socket and Docker discovery filter` from v0.1.0 through v0.5.0. Check for a [signed CLI update](release.md#update-the-cli) that recognizes the original record. Leave the record intact. |
+| Existing filter units under **Preserved** | That setup reused the filter. Look for an earlier completed installation on this host. Otherwise [arrange a handoff](release.md#uninstall-the-cli) with whoever manages the filter and its clients. |
+| `failed` with a proposed filter installation | Setup can install the filter before starting containers or checking HTTPS. [Inspect partial setup](bootstrap.md#filter-only-and-partial-failures) with the service owner. The failed plan alone cannot tell which steps finished. |
+| Missing or uncertain records, changed units or an incomplete check | Preserve the evidence. [Check the journal](work.md#read-the-evidence) and compare the host with the original approval before proceeding. |
+
+Check both units and all containers, including stopped ones, without
+starting the filter. Keep the output private.
+
+```sh
+sudo systemctl show --no-pager --property=Id,LoadState,ActiveState,UnitFileState stacksmith-filter.socket stacksmith-filter.service
+sudo docker ps --all --format '{{.Names}} {{.Status}}'
+```
+
+Have the owner check which clients use `/run/stacksmith/docker.sock` and
+compare any remaining containers, network and volumes with the original
+installation. A matching name alone cannot establish ownership. Testing
+the filter with `init filter` can start it and does not transfer ownership.
+After resolving the discrepancy, [preview erasure](#erase-reviewed-local-data)
+if you still want to start over. If ownership remains unclear,
+[report the problem safely](release.md#report-a-problem) without sharing
+the plan, journal or credentials.
 
 ## Hand off dependencies
 

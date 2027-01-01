@@ -10,6 +10,7 @@ import (
 	"github.com/j2-ms/stacksmith/internal/cliupdate"
 	"github.com/j2-ms/stacksmith/internal/control"
 	"github.com/j2-ms/stacksmith/internal/plan"
+	"github.com/j2-ms/stacksmith/internal/retire"
 )
 
 const removalGuide = "https://github.com/j2-ms/stacksmith/blob/main/docs/uninstall.md"
@@ -53,6 +54,28 @@ func removalName(target string) string {
 	default:
 		return "removal options"
 	}
+}
+
+func (p printer) filterProblem(err error) bool {
+	issue, ok := errors.AsType[*retire.FilterError](err)
+	if !ok {
+		return false
+	}
+	// Once an approval was consumed, show the apply outcome and its
+	// journal lookup instead of claiming nothing was removed.
+	if _, attempted := errors.AsType[*control.ApplyError](err); attempted {
+		return false
+	}
+	p.title("Removal blocked. This request removed nothing.")
+	p.text(issue.Error())
+	p.text("Keep the filter and CLI in place. Check the setup record on this host")
+	if plan.ValidID.MatchString(issue.ReviewID) {
+		p.raw(sudoCLI + "work " + issue.ReviewID)
+	} else {
+		p.raw(sudoCLI + "work --verbose")
+	}
+	p.raw(removalGuide + "#check-who-installed-the-filter")
+	return true
 }
 
 // CLI-only blockers such as the Docker socket filter are often exactly

@@ -94,6 +94,80 @@ func TestRetirementUsesCompletedInstallationProvenance(t *testing.T) {
 	}
 }
 
+func TestFilterInstallationHistory(t *testing.T) {
+	const (
+		earlier = "Install systemd socket and Docker discovery filter"
+		current = "Install the systemd Docker socket filter."
+	)
+	for _, tc := range []struct {
+		name                         string
+		schema                       int
+		action, target, change, keep string
+		status                       string
+		owned                        bool
+	}{
+		{"original filter", 1, "init", "filter", earlier, "", "applied", true},
+		{"earlier server", 1, "init", "server", earlier, "", "applied", true},
+		{"earlier combined", 1, "init", "combined", earlier, "", "applied", true},
+		{"earlier routing", 1, "join", "admin.mydomain.test", earlier, "", "applied", true},
+		{"v0.6", 1, "init", "filter", current, "", "applied", true},
+		{"current", 2, "init", "filter", current, "", "applied", true},
+		{"earlier reuse", 1, "init", "filter", "", "Existing Stacksmith filter units", "applied", false},
+		{"current reuse", 2, "init", "server", "", "existing filter units", "applied", false},
+		{"conflicting evidence", 1, "init", "filter", earlier, "Existing Stacksmith filter units", "applied", false},
+		{"failed installation", 1, "init", "server", earlier, "", "failed", false},
+		{"other action", 1, "adopt", "traefik", earlier, "", "applied", false},
+		{"other target", 1, "init", "agent", earlier, "", "applied", false},
+		{"invalid server", 1, "join", "", earlier, "", "applied", false},
+		{"other wording", 1, "init", "filter", earlier + ".", "", "applied", false},
+		{"other schema", 2, "init", "filter", earlier, "", "applied", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			created := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+			p := plan.New(created, plan.Request{Action: tc.action, Target: tc.target},
+				discovery.Snapshot{Host: "cedar"}, nil, plan.Impact{})
+			if tc.change != "" {
+				p.Impact.Changes = []string{tc.change}
+			}
+			if tc.keep != "" {
+				p.Impact.Preserves = []string{tc.keep}
+			}
+			if tc.schema == 1 {
+				p.SchemaVersion, p.Expires = 1, created.Add(plan.Lifetime)
+			}
+			p.ID = ""
+			p.ID = plan.Digest(p)
+			start := Receipt{SchemaVersion: 1, ID: p.ID, Host: p.Host, Action: tc.action, Target: tc.target,
+				Status: "started", Time: created.Add(time.Minute)}
+			end := start
+			end.Status, end.Time = tc.status, created.Add(2*time.Minute)
+			read := func(path string) ([]byte, error) {
+				switch path {
+				case plans + "/" + p.ID + ".json":
+					return []byte(line(t, p)), nil
+				case plans + "/" + p.ID + ".used":
+					return []byte(line(t, start)), nil
+				}
+				return nil, os.ErrNotExist
+			}
+			item, _ := inspectItem(p.ID, journalRecord{start: &start, final: &end}, true, created.Add(24*time.Hour), false, read)
+			if item.Status != tc.status {
+				t.Fatal(item)
+			}
+			e, err := ownership(WorkReport{Host: p.Host, Items: []WorkItem{item}}, "", plan.Digest("machine"), read)
+			if err != nil || e.Filter != tc.owned {
+				t.Fatalf("filter ownership = %v, want %v, error = %v", e.Filter, tc.owned, err)
+			}
+			if tc.status == "failed" && (e.FailedFilterID != p.ID || e.Role != "" || e.SetupID != "") {
+				t.Fatal("failed setup must supply only a diagnostic reference", e)
+			}
+			if tc.keep != "" && tc.change == "" && e.ReusedFilterID != p.ID {
+				t.Fatal("missing filter reuse reference", e)
+			}
+		})
+	}
+}
+
 func TestRetirementProofAfterCLIRefusal(t *testing.T) {
 	const host = "cedar"
 	proof := retire.Record{Machine: plan.Digest("machine"), Host: host, Settings: plan.Digest("settings")}
