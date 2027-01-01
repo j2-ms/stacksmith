@@ -192,6 +192,27 @@ class Uninstall(ServerFixture):
         self.assertTrue(CLI.exists() and JOURNAL.exists() and (ROOT / "agent-secret").exists())
         self.assertEqual((MOCK / "actions").read_text().splitlines(), ["stop"])
 
+    def test_retired_agent_settings_still_checked_without_docker(self):
+        self.joined_agent()
+        review = self.command("uninstall", "services", "--plan")
+        self.command("apply", "--plan", review["id"])
+        history = JOURNAL.read_bytes()
+        # Temporarily take only ServerFixture's synthetic listener offline.
+        sock = Path("/var/run/docker.sock")
+        offline = MOCK / "inventory.sock"
+        self.assertTrue(sock.is_socket() and not sock.is_symlink())
+        sock.rename(offline)
+        self.addCleanup(offline.rename, sock)
+        secret = ROOT / "agent-secret"
+        original = secret.read_bytes()
+        secret.write_text(PRIVATE * 3 + "\n")
+        self.command(*PURGE, code=1)
+        self.assertTrue(CLI.exists() and secret.exists())
+        self.assertEqual(JOURNAL.read_bytes(), history)
+        secret.write_bytes(original)
+        plan = self.command(*PURGE)
+        self.assertIn(str(secret), plan["impact"]["changes"])
+
     def test_purge_keeps_the_fleet_owners_private_files(self):
         self.write_inputs()
         kept = [ROOT / name for name in ("fleet.yml", "rollout.json", "rollout-key")]
@@ -221,9 +242,17 @@ class Uninstall(ServerFixture):
         caller = units / "fixture-linked.service"
         timer_job = units / "stacksmith-maintenance.service"
         cron_job = cron / "fixture-linked"
-        for path in (masked, caller, timer_job, cron_job):
+        vendor = Path("/usr/lib/systemd/system/fixture-independent.service")
+        vendor.parent.mkdir(parents=True, exist_ok=True)
+        alias = units / "dbus-org.example.Fixture.service"
+        enabled = units / "multi-user.target.wants" / vendor.name
+        enabled.parent.mkdir(exist_ok=True)
+        for path in (masked, caller, timer_job, cron_job, vendor, alias, enabled):
             self.assertFalse(path.exists() or path.is_symlink())
             self.addCleanup(path.unlink, missing_ok=True)
+        vendor.write_text("[Service]\nExecStart=/usr/bin/true\n")
+        alias.symlink_to(vendor)
+        enabled.symlink_to(vendor)
         masked.symlink_to("/dev/null")
         private(timer_job, "[Service]\nExecStart=/usr/bin/python3 /usr/local/libexec/stacksmith-maintenance.py\n")
         self.assertTrue(self.command("uninstall")["localChecksPassed"])
@@ -240,11 +269,18 @@ class Uninstall(ServerFixture):
         self.assertTrue(self.command("uninstall", code=2)["blockers"])
         actual.write_text("# independent task\n")
         review = self.command("uninstall", "cli", "--plan")
-        actual.chmod(0o622)
+        actual.chmod(0o620)
         self.assertTrue(self.command("uninstall", code=2)["unavailable"])
         self.command("apply", "--plan", review["id"], code=1)
         self.assertTrue(CLI.exists())
         self.assertFalse(JOURNAL.exists())
+        cron_job.unlink()
+        other = MOCK / "outside"
+        private(other, "@daily root /usr/local/bin/stacksmith status\n")
+        cron_job.symlink_to(other)
+        checks = self.command("uninstall", code=2)
+        self.assertTrue(checks["unavailable"])
+        self.assertFalse(checks["blockers"])
 
     def test_ordinary_removal_and_return(self):
         self.assertTrue(self.command("uninstall")["localChecksPassed"])

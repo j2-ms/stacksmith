@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+
+	"github.com/j2-ms/stacksmith/internal/state"
 )
 
 var (
@@ -33,13 +35,54 @@ func mentionsInstallation(data []byte, cli, services bool) bool {
 	return false
 }
 
+var (
+	errCaller = errors.New("local caller found")
+	errJob    = errors.New("cannot inspect the local job")
+)
+
+// A systemd alias or a linked cron script can point outside the directories
+// we enumerate. Resolve names only. Never open a device, a proc entry or a
+// target writable by other accounts. A mask has no program to inspect.
+func linkedJob(path string, link os.FileInfo) (string, os.FileInfo, error) {
+	if link.Sys().(*syscall.Stat_t).Uid != 0 || state.CheckPath(filepath.Dir(path), false) != nil {
+		return "", nil, errJob
+	}
+	target, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", nil, errJob
+	}
+	if target == "/dev/null" {
+		return "", nil, nil
+	}
+	roots := []string{"/etc/", "/usr/", "/lib/", "/opt/", "/srv/", "/run/systemd/"}
+	if !slices.ContainsFunc(roots, func(prefix string) bool { return strings.HasPrefix(target, prefix) }) ||
+		state.CheckPath(filepath.Dir(target), false) != nil {
+		return "", nil, errJob
+	}
+	fi, err := os.Lstat(target)
+	if err != nil || !fi.Mode().IsRegular() || fi.Mode().Perm()&0022 != 0 || fi.Sys().(*syscall.Stat_t).Uid != 0 {
+		return "", nil, errJob
+	}
+	return target, fi, nil
+}
+
 func checkJob(path string, cli, services bool) error {
 	fi, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
+	source := path
+	if err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		path, fi, err = linkedJob(path, fi)
+		if err != nil || path == "" {
+			return err
+		}
+		if cli && path == binary {
+			return errCaller
+		}
+	}
 	if err != nil || !fi.Mode().IsRegular() {
-		return errors.New("cannot inspect the local job")
+		return errJob
 	}
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
@@ -55,13 +98,21 @@ func checkJob(path string, cli, services bool) error {
 	if err != nil || len(data) > limit {
 		return errors.New("cannot read the complete local job")
 	}
+	if source != path {
+		now, err := filepath.EvalSymlinks(source)
+		if err != nil || now != path {
+			return errJob
+		}
+	}
+	current, err := os.Lstat(path)
+	if err != nil || !os.SameFile(fi, current) || fi.Sys().(*syscall.Stat_t).Ctim != current.Sys().(*syscall.Stat_t).Ctim {
+		return errJob
+	}
 	if mentionsInstallation(data, cli, services) {
 		return errCaller
 	}
 	return nil
 }
-
-var errCaller = errors.New("local caller found")
 
 func jobDirectory(dir string, systemd, cli, services bool) error {
 	entries, err := os.ReadDir(dir)
@@ -80,8 +131,12 @@ func jobDirectory(dir string, systemd, cli, services bool) error {
 			}
 			continue
 		}
-		if entry.IsDir() || entry.Type()&os.ModeSymlink != 0 || systemd && (!strings.HasSuffix(name, ".service") ||
-			slices.Contains([]string{"stacksmith-filter.service", "stacksmith-maintenance.service", "stacksmith-observer.service"}, name)) {
+		// Filter and observer units always block CLI removal. A verified
+		// service retirement checks all three units separately. An
+		// independently customized scheduler can itself call the CLI.
+		if entry.IsDir() || systemd && (!strings.HasSuffix(name, ".service") ||
+			name == "stacksmith-filter.service" || name == "stacksmith-observer.service" ||
+			services && name == "stacksmith-maintenance.service") {
 			continue
 		}
 		if err := checkJob(path, cli, services); err != nil {

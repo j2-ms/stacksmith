@@ -33,6 +33,11 @@ can require a fresh decision.
   services to their new owner. Check wrappers, scripts and other accounts
   even if local systemd and cron checks pass. A remote caller can be
   invisible to this host.
+- A customized maintenance unit might call the CLI directly. Check
+  its command and any linked jobs. Stacksmith recognizes systemd masks
+  pointing to `/dev/null`. Broken links, unsafe permissions or targets
+  outside protected system locations can leave the check incomplete.
+  Have the job owner verify the destination and arrange the handoff.
 - Check which applications rely on the Server, its Agent, the private
   network, the Docker filter, shared volumes and Traefik routes. Move
   additional sites and their certificates first. Keep separate application

@@ -119,8 +119,17 @@ func installationSettings(e Evidence, routed, logo bool) (map[string]string, str
 
 func (s *services) inspectDocker(ctx context.Context, e Evidence, snapshot discovery.Snapshot, purge bool) error {
 	active := e.Role != "" && e.Retired == nil
-	if !absent(settings + "/docker") {
+	if !absent(settings+"/docker") || e.Role == "" && !absent(core) {
 		return errOwnership
+	}
+	if e.Retired != nil && e.Role != "" {
+		// The receipt binds the exact settings, including any Server logo.
+		// A retired standalone Agent may no longer have Docker installed.
+		_, digest, err := installationSettings(e, !absent(core), !absent(core+"/stacksmith.svg"))
+		if err != nil || digest != e.Retired.Settings {
+			return errDrift
+		}
+		s.Settings = digest
 	}
 	if !snapshot.Docker {
 		// A CLI-only installation need not have Docker or systemd installed.
@@ -190,29 +199,13 @@ func (s *services) inspectDocker(ctx context.Context, e Evidence, snapshot disco
 			}
 			s.Volumes = append(s.Volumes, resource)
 		}
-	} else {
-		if e.Retired == nil && !absent(core) {
-			return errOwnership
-		}
-		if e.Retired != nil {
-			if e.Role != "" {
-				// After retirement there is no running Compose project to check.
-				// The receipt binds the exact files, including any logo, instead.
-				_, digest, err := installationSettings(e, !absent(core), !absent(core+"/stacksmith.svg"))
-				if err != nil || digest != e.Retired.Settings {
-					return errDrift
-				}
-				s.Settings = digest
-			} else if !absent(core) {
-				return errOwnership
+	} else if e.Retired != nil {
+		for _, prior := range e.Retired.Volumes {
+			v, err := readVolume(ctx, prior.Name)
+			if err != nil || v != prior {
+				return errDrift
 			}
-			for _, prior := range e.Retired.Volumes {
-				v, err := readVolume(ctx, prior.Name)
-				if err != nil || v != prior {
-					return errDrift
-				}
-				s.Volumes = append(s.Volumes, v)
-			}
+			s.Volumes = append(s.Volumes, v)
 		}
 	}
 	if !s.reservedResources(ctx) {
