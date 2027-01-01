@@ -41,18 +41,8 @@ func timerOwner(m discovery.Maintenance, data, implementation []byte) installati
 
 func planDisable(ctx context.Context, s discovery.Snapshot) (Change, error) {
 	m := s.Maintenance
-	if !m.Installed {
-		return Change{}, errors.New("no installed maintenance timer identified. Check status and any incomplete evidence")
-	}
-	if !m.TimerKnown || !m.NextRunKnown || (m.TimerFileState != "enabled" && m.TimerFileState != "disabled") ||
-		(m.TimerState != "active" && m.TimerState != "inactive") || m.TimerState == "inactive" && m.NextRun != "" ||
-		m.ServiceState == "" || m.ServiceState == "absent" {
-		return Change{}, errors.New("cannot establish maintenance timer and service state. Review systemd and the next scheduled run")
-	}
-	for _, issue := range s.Issues {
-		if strings.HasPrefix(issue, "maintenance.") && issue != "maintenance.journal-unreadable" {
-			return Change{}, errors.New("incomplete maintenance identity. Review status and preserve the installation")
-		}
+	if err := pauseState(s); err != nil {
+		return Change{}, err
 	}
 	data, configErr := readProtected(configPath, 65536)
 	implementation, scriptErr := readProtected(scriptPath, discovery.MaxProbeBytes)

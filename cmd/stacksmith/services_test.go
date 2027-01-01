@@ -168,7 +168,7 @@ func TestScheduleReviewUsesObservedState(t *testing.T) {
 		issue, action string
 	}{
 		{"paused", nil, "", "enable"},
-		{"restricted", nil, "maintenance.config-unreadable", "enable"},
+		{"restricted", nil, "maintenance.config-unreadable", ""},
 		{"missing files", nil, "maintenance.partial", ""},
 		{"invalid settings", nil, "maintenance.config-invalid", ""},
 		{"legacy", func(m *discovery.Maintenance) { m.ScriptSHA256 = digest }, "", ""},
@@ -183,6 +183,16 @@ func TestScheduleReviewUsesObservedState(t *testing.T) {
 		{"active work", func(m *discovery.Maintenance) { m.ServiceState = "activating" }, "", ""},
 		{"failed service", func(m *discovery.Maintenance) { m.ServiceState = "failed" }, "", ""},
 		{"failed timer", func(m *discovery.Maintenance) { m.TimerState = "failed" }, "", ""},
+		{"enabled failed timer", func(m *discovery.Maintenance) {
+			m.TimerState, m.TimerFileState, m.Enabled = "failed", "enabled", true
+		}, "", ""},
+		{"runtime only", func(m *discovery.Maintenance) {
+			m.TimerState, m.TimerFileState, m.Active, m.Enabled = "active", "enabled-runtime", true, true
+		}, "", ""},
+		{"unknown script", func(m *discovery.Maintenance) { m.ScriptSHA256 = strings.Repeat("a", 64) }, "", ""},
+		{"no timer during recovery", func(m *discovery.Maintenance) {
+			m.Installed, m.TimerState, m.ServiceState, m.Pending = false, "absent", "absent", []string{"agent"}
+		}, "", ""},
 		{"failed run", func(m *discovery.Maintenance) { m.ServiceResult = "exit-code" }, "", ""},
 		{"pause only", func(m *discovery.Maintenance) {
 			m.ServiceState, m.TimerState, m.TimerFileState = "active", "active", "enabled"
@@ -195,14 +205,17 @@ func TestScheduleReviewUsesObservedState(t *testing.T) {
 			if tc.change != nil {
 				tc.change(&m)
 			}
-			s := discovery.Snapshot{Host: "compute", Maintenance: m}
+			s := discovery.Snapshot{Host: "compute", OS: "linux", Role: "server", Docker: true, Maintenance: m}
+			if tc.name == "missing" {
+				s.Docker = false
+			}
 			if tc.issue != "" {
 				s.Issues = []string{tc.issue}
 				if tc.issue == "maintenance.config-unreadable" {
 					s.Issues = append(s.Issues, "maintenance.partial")
 				}
 			}
-			action, why := scheduleChoice(s)
+			action, why := maintenance.ScheduleChoice(s)
 			if action != tc.action || why == "" {
 				t.Fatal(action, why)
 			}
@@ -218,8 +231,23 @@ func TestScheduleReviewUsesObservedState(t *testing.T) {
 			}
 			if _, err := g.scheduleTask(); !errors.Is(err, back) || checks != 1 ||
 				strings.Contains(out.String(), "Type resume") != (action == "enable") ||
-				strings.Contains(out.String(), "Type pause") != (action == "disable") {
+				strings.Contains(out.String(), "Type pause") != (action == "disable") ||
+				strings.Contains(out.String(), "maintenance install --plan") {
 				t.Fatal(checks, err, out.String())
+			}
+			for _, width := range []int{20, 44, 80} {
+				out.Reset()
+				p := printer{out: &out, width: width, ascii: true}
+				p.snapshot(s, options{args: []string{"status"}}, 0)
+				got := strings.Join(strings.Fields(out.String()), " ")
+				if strings.Contains(got, "maintenance disable --plan") != (action == "disable") ||
+					strings.Contains(got, "maintenance enable --plan") != (action == "enable") ||
+					strings.Contains(got, "maintenance install --plan") ||
+					tc.name == "restricted" && !strings.Contains(got, "administrator") ||
+					tc.name == "enabled failed timer" && !strings.Contains(got, "timer failed") ||
+					tc.name == "runtime only" && !strings.Contains(got, "until reboot") {
+					t.Fatal(out.String())
+				}
 			}
 		})
 	}
@@ -299,7 +327,7 @@ func TestUpgradeBackupNeedsSeparateFreshApprovals(t *testing.T) {
 			err := g.task([]string{"upgrade"})
 			if !errors.Is(err, tc.err) || !slices.Equal(calls, want[:tc.calls]) ||
 				strings.Contains(out.String(), "Backup verified") != (tc.calls >= 4) ||
-				strings.Contains(out.String(), "Portainer Server - changed") != (tc.calls == 5) ||
+				strings.Contains(out.String(), "Portainer Server: changed") != (tc.calls == 5) ||
 				strings.Contains(out.String(), "apply --plan") || g.backup != nil {
 				t.Fatal(err, calls, out.String())
 			}
@@ -332,7 +360,7 @@ func TestLocalAgentUpgradeNeedsNoServerBackup(t *testing.T) {
 		return r, 0, nil
 	}
 	if err := g.task([]string{"upgrade"}); err != nil || plans != 1 || applies != 1 ||
-		!strings.Contains(out.String(), "Portainer Agent - changed") || strings.Contains(out.String(), "Type backup") {
+		!strings.Contains(out.String(), "Portainer Agent: changed") || strings.Contains(out.String(), "Type backup") {
 		t.Fatal(err, plans, applies, out.String())
 	}
 }
@@ -359,7 +387,7 @@ func TestUpgradeStopsWithTheReportedComponentOutcomes(t *testing.T) {
 			}
 			continue
 		}
-		for _, label := range []string{"Portainer Server - changed", "Portainer Agent - unconfirmed", "Traefik - skipped", "Do not replay"} {
+		for _, label := range []string{"Portainer Server: changed", "Portainer Agent: unconfirmed", "Traefik: skipped", "Do not replay"} {
 			if out.Len() != 0 || !strings.Contains(strings.Join(strings.Fields(diag.String()), " "), label) {
 				t.Fatal(out.String(), diag.String())
 			}

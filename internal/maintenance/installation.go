@@ -190,8 +190,10 @@ func (c *upgradeService) runningImage(raw, meta, arch string) error {
 // a DNS lookup, contacts Portainer or starts a service.
 type localProject struct {
 	Upgrade
-	target   recovery.StatusTarget
-	loginURL string
+	target      recovery.StatusTarget
+	loginURL    string
+	env         []byte
+	definitions map[string][]byte
 }
 
 func readProject(ctx context.Context, s discovery.Snapshot) (localProject, error) {
@@ -232,6 +234,7 @@ func readProject(ctx context.Context, s discovery.Snapshot) (localProject, error
 	u.Config.StatusURL = u.Server.StatusURL()
 	files := []string{sum(status)}
 	if routing {
+		u.definitions = make(map[string][]byte)
 		if err := base.VerifyFilter(ctx); err != nil {
 			return u, err
 		}
@@ -258,16 +261,28 @@ func readProject(ctx context.Context, s discovery.Snapshot) (localProject, error
 			if err != nil || len(data) == 0 || len(data) > 1<<20 {
 				return u, errors.New("The private Compose project is missing, unsafe or incomplete. Preserve the current files for review.")
 			}
-			files = append(files, sum(data))
-			if path == coreDir+"/docker-compose.yml" && bytes.Contains(data, []byte("./stacksmith.svg")) {
+			switch path {
+			case coreDir + "/docker-compose.yml", coreDir + "/traefik.yml":
+				for i := range u.Services {
+					c := &u.Services[i]
+					if c.file() == path {
+						c.FileHash = sum(data)
+						u.definitions[c.Name] = data
+					}
+				}
+			case coreDir + "/admin-password":
+				u.PasswordDigest = sum(data)
+			}
+			if path == coreDir+"/docker-compose.yml" && hasLogo(data) {
 				u.Logo = true
 				logo, err := state.Read(coreDir + "/stacksmith.svg")
 				if err != nil || len(logo) == 0 {
 					return u, errors.New("Check the Portainer logo file mounted by the protected project.")
 				}
-				files = append(files, sum(logo))
+				u.LogoDigest = sum(logo)
 			}
 			if path == coreDir+"/.env" {
+				u.env, u.EnvDigest = data, sum(data)
 				u.loginURL = u.target.LoginURL(data)
 				for line := range strings.SplitSeq(string(data), "\n") {
 					if ip, ok := strings.CutPrefix(line, "TRAEFIK_TAILSCALE_IP="); ok {
@@ -330,6 +345,9 @@ func Recognize(ctx context.Context, s discovery.Snapshot) (Retained, error) {
 
 func readInstallation(ctx context.Context, s discovery.Snapshot) (Upgrade, error) {
 	project, err := readProject(ctx, s)
+	if err == nil {
+		err = project.compareDefinitions(ctx, base.ManagedDefinition, composeHash)
+	}
 	u := project.Upgrade
 	if err != nil {
 		return u, err

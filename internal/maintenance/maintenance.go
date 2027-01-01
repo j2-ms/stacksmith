@@ -34,6 +34,8 @@ var (
 	legacy []byte
 	//go:embed assets/core.py
 	extension []byte
+	//go:embed assets/report.py
+	reportPolicy []byte
 	//go:embed assets/stacksmith-maintenance.timer
 	timer []byte
 	//go:embed assets/stacksmith-maintenance.service
@@ -83,15 +85,16 @@ type config struct {
 }
 
 type Change struct {
-	Target       string      `json:"target"`
-	Impact       plan.Impact `json:"impact"`
-	ConfigDigest string      `json:"configDigest"`
-	ScriptDigest string      `json:"scriptDigest"`
-	WithAgent    bool        `json:"withAgent"`
-	ServerImage  string      `json:"serverImage,omitempty"`
-	ServerID     string      `json:"serverId,omitempty"`
-	Receipt      string      `json:"receipt,omitempty"`
-	History      string      `json:"oneTimeHistory,omitempty"`
+	Target       string               `json:"target"`
+	Impact       plan.Impact          `json:"impact"`
+	ConfigDigest string               `json:"configDigest"`
+	ScriptDigest string               `json:"scriptDigest"`
+	WithAgent    bool                 `json:"withAgent"`
+	ServerImage  string               `json:"serverImage,omitempty"`
+	ServerID     string               `json:"serverId,omitempty"`
+	Receipt      string               `json:"receipt,omitempty"`
+	History      string               `json:"oneTimeHistory,omitempty"`
+	Services     map[string][2]string `json:"services,omitempty"`
 	config       []byte
 	// Rebuilt from the verified receipt at apply. Its creation time is
 	// already bound by Receipt. Keep the serialized change format intact.
@@ -335,6 +338,18 @@ func prepare(s discovery.Snapshot, target string, cfgBytes []byte, verify func(s
 	default:
 		return fail("unknown maintenance operation")
 	}
+	if target == "update" || target == "update-server" {
+		c.Services = make(map[string][2]string)
+		for _, x := range []*discovery.Container{server, proxy, agent} {
+			if x == nil || (x.Kind == "portainer") != (target == "update-server") || x.Kind == "traefik" && cfg.Core == nil {
+				continue
+			}
+			if !plan.ValidID.MatchString(x.ID) || !digest.MatchString(x.ImageID) {
+				return fail("Cannot confirm the running container and image. Check Docker on this host before updating.")
+			}
+			c.Services[x.Kind] = [2]string{x.ID, x.ImageID}
+		}
+	}
 	return c, nil
 }
 
@@ -380,6 +395,11 @@ class RolloutUpdater(Updater):
 
 Updater = RolloutUpdater
 `, version)
+	}
+	if len(c.Services) > 0 {
+		identities, _ := json.Marshal(c.Services)
+		policy += fmt.Sprintf("\nEXPECTED_SERVICES = json.loads(%q)\nSETTINGS_DIGEST = %q\n", identities, c.ConfigDigest)
+		policy += string(lf(reportPolicy))
 	}
 	return scriptWithPolicy(c.WithAgent, c.ServerImage, c.ServerID, policy)
 }

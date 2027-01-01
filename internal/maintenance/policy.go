@@ -18,7 +18,7 @@ var oneTimePolicy []byte
 func (u Upgrade) upgradeScript(step string) ([]byte, error) {
 	downloads := []string{}
 	for _, c := range u.Services {
-		if !c.current() {
+		if !c.imageCurrent() && c.Proposed.Manifest != "" {
 			downloads = append(downloads, c.Name)
 		}
 	}
@@ -70,6 +70,8 @@ func (u Upgrade) check(ctx context.Context) error {
 	switch out {
 	case "ready":
 		return nil
+	case "settings":
+		return errors.New("Cannot confirm the protected Compose files, credentials or logo destination. Check the installed project before continuing.")
 	case "agent":
 		return errors.New("Check the standalone Agent, private mounts, management secret and loopback health on port 9001.")
 	case "traefik":

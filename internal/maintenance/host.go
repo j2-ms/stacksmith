@@ -78,6 +78,15 @@ func (out *commandOutput) Write(b []byte) (int, error) {
 }
 
 func command(ctx context.Context, stdin []byte, exe string, args ...string) (string, error) {
+	output, err := execute(ctx, stdin, exe, args...)
+	if err != nil {
+		return "", err
+	}
+	return output, nil
+}
+
+// Only the typed updater result reader may consume partial stdout.
+func execute(ctx context.Context, stdin []byte, exe string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "/usr/bin/"+exe, args...)
 	cmd.Dir = "/"
 	cmd.Env = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "HOME=" + journalDir, "LC_ALL=C", "SYSTEMD_COLORS=0"}
@@ -98,9 +107,9 @@ func command(ctx context.Context, stdin []byte, exe string, args ...string) (str
 	// Never forward raw child diagnostics, Docker inspect output or environment.
 	if err := cmd.Run(); err != nil {
 		if exit, ok := errors.AsType[*exec.ExitError](err); ok && exe == "python3" && exit.ExitCode() == backupExpiredExit {
-			return "", progress.Failure("The Portainer backup expired before replacement. Check the maintenance journal and review a new backup")
+			return output.buf.String(), progress.Failure("The Portainer backup expired before replacement. Check the maintenance journal and review a new backup")
 		}
-		return "", progress.Failure(exe + " maintenance command failed. Review local configuration and pending journals")
+		return output.buf.String(), progress.Failure(exe + " maintenance command failed. Review local configuration and pending journals")
 	}
 	return strings.TrimSpace(output.buf.String()), nil
 }
@@ -262,7 +271,11 @@ func Apply(ctx context.Context, c Change) error {
 	}
 	// Execute the embedded policy rather than arbitrary code from disk.
 	// Both variants acquire the legacy flock and use its recovery journal.
-	if _, err := command(ctx, invocation(current), "python3", args...); err != nil {
+	output, err := execute(ctx, invocation(current), "python3", args...)
+	if len(current.Services) > 0 {
+		err = current.report(ctx, output, err)
+	}
+	if err != nil {
 		return err
 	}
 	if c.Target == "enable" {

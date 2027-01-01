@@ -1,9 +1,84 @@
 package maintenance
 
-import "github.com/j2-ms/stacksmith/internal/discovery"
+import (
+	"errors"
+	"slices"
+	"strings"
+
+	"github.com/j2-ms/stacksmith/internal/discovery"
+)
 
 // LegacyTimer identifies a known legacy script for read-only guidance.
 // Planning verifies the script, settings and units independently.
 func LegacyTimer(m discovery.Maintenance) bool {
 	return m.ScriptSHA256 == sum(lf(legacy))
+}
+
+// A failed timer is different from an active timer whose service failed.
+// The latter may still schedule work, even while recovery is pending.
+// Share the gate with the direct pause planner. It separately verifies
+// the bytes, effective units and boot link with administrator access.
+func pauseState(s discovery.Snapshot) error {
+	m := s.Maintenance
+	switch {
+	case !m.Installed:
+		return errors.New("No installed maintenance timer identified. Check status and any incomplete evidence.")
+	case m.TimerFileState == "enabled-runtime":
+		return errors.New("The timer is enabled only until reboot. Ask the owner to check its runtime link and schedule in systemd.")
+	case m.TimerState == "failed":
+		return errors.New("The timer failed. Check the timer journal and boot setting with the owner before changing the schedule.")
+	case m.ScriptSHA256 != "" && !LegacyTimer(m) && m.ScriptSHA256 != sum(script(true, "", "")) && m.ScriptSHA256 != sum(script(false, "", "")):
+		return errors.New("The updater script is unrecognized. Check ownership with the administrator before changing the schedule.")
+	case !m.TimerKnown || !m.NextRunKnown || m.TimerFileState != "enabled" && m.TimerFileState != "disabled" ||
+		m.TimerState != "active" && m.TimerState != "inactive" || m.TimerState == "inactive" && m.NextRun != "" ||
+		m.ServiceState == "" || m.ServiceState == "absent":
+		return errors.New("Cannot confirm the timer, service and next run. Check systemd on this host before changing the schedule.")
+	}
+	for _, issue := range s.Issues {
+		if strings.HasPrefix(issue, "maintenance.") && issue != "maintenance.journal-unreadable" {
+			return errors.New("Incomplete maintenance identity. Review status and preserve the installation.")
+		}
+	}
+	return nil
+}
+
+// ScheduleChoice is guidance, never permission. The menu and status use
+// the same snapshot. Neither starts another privileged inspection.
+func ScheduleChoice(s discovery.Snapshot) (action, reason string) {
+	m := s.Maintenance
+	if m.TimerKnown && m.NextRunKnown && m.TimerState == "absent" && m.ServiceState == "absent" && !m.Installed {
+		switch {
+		case s.MaintenanceBlocker() != nil:
+			return "", "Check recovery and the private maintenance records with the administrator before installing anything."
+		case len(m.History) > 0 || m.ServiceResult != "" && m.ServiceResult != "success":
+			return "", "No timer found. Review retained maintenance history with its owner before installing an updater."
+		case !s.Docker || !slices.Contains([]string{"server", "agent", "combined"}, s.Role):
+			return "", "No timer found. Check Docker access and the Server or Agent on this host before installing an updater."
+		}
+		return "install", "No timer found. A one-time service upgrade does not need a schedule."
+	}
+	if slices.Contains(s.Issues, "maintenance.config-unreadable") || slices.Contains(s.Issues, "maintenance.script-unreadable") {
+		return "", "Cannot read the private maintenance settings. Have an administrator recheck status on this host."
+	}
+	if err := pauseState(s); err != nil {
+		return "", err.Error()
+	}
+	switch {
+	case !m.Disabled():
+		return "disable", "A pause leaves active work running. Stacksmith must verify the timer and its owner first."
+	case slices.Contains(s.Issues, "maintenance.journal-unreadable"):
+		return "", "Recovery status is unknown. Have an administrator check the private maintenance journal before resuming."
+	case m.ServiceRunning() || m.ServiceState == "failed" || len(m.Pending) > 0 || m.ServiceResult != "" && m.ServiceResult != "success" ||
+		slices.ContainsFunc(s.Containers, func(c discovery.Container) bool { return c.Name == "portainer_agent__stacksmith_previous" }):
+		return "", "Check active work and recovery with the owner before resuming."
+	case LegacyTimer(m):
+		return "", "Only the legacy owner can resume this schedule."
+	case m.PortainerAutoUpdate:
+		return "", "This policy cannot be resumed here. Review the settings with the owner."
+	case !s.Docker || !slices.Contains([]string{"server", "agent", "combined"}, s.Role):
+		return "", "Have an administrator check Docker and the installed Server or Agent before resuming."
+	case m.ScriptSHA256 != "" && m.ScriptSHA256 != sum(script(s.Role != "server", "", "")):
+		return "", "Check the updater and the current Server or Agent role with the owner before resuming."
+	}
+	return "enable", "Only a verified Core timer can resume. Stacksmith will check private settings and recovery. A missed run may start immediately."
 }

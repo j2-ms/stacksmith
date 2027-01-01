@@ -429,7 +429,7 @@ func TestUpgradeChecksEveryOutcomeAndStopsLaterSteps(t *testing.T) {
 			}
 			var results []Result
 			for _, c := range u.Services {
-				results = append(results, Result{c.Name, "skipped"})
+				results = append(results, Result{Component: c.Name, Status: "skipped"})
 			}
 			before := u.installed()
 			calls := 0
@@ -500,9 +500,9 @@ func TestUpgradeChecksEveryOutcomeAndStopsLaterSteps(t *testing.T) {
 
 func TestNeverClaimDatabaseRollbackOrContinueAfterFailure(t *testing.T) {
 	for _, invalid := range [][]Result{
-		nil, {{"agent", "changed"}, {"agent", "current"}}, {{"portainer", "restored"}, {"traefik", "skipped"}},
-		{{"agent", "unconfirmed"}, {"traefik", "changed"}}, {{"agent", "skipped"}, {"traefik", "unconfirmed"}},
-		{{"other", "current"}}, {{"agent", "not sure"}},
+		nil, {{Component: "agent", Status: "changed"}, {Component: "agent", Status: "current"}}, {{Component: "portainer", Status: "restored"}, {Component: "traefik", Status: "skipped"}},
+		{{Component: "agent", Status: "unconfirmed"}, {Component: "traefik", Status: "changed"}}, {{Component: "agent", Status: "skipped"}, {Component: "traefik", Status: "unconfirmed"}},
+		{{Component: "other", Status: "current"}}, {{Component: "agent", Status: "not sure"}},
 	} {
 		if ValidResults(invalid) {
 			t.Fatal("accepted ambiguous results", invalid)

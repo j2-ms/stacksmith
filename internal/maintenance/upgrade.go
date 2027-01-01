@@ -13,13 +13,6 @@ import (
 	"github.com/j2-ms/stacksmith/internal/recovery"
 )
 
-// Result records only verified component names and outcomes. No child
-// diagnostics, private paths, Docker inspect output or settings enter a receipt.
-type Result struct {
-	Component string `json:"component"`
-	Status    string `json:"status"`
-}
-
 type resultsKey struct{}
 
 func WithResults(ctx context.Context, receive func([]Result)) context.Context {
@@ -30,6 +23,9 @@ func ValidResults(results []Result) bool {
 	var names []string
 	stopped := false
 	for _, r := range results {
+		if !r.validDetails() {
+			return false
+		}
 		switch r.Status {
 		case "current", "changed":
 			if stopped {
@@ -56,6 +52,8 @@ type upgradeService struct {
 	Name, Reference, ContainerID, ImageID, Manifest, ConfigHash string
 	Current, Target                                             string
 	Proposed                                                    candidate
+	FileHash                                                    string
+	Definition                                                  *definitionChange `json:",omitempty"`
 }
 
 func (c upgradeService) label() string {
@@ -71,6 +69,10 @@ func (c upgradeService) label() string {
 }
 
 func (c upgradeService) current() bool {
+	return c.Definition == nil && c.imageCurrent()
+}
+
+func (c upgradeService) imageCurrent() bool {
 	if c.Manifest != "" {
 		return c.Proposed.Manifest == c.Manifest
 	}
@@ -79,6 +81,8 @@ func (c upgradeService) current() bool {
 
 type Upgrade struct {
 	Host, Arch, Role, Settings, RouterAddress, SecretDigest string
+	EnvDigest, LogoDigest, RouterSecretDigest, AccessDigest string
+	PasswordDigest                                          string
 	Scheduled, Logo                                         bool
 	Services                                                []upgradeService
 	Server                                                  recovery.Server
@@ -98,7 +102,12 @@ func PlanUpgrade(ctx context.Context, s discovery.Snapshot) (Upgrade, error) {
 	if err := u.check(ctx); err != nil {
 		return Upgrade{}, err
 	}
-	err = u.review(ctx, s, registry{manifest: inspectManifest, tags: publicTags}, recovery.VerifyForUpgrade)
+	check := recovery.ForReview
+	// The control layer installs the receipt listener only at apply.
+	if ctx.Value(resultsKey{}) != nil {
+		check = recovery.AfterApproval
+	}
+	err = u.review(ctx, s, registry{manifest: inspectManifest, tags: publicTags}, check.VerifyForUpgrade)
 	if err != nil {
 		return Upgrade{}, err
 	}
@@ -148,19 +157,37 @@ func (u Upgrade) impact() plan.Impact {
 		i.Preserves = append(i.Preserves, "No scheduler will be installed or enabled.")
 	}
 	var outages, rollback, review, current []string
+	var images, definitions bool
 	for _, c := range u.Services {
 		if c.current() {
 			line := c.label() + " " + c.Current + " is current."
+			if c.FileHash != "" {
+				line = c.label() + " " + c.Current + " image and Compose settings are current."
+			}
 			i.Preserves = append(i.Preserves, line)
 			review = append(review, line)
-			current = append(current, c.label()+" "+c.Current)
+			current = append(current, line)
 		} else {
-			i.Changes = append(i.Changes, fmt.Sprintf("%s %s to %s. Replace image %s with platform manifest %s.", c.label(), c.Current, c.Target, c.ImageID, c.Proposed.Manifest))
 			i.Restarts = append(i.Restarts, c.label())
-			if c.Current == c.Target {
-				review = append(review, c.label()+" "+c.Current+" restarts with a different image at the same version.")
+			if d := c.Definition; d != nil {
+				definitions = true
+				line := "In " + c.label() + " Compose settings from " + d.From + ", " + d.Summary + "."
+				review = append(review, line)
+				i.Changes = append(i.Changes, line, "Save the previous file privately at", c.archive())
+				i.Verification = append(i.Verification, "Verify the new Compose definition, container, mounts, private settings and access rules for "+c.label()+".")
+			}
+			if c.imageCurrent() {
+				line := "Restart " + c.label() + " " + c.Current + " with its current image."
+				review = append(review, line)
+				i.Changes = append(i.Changes, line)
 			} else {
-				review = append(review, "Restart "+c.label()+" "+c.Current+" with "+c.Target+".")
+				images = true
+				i.Changes = append(i.Changes, fmt.Sprintf("%s %s to %s. Replace image %s with platform manifest %s.", c.label(), c.Current, c.Target, c.ImageID, c.Proposed.Manifest))
+				if c.Current == c.Target {
+					review = append(review, c.label()+" "+c.Current+" restarts with a different image at the same version.")
+				} else {
+					review = append(review, "Restart "+c.label()+" "+c.Current+" with "+c.Target+".")
+				}
 			}
 		}
 		switch c.Name {
@@ -185,7 +212,9 @@ func (u Upgrade) impact() plan.Impact {
 		case "traefik":
 			if !c.current() {
 				outages = append(outages, "Local routing pauses during the Traefik restart.")
-				rollback = append(rollback, "Traefik")
+				if c.Definition == nil {
+					rollback = append(rollback, "Traefik")
+				}
 			}
 			i.Verification = append(i.Verification, "Check the local Traefik HTTPS listener, private ping endpoint and Docker discovery filter.")
 		}
@@ -194,7 +223,18 @@ func (u Upgrade) impact() plan.Impact {
 		return i.WithResult(current...)
 	}
 	if len(i.Restarts) > 0 {
-		i.Changes = append(i.Changes, "Download reviewed images and update their local tags. Keep recovery records in "+journalDir+".")
+		if images {
+			i.Changes = append(i.Changes, "Download reviewed images and update their local tags.")
+			review = append(review, "Download images and update local tags.")
+		}
+		i.Changes = append(i.Changes, "Keep recovery records in "+journalDir+".")
+		if definitions {
+			const retained = "Keep live credentials, routes, access rules and data volumes."
+			const recovery = "The previous Compose files are saved privately. Inspect them and the maintenance journal before recovery. No automatic settings rollback."
+			i.Preserves = append(i.Preserves, retained)
+			i.Recovery += " " + recovery
+			review = append(review, retained, recovery)
+		}
 		i.Downtime = strings.Join(outages, " ")
 		i.Recovery += " Stacksmith stops after a failure."
 		if len(rollback) != 0 {
@@ -203,7 +243,7 @@ func (u Upgrade) impact() plan.Impact {
 		if i.BackupRequired {
 			review = append([]string{"Backup verified until " + u.Backup.Expires.UTC().Format("2 Jan, 15:04:05 UTC") + "."}, review...)
 		}
-		review = append(review, "Download images and update local tags.", i.Downtime)
+		review = append(review, i.Downtime)
 		if i.BackupRequired {
 			review = append(review, "A migrated database may need a backup restore. Never downgrade it.")
 		}

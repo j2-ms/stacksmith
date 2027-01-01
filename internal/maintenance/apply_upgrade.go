@@ -15,7 +15,7 @@ import (
 	"github.com/j2-ms/stacksmith/internal/recovery"
 )
 
-const stopped = progress.Failure("A service, image, setting or backup could not be confirmed. Check status and the maintenance records before making a new plan")
+const stopped = progress.Failure("A service, image or setting could not be confirmed. Check status and the maintenance records before a new review")
 const expiredBackup = progress.Failure("The Portainer backup expired before replacement. No services were replaced. Downloaded images and local tags may remain. Review a new backup, then a new upgrade plan")
 
 func (c upgradeService) pinned() string {
@@ -80,9 +80,21 @@ func verified(before, after Upgrade, index int, c upgradeService, outcome string
 	got := after.Services[index]
 	switch outcome {
 	case "changed":
-		if got.ContainerID == expected.ContainerID || got.ImageID != c.Proposed.Config && got.ImageID != c.Proposed.Manifest ||
-			got.Manifest != "" && got.Manifest != c.Proposed.Manifest {
+		if got.ContainerID == expected.ContainerID || !plan.ValidID.MatchString(got.ContainerID) {
 			return false
+		}
+		if c.imageCurrent() {
+			if got.ImageID != c.ImageID || got.Manifest != c.Manifest {
+				return false
+			}
+		} else if got.ImageID != c.Proposed.Config && got.ImageID != c.Proposed.Manifest || got.Manifest != "" && got.Manifest != c.Proposed.Manifest {
+			return false
+		}
+		if d := c.Definition; d != nil {
+			expected.ConfigHash, expected.FileHash, expected.Definition = d.ConfigHash, d.Hash, nil
+			if d.Logo != nil {
+				want.Logo, want.LogoDigest = true, sum(d.Logo)
+			}
 		}
 		expected.ContainerID, expected.ImageID, expected.Manifest, expected.Current = got.ContainerID, got.ImageID, got.Manifest, c.Target
 		if c.Name == "portainer" {
@@ -92,7 +104,7 @@ func verified(before, after Upgrade, index int, c upgradeService, outcome string
 			expected.Reference = "portainer/agent:" + c.Target
 		}
 	case "restored":
-		if c.Name == "portainer" {
+		if c.Name == "portainer" || c.Definition != nil {
 			return false
 		}
 		if c.Name == "traefik" {
@@ -113,8 +125,10 @@ func (u Upgrade) prepare(ctx context.Context, lock *os.File) error {
 	if err != nil || plan.Digest(before) != plan.Digest(u.installed()) {
 		return stopped
 	}
+	downloads := false
 	for _, service := range u.Services {
-		if !service.current() {
+		if !service.imageCurrent() {
+			downloads = true
 			if err := service.fetch(ctx, u.Arch); err != nil {
 				return err
 			}
@@ -122,7 +136,13 @@ func (u Upgrade) prepare(ctx context.Context, lock *os.File) error {
 	}
 	// Downloads can take minutes. Re-resolve every tag and read the
 	// encrypted snapshot again while holding both locks, before any restart.
-	progress.Step(ctx, "Checking downloaded images before restarting services")
+	check := recovery.BeforeRestart
+	if downloads {
+		check = recovery.AfterDownloads
+		progress.Step(ctx, "Checking downloaded images before restarting services")
+	} else {
+		progress.Step(ctx, "Rechecking the live project and unchanged images before replacing Compose settings")
+	}
 	s, err = lockedSnapshot(ctx, lock)
 	if err != nil {
 		return stopped
@@ -131,7 +151,7 @@ func (u Upgrade) prepare(ctx context.Context, lock *os.File) error {
 	if err != nil {
 		return stopped
 	}
-	if err := fresh.review(ctx, s, registry{manifest: inspectManifest, tags: publicTags}, recovery.VerifyForUpgrade); err != nil {
+	if err := fresh.review(ctx, s, registry{manifest: inspectManifest, tags: publicTags}, check.VerifyForUpgrade); err != nil {
 		if u.Impact.BackupRequired {
 			return progress.Failure("Could not reconfirm the reviewed images and Portainer backup. Preserve the receipt and snapshot. No service replacement started")
 		}
@@ -144,13 +164,21 @@ func (u Upgrade) prepare(ctx context.Context, lock *os.File) error {
 	if err != nil || ready != "ready" {
 		return progress.Failure("Local images, tags or running services changed after review. Check the managed image tags and service health. No replacement started")
 	}
+	for _, c := range fresh.Services {
+		if ctx.Err() != nil || !held(lock) {
+			return stopped
+		}
+		if err := c.retain(); err != nil {
+			return err
+		}
+	}
 	return ctx.Err()
 }
 
 func (u Upgrade) Apply(ctx context.Context) error {
 	results := make([]Result, len(u.Services))
 	for i, service := range u.Services {
-		results[i] = Result{service.Name, "skipped"}
+		results[i] = Result{Component: service.Name, Status: "skipped"}
 	}
 	if report, ok := ctx.Value(resultsKey{}).(func([]Result)); ok {
 		defer func() { report(results) }()
@@ -172,7 +200,7 @@ func (u Upgrade) Apply(ctx context.Context) error {
 			return stopped
 		}
 		for i := range results {
-			results[i].Status = "current"
+			results[i] = u.Services[i].result("current")
 		}
 		return nil
 	}
@@ -211,7 +239,7 @@ func (u Upgrade) run(ctx context.Context, results []Result, change func(Upgrade,
 			return stopped
 		}
 		if c.current() {
-			results[i].Status = "current"
+			results[i] = c.result("current")
 			continue
 		}
 		if c.Name == "portainer" && (u.Backup.Digest == "" || !time.Now().Before(u.Backup.Expires)) {
@@ -222,6 +250,7 @@ func (u Upgrade) run(ctx context.Context, results []Result, change func(Upgrade,
 		// including a newly migrated Server before replacing its local Agent.
 		active := u
 		active.Server = before.Server
+		active.Logo, active.LogoDigest = before.Logo, before.LogoDigest
 		active.Services = slices.Clone(u.Services)
 		copy(active.Services[:i], before.Services[:i])
 		outcome, after, err := change(active, c.Name)
@@ -231,10 +260,17 @@ func (u Upgrade) run(ctx context.Context, results []Result, change func(Upgrade,
 			return expiredBackup
 		}
 		if err != nil || !verified(before, after, i, c, outcome) {
-			results[i].Status = "unconfirmed"
-			return progress.Failure("Could not confirm " + c.label() + ". Later steps stopped. Preserve the maintenance journal, images and backups. Never downgrade a migrated Portainer database")
+			results[i] = c.result("unconfirmed")
+			message := "Could not confirm " + c.label() + ". Later steps stopped. Preserve the maintenance journal and previous images."
+			if c.Definition != nil {
+				message += " Keep the current project and compare the previous file in " + composeHistory + " before recovery."
+			}
+			if u.Impact.BackupRequired {
+				message += " Keep the Portainer backup. Never downgrade a migrated database."
+			}
+			return progress.Failure(message)
 		}
-		results[i].Status = outcome
+		results[i] = c.result(outcome)
 		if outcome == "restored" {
 			return progress.Failure(c.label() + " returned to the original image. Later steps stopped. Review the earlier changes and service health")
 		}
