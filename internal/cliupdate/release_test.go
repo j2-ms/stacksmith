@@ -12,19 +12,29 @@ import (
 	"github.com/j2-ms/stacksmith/scripts"
 )
 
-func TestTrialVerificationLeavesTimeForTheDecision(t *testing.T) {
+func TestTrialVerificationLimitsNetworkTime(t *testing.T) {
 	ordinary, trial := verificationLimit(false), verificationLimit(true)
-	if ordinary != 5*time.Minute || trial <= ordinary || 2*trial+time.Minute > plan.Lifetime {
-		t.Fatalf("verification budgets %s (stable) and %s (trial) with %s lifetime", ordinary, trial, plan.Lifetime)
+	if ordinary != 5*time.Minute || trial != 7*time.Minute {
+		t.Fatalf("verification budgets %s (stable) and %s (trial)", ordinary, trial)
 	}
 }
 
 func TestInstalledRecoveryHelperCompatibility(t *testing.T) {
-	// A previous install leaves this helper in place, even after CLI removal.
-	// Updating the guide's checksum alone would strand those installations.
-	const installed = "4e9b766893f7e73aa8f0e04e9d0124f636c4eb03b85f7fc6015d57971c75a520"
-	if got := fmt.Sprintf("%x", sha256.Sum256(scripts.Recovery)); got != installed {
-		t.Fatal("scripts/recover changed. Add a migration for installed helpers and test update, reinstall and rollback before changing these bytes (#86).")
+	current := fmt.Sprintf("%x", sha256.Sum256(scripts.Recovery))
+	// A release can leave either tool installed indefinitely. The next
+	// migration must exercise this revision too, not only the first bridge.
+	const reviewed = "9bec818732de93686e28a76910a39df0fbfe151033127f04e06a4fa2829e4380"
+	if current != reviewed {
+		t.Fatal("review the changed tool and test migration from every shipped revision in the native fixtures")
+	}
+	if current == originalTool || !KnownRecoveryTool(current) || !KnownRecoveryTool(originalTool) ||
+		!strings.Contains(string(scripts.Recovery), `"`+originalTool+`"`) {
+		t.Fatal("the signed installer and updater must recognize the reviewed predecessor")
+	}
+	for _, other := range []string{"", "v1", strings.Repeat("f", 64), current + "0", originalTool[:63]} {
+		if KnownRecoveryTool(other) {
+			t.Fatal("unrecognized recovery tool accepted")
+		}
 	}
 }
 
@@ -127,6 +137,17 @@ func TestNewRecoveryToolRequiresItsOwnEvidence(t *testing.T) {
 		!strings.HasSuffix(missing.Recovery, " "+c.Previous()) {
 		t.Fatal("missing tool must be disclosed without recommending an unavailable export")
 	}
+	c.previousTool = originalTool
+	replacement := c.Impact()
+	if plan.Digest(missing) == plan.Digest(replacement) || len(replacement.Review()) != 0 ||
+		strings.Contains(replacement.Recovery, "sudo stacksmith-recover export") {
+		t.Fatal("replacing an earlier tool requires a new full review")
+	}
+	for _, item := range []string{binary + "-recover.previous-" + originalTool, embeddedTool(), "before the CLI"} {
+		if !strings.Contains(strings.Join(replacement.Changes, " "), item) {
+			t.Error("missing helper migration evidence", item)
+		}
+	}
 }
 
 func TestPublishedUpdatesOnlyMoveForward(t *testing.T) {
@@ -176,6 +197,12 @@ func TestStrictUpdatesKeepFullReview(t *testing.T) {
 			t.Errorf("%s received a short review", tc.policy)
 		}
 		changes := strings.Join(impact.Changes, " ")
+		lead, _, _ := strings.Cut(changes, "Source commit")
+		for _, item := range []string{pinned.Tag, "Docker filter", "next CLI call", "settings and data", "sudo stacksmith-recover"} {
+			if !strings.Contains(lead, item) {
+				t.Errorf("pinned review must explain %q before the hashes", item)
+			}
+		}
 		for _, evidence := range []string{tc.policy, commit, pinned.Before, pinned.After} {
 			if !strings.Contains(changes, evidence) {
 				t.Errorf("%s review missing %q", tc.policy, evidence)

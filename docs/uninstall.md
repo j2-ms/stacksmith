@@ -1,0 +1,195 @@
+# Remove Stacksmith on one Linux host
+
+Start on the host you intend to change. Keep a second administrator session
+open, especially if you normally connect through Portainer, SSH or Traefik.
+
+```sh
+stacksmith uninstall
+```
+
+Check the hostname first. The initial dependency report does not save a plan
+or change the installation. Enter leaves it there. The report checks whether
+the **CLI** can go now. A filter or observer that still needs the CLI can
+make service removal the right first step.
+
+| What you want | Review | What stays |
+| --- | --- | --- |
+| Keep running services | `stacksmith uninstall cli` | Everything except the installed CLI. Local dependencies can block this choice. |
+| Stop managing this host | `stacksmith uninstall services` | CLI, private files, volumes, certificates, backups and history |
+| Retire the installation | `stacksmith uninstall all` | The same private data and history. The CLI goes after the services. |
+| Retire and permanently erase the reviewed local data | [Review erasure separately](#erase-reviewed-local-data) | Independent backups, other applications and external records |
+
+You can add `--plan` to a scoped command for a separate preview. A preview
+saves a private review. It never stops a service. In a terminal, review the
+proposed resources on this host and press Enter to defer. Approval requires
+the exact words shown for the selected scope. Administrator access alone
+does not approve a change. Use `stacksmith resume` to revisit an ordinary
+unused review. A changed installation, newer operation or discarded review
+can require a fresh decision.
+
+## Hand off dependencies
+
+- Move SSH and fleet callers, external jobs, monitoring readers and custom
+  services to their new owner. Check wrappers, scripts and other accounts
+  even if local systemd and cron checks pass. A remote caller can be
+  invisible to this host.
+- Check which applications rely on the Server, its Agent, the private
+  network, the Docker filter, shared volumes and Traefik routes. Move
+  additional sites and their certificates first. Keep separate application
+  data, mounted backup repositories and operator-managed files with their
+  owners.
+- Agree with the Portainer administrator when to detach this Agent. Check
+  [Tailscale Serve](https://tailscale.com/docs/reference/tailscale-cli/serve)
+  and Funnel before removing a private Agent forward. Keep other forwards
+  and policy intact. Stacksmith never unregisters an Agent on the remote
+  Server.
+- Finish rollouts and wait for maintenance. Preserve any incomplete
+  journals, rollback containers and images. Check `sudo stacksmith work`
+  and [resolve incomplete operations](work.md#read-the-evidence) before
+  trying another change.
+
+Stacksmith checks original setup records, protected definitions and current
+Docker resources together. Discovery labels, a familiar name or an adoption
+baseline cannot establish ownership. If a resource is shared, has changed
+or belongs to a different installation, work with its owner. Keep the
+evidence intact. Never rename files or edit records to bypass a refusal.
+
+The sequence retires verified schedules and observer jobs first. It checks
+the private Agent forward, removes reviewed containers by ID, retires the
+empty private network and then removes the filter and socket. Each step
+checks its result. Ordinary removal keeps the named data volumes. Before
+unlinking `/usr/local/bin/stacksmith`, the CLI checks its own identity and
+remaining dependencies again.
+
+## Save an independent record
+
+Before approving a removal, keep the host, full removal ID, reviewed scope,
+installed CLI digest and expected retained data in a secure place away from
+this host. For erasure, also preserve the private journal, relevant plans,
+backup and restore receipts and any offline CLI recovery information you
+need. A review contains sensitive operational details.
+
+To save a preview privately on a trusted host, choose a **new** file outside
+the Stacksmith directories. The example creates a unique file accessible
+only to your account. Copy it to approved encrypted storage and verify the
+copy before returning to the decision.
+
+```sh
+review=$(mktemp "$HOME/stacksmith-removal.XXXXXXXX") &&
+  sudo stacksmith uninstall all --purge --plan --json >"$review" &&
+  printf 'Review and secure %s\n' "$review"
+```
+
+Do not post the file, credentials or private journal in an issue. An
+inventory or a receipt cannot restore a database. Test the independent
+backup and its password before losing the original.
+
+## Erase reviewed local data
+
+Use this separate preview **only** if you also intend to erase local data.
+It works after ordinary service retirement when the original evidence and
+retained resources still match. If the CLI is already gone, first
+[reinstall the signed CLI](release.md#verify-removal-and-reinstall).
+
+```sh
+sudo stacksmith uninstall all --purge --plan
+```
+
+Review each affected category, including anything you need on another host.
+
+| Data in the review | What you lose |
+| --- | --- |
+| `stacksmith_portainer-data` and `stacksmith_traefik-certificates` when managed here | Accounts, configuration, Portainer database, certificates and private keys |
+| `/etc/stacksmith`, private Compose archives and retired maintenance settings | Bootstrap answers, credentials, device selections, project files and earlier definitions |
+| Managed `secrets.env` handoffs | Generated credentials that applications may still need. Move those dependencies first. Application data directories remain. |
+| Recovery settings, receipts and verified staging files | Repository passwords, API keys, local evidence and staged plaintext. A separate restic repository may become inaccessible without its password. |
+| Saved CLI copies and the offline recovery tool | Local rollback options and their evidence |
+| Plans, consumed markers and `/var/lib/stacksmith/operations.jsonl` | Local history, including this approval and the evidence used to identify a previous installation |
+
+An explicit terminal review with `stacksmith uninstall all --purge` asks
+for `erase` followed by the exact local hostname. For a separate review,
+the command printed with `--erase HOST` and the **full ID of that erasure
+review** authorizes the operation immediately. Run it only after safeguarding
+your copies. A plain apply, a generic yes or another hostname cannot approve
+erasure. Any change to a reviewed file, resource or record can invalidate
+the review. There is no automatic undo.
+
+This removes the listed local objects. It does not overwrite storage media
+or erase snapshots, independent exports, Docker images, shell history,
+system logs, upstream accounts or copies on another machine. The empty
+operation lock and some empty directories can remain. Check external DNS,
+Portainer registration, Tailscale rules and service credentials with their
+owners. Revoke unused access at its provider. Coordinate rotation of shared
+Agent secrets across the remaining hosts.
+
+## Check a disconnect without Stacksmith
+
+If the terminal closes, **do not repeat the removal**. From an independent
+shell, inspect the installed path separately from aliases and other copies.
+Use the removal ID saved before approval in the protected journal lookup
+printed during review.
+
+```bash
+ls -ld /usr/local/bin/stacksmith
+type -a stacksmith
+read -r -p 'Full removal plan ID ' removal
+if [[ $removal =~ ^[a-f0-9]{64}$ ]]; then
+  sudo grep -F "$removal" /var/lib/stacksmith/operations.jsonl
+fi
+```
+
+An absent file means the installed path is gone. A different file or a
+shell alias might still run. A `started` record without a final result,
+a failed step or a missing journal leaves the outcome unconfirmed. After
+erasure the local journal itself should be gone. Its absence alone cannot
+prove erasure. Compare against the privately saved inventory.
+
+If services were included, inspect only the relevant systems on this host.
+Check that the reviewed units and network are gone. Compare the listed
+containers and volumes with your review. Ordinary removal retains data
+volumes. For erasure, verify each reviewed volume and file is absent.
+
+```sh
+sudo systemctl list-unit-files 'stacksmith-*'
+sudo systemctl list-units --all 'stacksmith-*'
+sudo docker ps --all --format '{{.Names}}'
+sudo docker network ls --format '{{.Name}}'
+sudo docker volume ls --format '{{.Name}}'
+sudo tailscale serve status
+```
+
+If a check is unavailable, record that part as unknown. Ask the service
+owner to inspect partial changes before requesting a fresh review. A CLI
+rollback helper cannot verify removal or restore deleted service data.
+
+For [independently reconciled CLI removal](release.md#reconcile-interrupted-work-before-removal),
+keep the earlier interrupted ID separate from the **new removal ID**. If
+you defer, `stacksmith resume` can still be blocked. Use
+`sudo stacksmith work ID` with the new ID to review that removal with the
+owner. Only after both of you confirm the earlier outcome and handoff,
+`sudo stacksmith apply --plan ID` with the new ID starts removal without
+another prompt. To abandon that unused review instead, use
+`sudo stacksmith work discard ID`. Earlier interrupted records remain.
+
+## Reuse retained data
+
+After CLI-only removal, [reinstall the signed CLI](release.md#verify-removal-and-reinstall)
+at the original path, check the active copy and inspect `sudo stacksmith work`.
+Use `stacksmith setup` to reconnect to a verified running installation.
+
+After service retirement, the receipt explains why the services are absent.
+The installer does not restart them. Before restoring, inspect the retained
+project in `/etc/stacksmith/core`, the original host settings and device
+grants, existing Docker volumes, recovery receipts under
+`/var/lib/stacksmith/recovery` and any
+`/var/lib/stacksmith/retired-maintenance.json`. An Agent also needs the
+correct Server, shared secret and registration. Have the service owner
+confirm compatible images, credentials, network access and the intended
+data before restoring onto a replacement host or reconnecting the project.
+Never initialize over an existing volume or assume the temporary bootstrap
+password still grants access.
+
+After verified erasure, [install again](release.md#first-install) and
+[check readiness](bootstrap.md#check-server-readiness) before new setup.
+Confirm the new identity and access selections independently. Existing
+application data and external registrations may still need attention.

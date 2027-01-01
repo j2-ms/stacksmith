@@ -2,9 +2,7 @@ package cliupdate
 
 import (
 	"context"
-	"crypto/sha256"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,39 +16,47 @@ import (
 
 const recoveryTool = binary + "-recover"
 
-// Check the installed helper before suggesting an export and again before
-// every use. An older client may have installed only the CLI.
-func recoveryStatus() (missing bool, err error) {
+// InspectRecoveryTool returns the exact trusted digest. Only an absent
+// helper yields an empty digest without an error.
+func InspectRecoveryTool() (string, error) {
 	unsafe := errors.New("Cannot confirm offline recovery. Have the administrator check /usr/local/bin/stacksmith-recover before updating.")
 	if state.CheckPath(filepath.Dir(binary), false) != nil {
-		return false, unsafe
+		return "", unsafe
 	}
 	fi, err := os.Lstat(recoveryTool)
 	if errors.Is(err, os.ErrNotExist) {
-		return true, nil
+		return "", nil
 	}
-	if err != nil || !trustedExecutable(fi) || fi.Size() != int64(len(scripts.Recovery)) {
-		return false, unsafe
+	if err != nil || !trustedExecutable(fi) || fi.Size() > 65536 {
+		return "", unsafe
 	}
 	digest, err := fileDigest(recoveryTool)
-	if err != nil || digest != fmt.Sprintf("%x", sha256.Sum256(scripts.Recovery)) {
-		return false, unsafe
+	if err != nil || !KnownRecoveryTool(digest) {
+		return "", unsafe
 	}
-	return false, nil
+	now, err := os.Lstat(recoveryTool)
+	if err != nil || !os.SameFile(fi, now) || !trustedExecutable(now) {
+		return "", unsafe
+	}
+	return digest, nil
 }
 
 // PrepareRecovery runs after approval and revalidation, under the exclusive
-// host lock. Earlier installations may still lack the standalone tool. Use
-// only this CLI's embedded bytes and refuse to replace an existing file.
+// host lock. Never execute a proposed release's helper. Use the exact copy
+// embedded in this updater to install or migrate a reviewed predecessor.
 func (c *Change) PrepareRecovery(ctx context.Context, id string) error {
 	progress.Report(ctx, "Preparing offline recovery before replacement")
-	missing, err := recoveryStatus()
-	if err != nil || missing != c.needsRecoveryTool {
+	got, err := InspectRecoveryTool()
+	want := embeddedTool()
+	if c.needsRecoveryTool {
+		want = c.previousTool
+	}
+	if err != nil || got != want {
 		return errors.New("The offline recovery tool changed. Check its installation before reviewing another update.")
 	}
-	if missing {
-		if err := installRecovery(ctx); err != nil {
-			return errors.New("Cannot install offline recovery. Check Python 3.10 and free space in /usr/local/bin. The CLI is unchanged.")
+	if c.needsRecoveryTool {
+		if err := installRecovery(ctx, got); err != nil {
+			return errors.New("Cannot confirm offline recovery. The CLI is unchanged. Check the recovery tool, retained copies, Python 3.10 and free space in /usr/local/bin.")
 		}
 	}
 	c.reviewID = id
@@ -60,7 +66,7 @@ func (c *Change) PrepareRecovery(ctx context.Context, id string) error {
 	return nil
 }
 
-func installRecovery(ctx context.Context) error {
+func installRecovery(ctx context.Context, before string) error {
 	work, err := os.MkdirTemp(state.Home, ".release-*")
 	if err != nil {
 		return err
@@ -72,13 +78,13 @@ func installRecovery(ctx context.Context) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	return policy(ctx, work, `exec /bin/bash -p ./stacksmith-recover --install`).Run()
+	return policy(ctx, work, `exec /bin/bash -p ./stacksmith-recover --install-reviewed "$1"`, before).Run()
 }
 
 // Prove that the exact standalone copy can read the independent record.
 // Discard its output here. The operator can run it after a disconnect.
 func (c Change) checkRecovery(ctx context.Context, mode string) bool {
-	if missing, err := recoveryStatus(); err != nil || missing || !plan.ValidID.MatchString(c.reviewID) {
+	if digest, err := InspectRecoveryTool(); err != nil || digest != embeddedTool() || !plan.ValidID.MatchString(c.reviewID) {
 		return false
 	}
 	check, cancel := context.WithTimeout(ctx, 30*time.Second)
