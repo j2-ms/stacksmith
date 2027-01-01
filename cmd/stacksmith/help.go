@@ -90,7 +90,7 @@ var topics = map[string]topic{
 		"adopt"},
 	"setup": {
 		"Set up Portainer",
-		"Connect the Linux host and your browser device to Tailscale first. Use a private terminal with sudo. After a disconnect or reinstall, return here to check existing services and reuse saved settings.",
+		"Use Tailscale on the host and browser device. Use a private terminal with sudo. After a disconnect or reinstall, return to check services and saved settings.",
 		"setup"},
 	"init": {
 		"Choose what to install",
@@ -929,7 +929,7 @@ func (p printer) taskAdvice(o options, name string, task []string, preview bool)
 
 func (p printer) setupHelp(verbose bool) {
 	p.heading("Run Portainer here")
-	p.text("Have Docker with Compose, systemd and a Cloudflare DNS token ready. You point the hostname at the address setup shows. Saving settings and starting services are separate decisions.")
+	p.text("Have Docker with Compose, systemd and a Cloudflare DNS token ready. Saving settings and starting services are separate decisions.")
 	if verbose {
 		p.text("Point the Portainer hostname at the Tailscale IPv4 shown by setup. Use an A record or a CNAME. Choose DNS only in Cloudflare.")
 		p.text("Have a certificate contact email ready. Restrict the token to your zone with Zone / Zone / Read and Zone / DNS / Edit. Enter it only at the hidden prompt.")
@@ -944,11 +944,12 @@ func (p printer) setupHelp(verbose bool) {
 		p.text("Automated installations keep the initial password in this private file. Portainer reads it at startup. After rotation it contains the old password.")
 		p.raw("/etc/stacksmith/core/admin-password")
 	} else {
+		p.text("Point your hostname at the address setup shows.")
 		p.text("For a separate readiness check")
 		p.raw("stacksmith init server --check")
 	}
 	p.heading("Connect this host to an existing Server")
-	p.text("Have the Server hostname and shared secret ready. Allow only the Server to reach the Agent privately on TCP 9001. Allow this host to read Server status over HTTPS.")
+	p.text("Have the Server hostname and shared secret. Allow TCP 9001 only from the Server on the private network. This host needs HTTPS access to Server status.")
 	if verbose {
 		p.text("Check the hostname before allowing contact. Enter the Server's AGENT_SECRET only at the hidden prompt. Setup installs only the Agent here. Check Home in Portainer. If the environment is missing, register it once.")
 		p.raw(bootstrapGuide + "join-an-agent")
@@ -956,8 +957,7 @@ func (p printer) setupHelp(verbose bool) {
 		p.text("For DNS, token permissions and first sign-in")
 		p.raw("stacksmith setup --help --verbose")
 	}
-	p.heading("Preview a Server installation in a script")
-	p.text("Supply private settings first.")
+	p.heading("Preview in a script with private settings")
 	p.raw(sudoCLI + "init server --plan --json")
 }
 

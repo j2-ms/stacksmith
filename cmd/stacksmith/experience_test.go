@@ -517,10 +517,14 @@ func TestFirstSignInHelpExplainsDnsAccessAndScriptAlternatives(t *testing.T) {
 			t.Fatal(got)
 		}
 		if !strings.Contains(flags, "--verbose") {
-			if !strings.Contains(out.String(), "\nstacksmith setup --help --verbose\n") {
+			if rowsUsed(out.String(), 80) > 23 || !strings.Contains(got, "Point your hostname at the address setup shows") ||
+				!strings.Contains(out.String(), "\nstacksmith setup --help --verbose\n") {
 				t.Fatal(got)
 			}
 			continue
+		}
+		if strings.Contains(got, "Point your hostname at the address setup shows") {
+			t.Fatal("repeated DNS instruction", got)
 		}
 		for _, part := range []string{"Run Portainer here", "Portainer hostname", "A record or a CNAME", "DNS only", "Zone / DNS / Edit", "hidden prompt", "stacksmith init server --check --verbose", "Sign in as admin", "/etc/stacksmith/core/admin-password", "Change the password",
 			"Connect this host to an existing Server", "AGENT_SECRET", "register it once", bootstrapGuide + "join-an-agent"} {
