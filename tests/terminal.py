@@ -520,6 +520,16 @@ sys.exit(2)
             self.catalogue_app(apps, "notes", "NOTES_USER")
             before = self.catalogue_state(apps)
             argv = [self.helper, "-test.run=^TestWorkstationPTY$", "--", "catalog", "--catalog", first]
+            with Terminal([*argv[:-1], apps / "notes"], env, 44, cwd=work) as term:
+                correction = term.question()
+                self.assertIn("reviewed catalogue", correction)
+                self.assertIn(str(apps), correction)
+                self.assertNotIn("1 notes", correction)
+                term.send(str(apps) + "\n")
+                self.assertIn("1 notes", term.question())
+                term.send("\n")
+                term.finish()
+                self.check_catalogue_read_only(term, apps, before)
             with Terminal(argv, env, 44, cwd=work) as term:
                 self.assertIn("Absolute catalogue path", term.question())
                 term.send(str(apps) + "\n")

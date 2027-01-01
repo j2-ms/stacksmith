@@ -71,6 +71,9 @@ func (p printer) applicationError(o options, err error) bool {
 	case errors.Is(err, catalog.ErrInvalidID):
 		p.text("Use the exact lowercase app ID from the catalogue.")
 	case errors.Is(err, catalog.ErrNotFound):
+		if cmd == "secrets" && p.suggestCatalogueParent(o) {
+			return true
+		}
 		p.text("No app with that ID in the selected catalogues.")
 	case errors.Is(err, catalog.ErrAmbiguous) && len(o.args) > 1 && appID.MatchString(o.args[len(o.args)-1]):
 		// Do not repeat an accidental duplicate in the suggested search.
@@ -133,7 +136,52 @@ func (o options) localCatalogueExample() []string {
 			roots[i] = absolute
 		}
 	}
-	return withRoots(o.command(o.args...), roots)
+	args := withRoots(o.command(o.args...), roots)
+	if o.verbose {
+		args = append(args, "--verbose")
+	}
+	if o.ascii {
+		args = append(args, "--ascii")
+	}
+	return args
+}
+
+func (o options) selectedCatalogues() []string {
+	if len(o.roots) == 0 && o.host == "" && !o.all {
+		if cwd, err := os.Getwd(); err == nil {
+			return []string{cwd}
+		}
+	}
+	return o.roots
+}
+
+// A user can point at the app itself. Check only the selected folder,
+// never search its parent or change the checkout without a new selection.
+func (p printer) suggestCatalogueParent(o options) bool {
+	roots := o.selectedCatalogues()
+	if o.host != "" || o.all || len(roots) != 1 {
+		return false
+	}
+	root := roots[0]
+	if !safeAbsolutePath(root) || !appID.MatchString(filepath.Base(root)) {
+		return false
+	}
+	file, err := os.Lstat(filepath.Join(root, "stacksmith.yml"))
+	if err != nil || !file.Mode().IsRegular() {
+		return false
+	}
+	o.roots = []string{filepath.Dir(root)}
+	args := o.localCatalogueExample()
+	if len(args) == 0 {
+		return false
+	}
+	p.text("This looks like one app. If its parent is the reviewed catalogue, use")
+	if p.guided {
+		p.raw(o.roots[0])
+	} else {
+		p.command(args...)
+	}
+	return true
 }
 
 func appLabel(e catalog.Entry, number int) string {
@@ -210,6 +258,9 @@ func (p printer) emptyCatalogue(o options, query string) {
 		p.text("No matching apps.")
 		return
 	}
+	if p.suggestCatalogueParent(o) {
+		return
+	}
 	if len(o.args) == 3 && o.args[1] == "search" {
 		p.text("No matching apps. Try another name, ID or requirement.")
 		if o.host == "" || safeInventoryPath(o.inventory) {
@@ -222,13 +273,7 @@ func (p printer) emptyCatalogue(o options, query string) {
 	} else {
 		p.text("Choose the folder containing APP/stacksmith.yml.")
 	}
-	roots := o.roots
-	if len(roots) == 0 && o.host == "" && !o.all {
-		if cwd, err := os.Getwd(); err == nil {
-			roots = []string{cwd}
-		}
-	}
-	if len(roots) > 0 {
+	if roots := o.selectedCatalogues(); len(roots) > 0 {
 		p.text("Checked")
 		for _, root := range roots {
 			p.raw(root)

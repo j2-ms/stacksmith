@@ -153,6 +153,40 @@ func TestCatalogueFollowUpKeepsTheChosenSource(t *testing.T) {
 	}
 }
 
+func TestAppFolderSuggestsTheParentWithoutSearchingIt(t *testing.T) {
+	root := appCatalogue(t, demoInputs)
+	app := filepath.Join(root, "demo")
+	t.Chdir(app)
+	parent := quoteArg(root, runtime.GOOS == "windows")
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"catalog", "list"}, "catalog list --catalog " + parent},
+		{[]string{"catalog", "search", "Demo App", "--catalog", app, "--verbose"}, "catalog search 'Demo App' --catalog " + parent + " --verbose"},
+		{[]string{"secrets", "list", "demo", "--catalog", app, "--ascii"}, "secrets list demo --catalog " + parent + " --ascii"},
+	} {
+		var out, diag bytes.Buffer
+		code := execute(t.Context(), tc.args, &out, &diag)
+		got := out.String() + diag.String()
+		if (code == 0) != (tc.args[0] == "catalog") || !strings.Contains(got, tc.want+"\n") ||
+			!strings.Contains(got, "reviewed catalogue") || strings.Contains(got, "DEMO_USER") || strings.Contains(got, "Try another name") {
+			t.Fatal(tc.args, code, got)
+		}
+	}
+	var out, diag bytes.Buffer
+	if code := execute(t.Context(), []string{"catalog", "list", "--json"}, &out, &diag); code != 0 || diag.Len() != 0 || strings.TrimSpace(out.String()) != "[]" {
+		t.Fatal(code, out.String(), diag.String())
+	}
+	p := printer{out: &out, width: 44}
+	for _, o := range []options{{host: "remote"}, {all: true}, {roots: []string{app, root}}} {
+		o.args = []string{"catalog", "list"}
+		if p.suggestCatalogueParent(o) {
+			t.Fatal("suggested the local parent outside the selected scope", o)
+		}
+	}
+}
+
 func TestPreparationReceiptKeepsLocalInstructionsOutOfJSON(t *testing.T) {
 	for _, status := range []string{catalog.FilesMissing, catalog.FilesVerified, catalog.FilesNone} {
 		t.Run(status, func(t *testing.T) {
