@@ -431,7 +431,7 @@ func (p printer) topicHelp(args []string, o options) error {
 			t.example += " --host compute --inventory fleet.yml"
 		}
 	}
-	if name == "recover" {
+	if name == "recover" || name == "restore" {
 		p.text("To check a CLI update offline, use the separate command on that Linux host")
 		p.raw("sudo stacksmith-recover")
 	}
@@ -460,10 +460,13 @@ func (p printer) topicHelp(args []string, o options) error {
 		}
 	}
 	if name == "update cli" || name == "update" && !preview {
-		p.text("Stacksmith prepares offline recovery before replacement. After a disconnect, check this host without starting the CLI.")
+		p.text("Check the installed version first. On v0.5.0 or v0.6.0, prepare recovery once before the first update.")
+		p.raw("https://github.com/j2-ms/stacksmith/blob/main/docs/release.md#prepare-the-first-update")
+		p.text("Later versions prepare recovery before replacement. After a disconnect, check this host without starting the CLI.")
 		p.raw("sudo stacksmith-recover")
 		if verbose {
-			p.text("If the recovery tool is already installed, export a private copy of the review before approval")
+			p.text("If the review adds or replaces the recovery tool, save the full preview privately off this host. The original tool cannot export a newer review.")
+			p.text("With the current tool installed, export the matching review before approval")
 			p.raw("sudo stacksmith-recover export")
 			p.text("Restoring a compatible previous CLI requires a separate decision. Services, settings and data stay in place.")
 		}

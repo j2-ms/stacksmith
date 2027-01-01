@@ -164,7 +164,7 @@ func TestLongWorkstationPathAndLinuxExamples(t *testing.T) {
 		if runtime.GOOS == "linux" {
 			continue
 		}
-		for _, name := range []string{"update cli", "maintenance", "upgrade", "recover", "brief", "discover"} {
+		for _, name := range []string{"update cli", "maintenance", "upgrade", "recover", "restore", "brief", "discover"} {
 			out.Reset()
 			if err := p.help(strings.Fields(name), true); err != nil {
 				t.Fatal(err)
@@ -177,8 +177,29 @@ func TestLongWorkstationPathAndLinuxExamples(t *testing.T) {
 				}
 			default:
 				if strings.Contains(got, client) || !strings.Contains(strings.Join(strings.Fields(got), " "), "on the Linux host") ||
-					(name == "update cli" || name == "recover") && !strings.Contains(got, "\nsudo stacksmith-recover\n") {
+					(name == "update cli" || name == "recover" || name == "restore") && !strings.Contains(got, "\nsudo stacksmith-recover\n") {
 					t.Fatal(name, got)
+				}
+			}
+		}
+	}
+}
+
+func TestFirstUpdateHelpFollowsTheInstalledVersion(t *testing.T) {
+	for _, w := range []int{20, 44, 80} {
+		for _, topic := range []string{"update", "update cli", "plan update cli"} {
+			var out bytes.Buffer
+			if err := (printer{out: &out, width: w, ascii: true}).help(strings.Fields(topic), true); err != nil {
+				t.Fatal(err)
+			}
+			got := strings.Join(strings.Fields(out.String()), " ")
+			for _, want := range []string{
+				"v0.5.0 or v0.6.0", "docs/release.md#prepare-the-first-update",
+				"save the full preview privately", "original tool cannot export a newer review",
+				"current tool installed", "sudo stacksmith-recover export",
+			} {
+				if !strings.Contains(got, want) {
+					t.Errorf("%s at %d columns lacks %q: %s", topic, w, want, got)
 				}
 			}
 		}
