@@ -150,9 +150,9 @@ func CheckJobs(cli, services bool) RemovalChecks {
 	var checks RemovalChecks
 	add := func(kind string, err error) {
 		if errors.Is(err, errCaller) {
-			checks.Blockers = append(checks.Blockers, "a local "+kind+" job references Stacksmith. Hand it off before removal")
+			checks.Blockers = append(checks.Blockers, "A local "+kind+" job references Stacksmith. Hand it off before removal")
 		} else if err != nil {
-			checks.Unavailable = append(checks.Unavailable, "cannot check local "+kind+" jobs. Have their owner inspect scheduled callers")
+			checks.Unavailable = append(checks.Unavailable, "Cannot check local "+kind+" jobs. Have their owner inspect scheduled callers")
 		}
 	}
 	add("cron", checkJob("/etc/crontab", cli, services))

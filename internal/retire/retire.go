@@ -284,13 +284,18 @@ func (c Change) summary() []string {
 		if slices.ContainsFunc(c.Services.Schedules, func(u unit) bool { return u.Name == timer }) {
 			lost = append(lost, labels[scheduler])
 		}
-		credentials := false
+		var setupFiles []string
 		for _, f := range c.Files {
 			if f.Directory || f.Class == history {
 				continue
 			}
-			credentials = credentials || f.Class == private || f.Class == project
 			name := labels[f.Class]
+			if f.Class == private || f.Class == project {
+				if !slices.Contains(setupFiles, name) {
+					setupFiles = append(setupFiles, name)
+				}
+				continue
+			}
 			if name == "" {
 				name = f.Class
 			}
@@ -298,8 +303,8 @@ func (c Change) summary() []string {
 				lost = append(lost, name)
 			}
 		}
-		if credentials {
-			lost = append(lost, "credentials")
+		if len(setupFiles) != 0 {
+			lost = append(lost, strings.Join(setupFiles, ", ")+" and credentials")
 		}
 		lost = append(lost, "local work history")
 		if len(c.Coordinator) > 0 {

@@ -244,7 +244,7 @@ func (p printer) preparation(x catalog.Preparation, o options) {
 	case catalog.FilesNone:
 		p.text("No managed files declared.")
 	case catalog.FilesProposed:
-		p.text("Catalogue only. Host files unchecked.")
+		p.text("Catalogue only. Host files, deployment and runtime health unchecked.")
 	case catalog.FilesVerified:
 		p.text("Files and permissions verified.")
 	default:
@@ -301,7 +301,9 @@ func (p printer) preparation(x catalog.Preparation, o options) {
 	if len(x.Secrets)+len(x.Inputs)+len(x.Directories) == 0 {
 		p.text("No variables declared. Check the app guide.")
 	}
-	p.text("Deployment and runtime health unchecked.")
+	if x.FileStatus != catalog.FilesProposed {
+		p.text("Deployment and runtime health unchecked.")
+	}
 	switch x.FileStatus {
 	case catalog.FilesNone, catalog.FilesVerified:
 		p.portainerInputs(x)
@@ -335,19 +337,24 @@ func (p printer) operatorInputs(names []string) {
 
 func (p printer) fileFingerprint(e catalog.Entry) {
 	if plan.ValidID.MatchString(e.Digest) {
-		p.text("App file fingerprint for " + e.ID + " in this checkout")
+		p.text("App file fingerprint for " + e.ID)
 		p.raw(e.Digest)
 	}
 }
 
 func (p printer) linuxAppSteps(id string) {
 	p.heading("On the Linux Docker host")
-	p.text(missingAppFiles)
+	p.text("Keep existing credentials and volumes.")
 	p.appReturnHelp()
-	p.text("From the same reviewed checkout, compare the fingerprint and inputs. Stop if they differ.")
+	p.linuxFileChecks(id)
+}
+
+func (p printer) linuxFileChecks(id string) {
+	p.text("Compare inputs and fingerprint in the same reviewed checkout. Stop if they differ.")
 	p.linuxExample(false, "secrets", "list", id, "--verbose")
 	p.text("Check existing files")
 	p.linuxExample(true, "verify", id)
+	p.text("Missing files can mean another deployment.")
 	p.text("Preview files for a new app")
 	p.linuxExample(true, "prepare", id, "--plan")
 }

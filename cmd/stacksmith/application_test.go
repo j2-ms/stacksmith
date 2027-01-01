@@ -82,7 +82,7 @@ func TestCatalogueScope(t *testing.T) {
 				}
 				s := strings.Join(strings.Fields(out.String()), " ")
 				if strings.Contains(s, "PRIVATE_") || strings.Contains(s, "verified") ||
-					!strings.Contains(s, "Deployment and runtime health unchecked") ||
+					!strings.Contains(strings.ToLower(s), "deployment and runtime health unchecked") ||
 					tc.declarations != "" && strings.Contains(s, "No variables declared") {
 					t.Fatal(s)
 				}
@@ -92,7 +92,7 @@ func TestCatalogueScope(t *testing.T) {
 					}
 				}
 				if tc.scope == "none" && (!strings.Contains(s, "No managed files") || strings.Contains(s, "settings file")) ||
-					tc.scope == "proposed" && (strings.Contains(s, "Proposed private settings file") || !strings.Contains(s, "Host files unchecked") ||
+					tc.scope == "proposed" && (strings.Contains(s, "Proposed private settings file") || !strings.Contains(s, "Host files, deployment and runtime health unchecked") ||
 						!strings.Contains(s, "Check stacksmith resume") || strings.Contains(s, "--plan") || strings.Contains(s, "sudo ")) {
 					t.Fatal(s)
 				}

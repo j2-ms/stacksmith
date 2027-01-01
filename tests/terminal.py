@@ -541,7 +541,7 @@ sys.exit(2)
                     term.send("2\n")
                     detail = term.question()
                     for part in (str(root), "queue/docker-compose.yml", "QUEUE_USER", "DB_PASSWORD",
-                                 "Catalogue only. Host files unchecked.", "Same list.", "2 queue"):
+                                 "Catalogue only. Host files, deployment and runtime health unchecked.", "Same list.", "2 queue"):
                         self.assertIn(part, detail)
                     self.assertIn("? for file comparison and Linux checks", detail)
                     for hidden in ("Review file preparation", "NOTES_USER", "archive", "1 notes", "sudo ", "fingerprint"):
@@ -577,13 +577,23 @@ sys.exit(2)
                     term.send("1\n")
                     self.assertIn("NOTES_USER", term.question())
                     term.send("2\n")
-                    detail = term.question()
+                    detail = term.expect("> ")
                     self.assertIn("QUEUE_USER", detail)
-                    self.assertIn("? for file comparison", detail)
+                    self.assertIn("? for file comparison", " ".join(detail.split()))
                     self.assertNotIn("sudo ", detail)
                     term.send("?\n")
-                    steps = term.question()
-                    for step in ("fingerprint for queue", "On the Linux Docker host", "stacksmith resume",
+                    comparison = term.expect("> ")
+                    steps = " ".join(comparison.split())
+                    self.assertIn("\nstacksmith resume\n", detail)
+                    self.assertIn("type view NUMBER", " ".join(detail.split()))
+                    self.assertNotIn("stacksmith resume", steps)
+                    self.assertIn("Missing files", steps)
+                    if width >= 44:
+                        visible = Terminal.last_rows(detail + comparison, width)
+                        for fact in ("QUEUE_USER", "DB_PASSWORD", "fingerprint for queue",
+                                     "stacksmith secrets list queue --verbose", "sudo stacksmith verify queue"):
+                            self.assertIn(fact, visible)
+                    for step in ("fingerprint for queue", "On the Linux Docker host",
                                  "stacksmith secrets list queue --verbose", "sudo stacksmith verify queue",
                                  "sudo stacksmith prepare queue --plan", "Stop if they differ."):
                         self.assertIn(step, steps)

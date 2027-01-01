@@ -23,7 +23,7 @@ func (g *guide) browseApps(entries []catalog.Entry, o options) error {
 		if showList {
 			g.p.catalogue(filtered, o, query)
 		} else {
-			g.p.text("Same list. Type * to reload all apps.")
+			prompt = "Same list. App number or search term. * reloads all. Enter finishes."
 		}
 		if chooseFolder {
 			prompt = "Absolute catalogue path or * to reload. Enter finishes."
@@ -31,7 +31,7 @@ func (g *guide) browseApps(entries []catalog.Entry, o options) error {
 			prompt = "Search or type * to reload. Enter finishes."
 		}
 		if opened != nil {
-			prompt = "? for file comparison and Linux checks. " + prompt
+			prompt = "Same list. ? for file comparison and Linux checks. * reloads all. Enter finishes."
 		}
 		showList = true
 		answer, err := g.readLine(prompt)
@@ -39,8 +39,11 @@ func (g *guide) browseApps(entries []catalog.Entry, o options) error {
 			return err
 		}
 		if answer == "?" && opened != nil {
+			// Keep the selected inputs on screen with the comparison. The
+			// existing-app warning is already beside the selected entry.
 			g.p.fileFingerprint(*opened)
-			g.p.linuxAppSteps(opened.ID)
+			g.p.heading("On the Linux Docker host")
+			g.p.linuxFileChecks(opened.ID)
 			opened, showList = nil, false
 			continue
 		}
@@ -118,6 +121,10 @@ func (g *guide) appInputs(selected catalog.Entry, index int) (bool, error) {
 	}
 	canPrepare := !g.workstation && runtime.GOOS == "linux" && info.FileStatus == catalog.FilesProposed
 	g.p.title(appLabel(selected, index))
+	if !canPrepare && !o.verbose && info.FileStatus == catalog.FilesProposed {
+		g.p.text("Existing app? Keep credentials and volumes.")
+		g.p.appReturnHelp()
+	}
 	g.p.preparation(info, o)
 	if !canPrepare {
 		if info.FileStatus != catalog.FilesProposed {
@@ -127,7 +134,6 @@ func (g *guide) appInputs(selected catalog.Entry, index int) (bool, error) {
 			g.p.linuxAppSteps(selected.ID)
 			return false, nil
 		}
-		g.p.text("Existing app? Keep its credentials and volumes. Check stacksmith resume on Linux.")
 		return true, nil
 	}
 	g.p.text("Check existing files")

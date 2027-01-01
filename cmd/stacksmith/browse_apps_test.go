@@ -53,6 +53,28 @@ func TestCatalogueOpensHereAndKeepsTheSelection(t *testing.T) {
 	}
 }
 
+func TestFileComparisonKeepsInputsInView(t *testing.T) {
+	t.Chdir(appCatalogue(t, demoInputs+demoSecret+demoDirectory))
+	for _, width := range []int{44, 80} {
+		var out, diag bytes.Buffer
+		g := newGuide(t.Context(), strings.NewReader("1\n?\n\n"),
+			printer{out: &out, width: width}, printer{out: &diag, width: width}, options{})
+		code := g.startTask(options{args: []string{"catalog"}}, true)
+		screen := out.String()
+		start := strings.Index(screen, "Supply privately")
+		// Include the operator's echoed question and newline, absent from
+		// this in-memory reader. The CLI's prompt precedes that input.
+		if code != 0 || start < 0 || rowsUsed(screen[start:], width)+1 > 24 || strings.Count(screen, "stacksmith resume") != 1 {
+			t.Fatal(width, code, screen, diag.String())
+		}
+		for _, part := range []string{"DEMO_USER", "DEMO_TOKEN", "DEMO_DIR", "App file fingerprint", "sudo stacksmith verify demo"} {
+			if strings.Count(screen[start:], part) != 1 {
+				t.Fatal(width, part, screen)
+			}
+		}
+	}
+}
+
 func TestCatalogueUsesTheListedSource(t *testing.T) {
 	// These are mock entries. Keep all six on one page even when the
 	// Windows test runner supplies a very long temporary directory.
