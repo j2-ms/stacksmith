@@ -317,6 +317,18 @@ func (p printer) topicHelp(args []string, o options) error {
 			return errors.New("Unknown action for " + name + ".")
 		}
 	}
+	if command == "uninstall" {
+		if o.purge || len(o.reconciled) > 0 {
+			if err := o.validateUninstall(task); err != nil {
+				return err
+			}
+		}
+		if o.purge {
+			t.usage = "uninstall all --purge"
+			t.effect = "Permanently erase the reviewed local data and remove services and the CLI. Save a verified independent backup and the full review off this host. Check any retained application data and separate backups with their owners."
+			t.example = "stacksmith uninstall all --purge --plan"
+		}
+	}
 	preview := args[0] == "plan" && command != "plan" && isChange(command)
 	if preview {
 		t.usage = "plan " + t.usage
@@ -431,6 +443,16 @@ func (p printer) topicHelp(args []string, o options) error {
 			t.example += " --host compute --inventory fleet.yml"
 		}
 	}
+	if command == "uninstall" {
+		if name == "uninstall cli" {
+			p.text("For interrupted work, check the host, saved record and journal. Only after independent reconciliation, repeat --reconciled once per unresolved full ID.")
+		}
+		if o.purge {
+			p.text("Erasure needs a separate decision tied to the reviewed host. In a terminal, type erase followed by the exact hostname only when ready. A generic yes cannot approve erasure.")
+		}
+		p.text("For dependencies, interruption and checks after removal")
+		p.raw(removalGuide)
+	}
 	if name == "recover" || name == "restore" {
 		p.text("To check a CLI update offline, use the separate command on that Linux host")
 		p.raw("sudo stacksmith-recover")
@@ -479,8 +501,7 @@ func (p printer) topicHelp(args []string, o options) error {
 		p.text("Allow individual admin devices or restrict login to this host. Saving private settings does not start services. Review the installation before deciding whether to start them. For scripts, use private files and --plan.")
 	} else if isChange(args[0]) && args[0] != "plan" {
 		if command == "uninstall" {
-			p.text("Enter cancels. Review the target and the recovery instructions before typing the requested confirmation. Erasure requires a separate decision.")
-			p.text("For interrupted work, check the host, saved record and journal. Only after independent reconciliation, repeat --reconciled once per unresolved full ID.")
+			p.text("Enter cancels. Review the target and the recovery instructions before typing the requested confirmation.")
 		} else {
 			p.text("If there is a change, review it before deciding. Type details for the full review. Enter postpones it.")
 		}
@@ -494,6 +515,8 @@ func (p printer) topicHelp(args []string, o options) error {
 			p.text("For a preview, name the action and add --plan.")
 		case "join":
 			p.text("For a preview, name the configured Server and add --plan.")
+		case "uninstall":
+			p.text("For a preview, choose cli, services or all and add --plan.")
 		default:
 			p.text("Use --plan to save a preview and stop.")
 		}

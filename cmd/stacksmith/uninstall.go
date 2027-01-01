@@ -12,6 +12,8 @@ import (
 	"github.com/j2-ms/stacksmith/internal/plan"
 )
 
+const removalGuide = "https://github.com/j2-ms/stacksmith/blob/main/docs/uninstall.md"
+
 // An erasure request is always local. Never reinterpret an omitted scope,
 // positional "purge" or a remote apply as consent to delete private data.
 var eraseHost = regexp.MustCompile("^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,254}$")
@@ -111,7 +113,7 @@ func (p printer) offlineRemoval(target, id string) {
 	}
 	if target != "cli" {
 		p.text("Check the reviewed containers, networks, volumes and systemd units independently.")
-		p.raw("https://github.com/j2-ms/stacksmith/blob/main/docs/uninstall.md")
+		p.raw(removalGuide)
 	}
 }
 
@@ -164,7 +166,7 @@ func (p printer) removalReceipt(x control.Receipt) {
 			p.raw("/var/lib/stacksmith")
 		}
 		p.text("Applications, independent backups and external records remain. Review DNS, credentials, observer readers and Portainer registration with their owners.")
-		p.raw("https://github.com/j2-ms/stacksmith/blob/main/docs/uninstall.md")
+		p.raw(removalGuide)
 	}
 	if x.Target != "services" {
 		p.text("Check the installed path and other copies separately.")

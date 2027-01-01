@@ -130,3 +130,32 @@ func TestServiceChoiceRemainsWhenTheFilterNeedsTheCLI(t *testing.T) {
 		t.Fatal(out.String())
 	}
 }
+
+func TestRemovalHelpNamesOnlyEligibleDecisions(t *testing.T) {
+	for _, tc := range []struct{ args, want string }{
+		{"uninstall", "For a preview, choose cli, services or all"},
+		{"uninstall cli", "repeat --reconciled once per unresolved full ID"},
+		{"plan uninstall cli", "repeat --reconciled once per unresolved full ID"},
+		{"uninstall services", "stacksmith uninstall services --plan"},
+		{"uninstall all", "stacksmith uninstall all --plan"},
+		{"uninstall all --purge", "stacksmith uninstall all --purge --plan"},
+		{"uninstall all --purge --plan", "sudo stacksmith plan uninstall all --purge"},
+	} {
+		o, err := parse(strings.Fields(tc.args + " --help"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, width := range []int{20, 44, 80} {
+			var out bytes.Buffer
+			if err := (printer{out: &out, width: width, ascii: true}).commandHelp(o); err != nil {
+				t.Fatal(err)
+			}
+			text := strings.Join(strings.Fields(out.String()), " ")
+			if !strings.Contains(text, tc.want) || !strings.Contains(text, removalGuide) ||
+				strings.Contains(text, "--reconciled") != strings.Contains(tc.args, "uninstall cli") ||
+				o.purge && (!strings.Contains(text, "exact hostname") || strings.Contains(text, "apply --plan")) {
+				t.Errorf("%s at %d: %s", tc.args, width, out.String())
+			}
+		}
+	}
+}

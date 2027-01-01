@@ -192,7 +192,7 @@ func (g *guide) returnContext() context.Context {
 func (g *guide) returnProblem(err error) error {
 	if errors.Is(err, control.ErrRetiredSetup) {
 		g.p.text(err.Error())
-		g.p.raw("https://github.com/j2-ms/stacksmith/blob/main/docs/uninstall.md#reuse-retained-data")
+		g.p.raw(removalGuide + "#reuse-retained-data")
 		return nil
 	}
 	// Joined errors separate their messages with a newline. Keep a word
