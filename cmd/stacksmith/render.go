@@ -159,9 +159,9 @@ func (p printer) failure(o options, err error) {
 		}
 	}
 	_, known := topics[topic]
-	if err.Error() == "duplicate option" {
+	if flag, ok := errors.AsType[duplicateOption](err); ok {
 		// Neither of two conflicting selections can stand in for both.
-		p.text("Duplicate option. Only --catalog and --reconciled can be repeated.")
+		p.text("Use " + string(flag) + " only once.")
 		return
 	}
 	if topic == "socket-filter" && strings.HasPrefix(err.Error(), "Only systemd starts ") {

@@ -127,7 +127,7 @@ func TestBriefHelpExplainsInventoryPrivacy(t *testing.T) {
 		t.Fatal(out.String(), diag.String())
 	}
 	help := strings.Join(strings.Fields(out.String()), " ")
-	for _, fact := range []string{"omits resource names", "--host or --fleet still identify inventory hosts", "Keep the whole result private"} {
+	for _, fact := range []string{"omits resource names", "--host or --fleet still identify inventory hosts", "Keep the whole result private", "Share only reviewed counts"} {
 		if !strings.Contains(help, fact) {
 			t.Fatalf("missing %q in %s", fact, help)
 		}

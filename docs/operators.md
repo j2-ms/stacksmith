@@ -219,6 +219,12 @@ Read pending recovery, failed services and unhealthy containers first. `status` 
 - **Next run** reports the next known event. The configured calendar and random delay alone cannot establish one. Check systemd if the next run is unknown.
 - **Maintenance service now** describes current work. The **last maintenance service result** belongs to a previous attempt. A failed service can have a waiting timer. An active service can finish after the timer stops.
 
+To date the last successful run, find the most recent successful completion in the service journal. Check for later failures. A successful check may have left all versions in place. If the journal is incomplete or inaccessible, ask the host owner before quoting a date.
+
+```sh
+journalctl -u stacksmith-maintenance.service --utc
+```
+
 Type **pause** when offered to review stopping future runs, or request a preview.
 
 ```sh

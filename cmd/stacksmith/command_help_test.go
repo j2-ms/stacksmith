@@ -66,6 +66,20 @@ func TestStableUpdateHelpShowsConsequencesBeforeTheExample(t *testing.T) {
 	}
 }
 
+func TestMaintenanceShowsDatedHistoryWithoutRepeatingStatus(t *testing.T) {
+	const journal = "\njournalctl -u stacksmith-maintenance.service --utc\n"
+	for _, task := range []string{"maintenance", "status"} {
+		for _, width := range []int{44, 80} {
+			short := helpText(t, width, task)
+			full := helpText(t, width, task, "--verbose")
+			if strings.Contains(short, journal) != (task == "maintenance") || strings.Count(full, journal) != 1 ||
+				!strings.Contains(strings.Join(strings.Fields(full), " "), "Dated runs on the Linux host") {
+				t.Fatal(task, short, full)
+			}
+		}
+	}
+}
+
 func TestLocalHelpKeepsExplicitChoices(t *testing.T) {
 	for _, flags := range []string{"--candidate v2.0.0 --tag v1.2.3", "--tag v1.2.3 --candidate v2.0.0"} {
 		for _, line := range []string{"help update cli " + flags, "update cli " + flags + " --help"} {
@@ -286,8 +300,9 @@ func TestUsageErrorsKeepOneRelevantNextStep(t *testing.T) {
 		{"help update server --tag v1.0.0 --inventory selected.yml", "stacksmith inventory check --inventory selected.yml", "stacksmith update server"},
 		{"update server --tag v1.0.0 --inventory fleet.yml", "stacksmith inventory check --inventory fleet.yml", "stacksmith update server"},
 		{"help update server --tag v1.0.0 --host cedar --inventory hosts.yml", "stacksmith plan update server --host cedar --inventory hosts.yml", "stacksmith update server"},
-		{"status --host first --host second", "Duplicate option", "--host first"},
-		{"update cli --candidate v1.2.3 --candidate v2.0.0", "Duplicate option", "v1.2.3"},
+		{"status --host first --host second", "Use --host only once.", "first"},
+		{"status --verbose --verbose", "Use --verbose only once.", "--catalog"},
+		{"update cli --candidate v1.2.3 --candidate v2.0.0", "Use --candidate only once.", "v1.2.3"},
 		{"help update clii --candidate v2.0.0 --tag v1.2.3", "stacksmith update cli --help", "v1.2.3"},
 		{"status --tag v1.2.3", "Only update cli accepts", "stacksmith update cli"},
 		{"update services", "stacksmith upgrade --plan", "--tag"},

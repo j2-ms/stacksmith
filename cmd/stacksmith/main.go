@@ -46,6 +46,12 @@ type options struct {
 	tag, commit, erase                   string
 }
 
+// The first occurrence has already passed the option switch, so this
+// can only carry a known flag. Preserve the machine diagnostic.
+type duplicateOption string
+
+func (duplicateOption) Error() string { return "duplicate option" }
+
 func parse(args []string) (options, error) {
 	o := options{inventory: defaultInventory, asJSON: slices.Contains(args, "--json"), verbose: slices.Contains(args, "--verbose"), ascii: slices.Contains(args, "--ascii")}
 	seen := map[string]bool{}
@@ -53,7 +59,7 @@ func parse(args []string) (options, error) {
 		a := args[i]
 		if strings.HasPrefix(a, "--") && a != "--catalog" && a != "--reconciled" {
 			if seen[a] {
-				return o, errors.New("duplicate option")
+				return o, duplicateOption(a)
 			}
 			seen[a] = true
 			// Never reuse a conflicting release in an example, even after

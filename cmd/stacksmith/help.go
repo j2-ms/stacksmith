@@ -46,7 +46,7 @@ var topics = map[string]topic{
 		"doctor"},
 	"brief": {
 		"Count health checks",
-		"The summary omits resource names, addresses and messages. Results with --host or --fleet still identify inventory hosts. Keep the whole result private. Use doctor privately to identify the affected resources.",
+		"The summary omits resource names, addresses and messages. Results with --host or --fleet still identify inventory hosts. Keep the whole result private. Share only reviewed counts. Use doctor privately for names.",
 		"brief"},
 	"export": {
 		"Propose a private inventory",
@@ -118,7 +118,7 @@ var topics = map[string]topic{
 		"prepare paperless --plan"},
 	"maintenance": {
 		"Check, pause or resume the schedule",
-		"Check the timer and last run before choosing an action. A one-time upgrade leaves the schedule alone.",
+		"Check the timer and last result. Enter keeps the schedule.",
 		"maintenance"},
 	"maintenance install": {
 		"Install the service updater",
@@ -821,13 +821,15 @@ func (p printer) taskAdvice(o options, name string, task []string, preview bool)
 		}
 	case "maintenance", "status":
 		if !preview {
+			if name == "maintenance" || o.verbose {
+				p.heading("Dated runs on the Linux host")
+				p.raw("journalctl -u stacksmith-maintenance.service --utc")
+			}
 			if o.verbose {
-				p.heading("After an overnight run")
-				p.text("The last result belongs to a previous attempt. Check the service for work still running. The next run and scheduling at boot can differ.")
-				p.text("Pausing the timer leaves running work alone. Resuming can start a missed run immediately.")
+				p.text("The last result covers a previous attempt. Pausing the timer leaves running work alone. Resuming can start a missed run immediately.")
 			}
 			if name == "status" {
-				p.text("To check the last run or manage the schedule on Linux")
+				p.text("To check the last result or manage the schedule on Linux")
 				p.raw("stacksmith maintenance")
 			}
 			p.heading("Preview restarts on the Linux host")

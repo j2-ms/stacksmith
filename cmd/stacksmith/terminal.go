@@ -162,11 +162,13 @@ func selectedExecutable() string {
 			return installedCLI
 		}
 	}
-	// PowerShell expands .\stacksmith.exe before starting the process.
-	// Keep a build in the current directory easy to run without a PATH entry.
+	// PowerShell expands relative launches. Recover a short path to a
+	// local build, including a build in a subdirectory of this checkout.
 	if runtime.GOOS == "windows" && filepath.Base(path) == "stacksmith.exe" {
-		if local, err := filepath.Abs("stacksmith.exe"); err == nil && local == path {
-			return `.\stacksmith.exe`
+		if cwd, err := os.Getwd(); err == nil {
+			if rel, err := filepath.Rel(cwd, path); err == nil && filepath.IsLocal(rel) && filepath.Join(cwd, rel) == path {
+				return `.\` + rel
+			}
 		}
 	}
 	name := os.Args[0]

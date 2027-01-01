@@ -82,7 +82,7 @@ func TestInventoryHelpDoesNotChooseAnotherFileOrHost(t *testing.T) {
 func TestHealthHelpConnectsCountsAndPrivateDetails(t *testing.T) {
 	for cmd, advice := range map[string]string{
 		"doctor": "For counts without resource names, use brief.",
-		"brief":  "Use doctor privately to identify the affected resources.",
+		"brief":  "Use doctor privately for names.",
 	} {
 		for _, scope := range []string{"", "--host cedar", "--fleet"} {
 			var out, diag bytes.Buffer
