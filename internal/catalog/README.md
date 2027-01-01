@@ -14,7 +14,8 @@ stacksmith catalog
 
 The current folder opens automatically. Type a name, ID or requirement to search.
 Enter a displayed number to read the inputs. Another number selects an app
-from the same list. Enter finishes. If the files change, search again or
+from the same list. Enter finishes. On a workstation, type `?` when offered
+to compare the selected app files and see Linux checks. If the files change, search again or
 type `*` to reload all apps. Review the new list before choosing a number.
 Stacksmith never switches sources for a selection.
 

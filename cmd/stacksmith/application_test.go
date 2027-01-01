@@ -65,7 +65,7 @@ func TestCatalogueScope(t *testing.T) {
 	}{
 		{"directory", demoDirectory, "proposed", []string{"DEMO_DIR", "owner 1000:1001", path}},
 		{"inputs", demoInputs, "none", []string{"Supply privately in Portainer", "DEMO_USER"}},
-		{"mixed", demoDirectory + demoInputs + demoSecret, "proposed", []string{"DEMO_DIR", "DEMO_USER", "Secrets Stacksmith generates", "DEMO_TOKEN", path}},
+		{"mixed", demoDirectory + demoInputs + demoSecret, "proposed", []string{"DEMO_DIR", "DEMO_USER", "Stacksmith generates", "DEMO_TOKEN", path}},
 		{"empty", "", "none", []string{"No variables declared"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -92,7 +92,8 @@ func TestCatalogueScope(t *testing.T) {
 					}
 				}
 				if tc.scope == "none" && (!strings.Contains(s, "No managed files") || strings.Contains(s, "settings file")) ||
-					tc.scope == "proposed" && (!strings.Contains(s, "Proposed private settings file") || !strings.Contains(s, "Host files unchecked")) {
+					tc.scope == "proposed" && (strings.Contains(s, "Proposed private settings file") || !strings.Contains(s, "Host files unchecked") ||
+						!strings.Contains(s, "Check stacksmith resume") || strings.Contains(s, "--plan") || strings.Contains(s, "sudo ")) {
 					t.Fatal(s)
 				}
 				out.Reset()
@@ -105,6 +106,7 @@ func TestCatalogueScope(t *testing.T) {
 				out.Reset()
 				if code := execute(t.Context(), append(args, "--verbose"), &out, &diag); code != 0 ||
 					strings.Contains(s, p.Entry.Digest) || strings.Count(out.String(), p.Entry.Digest) != 1 ||
+					strings.Contains(out.String(), "Proposed private settings file") != (tc.scope == "proposed") ||
 					strings.Contains(out.String(), "PRIVATE_") || diag.Len() != 0 {
 					t.Fatal(code, out.String(), diag.String())
 				}
@@ -213,7 +215,7 @@ func TestReadOnlyCatalogueCorrectionAndExistingFiles(t *testing.T) {
 		}
 	}
 	diag.Reset()
-	if code := execute(t.Context(), []string{"secrets", "list", "demo", "--catalog", root}, &out, &diag); code != 0 || diag.Len() != 0 {
+	if code := execute(t.Context(), []string{"secrets", "list", "demo", "--catalog", root, "--verbose"}, &out, &diag); code != 0 || diag.Len() != 0 {
 		t.Fatal(code, diag.String())
 	}
 	check := strings.Index(out.String(), "sudo stacksmith verify demo")

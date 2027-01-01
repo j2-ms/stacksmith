@@ -253,9 +253,8 @@ func (p printer) preparation(x catalog.Preparation, o options) {
 	p.text("Source and Compose file")
 	p.raw(x.Entry.Root)
 	p.raw(x.Entry.ComposePath)
-	if o.verbose && plan.ValidID.MatchString(x.Entry.Digest) {
-		p.text("App file fingerprint for comparing checkouts")
-		p.raw(x.Entry.Digest)
+	if o.verbose {
+		p.fileFingerprint(x.Entry)
 	}
 	if len(x.Entry.Requires) > 0 {
 		requires := slices.Clone(x.Entry.Requires)
@@ -275,11 +274,10 @@ func (p printer) preparation(x catalog.Preparation, o options) {
 	}
 	if len(x.Secrets) > 0 {
 		if x.FileStatus == catalog.FilesVerified {
-			p.text("Generated secrets")
+			p.field("Generated secrets", strings.Join(x.Secrets, ", "))
 		} else {
-			p.text("Secrets Stacksmith generates")
+			p.field("Stacksmith generates", strings.Join(x.Secrets, ", "))
 		}
-		p.text(strings.Join(x.Secrets, ", "))
 	}
 	if len(x.DirectoryVariables) > 0 {
 		for _, d := range x.DirectoryVariables {
@@ -292,7 +290,7 @@ func (p printer) preparation(x catalog.Preparation, o options) {
 			p.raw(target)
 		}
 	}
-	if x.Handoff != "" {
+	if x.Handoff != "" && (o.verbose || x.FileStatus == catalog.FilesVerified) {
 		if x.FileStatus == catalog.FilesVerified {
 			p.text("Verified private settings file (0600)")
 		} else {
@@ -315,6 +313,9 @@ func (p printer) preparation(x catalog.Preparation, o options) {
 		case o.host != "" || o.all:
 			p.text(missingAppFiles)
 			p.text("On that host, use resume for saved work or verify APP to check existing files. For a new app, use prepare APP --plan with the same catalogue.")
+		case !o.verbose:
+			p.text("Existing app? Keep its credentials and volumes. Check stacksmith resume on the original host.")
+			p.text("Add --verbose for file comparison and preparation steps.")
 		case runtime.GOOS == "linux":
 			p.text(missingAppFiles)
 			p.appReturnHelp()
@@ -328,8 +329,14 @@ func (p printer) preparation(x catalog.Preparation, o options) {
 
 func (p printer) operatorInputs(names []string) {
 	if len(names) > 0 {
-		p.text("Supply privately in Portainer (values unchecked)")
-		p.text(strings.Join(names, ", "))
+		p.field("Supply privately in Portainer", strings.Join(names, ", "))
+	}
+}
+
+func (p printer) fileFingerprint(e catalog.Entry) {
+	if plan.ValidID.MatchString(e.Digest) {
+		p.text("App file fingerprint for " + e.ID + " in this checkout")
+		p.raw(e.Digest)
 	}
 }
 
@@ -337,7 +344,7 @@ func (p printer) linuxAppSteps(id string) {
 	p.heading("On the Linux Docker host")
 	p.text(missingAppFiles)
 	p.appReturnHelp()
-	p.text("From the same reviewed checkout, compare app files and inputs")
+	p.text("From the same reviewed checkout, compare the fingerprint and inputs. Stop if they differ.")
 	p.linuxExample(false, "secrets", "list", id, "--verbose")
 	p.text("Check existing files")
 	p.linuxExample(true, "verify", id)

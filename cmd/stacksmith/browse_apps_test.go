@@ -17,7 +17,11 @@ func TestCatalogueOpensHereAndKeepsTheSelection(t *testing.T) {
 	for _, verbose := range []bool{false, true} {
 		for _, width := range []int{20, 44, 80} {
 			var out, diag bytes.Buffer
-			g := newGuide(t.Context(), strings.NewReader("8\n1\n\n"),
+			input := "8\n1\n\n"
+			if !verbose {
+				input = "8\n1\n?\n\n"
+			}
+			g := newGuide(t.Context(), strings.NewReader(input),
 				printer{out: &out, width: width}, printer{out: &diag, width: width}, options{})
 			var reads []string
 			g.run = func(ctx context.Context, o options) (any, int, error) {
@@ -34,6 +38,8 @@ func TestCatalogueOpensHereAndKeepsTheSelection(t *testing.T) {
 				!strings.Contains(strings.Join(strings.Fields(diag.String()), " "), "Choose a listed") || strings.Count(plain, "1 app") != 1 ||
 				strings.Count(plain, "1 demo (private)") != 2 || strings.Count(plain, "DEMO_TOKEN") != 1 ||
 				strings.Count(plain, "DEMO_USER") != 1 || strings.Contains(plain, "Backup method") != verbose ||
+				strings.Count(plain, "App file fingerprint") != 1 ||
+				strings.Contains(plain, "? for file comparison") == verbose ||
 				strings.Count(plain, "sudo ") != 2 || !strings.Contains(plain, "On the Linux Docker host") ||
 				!strings.Contains(plain, "sudo stacksmith verify demo") || !strings.Contains(plain, "sudo stacksmith prepare demo --plan") {
 				t.Fatal(code, reads, out.String(), diag.String())
@@ -83,7 +89,7 @@ func TestCatalogueChangesExplainHowToReload(t *testing.T) {
 	revised.Digest = strings.Repeat("b", 64)
 	var out, diag bytes.Buffer
 	optionsForList := options{args: []string{"catalog", "list"}, roots: []string{root}}
-	g := newGuide(t.Context(), strings.NewReader("1\n*\n1\n\n"),
+	g := newGuide(t.Context(), strings.NewReader("1\n*\n1\n?\n\n"),
 		printer{out: &out, width: 44, guided: true}, printer{out: &diag, width: 44}, optionsForList)
 	g.workstation = true
 	calls := 0

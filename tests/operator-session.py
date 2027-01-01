@@ -82,6 +82,7 @@ sys.exit(1 if mode in ("denied", "queued") else 0)
         case.assertIn(old, help_text)
         case.assertIn("update", help_text)
         case.assertNotIn("> ", help_text)
+        term.record("ordinary account, no arguments")
     case.assertFalse(calls.read_text() or (api / "requests").read_bytes() or state.exists())
     # Neither version equality nor public metadata errors need a private lock.
     case.publish(old)
@@ -89,6 +90,7 @@ sys.exit(1 if mode in ("denied", "queued") else 0)
         term.finish()
         case.assertEqual(term.transcript[term.stdout].decode().strip(), f"Stacksmith {old} is the latest stable version.")
         case.assertNotIn(b"Administrator access", term.transcript[term.stdout])
+        term.record("ordinary account, already current")
     # The old process must not report equality after a concurrent
     # replacement, even if the newly installed bytes match exactly.
     hold = api / "hold-check"
@@ -162,6 +164,7 @@ sys.exit(1 if mode in ("denied", "queued") else 0)
             for stream in term.transcript.values():
                 case.assertNotIn(b"synthetic-answer", stream)
                 case.assertNotIn(b"Single-use plan ID", stream)
+            term.record("ordinary account, " + sign_in + " sudo")
     # Cancellation interrupts the sign-in, with no fallback or second request.
     with terminal([live, "update"], env, 80, uid=uid) as term:
         term.expect("Simulated system sign-in", error=True)

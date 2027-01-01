@@ -539,7 +539,8 @@ sys.exit(2)
                     for part in (str(root), "queue/docker-compose.yml", "QUEUE_USER", "DB_PASSWORD",
                                  "Catalogue only. Host files unchecked.", "Same list.", "2 queue"):
                         self.assertIn(part, detail)
-                    for hidden in ("Review file preparation", "NOTES_USER", "archive", "1 notes"):
+                    self.assertIn("? for file comparison and Linux checks", detail)
+                    for hidden in ("Review file preparation", "NOTES_USER", "archive", "1 notes", "sudo ", "fingerprint"):
                         self.assertNotIn(hidden, detail)
                     term.send("1\n")
                     detail = term.question()
@@ -557,6 +558,39 @@ sys.exit(2)
                     term.send("\n")
                     term.finish()
                     self.check_catalogue_read_only(term, root, before)
+
+    def test_workstation_linux_steps_belong_to_the_open_app(self):
+        env = {**self.env, "TERM": "dumb", "STACKSMITH_TEST_WORKSTATION": "1"}
+        for width in (20, 44, 80):
+            with self.subTest(width=width), tempfile.TemporaryDirectory() as work:
+                root = Path(work)
+                self.catalogue_app(root, "notes", "NOTES_USER", managed=True)
+                self.catalogue_app(root, "queue", "QUEUE_USER", managed=True)
+                before = self.catalogue_state(root)
+                argv = [self.helper, "-test.run=^TestWorkstationPTY$", "--", "catalog", "--catalog", root]
+                with Terminal(argv, env, width, cwd=work) as term:
+                    term.question()
+                    term.send("1\n")
+                    self.assertIn("NOTES_USER", term.question())
+                    term.send("2\n")
+                    detail = term.question()
+                    self.assertIn("QUEUE_USER", detail)
+                    self.assertIn("? for file comparison", detail)
+                    self.assertNotIn("sudo ", detail)
+                    term.send("?\n")
+                    steps = term.question()
+                    for step in ("fingerprint for queue", "On the Linux Docker host", "stacksmith resume",
+                                 "stacksmith secrets list queue --verbose", "sudo stacksmith verify queue",
+                                 "sudo stacksmith prepare queue --plan", "Stop if they differ."):
+                        self.assertIn(step, steps)
+                    for noise in ("notes", "NOTES_USER", "QUEUE_USER", "Review file preparation", str(root)):
+                        self.assertNotIn(noise, steps)
+                    term.send("\n")
+                    term.finish()
+                    if width == 44:
+                        term.record("workstation, compare a selected app with Linux")
+                self.assertEqual(self.catalogue_state(root), before)
+                self.assert_offline()
 
     def test_large_catalogue_leaves_selected_inputs_visible(self):
         env = {**self.env, "TERM": "dumb"}

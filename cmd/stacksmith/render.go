@@ -192,7 +192,7 @@ func (p printer) failure(o options, err error) {
 		if o.validHelpSelection() {
 			p.next("Preview Portainer Server maintenance on the selection", o.command("plan", command, target)...)
 		} else if o.host == "" && !o.all && o.customInventory() {
-			p.chooseInventoryHost(o)
+			p.chooseInventoryHost(o, topic)
 		} else if o.host == "" && !o.all {
 			p.title("Preview Portainer Server maintenance on the Linux host")
 			p.linuxExample(false, command, target, "--plan")

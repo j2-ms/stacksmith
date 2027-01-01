@@ -328,7 +328,7 @@ func (p printer) topicHelp(args []string, o options) error {
 		return err
 	}
 	if remote && o.host == "" && !o.all {
-		p.chooseInventoryHost(o)
+		p.chooseInventoryHost(o, name)
 		return nil
 	}
 	// Bare update --plan is ambiguous. Never turn it into a maintenance
@@ -380,12 +380,17 @@ func (p printer) topicHelp(args []string, o options) error {
 	return nil
 }
 
-func (p printer) chooseInventoryHost(o options) {
+func (p printer) chooseInventoryHost(o options, name string) {
 	if !safeInventoryPath(o.inventory) {
 		p.text("Check the selected inventory path.")
 		return
 	}
-	p.text("Use --host NAME with the Linux hostname under hosts. Check this file offline")
+	if supportsRemoteHelp(name, true) {
+		p.text("Use --host NAME for one Linux hostname under hosts or --fleet for every entry.")
+	} else {
+		p.text("Use --host NAME with one Linux hostname under hosts.")
+	}
+	p.text("Check this file offline")
 	p.command("stacksmith", "inventory", "check", "--inventory", o.inventory)
 }
 
@@ -820,6 +825,10 @@ func (p printer) taskAdvice(o options, name string, task []string, preview bool)
 				p.heading("After an overnight run")
 				p.text("The last result belongs to a previous attempt. Check the service for work still running. The next run and scheduling at boot can differ.")
 				p.text("Pausing the timer leaves running work alone. Resuming can start a missed run immediately.")
+			}
+			if name == "status" {
+				p.text("To check the last run or manage the schedule on Linux")
+				p.raw("stacksmith maintenance")
 			}
 			p.heading("Preview restarts on the Linux host")
 			p.text("All managed services, including Portainer Server")

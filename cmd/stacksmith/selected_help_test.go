@@ -66,12 +66,14 @@ func TestSelectedHelpDoesNotOfferRejectedRemotePaths(t *testing.T) {
 
 func TestInventoryHelpDoesNotChooseAnotherFileOrHost(t *testing.T) {
 	const file = "my hosts.yml"
-	for _, command := range []string{"--help", "help status", "help export", "inventory check --help", "help update --plan"} {
+	for _, command := range []string{"--help", "help status", "help doctor", "help brief", "help export", "inventory check --help", "help update --plan", "help apply", "help secrets list notes"} {
 		var out, diag bytes.Buffer
 		args := append(strings.Fields(command), "--inventory", file)
+		fleet := command != "inventory check --help" && command != "help apply" && command != "help secrets list notes"
 		if code := execute(t.Context(), args, &out, &diag); code != 0 || diag.Len() != 0 ||
 			!strings.Contains(out.String(), "\nstacksmith inventory check --inventory 'my hosts.yml'\n") ||
-			strings.Contains(out.String(), "--inventory fleet.yml") || strings.Contains(out.String(), "--fleet") {
+			strings.Contains(out.String(), "--inventory fleet.yml") || strings.Contains(out.String(), "--fleet") != fleet ||
+			strings.Contains(out.String(), "--fleet --inventory") {
 			t.Fatal(args, code, out.String(), diag.String())
 		}
 	}

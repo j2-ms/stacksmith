@@ -15,6 +15,7 @@ import (
 // the sources again. Inspecting an entry never redirects to another source.
 func (g *guide) browseApps(entries []catalog.Entry, o options) error {
 	query, showList := "", true
+	var opened *catalog.Entry
 	for {
 		filtered := catalog.Filter(entries, query)
 		chooseFolder := len(entries) == 0 && len(g.defaults.roots) == 0
@@ -29,11 +30,21 @@ func (g *guide) browseApps(entries []catalog.Entry, o options) error {
 		} else if len(filtered) == 0 {
 			prompt = "Search or type * to reload. Enter finishes."
 		}
+		if opened != nil {
+			prompt = "? for file comparison and Linux checks. " + prompt
+		}
 		showList = true
 		answer, err := g.readLine(prompt)
 		if err != nil || answer == "" {
 			return err
 		}
+		if answer == "?" && opened != nil {
+			g.p.fileFingerprint(*opened)
+			g.p.linuxAppSteps(opened.ID)
+			opened, showList = nil, false
+			continue
+		}
+		opened = nil
 		index, err := strconv.Atoi(answer)
 		if err != nil || len(filtered) == 0 {
 			next := o
@@ -75,8 +86,12 @@ func (g *guide) browseApps(entries []catalog.Entry, o options) error {
 			g.diag.warn("Check the selected application ID and catalogue path.")
 			continue
 		}
-		switch err := g.appInputs(e, index); {
+		checks, err := g.appInputs(e, index)
+		switch {
 		case err == nil:
+			if checks {
+				opened = &e
+			}
 			// Leave the input names in view. Another number still refers to
 			// the same rows. Only a new search reloads the catalogue.
 			showList = false
@@ -90,47 +105,54 @@ func (g *guide) browseApps(entries []catalog.Entry, o options) error {
 	}
 }
 
-func (g *guide) appInputs(selected catalog.Entry, index int) error {
+// appInputs offers optional Linux instructions after a workstation read.
+func (g *guide) appInputs(selected catalog.Entry, index int) (bool, error) {
 	o := options{args: []string{"secrets", "list", selected.ID}, roots: []string{selected.Root}, verbose: g.defaults.verbose}
 	x, _, err := g.run(g.ctx, o)
 	if g.ctx.Err() != nil {
-		return g.ctx.Err()
+		return false, g.ctx.Err()
 	}
 	info, ok := x.(catalog.Preparation)
 	if err != nil || !ok || info.Entry.ID != selected.ID || info.Entry.Root != selected.Root || info.Entry.Digest != selected.Digest {
-		return catalog.ErrChanged
+		return false, catalog.ErrChanged
 	}
 	canPrepare := !g.workstation && runtime.GOOS == "linux" && info.FileStatus == catalog.FilesProposed
 	g.p.title(appLabel(selected, index))
 	g.p.preparation(info, o)
 	if !canPrepare {
-		if info.FileStatus == catalog.FilesProposed {
-			g.p.linuxAppSteps(selected.ID)
+		if info.FileStatus != catalog.FilesProposed {
+			return false, nil
 		}
-		return nil
+		if o.verbose {
+			g.p.linuxAppSteps(selected.ID)
+			return false, nil
+		}
+		g.p.text("Existing app? Keep its credentials and volumes. Check stacksmith resume on Linux.")
+		return true, nil
 	}
-	g.p.next("Check existing files", "sudo", installedCLI, "verify", selected.ID, "--catalog", selected.Root)
+	g.p.text("Check existing files")
+	g.p.command("sudo", installedCLI, "verify", selected.ID, "--catalog", selected.Root)
 	yes, err := g.confirm(cli.Question{
 		Review:  cli.Section{Text: []string{"For new apps only. Portainer deploys the app separately. For an existing app, keep its credentials and volumes and check stacksmith resume."}},
 		Prompt:  "Review file preparation?",
 		OnEnter: "keep browsing",
 	})
 	if err != nil {
-		return err
+		return false, err
 	}
 	if !yes {
-		return back
+		return false, back
 	}
 	// Recheck before requesting access. Check again while planning as
 	// administrator, then let the saved plan protect apply as usual.
 	check, err := catalog.Describe(o.roots, selected.ID, catalog.ServiceBase)
 	if err != nil || check.Entry.Digest != selected.Digest {
-		return catalog.ErrChanged
+		return false, catalog.ErrChanged
 	}
 	next := *g
 	next.binding = selected.Digest
 	if err := next.task([]string{"prepare", selected.ID, "--catalog", selected.Root}); err != nil {
-		return err
+		return false, err
 	}
-	return quit
+	return false, quit
 }
