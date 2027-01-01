@@ -327,12 +327,23 @@ func (h history) replacement(c cliupdate.Change, current string, ctx context.Con
 	return operation{impact, in, func() error { return c.Apply(ctx) }}
 }
 
-func (op operation) routineUpdate(ctx context.Context, p plan.Plan) bool {
+var errOtherSavedWork = fmt.Errorf("This update now affects other saved work. %w\nsudo stacksmith work", plan.ErrChanged)
+
+// Check the same narrow permission at selection and immediately before use.
+// An equivalent preview can appear between the two without changing the
+// release or its impact. Only name other work when we actually found it.
+func (op operation) checkRoutineUpdate(ctx context.Context, p plan.Plan) error {
 	c, ok := op.inputs.(*replacement)
 	r := p.Request
-	return ok && !c.otherWork && r.Action == "update" && r.Target == "cli" && r.PublishedStable &&
+	if ok && c.otherWork {
+		return errOtherSavedWork
+	}
+	if ok && r.Action == "update" && r.Target == "cli" && r.PublishedStable &&
 		!r.Candidate && r.Tag == c.Tag && r.Commit == c.Commit && r.Config == "" && len(r.Catalogs) == 0 && r.CatalogDigest == "" &&
-		len(r.Reconciled) == 0 && c.Routine(ctx) && plan.Digest(c.Impact()) == plan.Digest(p.Impact)
+		len(r.Reconciled) == 0 && c.Routine(ctx) && plan.Digest(c.Impact()) == plan.Digest(p.Impact) {
+		return nil
+	}
+	return plan.ErrChanged
 }
 
 // Stage always saves an explicit preview. An interactive task can finish
@@ -390,7 +401,7 @@ func Stage(ctx context.Context, r plan.Request, version string, interactive bool
 	if e = state.WriteJSON(plans+"/"+p.ID+".json", p); e != nil {
 		return p, false, e
 	}
-	return p, interactive && op.routineUpdate(ctx, p), nil
+	return p, interactive && op.checkRoutineUpdate(ctx, p) == nil, nil
 }
 
 type Receipt struct {
@@ -624,7 +635,7 @@ func revalidate(ctx context.Context, id, version string) (plan.Plan, operation, 
 			case c.AddsRecoveryTool(p.Impact):
 				return p, operation{}, fmt.Errorf("This update now needs to install or replace stacksmith-recover. %w", plan.ErrChanged)
 			case len(c.Affected) > 0 && p.Impact.Recovery != fresh.Impact.Recovery && slices.Equal(p.Impact.Changes, fresh.Impact.Changes):
-				return p, operation{}, fmt.Errorf("This update now affects other saved work. %w\nsudo stacksmith work", plan.ErrChanged)
+				return p, operation{}, errOtherSavedWork
 			}
 		}
 		return p, operation{}, e
@@ -668,8 +679,10 @@ func Apply(ctx context.Context, id, version string, requestedUpdate bool) (Recei
 	if e != nil {
 		return rec, e
 	}
-	if requestedUpdate && !op.routineUpdate(ctx, p) {
-		return rec, errors.New("The update now affects other work. Check saved work before updating Stacksmith.")
+	if requestedUpdate {
+		if err := op.checkRoutineUpdate(ctx, p); err != nil {
+			return rec, err
+		}
 	}
 	if e = checkErasure(ctx, p); e != nil {
 		return rec, e

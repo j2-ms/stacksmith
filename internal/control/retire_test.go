@@ -503,6 +503,16 @@ func TestUpdateBindsOtherWorkWithoutReinterpretingEquivalentPreviews(t *testing.
 		plan.Digest(equivalent.impact) != plan.Digest(fresh.impact) {
 		t.Fatal("an equivalent preview needs a decision but cannot repoint or invalidate the selected ID")
 	}
+	p := plan.Plan{Request: plan.Request{Action: "update", Target: "cli", Tag: c.Tag, Commit: c.Commit, PublishedStable: true}, Impact: fresh.impact}
+	// Neither fixture has the verified release payload. Only the second
+	// also has evidence of another review. Never guess why a gate closed.
+	if err := fresh.checkRoutineUpdate(t.Context(), p); err != plan.ErrChanged {
+		t.Fatal("missing verification attributed to another task", err)
+	}
+	if err := equivalent.checkRoutineUpdate(t.Context(), p); !errors.Is(err, plan.ErrChanged) ||
+		!strings.Contains(err.Error(), "other saved work") || !strings.HasSuffix(err.Error(), "\nsudo stacksmith work") {
+		t.Fatal("missing handoff for another review", err)
+	}
 	other.Source.Commit = strings.Repeat("d", 40)
 	app := WorkItem{ID: "unreportedId", Status: "unused", Action: "prepare", Target: "scanner"}
 	uncertain := WorkItem{ID: "interrupted", Status: "uncertain", Action: "backup", Target: "portainer"}
