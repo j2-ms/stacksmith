@@ -19,6 +19,10 @@ make service removal the right first step.
 | Retire the installation | `stacksmith uninstall all` | The same private data and history. The CLI goes after the services. |
 | Permanently erase the reviewed data, credentials and local history | [`sudo stacksmith uninstall all --purge --plan`](#erase-reviewed-local-data) | A private removal record under `/root`, independent backups, other applications and external records |
 
+**Lost the result?** [Check the removal without Stacksmith](#check-a-disconnect-without-stacksmith).
+For erasure, use the [independent record](#save-an-independent-record).
+The local journal can be gone even when the result is uncertain.
+
 If removal stops at **Check who installed the filter**, [check the setup
 record](#check-who-installed-the-filter) before trying another command.
 Erasure requires the same ownership checks.

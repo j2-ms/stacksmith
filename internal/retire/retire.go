@@ -329,19 +329,19 @@ type step struct {
 }
 
 func execute(ctx context.Context, steps []step) error {
-	last := "No removal step confirmed."
+	var last string
 	for _, s := range steps {
 		if err := ctx.Err(); err != nil {
-			return progress.Failure(last + " Stopped before " + s.label)
+			return progress.Failure(last + "Stopped before " + s.label)
 		}
 		if err := s.run(); err != nil {
-			message := last + " Could not confirm " + s.label + "."
+			message := last + "Could not confirm " + s.label + "."
 			if reason, ok := errors.AsType[progress.Failure](err); ok {
 				message += " " + strings.TrimSpace(reason.Error())
 			}
-			return progress.Failure(message + " Inspect this host and the removal record. Do not replay.")
+			return progress.Failure(message + " Do not replay.")
 		}
-		last = fmt.Sprintf("Confirmed %s.", s.label)
+		last = fmt.Sprintf("Confirmed %s. ", s.label)
 	}
 	return nil
 }

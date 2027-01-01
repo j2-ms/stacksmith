@@ -28,7 +28,7 @@ func TestStableUpdateHelpShowsConsequencesBeforeTheExample(t *testing.T) {
 			got := helpText(t, width, strings.Fields(line)...)
 			plain := strings.Join(strings.Fields(got), " ")
 			at := -1
-			for _, fact := range []string{"stacksmith -v", "v0.4.0 or earlier", "service maintenance", "v0.5.0 or v0.6.0", "prepare recovery", "v0.7.0 or later"} {
+			for _, fact := range []string{"sudo stacksmith-recover", "stacksmith -v", "v0.4.0 or earlier", "service maintenance", "v0.5.0 or v0.6.0", "prepare recovery", "v0.7.0 or later"} {
 				i := strings.Index(plain, fact)
 				if i <= at {
 					t.Fatalf("%q at %d columns: missing or misplaced %q in %s", line, width, fact, got)
@@ -328,6 +328,25 @@ func TestUsageHintsWithholdPrivatePathsAndOperationalErrors(t *testing.T) {
 		p.failure(options{args: strings.Fields(tc.task)}, errors.New(tc.message))
 		if out.Len() == 0 || strings.Contains(out.String(), "--help") {
 			t.Error(tc.task, out.String())
+		}
+	}
+}
+
+func TestErasureReturnsToTheSeparateReceipt(t *testing.T) {
+	for _, width := range []int{20, 44, 80} {
+		for _, args := range []string{"uninstall all --purge", "uninstall all --purge --plan", "apply --erase cedar"} {
+			for _, mode := range []string{"", " --verbose"} {
+				got := helpText(t, width, strings.Fields(args+mode)...)
+				plain := strings.Join(strings.Fields(got), " ")
+				for _, want := range []string{"review.json", "receipt.json", "/root/stacksmith-removal-*", "missing receipt", removalCheckGuide} {
+					if !strings.Contains(plain, want) {
+						t.Fatalf("%s missing %q in %s", args, want, got)
+					}
+				}
+				if strings.Contains(plain, "host and journal") || strings.Contains(plain, "started.json") != (mode != "") {
+					t.Fatal(got)
+				}
+			}
 		}
 	}
 }

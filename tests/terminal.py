@@ -18,6 +18,22 @@ import time
 import unittest
 
 
+def record_session(task, width, code, out, err, *private):
+    """Write only expressly selected, synthetic runs with separate streams."""
+    result = {"task": task, "width": width, "exit": code}
+    for name, text in (("out", out), ("err", err)):
+        text = text.replace("\r", "")
+        if any(secret in text for secret in (*private, "example.invalid", "synthetic-answer")):
+            raise AssertionError("private fixture data in terminal output")
+        text = text.replace(os.uname().nodename, "cedar")
+        text = re.sub(r"/tmp/tmp[\w-]+", "/tmp/lab", text)
+        text = re.sub(r"stacksmith-removal-[a-f0-9]{16}\b", "stacksmith-removal-<prefix>", text)
+        text = re.sub(r"\b[a-f0-9]{64}\b", "<digest-or-id>", text)
+        result[name] = re.sub(r"\b[a-f0-9]{40}\b", "<commit>", text)
+    # Keep all controls (including colour and newlines) escaped.
+    print("Stacksmith session", json.dumps(result), flush=True)
+
+
 class Terminal:
     """Separate PTYs let the test distinguish prompts/results from progress."""
 
@@ -99,17 +115,8 @@ class Terminal:
         """Only opt-in synthetic sessions, after all safety assertions pass."""
         if self.process.poll() is None or self.open_fds:
             raise AssertionError("record only a completed fixture run")
-        result = {"task": task, "width": self.width, "exit": self.process.returncode}
-        for name, fd in (("out", self.stdout), ("err", self.stderr)):
-            text = self.transcript[fd].decode().replace("\r", "")
-            if any(secret in text for secret in (*private, "example.invalid", "synthetic-answer")):
-                raise AssertionError("private fixture data in terminal output")
-            text = text.replace(os.uname().nodename, "cedar")
-            text = re.sub(r"\b[a-f0-9]{64}\b", "<digest-or-id>", text)
-            result[name] = re.sub(r"\b[a-f0-9]{40}\b", "<commit>", text)
-        # JSON keeps controls and newlines out of the CI log. The widths,
-        # separate streams and prompt order can be compared across runs.
-        print("Stacksmith session", json.dumps(result), flush=True)
+        record_session(task, self.width, self.process.returncode,
+                       self.transcript[self.stdout].decode(), self.transcript[self.stderr].decode(), *private)
 
     def __enter__(self):
         return self
@@ -362,6 +369,7 @@ sys.exit(2)
                 self.assertIn(str(inventory), result)
                 self.assertEqual(len(self.log.read_text().splitlines()), 4)
                 self.assertNotIn("\x1b", result)
+                term.record("doctor, mixed fleet" + (" verbose" if flags else ""))
 
     def test_brief_keeps_inventory_paths_private(self):
         for flags in ([], ["--verbose"]):
@@ -494,6 +502,7 @@ sys.exit(2)
                 term.send("\n")
                 term.finish()
                 self.check_catalogue_read_only(term, Path(work), before)
+                term.record("app in one of two checkouts, correct selection")
 
     def test_workstation_catalogue_search_keeps_the_filter_and_never_offers_preparation(self):
         env = {**self.env, "TERM": "dumb", "STACKSMITH_TEST_WORKSTATION": "1"}

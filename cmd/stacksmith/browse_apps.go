@@ -105,12 +105,12 @@ func (g *guide) appInputs(selected catalog.Entry, index int) error {
 	g.p.preparation(info, o)
 	if !canPrepare {
 		if info.FileStatus == catalog.FilesProposed {
-			g.p.text("For a new app, review preparation on the Linux Docker host. Portainer deploys the app.")
+			g.p.text("On the Linux Docker host, use stacksmith resume for saved work or review preparation for a new app. Portainer deploys it separately.")
 		}
 		return nil
 	}
 	yes, err := g.confirm(cli.Question{
-		Review:  cli.Section{Text: []string{"For new apps only. Portainer deploys the app separately. Keep existing credentials and volumes when migrating."}},
+		Review:  cli.Section{Text: []string{"For new apps only. Portainer deploys the app separately. For an existing app, keep its credentials and volumes and check stacksmith resume."}},
 		Prompt:  "Review file preparation?",
 		OnEnter: "keep browsing",
 	})

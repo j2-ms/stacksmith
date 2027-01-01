@@ -19,7 +19,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, "/fixture")
 from readiness import CLI, HISTORY, HOST, IP, MOCK, NETWORK, PRIVATE, ROOT, STATE, VOLUMES, Inventory, ServerFixture
-from terminal import Terminal
+from terminal import Terminal, record_session
 
 
 JOURNAL = STATE / "operations.jsonl"
@@ -588,6 +588,7 @@ class Uninstall(ServerFixture):
         partial = self.removal_record(review["id"], "receipt")
         self.assertEqual(partial["status"], "failed")
         self.assertIn("Confirmed erasure of " + VOLUMES[0], partial["detail"])
+        record_session("purge, partial erasure", "pipe", failure.returncode, failure.stdout, failure.stderr, PRIVATE)
         actions = (MOCK / "actions").read_text().splitlines()
         self.assertEqual(actions[-2:], ["erase " + VOLUMES[0], "unconfirmed"])
         self.assertEqual((MOCK / "volumes").read_text().split(), [data["Name"]])
@@ -769,6 +770,8 @@ class Uninstall(ServerFixture):
             if pipe:
                 response = self.run_cli(*args, *flags)
                 self.assertFalse(response.stderr)
+                record_session("purge " + ("preview" if args == PURGE else "apply"), "pipe",
+                               response.returncode, response.stdout, response.stderr, PRIVATE)
                 return response.stdout, ""
             with Terminal([CLI, *args, *flags], env, width) as terminal:
                 terminal.finish()
@@ -821,7 +824,9 @@ class Uninstall(ServerFixture):
         self.assertEqual(self.removal_record(key, "started")["status"], "started")
         self.assertEqual(self.removal_record(key, "receipt")["status"], "applied")
         if not pipe:
-            self.assertLessEqual(phases.count("..."), 9 if verbose else 3)
+            self.assertLessEqual(phases.count("..."), 8 if verbose else 3)
+            for probe in ("Checking Docker", "Checking protected service settings"):
+                self.assertEqual(phases.count(probe), 1 if verbose else 0)
             self.assertIn("Stopping and removing", phases)
             self.assertIn("Erasing the reviewed data", phases)
 
@@ -889,6 +894,9 @@ class Uninstall(ServerFixture):
             term.record("purge interrupted after stop", PRIVATE)
             text = " ".join(term.transcript[term.stderr].decode().split())
             self.assertIn("Could not confirm removal of portainer_agent", text)
+            self.assertIn("The container stopped.", text)
+            self.assertEqual(text.count("Do not replay"), 1)
+            self.assertEqual(text.count("portainer_agent"), 1)
             self.assertIn("/root/stacksmith-removal-" + key[:16], text)
             self.assertNotIn("erased the reviewed", text)
         self.assertEqual(self.removal_record(key, "receipt")["status"], "failed")

@@ -557,7 +557,7 @@ func revalidate(ctx context.Context, id, version string) (plan.Plan, operation, 
 	if p.History != operations.history(p.Request.Action, p.Request.Target) {
 		return p, operation{}, errors.New("Another operation superseded this review. Check the host and operation history before proceeding.")
 	}
-	if p.Request.Action != "update" || p.Request.Target != "cli" {
+	if !p.Request.ChangesCLI() && p.Request.Action != "uninstall" {
 		progress.Report(ctx, "Checking for changes on "+p.Host+" since the review")
 	}
 	fresh, op, e := build(ctx, p.Created, p.Request, id, version)

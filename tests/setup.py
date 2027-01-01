@@ -139,6 +139,7 @@ class Setup(ServerFixture):
             term.finish()
             self.assertIn(b"stacksmith setup", term.transcript[term.stdout])
             self.assertNotIn(b"Checking reserved", term.transcript[term.stderr])
+            term.record("Server, correct DNS and save, details and defer", SECRET, PASSWORD)
         self.assertEqual(TOKEN.read_text(), SECRET + "\n")
         self.assertIn(HOST, CONFIG.read_text())
 
@@ -161,6 +162,7 @@ class Setup(ServerFixture):
             term.finish()
             self.assertNotIn(b"Cloudflare", term.transcript[term.stdout][agent_start:])
             self.assertNotIn(b"Cloudflare token", term.transcript[term.stdout])
+            term.record("Agent, change role and decline contact", SECRET, PASSWORD)
         self.assertEqual(AGENT_SECRET.read_text(), SECRET + "\n")
         self.assertEqual(stat.S_IMODE(AGENT_SECRET.stat().st_mode), 0o600)
         self.assertFalse(TOKEN.exists())
@@ -917,6 +919,8 @@ class Setup(ServerFixture):
                 self.assertIn("Installation hasn't started", result)
                 self.assertIn("stacksmith setup", result)
                 self.assertNotIn("(hidden)", result)
+                if width == 44:
+                    term.record("return to saved Server setup, details and defer", SECRET, PASSWORD)
         self.assertEqual(original, [(p.stat().st_ino, p.read_bytes()) for p in (CONFIG, TOKEN)])
         self.assertFalse(any((STATE / "plans").glob("*.used")))
         self.assertFalse((STATE / "operations.jsonl").exists())

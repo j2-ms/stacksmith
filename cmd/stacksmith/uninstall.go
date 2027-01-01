@@ -51,7 +51,7 @@ func removalName(target string) string {
 	case "all":
 		return "CLI and managed service removal"
 	case "purge":
-		return "CLI, service and permanent data removal"
+		return "Permanent removal"
 	default:
 		return "removal options"
 	}
@@ -147,6 +147,19 @@ func (p printer) removalReview(x plan.Plan, lines []string) {
 	}
 }
 
+const removalCheckGuide = removalGuide + "#check-a-disconnect-without-stacksmith"
+
+func (p printer) erasureHelp(verbose bool) {
+	p.heading("After a disconnect")
+	p.text("Match review.json and receipt.json to this host and the full ID")
+	p.raw("/root/stacksmith-removal-*")
+	p.text("A missing receipt leaves the result unknown.")
+	if verbose {
+		p.text("The directory ends in the first 16 characters of the ID. A started.json file alone cannot confirm removal. Check the host against the inventory before acting.")
+	}
+	p.raw(removalCheckGuide)
+}
+
 func (p printer) offlineRemoval(target, id string) {
 	if target == "purge" || target == "" {
 		p.heading("Check the private removal record")
@@ -155,7 +168,7 @@ func (p printer) offlineRemoval(target, id string) {
 		} else {
 			p.text("For erasure, match the host and review under /root/stacksmith-removal-*. Check the operation journal for other removals.")
 		}
-		p.text("Missing files or a missing journal cannot confirm erasure.")
+		p.text("Match the receipt to the inventory. Missing files cannot confirm erasure.")
 	} else if plan.ValidID.MatchString(id) {
 		p.heading("Check the journal on the original host")
 		p.raw("sudo grep -F " + id + " /var/lib/stacksmith/operations.jsonl")
@@ -166,7 +179,7 @@ func (p printer) offlineRemoval(target, id string) {
 	if target != "services" {
 		p.raw("ls -ld " + cliupdate.InstalledPath)
 	}
-	p.raw(removalGuide + "#check-a-disconnect-without-stacksmith")
+	p.raw(removalCheckGuide)
 }
 
 func (p printer) erasureDecision(x plan.Plan, o options) {

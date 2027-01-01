@@ -295,7 +295,7 @@ func (c Change) removeContainer(ctx context.Context, r resource) error {
 		return errDrift
 	}
 	if _, err := run(ctx, "docker", "container", "rm", r.ID); err != nil || !dockerAbsent(ctx, "container", r.Name) {
-		return progress.Failure("Check " + r.Name + " and the reviewed volumes in Docker.")
+		return progress.Failure("The container stopped. Check it and its volumes in Docker.")
 	}
 	return nil
 }

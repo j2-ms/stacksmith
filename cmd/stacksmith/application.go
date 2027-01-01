@@ -13,18 +13,29 @@ import (
 	"github.com/j2-ms/stacksmith/internal/control"
 )
 
+const missingAppFiles = "Missing files can mean the app was deployed another way. Keep its credentials and volumes."
+
+func (p printer) appReturnHelp() {
+	p.text("For earlier work, use view NUMBER on the original host")
+	p.raw("stacksmith resume")
+}
+
 func (p printer) appHelp(name string) {
 	switch name {
 	case "catalog", "catalog list", "catalog search", "secrets":
 		p.text("Select the folder containing APP/stacksmith.yml, APP/docker-compose.yml and APP/.env.example. The lowercase folder name is the app ID.")
 		p.text("If an ID appears twice, choose one --catalog path.")
+		if name == "secrets" {
+			p.appReturnHelp()
+		}
 	case "prepare":
 		p.text("If files pass their checks or the app needs none, the interactive check ends there. Use secrets list APP to find remaining inputs.")
 		p.text("For a remote preview, add --host NAME and use that host's --catalog path.")
+		p.appReturnHelp()
 	case "verify":
 		p.text("For example, with an explicit catalogue path")
 		p.raw(sudoCLI + "verify paperless --catalog /srv/catalogue")
-		p.text("If files are missing, check for an existing deployment. Preserve its credentials and volumes.")
+		p.appReturnHelp()
 	}
 }
 
@@ -241,12 +252,21 @@ func (p printer) preparation(x catalog.Preparation, o options) {
 	p.raw(x.Entry.Root)
 	p.raw(x.Entry.ComposePath)
 	if len(x.Entry.Requires) > 0 {
-		p.text("Needs " + strings.Join(x.Entry.Requires, ", "))
+		requires := slices.Clone(x.Entry.Requires)
+		for i, name := range requires {
+			if name == "private-https" {
+				requires[i] = "private HTTPS"
+			}
+		}
+		p.text("Needs " + strings.Join(requires, ", "))
 	}
 	if o.verbose && x.Entry.Backup != "" {
 		p.field("Backup method", x.Entry.Backup)
 	}
 	p.operatorInputs(x.Inputs)
+	if o.verbose && len(x.Inputs) > 0 {
+		p.text("Check the app guide and .env.example for input formats.")
+	}
 	if len(x.Secrets) > 0 {
 		if x.FileStatus == catalog.FilesVerified {
 			p.text("Generated secrets")
@@ -285,18 +305,20 @@ func (p printer) preparation(x catalog.Preparation, o options) {
 		if p.guided {
 			return // The catalogue offers the next step in place.
 		}
-		p.text("Keep existing credentials and volumes when migrating.")
+		p.text(missingAppFiles)
 		switch {
 		case o.host != "" || o.all:
-			p.text("On that host, use verify APP to check existing files or prepare APP --plan to preview new files. Use the same catalogue.")
+			p.text("On that host, use resume for saved work or verify APP to check existing files. For a new app, use prepare APP --plan with the same catalogue.")
 		case runtime.GOOS == "linux":
+			p.appReturnHelp()
 			p.next("Check existing files", "sudo", installedCLI, "verify", x.Entry.ID, "--catalog", x.Entry.Root)
 			p.next("Preview files for a new app", "sudo", installedCLI, "prepare", x.Entry.ID, "--catalog", x.Entry.Root, "--plan")
 		default:
 			p.heading("On the Linux Docker host")
-			p.text("Check that the installed CLI reads the same catalogue. From the same revision")
+			p.appReturnHelp()
+			p.text("Compare inputs from the same catalogue revision")
 			p.linuxExample(false, "secrets", "list", x.Entry.ID)
-			p.text("Check existing files without saving a preview")
+			p.text("Check existing files")
 			p.linuxExample(true, "verify", x.Entry.ID)
 			p.text("Preview files for a new app")
 			p.linuxExample(true, "prepare", x.Entry.ID, "--plan")
@@ -314,7 +336,7 @@ func (p printer) operatorInputs(names []string) {
 func (p printer) portainerInputs(app catalog.Preparation) {
 	switch {
 	case app.Handoff != "":
-		p.text("For a new app, load secrets.env privately in Portainer.")
+		p.text("For a new app, load secrets.env privately through Portainer's environment file loader.")
 	case len(app.Inputs) == 0:
 		p.text("Deploy through Portainer.")
 	}

@@ -641,7 +641,7 @@ func (p printer) success(x control.Receipt, o options) {
 		if o.verbose {
 			p.text("Version and file verified on " + x.Host)
 			p.raw(cliupdate.InstalledPath)
-			p.text("Check the previous version offline")
+			p.text("Offline recovery")
 			p.raw("sudo stacksmith-recover")
 		}
 	case x.Action == "uninstall":

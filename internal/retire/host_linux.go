@@ -206,13 +206,16 @@ func (c Change) Apply(ctx context.Context, id string) error {
 		return errOwnership
 	}
 	scheduled := slices.ContainsFunc(c.Services.Schedules, func(u unit) bool { return u.Name == timer })
-	s, release, err := maintenance.LockRetirement(ctx, scheduled)
+	// Repeat the same safety checks with the maintenance lock held.
+	// The first pass has already named each check for the operator.
+	locked := progress.StepsOnly(ctx)
+	s, release, err := maintenance.LockRetirement(locked, scheduled)
 	if err != nil {
 		return err
 	}
 	err = func() error {
 		defer release()
-		fresh, err := inspect(ctx, c.evidence, s, c.Target, id)
+		fresh, err := inspect(locked, c.evidence, s, c.Target, id)
 		if err != nil {
 			return err
 		}

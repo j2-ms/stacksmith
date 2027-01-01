@@ -649,7 +649,9 @@ func (p printer) localExample(o options, name string, args []string, preview boo
 	command, _, _ := strings.Cut(name, " ")
 	if preview {
 		p.heading("Preview on the Linux host")
-		p.text("This saves a private review and stops.")
+		if !o.purge {
+			p.text("This saves a private review and stops.")
+		}
 		p.linuxExample(true, args...)
 		return
 	}
@@ -665,10 +667,15 @@ func (p printer) localExample(o options, name string, args []string, preview boo
 		}
 		if name == "verify" {
 			if len(args) > 1 {
+				p.text(missingAppFiles)
+				if o.verbose {
+					p.appReturnHelp()
+				}
 				return
 			}
 			p.text("From the original catalogue, replace APP with the app ID")
 			p.raw(sudoCLI + "verify APP")
+			p.text(missingAppFiles)
 			if o.verbose {
 				p.appHelp(name)
 			}
@@ -701,9 +708,11 @@ func (p printer) localExample(o options, name string, args []string, preview boo
 const releaseGuide = "https://github.com/j2-ms/stacksmith/blob/main/docs/release.md#"
 
 func (p printer) versionAdvice() {
-	p.text("If you're unsure which version is installed on the Linux host")
+	p.raw("")
+	p.recoveryCheck()
+	p.heading("Check the version on the Linux host")
 	p.raw("stacksmith -v")
-	p.text("On v0.4.0 or earlier, update meant service maintenance. On v0.5.0 or v0.6.0, prepare recovery before the first update.")
+	p.text("Use --version if -v is unavailable. On v0.4.0 or earlier, update meant service maintenance. On v0.5.0 or v0.6.0, prepare recovery before the first update.")
 	p.raw(releaseGuide + "prepare-the-first-update")
 }
 
@@ -723,7 +732,7 @@ func (p printer) updateHelp(o options, name string, t topic, example []string, p
 	} else {
 		p.text(t.effect)
 		if o.tag == "" {
-			p.text("In this build, a routine stable update in a terminal installs without another prompt. Pending work or a recovery tool change needs review. Older updaters still ask.")
+			p.text("In this build a routine terminal update installs without another prompt. Pending work or a recovery tool change needs review. Older updaters still ask.")
 		}
 		p.text("To preview without installing")
 		if name == "update" {
@@ -746,8 +755,6 @@ func (p printer) updateHelp(o options, name string, t topic, example []string, p
 	if !preview {
 		p.text("This updater checks the installed file before reporting the new version.")
 	}
-	p.raw("")
-	p.recoveryCheck()
 	if !o.verbose {
 		return
 	}
@@ -820,11 +827,15 @@ func (p printer) taskAdvice(o options, name string, task []string, preview bool)
 		case name == "uninstall cli":
 			p.text("Check the host and journal for interrupted work. Only after independent reconciliation, repeat --reconciled once per unresolved full ID.")
 		case o.purge && preview:
-			p.text("This preview removes nothing. Check the private inventory under /root. Erasure requires the full review ID and --erase HOST with the exact hostname.")
+			p.text("This preview removes nothing. The printed command with the full review ID and --erase HOST acts immediately. Check the exact hostname.")
 		case o.purge:
 			p.text("In the removal prompt, only erase followed by the exact hostname authorizes erasure. Enter cancels.")
 		}
-		p.raw(removalGuide)
+		if o.purge {
+			p.erasureHelp(o.verbose)
+		} else {
+			p.raw(removalGuide)
+		}
 	case "backup":
 		p.text("Missing settings? Check the expected repository mount and /etc/stacksmith/recovery. Never initialize over a missing or existing backup.")
 		p.raw(recovery.ProvisionGuide)
@@ -842,8 +853,10 @@ func (p printer) taskAdvice(o options, name string, task []string, preview bool)
 			p.heading("To start an approved change over SSH")
 			p.text("Use the same inventory and host as the preview.")
 			p.shell("stacksmith apply --plan ID --host compute --inventory fleet.yml")
+			p.text("Lost the result? Check the journal on the original host. For erasure, use the separate receipt instead. Never replay an approval.")
+		} else {
+			p.erasureHelp(o.verbose)
 		}
-		p.text("If the result is missing, check the original host and journal. Never replay an approval.")
 	case "resume":
 		p.text("Use --verbose to include older records. Type list after viewing a record to see the same choices again.")
 		if o.verbose {

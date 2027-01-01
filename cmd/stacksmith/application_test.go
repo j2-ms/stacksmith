@@ -212,7 +212,8 @@ func TestReadOnlyCatalogueCorrectionAndExistingFiles(t *testing.T) {
 	}
 	check := strings.Index(out.String(), "sudo stacksmith verify demo")
 	preview := strings.Index(out.String(), "sudo stacksmith prepare demo")
-	if check < 0 || check >= preview || runtime.GOOS != "linux" && !strings.Contains(out.String(), "\nstacksmith secrets list demo\n") {
+	saved := strings.Index(out.String(), "\nstacksmith resume\n")
+	if saved < 0 || saved >= check || !strings.Contains(out.String(), "Missing files") || check >= preview || runtime.GOOS != "linux" && !strings.Contains(out.String(), "\nstacksmith secrets list demo\n") {
 		t.Fatal(out.String())
 	}
 }
