@@ -209,16 +209,27 @@ def check_lock(lock):
           "Host lock changed.")
 
 
-def ask(word, *, cancelled=0):
+def ask(word, *, cancelled=0, question="", details=""):
     # No pipes, pasted answers from an earlier question, EOF or default yes.
     if not (os.isatty(3) and sys.stdout.isatty() and sys.stderr.isatty()):
         sys.exit("Use a private terminal to approve this change.")
-    sys.stdout.flush()
-    termios.tcflush(3, termios.TCIFLUSH)
-    print("Type", word, "to continue. Enter cancels.\n> ", end="", flush=True)
-    if os.read(3, 80) != (word + "\n").encode():
-        print("Cancelled. CLI unchanged.")
-        sys.exit(cancelled)
+    while True:
+        if details:
+            print("Type details for paths and checks.")
+        if question:
+            print(question)
+        sys.stdout.flush()
+        termios.tcflush(3, termios.TCIFLUSH)
+        print("Type", word, "to continue. Enter cancels.\n> ", end="", flush=True)
+        answer = os.read(3, 80)
+        if details and answer == b"details\n":
+            print(details)
+            details = ""
+            continue
+        if answer != (word + "\n").encode():
+            print("Cancelled. CLI unchanged.")
+            sys.exit(cancelled)
+        return
 
 
 def probe(path, expected):
@@ -243,17 +254,12 @@ def migrate(data, expected, before, reviewed, directory):
     saved = tool.with_name(tool.name + ".previous-" + before)
     old = protected(tool, private=False)
     if not reviewed:
-        print("Replace the offline recovery tool?")
-        print(tool)
-        print("Keep the verified previous copy at")
-        print(saved)
-        print("New tool SHA-256")
-        print(expected)
-        print("After a disconnect, check earlier updates with")
-        print(command)
+        print("This installer includes a newer stacksmith-recover.")
+        print("Keep the earlier copy and access to past update records.")
+        details = f"Replace\n{tool}\nKeep the verified previous copy at\n{saved}\nNew tool SHA-256\n{expected}"
         # The signed installer must not continue to publish the CLI on no.
         fcntl.flock(directory, fcntl.LOCK_UN)
-        ask("replace", cancelled=1)
+        ask("replace", cancelled=1, question="Replace the recovery tool and continue installation?", details=details)
         fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
     with tempfile.TemporaryDirectory(dir=tool.parent, prefix=".stacksmith-recover.") as temp:
         staged = Path(temp) / tool.name
@@ -489,7 +495,7 @@ def show_copy(saved, backup, info):
     print(saved)
 
 
-def inspect(*, proving=False, history=None, restoring=False):
+def inspect(*, proving=False, history=None):
     protected(reviews, directory=True)
     selected = current
     if history:
@@ -567,15 +573,7 @@ def inspect(*, proving=False, history=None, restoring=False):
     elif status == "applied":
         check(label == "new", "Live file disagrees with the applied receipt.")
         print("Applied receipt reports successful directory sync. No later operation recorded.")
-    if restoring and status == "applied" and not did_restore:
-        print("Metadata unchanged for bootstrap, status, rollout and maintenance settings.")
-        if "serviceSettings" in pointer:
-            print("Also checked Agent and Cloudflare files where present and direct entries in")
-            print("/etc/stacksmith/core")
-            print("/etc/stacksmith/recovery")
-        print("Unchecked: settings contents, deeper folders, other paths, volumes and databases.")
-    else:
-        print("Metadata unchanged for the settings checked. Contents and data unchecked.")
+    print("Metadata unchanged for the settings checked. Contents and data unchecked.")
     if "serviceSettings" not in pointer:
         print("Earlier review. Nested service, backup and credential files were unchecked.")
     if info.get("newerReviews"):
@@ -615,15 +613,18 @@ def inspect(*, proving=False, history=None, restoring=False):
 
 def restore(lock, pointer, info):
     key, saved = info["id"], Path(info["previous"])
-    print("\nPrevious CLI")
-    print(saved)
-    print("Services keep running. Settings, credentials, data and journals stay in place.")
+    print("\nServices keep running. Settings, credentials, data and journals stay in place.")
     print("Continue only if", info["current"], "can read the current settings and data.")
-    print("Restore only Stacksmith", info["current"], "on", info["host"] + "?")
+    details = f"Previous CLI\n{saved}\nChecked metadata for bootstrap, status, rollout and maintenance settings."
+    if "serviceSettings" in pointer:
+        details += ("\nAlso checked Agent and Cloudflare files where present and direct entries in"
+                    "\n/etc/stacksmith/core\n/etc/stacksmith/recovery")
+    details += "\nUnchecked: settings contents, deeper folders, other paths, volumes and databases."
+    question = "Restore only Stacksmith " + info["current"] + " on " + info["host"] + "?"
     # Leave the host available during the decision. Recheck this same lock
     # and every material input when the operator returns.
     fcntl.flock(lock, fcntl.LOCK_UN)
-    ask("restore")
+    ask("restore", question=question, details=details)
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     # Do not accept the approval for different files, work or a new host.
     check_lock(lock)
@@ -830,12 +831,12 @@ def main(args):
             print("No update selected for recovery. A saved review alone cannot confirm an update.")
             print("If you expected a replacement, check the installed file and journal before using the CLI.")
             sys.exit(2)
-        result = inspect(restoring=args == ["restore"])
+        result = inspect()
         check_lock(lock)
         if result and args == ["restore"]:
             restore(lock, *result)
         elif result:
-            print("\nMatch this host and full ID to the saved review. For private paths and hashes")
+            print("\nMatch this host and full ID to the automatically saved review. For private paths and hashes")
             print(command + " export")
             print("After a match, check startup as your usual user")
             print("stacksmith --version" if re.fullmatch(r"v0\.[0-4]\.[0-9]+", result[1]["tag"]) else "stacksmith -v")

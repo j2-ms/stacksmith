@@ -13,7 +13,6 @@ if [[ $mode == install ]] ||
       die 'unsafe recovery staging directory'
     fi
   fi
-  phase 'Preparing stacksmith-recover'
   (
     set -C
     cat > ./stacksmith-recover <<'STACKSMITH_RECOVERY'

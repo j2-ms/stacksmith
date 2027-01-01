@@ -252,7 +252,7 @@ func (c Change) summary() []string {
 		removed = append(removed, "private network")
 	}
 	if c.Services.Filter != nil {
-		removed = append(removed, "Docker filter and socket")
+		removed = append(removed, "Stacksmith Docker filter and its socket")
 	}
 	if c.Target != "services" {
 		removed = append(removed, "Stacksmith CLI")

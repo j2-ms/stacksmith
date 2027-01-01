@@ -790,7 +790,7 @@ class Uninstall(ServerFixture):
         compact = " ".join(before.split())
         for visible in ("Portainer Server", "Traefik routing", "accounts, settings and database",
                         "certificates and private keys", "local work history", "independent backups",
-                        "password separately", "off-host", "without another question"):
+                        "password separately", "off-host", "receipt.json in the same folder", "without another question"):
             self.assertIn(visible, compact)
         for noise in ("SHA-256", "Single-use", "Restarts", str(CORE / ".env"), str(ROOT / "cloudflare-token"),
                       "stacksmith resume", setup_id):

@@ -14,7 +14,7 @@ func TestRemovalSequence(t *testing.T) {
 	}}
 	want := []string{"retirement of " + timer, "retirement of " + observerTimer, "removal of the private TCP 9001 forward",
 		"removal of " + router, "removal of " + agent, "removal of " + agentNet,
-		"removal of the Docker filter and socket", "service retirement and retained volumes",
+		"removal of the Stacksmith Docker filter and its socket", "service retirement and retained volumes",
 		"erasure of " + certVolume, "erasure of the reviewed private files", "absence of the reviewed services and volumes"}
 	for _, target := range []string{"purge", "all", "services"} {
 		c.Target = target

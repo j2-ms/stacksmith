@@ -164,6 +164,9 @@ sys.exit(1 if mode in ("denied", "queued") else 0)
             for stream in term.transcript.values():
                 case.assertNotIn(b"synthetic-answer", stream)
                 case.assertNotIn(b"Single-use plan ID", stream)
+            if sign_in == "denied":
+                case.assertIn(b"sudo stacksmith-recover", term.transcript[term.stderr])
+                case.assertNotIn(b"work", term.transcript[term.stderr])
             term.record("ordinary account, " + sign_in + " sudo")
     # Cancellation interrupts the sign-in, with no fallback or second request.
     with terminal([live, "update"], env, 80, uid=uid) as term:

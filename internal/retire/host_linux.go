@@ -164,7 +164,7 @@ func (c Change) steps(ctx context.Context) []step {
 		add("removal of "+s.Network.Name, func() error { return c.removeNetwork(ctx) })
 	}
 	if s.Filter != nil {
-		add("removal of the Docker filter and socket", func() error {
+		add("removal of the Stacksmith Docker filter and its socket", func() error {
 			if err := s.checkConsumers(ctx, purge); err != nil {
 				return err
 			}

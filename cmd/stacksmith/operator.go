@@ -381,7 +381,25 @@ func (g *guide) requestAccess(o options) error {
 		g.diag.interruptedSession(host, o)
 		return applyFailed
 	}
-	return errors.New("Could not confirm administrator access or completion. If sudo declined the request, ask an administrator on this host. If a change started, check saved work before continuing.")
+	g.diag.warn("Could not confirm administrator access or completion. If sudo refused, ask an administrator.")
+	if !o.preview {
+		switch {
+		case cmd == "update" && target == "cli":
+			g.diag.text("If the update started, check offline before using the CLI")
+			g.diag.raw("sudo stacksmith-recover")
+		case cmd == "uninstall":
+			g.diag.text("If removal started, check the record before continuing")
+			g.diag.raw(removalCheckGuide)
+		case cmd == "work":
+			g.diag.text("For a possible CLI update, check offline first")
+			g.diag.raw("sudo stacksmith-recover")
+			g.diag.text("For a possible removal")
+			g.diag.raw(removalCheckGuide)
+		default:
+			g.diag.text("If a change started, check saved work before continuing.")
+		}
+	}
+	return applyFailed
 }
 
 func (p printer) interruptedSession(host string, o options) {

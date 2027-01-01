@@ -184,10 +184,10 @@ func TestReturnPreservesTheOriginalPlanAndAsksBeforeCheckingAnAgent(t *testing.T
 			t.Fatal(err, rechecks, out.String())
 		}
 		got := strings.Join(strings.Fields(out.String()), " ")
-		if !strings.Contains(got, "Review saved on cedar: "+item.Created.UTC().Format("2 Jan 2006 15:04:05 UTC")) ||
+		if !strings.Contains(got, "setup saved on cedar: "+item.Created.UTC().Format("2 Jan 2006 15:04:05 UTC")) ||
 			strings.Contains(got, "Type back for the list") ||
-			request.Target == "combined" && !strings.Contains(got, "local Agent Docker access") ||
-			request.Target == "server" && !strings.Contains(got, "Portainer direct Docker access") {
+			request.Target == "combined" && !strings.Contains(got, "Combined setup saved") ||
+			request.Target == "server" && !strings.Contains(got, "Server setup saved") {
 			t.Fatal(got)
 		}
 	}

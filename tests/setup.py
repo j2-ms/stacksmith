@@ -957,6 +957,9 @@ class Setup(ServerFixture):
                 term.finish()
                 result = " ".join(term.transcript[term.stdout].decode().split())
                 self.assertIn("Installation hasn't started", result)
+                self.assertIn("Server setup saved on", result)
+                self.assertIn("Portainer will control Docker here.", result)
+                self.assertNotIn("Server setup gives Portainer direct Docker access.", result)
                 self.assertIn("stacksmith setup", result)
                 self.assertNotIn("(hidden)", result)
                 if width == 44:

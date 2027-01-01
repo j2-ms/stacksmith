@@ -204,14 +204,14 @@ func (g *guide) confirmReturn(lines []string, question string) (bool, error) {
 
 func (g *guide) resumeSetup(item control.WorkItem) error {
 	if !item.Created.IsZero() {
-		g.p.field("Review saved on "+item.Host, item.Created.UTC().Format("2 Jan 2006 15:04:05 UTC"))
-	}
-	if item.Action == "init" {
-		if item.Target == "combined" {
-			g.p.text("Combined setup gives a local Agent Docker access.")
-		} else {
-			g.p.text("Server setup gives Portainer direct Docker access.")
+		role := "Agent"
+		if item.Action == "init" {
+			role = "Server"
+			if item.Target == "combined" {
+				role = "Combined"
+			}
 		}
+		g.p.field(role+" setup saved on "+item.Host, item.Created.UTC().Format("2 Jan 2006 15:04:05 UTC"))
 	}
 	if item.UsesCustomConfig() {
 		return g.openWork(control.WorkReport{Host: item.Host, Items: []control.WorkItem{item}}, item)
@@ -220,7 +220,6 @@ func (g *guide) resumeSetup(item control.WorkItem) error {
 		var view bytes.Buffer
 		p := g.p
 		p.out = &view
-		p.title("Saved Agent setup on " + item.Host)
 		p.text("The Agent would let " + item.Target + " manage Docker on this host.")
 		return g.offerRecheck(&view, item, false)
 	}

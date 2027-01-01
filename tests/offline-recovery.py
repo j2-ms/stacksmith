@@ -80,7 +80,7 @@ def broken_cli(case, row):
         for expected in ("Installed file matches " + row["tag"], "Recovery copy matches " + row["current"],
                          "Metadata unchanged", "No later operation recorded", "Contents and data unchecked",
                          "service health unchecked", "settings and data before restoring",
-                         "Match this host and full ID to the saved review", "private paths and hashes", "sudo stacksmith-recover export"):
+                         "Match this host and full ID to the automatically saved review", "private paths and hashes", "sudo stacksmith-recover export"):
             case.assertIn(expected, output)
         # Multiple previews can name the same pair of versions. Keep the
         # selected ID on screen and the exact file evidence in its export.
@@ -114,11 +114,18 @@ def broken_cli(case, row):
             case.assertIn("Type restore", prompt)
             case.assertIn("Services keep running", prompt)
             if modern:
-                case.assertIn(row["previous"], prompt)
+                case.assertNotIn(row["previous"], prompt)
+                case.assertIn("Type details", prompt)
                 case.assertIn("Continue only if " + row["current"], prompt)
                 case.assertIn("Restore only Stacksmith " + row["current"] + " on " + row["host"], prompt)
-                case.assertIn("Unchecked: settings contents", prompt)
+                case.assertIn("Contents and data unchecked.", prompt)
                 case.assertNotIn("stacksmith-recover export", prompt)
+                if answer == "\n":
+                    term.send("details\nrestore\n")
+                    detail = term.expect("> ")
+                    case.assertIn(row["previous"], detail)
+                    case.assertIn("Unchecked: settings contents", detail)
+                    case.assertIn("Restore only Stacksmith " + row["current"], detail)
             term.send(answer)
             term.finish()
     case.assertEqual({path: identity(path) for path in paths}, original)
@@ -475,15 +482,25 @@ def migrate_reinstall(case, published, target):
             term.expect("Type install")
             term.send("install\n")
             decision = term.expect("> ")
-            for expected in (str(helper), str(earlier), digest(new_tool), "Type replace"):
+            for expected in ("newer stacksmith-recover", "Replace the recovery tool", "Type details", "Type replace"):
                 case.assertIn(expected, decision)
+            case.assertNotIn(digest(new_tool), decision)
+            case.assertNotIn(str(earlier), decision)
+            if answer == "\n":
+                term.send("details\nreplace\n")
+                details = term.expect("> ")
+                for expected in (str(helper), str(earlier), digest(new_tool), "Type replace"):
+                    case.assertIn(expected, details)
             term.send(answer)
             if answer != "replace\n":
                 term.finish(1)
                 case.assertEqual(identity(helper), before)
                 case.assertFalse(earlier.exists() or live.exists())
+                if answer == "\n":
+                    term.record("reinstall, inspect and decline recovery tool replacement")
             else:
                 term.finish()
+                term.record("reinstall, accept recovery tool replacement")
     case.check_live(target)
     case.assertEqual(digest(earlier), digest(original_tool))
     case.assertEqual(digest(helper), digest(new_tool))
