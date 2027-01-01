@@ -586,6 +586,9 @@ func (g *guide) recheckPlan(item control.WorkItem) error {
 			return applyFailed
 		}
 		g.diag.warn("Cannot resume this plan. No change started.")
+		if g.diag.prerequisites(err, g.defaults.verbose) {
+			return applyFailed
+		}
 		g.diag.detail(err.Error())
 		if matches && errors.Is(err, plan.ErrChanged) && item.Action == "join" && setupChoice(item) && x.Request.Config == item.Config {
 			// Setup would select the same unused plan again. A named

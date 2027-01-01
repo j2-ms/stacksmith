@@ -215,6 +215,35 @@ os.execv(args[0], args)
         self.both("adopt", "--plan")
         self.assertFalse((MOCK / "actions").exists())
 
+    def test_missing_docker_and_return(self):
+        terminal.Walkthrough.catalogue_app(MOCK, "demo", "CONTACT")
+        prepare = ("prepare", "demo", "--catalog", MOCK, "--plan")
+        missing = MOCK / "inventory-unavailable"
+        missing.touch()
+        for args in (prepare, ("adopt", "--plan"), ("backup", "demo", "--plan"),
+                     ("upgrade", "--plan"), ("init", "filter", "--plan"),
+                     ("restore", "demo", "--plan"), ("recover", "demo@" + ID, "--plan"),
+                     ("maintenance", "install", "--plan"), ("egress", "init", "--plan")):
+            for verbose, run in enumerate(self.both(*args, codes=(1,))):
+                self.assertEqual(run.stdout, "")
+                self.assertIn("container list could not be read", run.stderr)
+                self.assertIn("Check that Docker is running", run.stderr)
+                self.assertIn("\nsudo stacksmith status\n", run.stderr)
+                self.assertEqual("/var/run/docker.sock" in run.stderr, bool(verbose))
+                self.assertNotIn("inventory required", run.stderr)
+            self.assertEqual(self.command(*args, code=1)["error"]["message"],
+                             "complete local Linux Docker inventory required")
+        self.assertFalse(any(STATE.glob("plans/*.json")))
+        for run in self.both("status", codes=(2,)):
+            self.assertIn("Docker inventory unavailable", run.stdout)
+        missing.unlink()
+        for run in self.both("status", codes=(0, 2)):
+            self.assertNotIn("Docker inventory unavailable", run.stdout)
+        for run in self.both(*prepare):
+            self.assertIn("No file changes needed", run.stdout)
+            self.assertNotRegex(run.stdout, "apply --plan|resume")
+        self.assertFalse(JOURNAL.exists() or (MOCK / "actions").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

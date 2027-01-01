@@ -36,17 +36,28 @@ type operation struct {
 	run    func() error
 }
 
+// InventoryError keeps the original machine diagnostic. A local operator can
+// distinguish unavailable Docker from a changing or partially observed host.
+type InventoryError struct {
+	Host, OS        string
+	Seen            int
+	Issues          []string
+	RecoveryPending bool
+}
+
+func (*InventoryError) Error() string { return "complete local Linux Docker inventory required" }
+
 func prepare(ctx context.Context, s discovery.Snapshot, r plan.Request, current string) (operation, error) {
 	// Server readiness reports incomplete inventory alongside any known
 	// conflicts and refuses planning before reading bootstrap credentials.
 	server := r.Action == "init" && (r.Target == "server" || r.Target == "combined")
+	pending := len(s.Maintenance.Pending) > 0 || slices.Contains(s.Issues, "maintenance.journal-unreadable")
 	if s.OS != "linux" || !s.Docker && !server && !r.PausesMaintenance() {
-		return operation{}, errors.New("complete local Linux Docker inventory required")
+		return operation{}, &InventoryError{Host: s.Host, OS: s.OS, Seen: len(s.Containers), Issues: s.Issues, RecoveryPending: pending}
 	}
 	// Restore and recover only stage private archives for isolated verification.
 	// A timer-only pause can prevent another run during recovery. It never
 	// invokes the service, writes updater state or resolves the transaction.
-	pending := len(s.Maintenance.Pending) > 0 || slices.Contains(s.Issues, "maintenance.journal-unreadable")
 	if pending && !r.PausesMaintenance() && r.Action != "restore" && r.Action != "recover" {
 		return operation{}, errors.New("resolve maintenance recovery before further operations. Preserve the private journal, images and rollback containers")
 	}
@@ -421,6 +432,7 @@ type Receipt struct {
 	StoppedBefore string `json:"stoppedBefore,omitempty"`
 	// Local follow-up instructions only. Keep paths out of receipts and audit.
 	RecoveryToolChanged bool                 `json:"-"`
+	NoChangesNeeded     bool                 `json:"-"`
 	Catalogs            []string             `json:"-"`
 	Application         *catalog.Preparation `json:"-"`
 	Bootstrap           base.FollowUp        `json:"-"`
@@ -706,6 +718,7 @@ func Apply(ctx context.Context, id, version string, requestedUpdate bool) (Recei
 		return rec, errors.New("Cannot confirm the host clock. Check it before continuing.")
 	}
 	rec = Receipt{SchemaVersion: 1, ID: id, Action: p.Request.Action, Target: p.Request.Target, Host: p.Host, Status: "started", Time: approvedAt, Catalogs: p.Request.Catalogs}
+	rec.NoChangesNeeded = len(p.Impact.Result()) != 0
 	if c, ok := op.inputs.(base.Change); ok {
 		rec.Bootstrap = c.FollowUp()
 		rec.Bootstrap.PasswordEntered = entered

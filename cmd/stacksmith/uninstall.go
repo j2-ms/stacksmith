@@ -216,6 +216,11 @@ func (p printer) removalReceipt(x control.Receipt, verbose bool) {
 		p.title(x.Host + p.sep() + "Removed the CLI only.")
 		p.text("Services, settings, schedules, backups and history remain.")
 	case "services":
+		if x.NoChangesNeeded {
+			p.title(x.Host + p.sep() + "No managed services needed removal.")
+			p.text("The CLI and retained data stay here.")
+			return
+		}
 		p.title(x.Host + p.sep() + "Removed the reviewed services. The CLI remains.")
 	case "all":
 		p.title(x.Host + p.sep() + "Removed the reviewed services and CLI.")

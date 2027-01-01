@@ -144,8 +144,58 @@ func (p printer) checkOutcome(r control.Receipt, id string) {
 	}
 }
 
+// Used for a direct request, a guided task and rechecking saved work.
+// After dispatch the operation result and recovery instructions take priority.
+func (p printer) prerequisites(err error, verbose bool) bool {
+	if _, attempted := errors.AsType[*control.ApplyError](err); attempted {
+		return false
+	}
+	if blocked, ok := errors.AsType[*base.ReadinessError](err); ok {
+		p.title("Installation blocked")
+		p.readinessChecks(blocked.Report, verbose)
+		return true
+	}
+	gap, ok := errors.AsType[*control.InventoryError](err)
+	if !ok {
+		return false
+	}
+	if gap.OS != "linux" {
+		p.text("Run this task on the Linux host you want to manage.")
+		return true
+	}
+	p.title(gap.Host + p.sep() + "Docker check incomplete")
+	var causes []string
+	for _, issue := range gap.Issues {
+		if strings.HasPrefix(issue, "docker.") {
+			if message := coverageGap(issue); message != "" && !slices.Contains(causes, message) {
+				p.text(message)
+				causes = append(causes, message)
+			}
+		}
+	}
+	if len(causes) == 0 {
+		p.text("Cannot confirm which containers are present.")
+	}
+	if len(causes) == 1 && slices.Contains(gap.Issues, "docker.inventory-changed") {
+		p.text("Wait for container changes to finish.")
+	} else {
+		p.text(dockerAccessAdvice)
+		if verbose {
+			p.raw("/var/run/docker.sock")
+		}
+	}
+	if verbose && gap.Seen > 0 {
+		p.text(containersSeen(gap.Seen))
+	}
+	if gap.RecoveryPending {
+		p.warn("Maintenance recovery is unresolved. " + pendingMaintenanceAdvice)
+	}
+	p.next("Recheck the host", "sudo", installedCLI, "status")
+	return true
+}
+
 func (p printer) failure(o options, err error) {
-	if p.filterProblem(err) {
+	if p.filterProblem(err) || p.prerequisites(err, o.verbose) {
 		return
 	}
 	args := o.args
@@ -618,9 +668,14 @@ func (p printer) review(x plan.Plan, o options) {
 		return
 	}
 	if o.host != "" && len(x.Impact.Changes) == 0 && len(x.Impact.Restarts) == 0 && !x.Impact.BackupRequired {
+		if x.Request.Action == "init" && x.Request.Target == "filter" {
+			p.next("Test the socket on "+x.Host+" without another question. Its service may start", o.command("apply", "--plan", x.ID)...)
+			return
+		}
 		// A remote plan does not carry local evidence of completion.
 		// Neither assume success nor suggest starting unspecified work.
-		p.text("No changes listed. Check the saved review on " + o.host + " before deciding.")
+		p.text("No changes listed. Check the saved review on " + o.host + " before deciding")
+		p.raw(sudoCLI + "work " + x.ID)
 		return
 	}
 	if o.host == "" && len(x.Request.Reconciled) == 0 && !(x.Request.Action == "maintenance" && strings.HasPrefix(x.Request.Target, "agent-v")) {
@@ -699,7 +754,12 @@ func (p printer) success(x control.Receipt, o options) {
 		p.title(x.Host + p.sep() + "Scheduled maintenance enabled")
 		p.next("Check active work and the next run", o.command("status")...)
 	case x.Action == "adopt":
-		p.title(x.Host + p.sep() + "Saved and verified " + taskName(x.Action, x.Target))
+		if o.host != "" || x.NoChangesNeeded {
+			// The remote receipt does not say which baselines already matched.
+			p.title(x.Host + p.sep() + "Verified " + taskName(x.Action, x.Target))
+		} else {
+			p.title(x.Host + p.sep() + "Saved and verified " + taskName(x.Action, x.Target))
+		}
 	case x.Action == "prepare":
 		if x.Application == nil {
 			p.title(x.Host + p.sep() + "Preparation complete for " + x.Target)
