@@ -16,7 +16,7 @@ under the operator's control. No credentials go into the inventory.
 
 Each selected inventory name must be the exact hostname returned by
 `stacksmith discover`, with role `agent`. Use distinct addresses. The
-remote installation needs this Core CLI with version-specific rollout
+remote installation needs the Stacksmith CLI with version-specific rollout
 support, a recognized standalone agent, and an inactive, disabled updater
 configured for the same HTTPS server. The coordinator and agents need
 synchronized clocks. A combined server and local agent stay outside this

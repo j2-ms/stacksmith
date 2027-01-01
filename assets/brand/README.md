@@ -1,96 +1,20 @@
-# Stacksmith brand
+# Stacksmith in Portainer
 
-Three slabs, stacked: compose files layered into one forged system. Together they read as an anvil. The top slab glows **Ember** because that's where the work happens.
+The [j2.ms brand repository](https://github.com/j2-ms/brand) holds the
+logos and social preview. See [Stacksmith artwork](https://github.com/j2-ms/brand/tree/main/stacksmith)
+for icon sizes, colors and design tokens. Update artwork there first.
 
-## Files
+[PortainerLogo](../../brand.go) embeds [the dark logo](logo/stacksmith-lockup-on-dark.svg)
+at build time. Neither the build nor Portainer needs to fetch artwork.
+This copy matches [the SVG in brand at 1487af4](https://github.com/j2-ms/brand/blob/1487af44b72650e4203cc31372481bb97dbc82fe/marks/stacksmith-lockup-on-dark.svg).
 
-| Folder | File | Use |
-| --- | --- | --- |
-| `logo/` | `stacksmith-lockup.svg` / `-on-dark.svg` / `-mono.svg` | Primary horizontal lockup |
-| | `stacksmith-lockup-stacked.svg` / `-on-dark.svg` / `-mono.svg` | Narrow or square spaces |
-| | `stacksmith-mark.svg` / `-on-dark.svg` / `-mono.svg` | Mark on its own |
-| | `stacksmith-wordmark.svg` | Wordmark only, `currentColor` |
-| `icon/` | `app-icon.svg`, `app-icon-512.png`, `app-icon-192.png` | App / PWA / avatar (Iron tile) |
-| | `app-icon-ember.svg` | Alternate on an Ember tile |
-| | `apple-touch-icon.png` | 180 × 180 home-screen icon |
-| | `favicon.svg`, `favicon.ico`, `favicon-32.png`, `favicon-16.png` | Browser tab |
-| `social/` | `social-preview.png` | GitHub social preview, 1280 × 640 |
-| `tokens/` | `tokens.css`, `tokens.json` | Colors, type, spacing, radius |
+To update it, copy the [latest SVG](https://github.com/j2-ms/brand/blob/main/marks/stacksmith-lockup-on-dark.svg)
+unchanged, update the revision above and [check both views](../../CONTRIBUTING.md#safe-tests).
 
-The wordmark is outlined, so the SVGs render without the font installed. The `-mono` files use `currentColor` and take the color of the surrounding text.
+New Server and combined installations use the transparent logo in the
+155 × 55 sidebar slot. The 240 px sign-in view keeps its dark tile in
+both themes.
 
-## The mark
-
-- Drawn on a 64-unit grid. Slabs are 10 units tall with 4-unit gaps. The horn tapers over 14 units, and the heel has the one 5-unit radius.
-- **The middle slab is the axis.** On its own (icons, stacked lockup) the mark is centered on the middle slab, never on the wider face.
-- **In horizontal lockups the mark sits tight to the wordmark.** The gap is 0.3 × the mark's width, measured from the heel.
-- Clear space: one slab height on every side. Minimum size: mark 16 px, lockup 80 px wide.
-- Below 24 px use the favicon cut (`favicon.svg`), drawn on a 16 px grid so every edge lands on a whole pixel.
-- Don't recolor the slabs individually, add effects, rotate, or set the wordmark in another font.
-
-## Color
-
-Mostly Iron, one hot spot. Ember is the only brand accent: primary actions, focus, the mark. Status colors only show service state.
-
-| Iron | | Ember | | Status | |
-| --- | --- | --- | --- | --- | --- |
-| 50 | `#F6F7F9` | 100 | `#FFE6D5` | Healthy | `#1F9D63` |
-| 100 | `#ECEEF2` | 400 | `#FF8641` | Warning | `#E0A100` |
-| 200 | `#D8DCE3` | **500** | **`#F2610F`** | Error | `#E5484D` |
-| 300 | `#B6BCC8` | 600 | `#C9470A` | Info | `#3D8BFD` |
-| 400 | `#8E96A6` | 700 | `#B23E06` | | |
-| 500 | `#687183` | | | | |
-| 600 | `#4A5261` | | | | |
-| 700 | `#323844` | | | | |
-| 800 | `#22262E` | | | | |
-| 900 | `#16191F` | | | | |
-| 950 | `#0E1014` | | | | |
-
-Ember 500 is too light for text on white. Use Ember 700 for links and text on light backgrounds, and Iron 900 text on Ember fills.
-
-## Typography
-
-| Role | Family | Weights |
-| --- | --- | --- |
-| Display, headings, wordmark | Space Grotesk | 500, 700 |
-| Body and UI | Inter | 400, 500, 600 |
-| Code, hostnames, env vars, labels | JetBrains Mono | 400, 500 |
-
-All three are open source (SIL OFL) and on Google Fonts. Scale: display 64/68, h1 44/48, h2 32/38, h3 24/30, body 16/26, small 14/22, code 14/22, label 12/16 uppercase +0.08em.
-
-## Spacing and shape
-
-- 4 px base: 4, 8, 12, 16, 24, 32, 48, 64, 96.
-- Radius: `sm` 3 (inputs, tags), `md` 6 (buttons, code), `lg` 10 (cards, panels), `pill` (status only).
-- Depth comes from 1 px borders and the Iron ramp, not shadows. Controls are 44 px tall.
-
-## Portainer
-
-New Server and combined installations use [one SVG](../../brand.go) for both views. The sidebar supplies the clear space around the transparent lockup. At sign-in the original dark tile keeps the artwork legible in either theme.
-
-Adoption and CLI updates leave the mounted `/etc/stacksmith/core/stacksmith.svg` in place. Replacing that file changes the service configuration checksum. Review any pending service upgrade again after such a change.
-
-## Using it
-
-Logo in a Markdown file, switching with the reader's theme:
-
-```html
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/brand/logo/stacksmith-lockup-on-dark.svg">
-  <img alt="Stacksmith" src="assets/brand/logo/stacksmith-lockup.svg" height="48">
-</picture>
-```
-
-Tokens in a web UI:
-
-```html
-<link rel="stylesheet" href="assets/brand/tokens/tokens.css">
-<style>
-  body { background: var(--ss-ground); color: var(--ss-text); font: var(--ss-type-body); }
-  .primary { background: var(--ss-accent); color: var(--ss-on-accent); border-radius: var(--ss-radius-md); }
-</style>
-```
-
-Role variables (`--ss-ground`, `--ss-surface`, `--ss-border`, `--ss-text`, `--ss-text-muted`, `--ss-accent`, `--ss-accent-text`, `--ss-on-accent`) switch automatically for dark mode, or force a theme with `data-theme="light|dark"` on `<html>`.
-
-Set `social/social-preview.png` under the repository's **Settings › General › Social preview**.
+Adoption and CLI updates leave `/etc/stacksmith/core/stacksmith.svg` in
+place. Replacing the mounted file changes the service configuration
+checksum. Review any pending service upgrade again after such a change.

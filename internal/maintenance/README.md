@@ -1,10 +1,10 @@
 # Maintenance ownership
 
 The original Python implementation, service and timer from catalogue commit
-`1bb1153` are embedded as source in `assets/`. Core inserts a policy extension
+`1bb1153` are embedded as source in `assets/`. Stacksmith inserts a policy extension
 before Python's main entry point. It uses the original lock, transaction
 journal, per-container identity checks, health checks and scoped rollback.
-A script checksum distinguishes Core installations from the original.
+A script checksum distinguishes Stacksmith installations from the original.
 The script and unit files on existing hosts are never rewritten.
 
 [Upgrade this host](#upgrade-this-host) · [Check scheduling](../../docs/operators.md#will-maintenance-run-again) · [Pause and resume](#pause-and-resume) · [Retire a legacy updater](#retire-a-legacy-updater)
@@ -150,12 +150,12 @@ service stayed up.
   disabled timer and protected configuration. It runs preflight and never
   pulls or replaces an image. Failed installation may leave files for
   inspection. Resolve any partially installed files before retrying.
-- `enable` is separate approval for the exact Core service and timer.
+- `enable` is separate approval for the exact Stacksmith service and timer.
   It runs preflight before enabling the daily 04:00 UTC timer with up to
   15 minutes jitter. A missed persistent run may start immediately.
-- `disable` pauses the recognized Core or legacy timer. It leaves any
+- `disable` pauses the recognized Stacksmith or legacy timer. It leaves any
   running service, failure evidence and recovery journals in place.
-- `maintenance update` and the earlier `plan update` preview check the configured core Traefik project and/or standalone
+- `maintenance update` and the earlier `plan update` preview check the configured Traefik project and/or standalone
   Portainer Agent. The agent follows the running server's stable numeric
   version. A server-only installation needs no local agent. The operation
   preserves Portainer Server even when an existing legacy timer allows
@@ -180,7 +180,7 @@ a different major version. Record the image digests and check compatibility
 before bootstrap. Pinned Compose projects require manual image management.
 
 Use the normal CLI plan and approval controls for all actions. Before
-installing, check for custom schedulers under other names. Core cannot
+installing, check for custom schedulers under other names. Stacksmith cannot
 identify arbitrary automation by intent. It does not synchronize unrelated
 jobs or run a fleet rollout. A successful local agent health check is not
 proof of an authenticated Portainer connection.
@@ -204,8 +204,10 @@ sudo stacksmith status
 sudo stacksmith maintenance disable --plan
 ```
 
-Review the host, **Core** or **legacy** identity and the exact
-`stacksmith-maintenance.timer`. Withhold approval to leave the timer alone.
+Check the host and the label before `stacksmith-maintenance.timer` in
+the plan. `Core` means Stacksmith installed the timer. `legacy` identifies
+the original updater. If the owner is unclear, withhold approval and
+check with the host owner.
 Only after approval, run the displayed apply command with the full plan ID.
 Apply rechecks the script, protected configuration, both unit files,
 systemd's loaded definitions, dependencies and boot link. A modified unit,
@@ -227,8 +229,9 @@ fresh plan.
 
 To resume, wait for current work to finish, resolve pending recovery and
 review the failure history. Check current backup and workload compatibility.
-For Core, request a separate `maintenance enable --plan`. For a recognized
-legacy job, only its owner should re-enable the original timer after
+For a verified Stacksmith installation, request a separate
+`maintenance enable --plan`. For a job marked `legacy`, only its
+owner should re-enable the original timer after
 separate approval. Review its policy first, especially any automatic
 Portainer upgrade without a backup. A [persistent timer](https://www.freedesktop.org/software/systemd/man/latest/systemd.timer.html#Persistent=)
 can start a missed run immediately. Confirm the new next run and check for
@@ -310,9 +313,10 @@ a trusted nonredirecting HTTPS Portainer status endpoint. Agent updates
 require the running standalone container named `portainer_agent`, a
 `portainer/agent:X.Y.Z` image, bind mounts only, and TCP 9001 on IPv4
 loopback. Preserve Tailscale forwarding and the same-host management network.
-Core updates require a protected, root-owned Compose project, private
-`.env`, matching service hashes and only Portainer and Traefik in that
-project. An unrecognized or unsafe legacy installation remains observable
+Updates to Portainer Server and Traefik require a protected, root-owned
+Compose project with a private `.env` and matching service hashes. Only
+Portainer and Traefik may be in that project.
+An unrecognized or unsafe legacy installation remains observable
 but cannot be mutated through this adapter.
 
 Inspect service outcomes with `systemctl status stacksmith-maintenance.service`

@@ -1,15 +1,18 @@
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/brand/logo/stacksmith-lockup-on-dark.svg">
-  <img alt="Stacksmith" src="assets/brand/logo/stacksmith-lockup.svg" height="56">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/j2-ms/brand/main/marks/stacksmith-lockup-on-dark.svg">
+  <img alt="" src="https://raw.githubusercontent.com/j2-ms/brand/main/marks/stacksmith-lockup.svg" height="56">
 </picture>
 
-# Stacksmith Core
+# Stacksmith
 
 Stacksmith helps you run Docker apps on your own Linux host. It sets up
 **Portainer** so you can deploy and manage apps in a browser, and **Traefik**
 so you can reach them over HTTPS. The CLI handles the Docker network,
 Compose files and service checks. Later you can use it to back up Portainer,
 upgrade services or connect another host.
+
+[Install the CLI](#install-the-cli) · [Set up Portainer](#sign-in-to-portainer) ·
+[Resume setup or inspect a host](#already-running-containers)
 
 <a id="first-five-minutes"></a>
 
@@ -75,6 +78,10 @@ it separately in Portainer.
 
 [Walk through setup](docs/bootstrap.md#guided-server-setup) ·
 [Connect to an existing Portainer](docs/bootstrap.md#join-an-agent)
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/j2-ms/brand/main/covers/stacksmith.jpg" width="576" alt="Stacksmith by j2.ms. Run Docker apps on your own Linux server. At dusk a ginger cat inspects three small computers stacked by the window.">
+</p>
 
 ## Already running containers?
 
@@ -207,6 +214,6 @@ For an existing project, [record a baseline](docs/operators.md#baseline-a-host) 
 
 ## License
 
-Stacksmith Core is licensed under the [Apache License, Version 2.0](LICENSE). See [NOTICE](NOTICE) for third-party licenses and attribution. The separate application catalogue, container images and external tools retain their own terms.
+Stacksmith is licensed under the [Apache License, Version 2.0](LICENSE). See [NOTICE](NOTICE) for third-party licenses and attribution. The separate application catalogue, container images and external tools retain their own terms.
 
 Run `stacksmith licenses` to read both files offline, or `stacksmith licenses --json` for machine-readable output. Each [signed release](docs/release.md) also provides both files for review before installation.

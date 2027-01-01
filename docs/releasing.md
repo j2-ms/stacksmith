@@ -1,4 +1,4 @@
-# Publishing Stacksmith Core
+# Publishing Stacksmith
 
 For maintainers. For installation, upgrades, rollback and removal, use the [operator guide](release.md).
 
@@ -22,7 +22,7 @@ Ship trial support through a regular stable release first. A trial requires an i
 
 **Repository protections.** Restrict write access and review the workflow and verifier. Before the first release, check the effective [tag rules](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets) and [release immutability](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases) in repository settings. Allow delegates to create `v*` tags while restricting updates, force pushes and deletion. Enable immutable releases where available. The workflow cannot prevent changes between checks or detect every deletion and recreation. It does not configure these protections.
 
-1. Set `tag` and `commit` from the approval record. Confirm the full commit is still the tip of `main` and its **Core** push run passed. Check for an existing release or draft before tagging. Never move or reuse a release tag.
+1. Set `tag` and `commit` from the approval record. Confirm the full commit is still the tip of `main` and the [CI workflow](../.github/workflows/ci.yml) passed on that push. Check for an existing release or draft before tagging. Never move or reuse a release tag.
 2. Create a lightweight tag on that exact commit. This Bash example uses GitHub CLI and jq. It stops on a conflicting branch or an existing tag. Creating the tag does not start publication.
 
 ```bash
@@ -46,7 +46,7 @@ Ship trial support through a regular stable release first. A trial requires an i
 ```
 
 3. Stop if any check failed. A signed annotated tag is also supported when GitHub verifies the signature and the tag directly names the approved commit. Always supply the **commit SHA** as `reviewed_commit`. The workflow pins the exact Git object behind the tag and rechecks it and the current `main` tip before signing and again before publication.
-4. For a **new stable release**, dispatch **Release Core** from the exact tag. Before signing, the build fetches the launcher's public README URL and compares the bytes with `scripts/start` from the approved commit. Core CI checks that file against the pins in both guides. If the download fails or differs, stop and check the URL, tag and pins. The following command authorizes signing, public transparency logging and immediate stable publication.
+4. For a **new stable release**, dispatch [the release workflow](../.github/workflows/release.yml) from the exact tag. Before signing, the build fetches the launcher's public README URL and compares the bytes with `scripts/start` from the approved commit. CI checks that file against the pins in both guides. If the download fails or differs, stop and check the URL, tag and pins. The following command authorizes signing, public transparency logging and immediate stable publication.
 
 ```bash
 gh workflow run release.yml --repo j2-ms/stacksmith --ref "$tag" \
@@ -156,9 +156,9 @@ Use the clean tagged source on Linux with Go 1.27.5. The workflow rebuilds with 
 
 When changing Go or dependencies, review the licenses and update `NOTICE` with the applicable texts and attributions. [The license check](../tests/verify-licenses.py) covers the Apache text, the Go toolchain, YAML, [j2-ms/cli v0.1.1](https://github.com/j2-ms/cli/tree/dd36dd9acbd0a893b5abd8b73efeaf50f31ac9dd) and `golang.org/x/text` v0.37.0 for both architectures. The shared CLI uses the same Apache license text as Stacksmith. The check compares both files byte for byte and checks the attribution in `NOTICE`. Review the exact module revisions in [go.mod](../go.mod) and their checksums in [go.sum](../go.sum).
 
-Core CI runs actionlint and ShellCheck. `python3 tests/docs.py` renders the operator introduction and checks links without publishing. `go test -count=1 ./tests` parses the release workflow and exercises its Bash checks with jq and simulated GitHub responses. `bash tests/verify-release.sh` exercises installer policy and tampering checks offline.
+CI runs actionlint and ShellCheck. `python3 tests/docs.py` renders the operator introduction and checks links without publishing. `go test -count=1 ./tests` parses the release workflow and exercises its Bash checks with jq and simulated GitHub responses. `bash tests/verify-release.sh` exercises installer policy and tampering checks offline.
 
-On native AMD64 and ARM64 runners, [Core CI](../.github/workflows/ci.yml) rebuilds each published release with Go 1.27.5. It compares the installer and both Linux executables with the published SHA-256 digests, plus LICENSE and NOTICE from v0.2.0 onward. Keep these builds on their original toolchain when updating Go. Verify the commit and asset digests independently before adding a release.
+On native AMD64 and ARM64 runners, [the CI workflow](../.github/workflows/ci.yml) rebuilds each published release with Go 1.27.5. It compares the installer and both Linux executables with the published SHA-256 digests, plus LICENSE and NOTICE from v0.2.0 onward. Keep these builds on their original toolchain when updating Go. Verify the commit and asset digests independently before adding a release.
 
 | Published source | Expected files |
 | --- | --- |

@@ -6,7 +6,7 @@ Place `stacksmith.yml` next to `docker-compose.yml` and `.env.example` under a s
 
 Start in a reviewed application catalogue checkout. For example, if the
 descriptor is `paperless/stacksmith.yml`, start in the folder containing
-`paperless`. Stacksmith Core and the catalogue are separate checkouts.
+`paperless`. Stacksmith and the catalogue are separate checkouts.
 
 ```sh
 stacksmith catalog

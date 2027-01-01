@@ -219,9 +219,11 @@ Type **pause** when offered to review stopping future runs, or request a preview
 sudo stacksmith maintenance disable --plan
 ```
 
-Verify the host, timer and owner. After an approved pause, check `status` again and on the next boot. Expect **disabled**, **inactive** and **No next run scheduled**.
+Verify the host and the label before `stacksmith-maintenance.timer` in the plan. `Core` means Stacksmith installed the timer. `legacy` identifies the original updater. Only its owner should re-enable it.
 
-Review any pending transaction or unreadable journal with the owner. **resume** requires a verified Core installation and separate approval. A missed run can start immediately. See [pause and resume](../internal/maintenance/README.md#pause-and-resume) or [retire a legacy updater](../internal/maintenance/README.md#retire-a-legacy-updater).
+After an approved pause, check `status` again and on the next boot. Expect **disabled**, **inactive** and **No next run scheduled**.
+
+Review any pending transaction or unreadable journal with the owner. **resume** requires a verified Stacksmith installation and separate approval. A missed run can start immediately. See [pause and resume](../internal/maintenance/README.md#pause-and-resume) or [retire a legacy updater](../internal/maintenance/README.md#retire-a-legacy-updater).
 
 ## Upgrade services once
 
@@ -242,7 +244,7 @@ Replacing Portainer Server requires a verified backup under 24 hours old for the
 
 1. Confirm a fresh [backup and isolated restore](../internal/recovery/README.md), with independent recovery credentials, image digests, mount inventory and application exports. An existing updater can still replace the server without that check.
 2. Identify every scheduler. Inspect external jobs, Portainer polling, timer calendars, script digest, previous result and transaction state. Keep a single owner for each update. Stop for any pending transaction. Retain the old project, journals and known-good images.
-3. If root runs Compose from a writable working tree, treat control of that tree as privileged. Prepare a protected copy outside user-writable ancestors during a separate approved window. Preserve the project name, exact revision, environment, relative paths and file order. Check rendered mounts, networks and service hashes privately before changing references. Never recursively change ownership on a live application directory. Core refuses unsafe privileged operations.
+3. If root runs Compose from a writable working tree, treat control of that tree as privileged. Prepare a protected copy outside user-writable ancestors during a separate approved window. Preserve the project name, exact revision, environment, relative paths and file order. Check rendered mounts, networks and service hashes privately before changing references. Never recursively change ownership on a live application directory. Stacksmith refuses unsafe privileged operations.
 4. For existing Traefik deployments, prepare the [filter](bootstrap.md#filter-only-and-partial-failures) before switching the socket. Restrict admin clients and allow only the required status checks. Check DNS, TLS, dashboard denial and Portainer access from the expected devices. For each Agent confirm whether host filesystem management is needed before removing a writable root bind. Preserve the local server-to-agent network.
 5. Verify [updater compatibility](../internal/maintenance/README.md). Check the Server and any local Agent after the host upgrade. For other machines, use the existing Agent timers or a [coordinated rollout](../internal/rollout/README.md) with competing timers disabled. Verify a low-impact remote canary in Portainer before expanding.
 6. Migrate application stacks one project at a time. Follow the catalogue migration guide before changing any tracked branch. A project redeploy can change networks and listener behavior. Rehearse rollback with isolated data.

@@ -26,8 +26,8 @@ stacksmith init server --check
 The check reads no bootstrap settings or credentials, saves no plan and starts or stops no service. It never requests administrator access. If your account cannot see a resource, it remains **unchecked**. An administrator can repeat the check. Planning repeats it before setup. Use `stacksmith doctor` for the health of an existing installation.
 
 - Even with no containers, the volumes `stacksmith_traefik-certificates` and `stacksmith_portainer-data` or the network `stacksmith_management` may still exist. Preserve them and establish ownership before any migration.
-- Traefik needs TCP 80 and 443 on the Server's Tailscale IPv4 and `127.0.0.2`, plus `127.0.0.2:8082` for health checks. Core briefly binds and releases each address without listening or connecting. A wildcard or dual-stack listener that occupies the address blocks setup. A listener on a different specific address can coexist.
-- Core also checks Docker's published ports and Traefik labels, Tailscale Serve, maintenance and reserved paths. Docker wildcard publications are treated conservatively even when a host listener is absent. Planning checks any additional ports required by the selected role or access policy.
+- Traefik needs TCP 80 and 443 on the Server's Tailscale IPv4 and `127.0.0.2`, plus `127.0.0.2:8082` for health checks. Stacksmith briefly binds and releases each address without listening or connecting. A wildcard or dual-stack listener that occupies the address blocks setup. A listener on a different specific address can coexist.
+- Stacksmith also checks Docker's published ports and Traefik labels, Tailscale Serve, maintenance and reserved paths. Docker wildcard publications are treated conservatively even when a host listener is absent. Planning checks any additional ports required by the selected role or access policy.
 
 The report lists all **blocked** resources and **unchecked** evidence. Add `--verbose` to include clear checks. Exit 0 means local checks passed at that moment. Exit 2 means at least one check was blocked or unchecked. Exit 1 means the request failed. Planning and apply refuse conflicts or incomplete evidence with exit 1.
 
@@ -54,7 +54,7 @@ The same address may appear on multiple lines. Expect just one distinct IPv4, he
 
 In both cases enter **`admin.example.net`** for `server`, joining Agents, HTTPS and the certificate. Traefik requests that name via ACME DNS-01. The host record just supplies the address. Check whether publishing the hostname and address in DNS and the name in certificate transparency logs is appropriate for your environment.
 
-Give each router its own [Cloudflare API token](https://go-acme.github.io/lego/dns/cloudflare/#api-tokens) with **Zone / Zone / Read** and **Zone / DNS / Edit** for only the zones it manages. Keep it out of command arguments, Git, history, recordings and support transcripts. Core checks the input format locally. The token's permissions and certificate issuance remain unverified until deployment.
+Give each router its own [Cloudflare API token](https://go-acme.github.io/lego/dns/cloudflare/#api-tokens) with **Zone / Zone / Read** and **Zone / DNS / Edit** for only the zones it manages. Keep it out of command arguments, Git, history, recordings and support transcripts. Stacksmith checks the input format locally. The token's permissions and certificate issuance remain unverified until deployment.
 
 ## Guided Server setup
 
@@ -127,11 +127,11 @@ email: ops@example.net
 adminAccess: loopback
 ```
 
-Core puts Portainer's login and API on a dedicated [Traefik entry point](https://doc.traefik.io/traefik/reference/install-configuration/entrypoints/#asdefault) at `127.0.0.1:9443` and [allows only the loopback source](https://doc.traefik.io/traefik/reference/routing-configuration/http/middlewares/ipallowlist/). Local processes can reach it. **Check every existing local proxy, tunnel and forward before approval.** The shared app listener at TCP 443 carries only the restricted Portainer status route for the Server and any `agentIPs`. Apps keep their own routes.
+Stacksmith puts Portainer's login and API on a dedicated [Traefik entry point](https://doc.traefik.io/traefik/reference/install-configuration/entrypoints/#asdefault) at `127.0.0.1:9443` and [allows only the loopback source](https://doc.traefik.io/traefik/reference/routing-configuration/http/middlewares/ipallowlist/). Local processes can reach it. **Check every existing local proxy, tunnel and forward before approval.** The shared app listener at TCP 443 carries only the restricted Portainer status route for the Server and any `agentIPs`. Apps keep their own routes.
 
-For remote login, your own policy must restrict a private TCP forward from the Server's Tailscale IPv4 on **9443** to `127.0.0.1:9443`. Pass TLS through unchanged. Use `https://admin.example.net:9443` for the browser and any authorized rollout coordinator. Leave public forwarding off. Without a forward there is no remote management path through Core. Anyone allowed through a forward can reach login and the API. Core neither provisions the forward nor reads, verifies or edits your external policy. No identity tags, policy credentials or admin device list are needed.
+For remote login, your own policy must restrict a private TCP forward from the Server's Tailscale IPv4 on **9443** to `127.0.0.1:9443`. Pass TLS through unchanged. Use `https://admin.example.net:9443` for the browser and any authorized rollout coordinator. Leave public forwarding off. Without a forward there is no remote management path through Stacksmith. Anyone allowed through a forward can reach login and the API. Stacksmith neither provisions the forward nor reads, verifies or edits your external policy. No identity tags, policy credentials or admin device list are needed.
 
-These restrictions protect the routes Core creates. Trust and isolate the host and its Docker administrators. Keep unrelated containers off `stacksmith_management`. A container on that bridge can reach the backend directly.
+These restrictions protect the routes Stacksmith creates. Trust and isolate the host and its Docker administrators. Keep unrelated containers off `stacksmith_management`. A container on that bridge can reach the backend directly.
 
 Both modes apply only to new installations. Editing bootstrap inputs, adopting or replacing the CLI does not reconfigure live routes. Preserve existing routes and plan any migration separately.
 
@@ -162,7 +162,7 @@ In device mode, expect HTTP 200 for the allowed sign-in page and status, and an 
 | Permitted administrator | Trusted HTTPS reaches login on the chosen endpoint. A protected operation still requires authentication. |
 | Another device allowed to use an app | The app still works. The device cannot reach the Portainer login or API, including through the app listener. |
 | Status-only peer | GET `https://admin.example.net/api/status` works. The login page, other API paths and POST to the status path stay denied. |
-| Revoked administrator | After withdrawing access in your policy and closing existing connections, try again. Login and management API access must fail. Verify unrelated app access again. No Core list changes are needed in loopback mode. |
+| Revoked administrator | After withdrawing access in your policy and closing existing connections, try again. Login and management API access must fail. Verify unrelated app access again. In loopback mode, you don't need to update an access list in Stacksmith. |
 
 ### Change or revoke device access
 
