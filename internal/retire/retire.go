@@ -261,7 +261,7 @@ func (c Change) summary() []string {
 		kept = append(kept, "Stacksmith CLI")
 	}
 	if c.Record.Role == "agent" || c.Record.Role == "combined" {
-		handoffTasks = append(handoffTasks, "Agent registration and shared access")
+		handoffTasks = append(handoffTasks, "Agent registration and shared access with the Portainer administrator")
 	}
 	if c.Target == "purge" {
 		for _, v := range c.Record.Volumes {

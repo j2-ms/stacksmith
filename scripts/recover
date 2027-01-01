@@ -573,6 +573,13 @@ def inspect(*, proving=False, history=None):
     elif status == "applied":
         check(label == "new", "Live file disagrees with the applied receipt.")
         print("Applied receipt reports successful directory sync. No later operation recorded.")
+    if status == "applied" and info["current"] in ("v0.7.0", "v0.7.1"):
+        # A lost migration reply can leave this update selected for
+        # rollback even though the installed helper is already newer.
+        info["keptTool"] = digest(tool, True)
+        if info["keptTool"] and info["keptTool"] not in previous_tools:
+            print(info["current"], "does not recognize the installed recovery tool.")
+            print("That version blocks CLI updates and erasure. Keep the tool for offline recovery.")
     print("Metadata unchanged for the settings checked. Contents and data unchecked.")
     if "serviceSettings" not in pointer:
         print("Earlier review. Nested service, backup and credential files were unchecked.")

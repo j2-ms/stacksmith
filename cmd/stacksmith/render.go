@@ -241,6 +241,10 @@ func (p printer) failure(o options, err error) {
 		p.inventoryFailure(failure)
 		return
 	}
+	if errors.Is(err, cliupdate.ErrRecoverySetup) || errors.Is(err, plan.ErrChanged) {
+		p.detail(err.Error())
+		return
+	}
 	if errors.Is(err, cliupdate.ErrInstallation) {
 		p.text(explanation(err.Error()))
 		p.heading("Check which copy runs on this Linux host")
@@ -350,7 +354,7 @@ func (p printer) detail(s string) {
 		return
 	}
 	// Keep copyable, locally supplied commands on one logical line.
-	if strings.HasPrefix(s, "/") || strings.HasPrefix(s, "IRON_PROXY_") || s == "sudo stacksmith-recover" || s == "sudo stacksmith-recover export" || s == "sudo stacksmith egress verify --plan" {
+	if strings.HasPrefix(s, "/") || strings.HasPrefix(s, "IRON_PROXY_") || s == sudoCLI+"work" || s == "sudo stacksmith-recover" || s == "sudo stacksmith-recover export" || s == "sudo stacksmith egress verify --plan" {
 		p.raw(s)
 		return
 	}

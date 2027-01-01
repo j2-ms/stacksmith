@@ -62,7 +62,7 @@ func (c *Change) PrepareRecovery(ctx context.Context, id string) error {
 	if !c.checkRecovery(ctx, "--arm") {
 		// Even an existing tool can write history and select this review
 		// before a late sync or read-back fails.
-		return fmt.Errorf("%w Check offline recovery with sudo stacksmith-recover and compare the private review.", ErrRecoverySetup)
+		return fmt.Errorf("%w Check offline recovery against the private review.\nsudo stacksmith-recover", ErrRecoverySetup)
 	}
 	return nil
 }

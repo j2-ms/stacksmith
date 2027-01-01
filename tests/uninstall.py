@@ -831,6 +831,29 @@ class Uninstall(ServerFixture):
             self.assertIn("Stopping and removing", phases)
             self.assertIn("Erasing the reviewed data", phases)
 
+    def test_published_purge_conversation(self):
+        # Retain the complete earlier experience on the same fake Server,
+        # including progress on stderr. Only the installed client changes.
+        setup, _, _ = self.installed_server()
+        self.addCleanup(CLI.unlink, missing_ok=True)
+        shutil.copyfile("/fixture/stacksmith-v0.7.1", CLI)
+        self.assertEqual(self.command("--version")["version"], "v0.7.1")
+        env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "TERM": "dumb"}
+        with Terminal([CLI, *PURGE], env, 44) as term:
+            term.finish()
+            term.record("published v0.7.1 purge preview", PRIVATE)
+            preview = term.transcript[term.stdout].decode()
+            self.assertFalse((MOCK / "actions").exists())
+            saved, = [p for p in PLANS.glob("*.json") if p.stem != setup]
+            review = json.loads(saved.read_bytes())
+            self.assertEqual(review["host"], socket.gethostname())
+            self.assertIn("apply --plan " + saved.stem + " --erase " + review["host"], preview)
+        with Terminal([CLI, "apply", "--plan", saved.stem, "--erase", review["host"]], env, 44) as term:
+            term.finish()
+            term.record("published v0.7.1 purge apply", PRIVATE)
+            self.assertIn(saved.stem, term.transcript[term.stdout].decode())
+        self.assertFalse(CLI.exists() or JOURNAL.exists())
+
     def test_purge_conversation_narrow(self):
         self.check_purge_conversation(44)
 
@@ -884,7 +907,7 @@ class Uninstall(ServerFixture):
             term.finish()
             term.record("Agent erasure preview before disconnect", PRIVATE)
             preview = term.transcript[term.stdout].decode()
-            self.assertIn("Agent", preview)
+            self.assertIn("Agent registration and shared access with the Portainer administrator", " ".join(preview.split()))
             command = preview.splitlines()[-1]
             self.assertRegex(command, r"^sudo stacksmith apply --plan [a-f0-9]{64} --erase " + re.escape(socket.gethostname()) + "$")
             args = command.split()[2:]

@@ -309,8 +309,8 @@ def already_current(case, tag):
     case.assertFalse(any(state.glob("plans/*.json")) or journal.exists() or case.prev.exists())
 
 
-def retained_tool(case):
-    target = helper.with_name(helper.name + ".previous-" + digest(original_tool))
+def retained_tool(case, previous=original_tool):
+    target = helper.with_name(helper.name + ".previous-" + digest(previous))
     case.addCleanup(target.unlink, missing_ok=True)
     return target
 
@@ -385,9 +385,8 @@ def migrate_update(case, published, current, successor):
     case.assertEqual(case.cli("update", "cli", "--plan")["request"]["tag"], successor)
 
 
-def migrate_interrupted(case, published, current):
-    first = prepare_first(case, published)
-    earlier = retained_tool(case)
+def interrupted_install(case, first, previous):
+    earlier = retained_tool(case, previous)
     original = identity(live)
     traffic = identity(requests)
     # The fixture bind mount belongs to the CI runner. Stage exactly the
@@ -431,8 +430,8 @@ exec(compile(source.read_text().split("<<'PY'\n")[1].split("\nPY\n")[0], str(sou
             term.expect("> ")
             term.send("replace\n")
             term.finish(1)
-        case.assertEqual(digest(earlier), digest(original_tool))
-        case.assertEqual(digest(helper), digest(original_tool if point == "before" else new_tool))
+        case.assertEqual(digest(earlier), digest(previous))
+        case.assertEqual(digest(helper), digest(previous if point == "before" else new_tool))
         case.assertEqual(identity(live), original)
         case.assertEqual(json.loads(run(case, "export")), first)
         out = run(case)
@@ -441,8 +440,49 @@ exec(compile(source.read_text().split("<<'PY'\n")[1].split("\nPY\n")[0], str(sou
             case.assertIn(first["previous"], run(case, "history", first["id"]))
             case.assertIn(first["id"], out)
             case.assertIn("sudo stacksmith-recover export", out)
-            case.assertIn("Earlier review", out)
+            case.assertEqual("Earlier review" in out, previous == original_tool)
     case.assertEqual(identity(requests), traffic)
+    return original
+
+
+def migrate_published(case, published, native, current):
+    # A v0.7.x updater installs its own helper. If the *next* migration
+    # loses its reply, the old update can still be selected for rollback.
+    previous = fixture / "recover-v2"
+    shutil.copy(fixture / published / native, live)
+    case.prev = live.with_name("stacksmith.previous-" + digest(live))
+    case.check_live(published)
+    with case.terminal([live, "update"]) as term:
+        case.assertIn("[y/N]", term.question())
+        term.send("y\n")
+        term.finish()
+    case.check_live(current)
+    case.assertEqual(digest(helper), digest(previous))
+    first = json.loads(run(case, "export"))
+    original = interrupted_install(case, first, previous)
+    warning = published + " does not recognize the installed recovery tool."
+    case.assertIn(warning, run(case))
+    with case.terminal([helper, "restore"]) as term:
+        decision = term.question()
+        case.assertIn(warning, decision)
+        case.assertIn("blocks CLI updates and erasure", decision)
+        term.send("\n")
+        term.finish()
+        term.record("restore after interrupted migration from v0.7.1, decline")
+    case.assertEqual(identity(live), original)
+    with case.terminal([helper, "restore"]) as term:
+        case.assertIn(warning, term.question())
+        term.send("restore\n")
+        term.finish()
+    case.check_live(published)
+    case.assertEqual(digest(helper), digest(new_tool))
+    case.assertIn(warning, run(case))
+    case.assertIn("recovery", case.cli("update", "cli", ok=False)["error"]["message"])
+
+
+def migrate_interrupted(case, published, current):
+    first = prepare_first(case, published)
+    original = interrupted_install(case, first, original_tool)
     case.check_live(current)
     # A new preview during the decision introduces a compatibility warning
     # for this earlier reader. Recheck without treating a draft as a start.
@@ -768,7 +808,7 @@ def failures(case, old):
                 diagnostic = " ".join(term.transcript[term.stderr].decode().split())
                 case.assertIn("CLI was not replaced", diagnostic)
                 case.assertIn("records may have changed", diagnostic)
-                case.assertIn("sudo stacksmith-recover", diagnostic)
+                case.assertIn("\nsudo stacksmith-recover\n", term.transcript[term.stderr].decode().replace("\r", ""))
                 case.assertNotIn("Change did not start", diagnostic)
                 term.record("existing recovery tool cannot confirm the review")
         case.assertEqual(before, identity(live))

@@ -23,6 +23,9 @@ make service removal the right first step.
 For erasure, use the [independent record](#save-an-independent-record).
 The local journal can be gone even when the result is uncertain.
 
+**Removing an Agent?** [Agree on detachment and shared access](#hand-off-dependencies)
+with the Portainer administrator before stopping it.
+
 If removal stops at **Check who installed the filter**, [check the setup
 record](#check-who-installed-the-filter) before trying another command.
 Erasure requires the same ownership checks.

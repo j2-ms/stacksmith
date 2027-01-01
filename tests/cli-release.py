@@ -407,6 +407,9 @@ class Release(unittest.TestCase):
     def test_offline_migration_conflicts_and_lost_install_reply(self):
         self.offline_case("migrate_interrupted", candidate, new)
 
+    def test_offline_restore_after_migrating_the_v071_helper(self):
+        self.offline_case("migrate_published", "v0.7.1", native, new)
+
     def test_reinstall_retains_and_migrates_the_earlier_helper_only_on_approval(self):
         self.offline_case("migrate_reinstall", candidate, old)
 
@@ -1926,7 +1929,7 @@ exec /usr/bin/sync "$@"
             term.finish(1)
             reason = " ".join(term.transcript[term.stderr].decode().split())
             self.assertIn("now affects other saved work", reason)
-            self.assertIn("sudo stacksmith work", reason)
+            self.assertIn("\nsudo stacksmith work\n", term.transcript[term.stderr].decode().replace("\r", ""))
             self.assertNotIn("effects or recovery requirements", reason)
             term.record("different saved release during a decision")
         self.assertFalse(helper.exists() or self.prev.exists())

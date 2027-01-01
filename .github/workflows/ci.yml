@@ -150,6 +150,7 @@ jobs:
           cp "$RELEASES/v1.2.4/$binary" "$fixture/stacksmith"
           cp "$RELEASES/v0.5.0/$binary" "$fixture/stacksmith-v0.5.0"
           cp "$RELEASES/v0.6.0/$binary" "$fixture/stacksmith-v0.6.0"
+          cp "$RELEASES/v0.7.1/$binary" "$fixture/stacksmith-v0.7.1"
           cp tests/{readiness,setup,terminal,uninstall}.py "$fixture/"
           cp -R internal/base/assets "$fixture/assets"
           # Only this network namespace may bind the simulated Tailscale address.

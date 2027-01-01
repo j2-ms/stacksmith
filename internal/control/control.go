@@ -624,7 +624,7 @@ func revalidate(ctx context.Context, id, version string) (plan.Plan, operation, 
 			case c.AddsRecoveryTool(p.Impact):
 				return p, operation{}, fmt.Errorf("This update now needs to install or replace stacksmith-recover. %w", plan.ErrChanged)
 			case len(c.Affected) > 0 && p.Impact.Recovery != fresh.Impact.Recovery && slices.Equal(p.Impact.Changes, fresh.Impact.Changes):
-				return p, operation{}, fmt.Errorf("This update now affects other saved work. Check it with sudo stacksmith work. %w", plan.ErrChanged)
+				return p, operation{}, fmt.Errorf("This update now affects other saved work. %w\nsudo stacksmith work", plan.ErrChanged)
 			}
 		}
 		return p, operation{}, e
