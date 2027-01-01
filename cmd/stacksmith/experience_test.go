@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/j2-ms/stacksmith/internal/catalog"
+	"github.com/j2-ms/stacksmith/internal/cliupdate"
 	"github.com/j2-ms/stacksmith/internal/control"
 	"github.com/j2-ms/stacksmith/internal/discovery"
 	"github.com/j2-ms/stacksmith/internal/fleet"
@@ -523,6 +524,19 @@ func TestFirstSignInHelpExplainsDnsAccessAndScriptAlternatives(t *testing.T) {
 			if !strings.Contains(got, part) {
 				t.Errorf("%s missing %s", flags, part)
 			}
+		}
+	}
+}
+
+func TestUnexpectedExecutableOffersAnIndependentCheck(t *testing.T) {
+	for _, width := range []int{20, 44, 80} {
+		var out bytes.Buffer
+		p := printer{out: &out, width: width, ascii: true, executable: func() string { return "/private/other-cli" }}
+		p.failure(options{args: []string{"upgrade"}}, cliupdate.ErrInstallation)
+		got := out.String()
+		if !strings.Contains(got, "\ntype -a stacksmith\nls -ld / /usr /usr/local /usr/local/bin /usr/local/bin/stacksmith\n") ||
+			strings.Contains(got, "/private/") || strings.Contains(got, "--help") {
+			t.Errorf("unexpected copy at %d columns: %s", width, got)
 		}
 	}
 }

@@ -127,6 +127,8 @@ sys.exit(1 if mode in ("denied", "queued") else 0)
         message = b" ".join(term.transcript[term.stderr].split())
         case.assertIn(b"protected installation at /usr/local/bin/stacksmith", message)
         case.assertIn(b"parent directories must be owned by root", message)
+        case.assertIn(b"type -a stacksmith", message)
+        case.assertIn(b"ls -ld / /usr /usr/local /usr/local/bin /usr/local/bin/stacksmith", message)
         case.assertNotIn(bytes(other), message)
     for args in (["update", "--json"], ["update", "cli", "--json"], ["upgrade", "--plan", "--json"]):
         result = subprocess.run([live, *args], capture_output=True, env=env, user=uid, group=uid, extra_groups=[])

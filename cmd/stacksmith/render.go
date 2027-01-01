@@ -206,6 +206,13 @@ func (p printer) failure(o options, err error) {
 		p.inventoryFailure(failure)
 		return
 	}
+	if errors.Is(err, cliupdate.ErrInstallation) {
+		p.text(explanation(err.Error()))
+		p.title("Check the installation on this Linux host")
+		p.raw("type -a stacksmith")
+		p.raw("ls -ld / /usr /usr/local /usr/local/bin " + cliupdate.InstalledPath)
+		return
+	}
 	if errors.Is(err, cliupdate.ErrVerification) {
 		p.text(explanation(err.Error()))
 		return
