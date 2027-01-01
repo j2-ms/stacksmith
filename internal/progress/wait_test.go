@@ -9,8 +9,8 @@ import (
 
 func TestWaitOnlyNamesSlowAttendedPhases(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		got := ""
-		verbose := With(t.Context(), func(s string) { got += s })
+		got := make(chan string, 5)
+		verbose := With(t.Context(), func(s string) { got <- s })
 		quiet := StepsOnly(verbose)
 		ctx, cancel := context.WithCancel(quiet)
 		defer cancel()
@@ -22,8 +22,8 @@ func TestWaitOnlyNamesSlowAttendedPhases(t *testing.T) {
 		time.Sleep(time.Second)
 		cancel()
 		fast()
-		if got != "" {
-			t.Fatal(got)
+		if len(got) != 0 {
+			t.Fatalf("early progress: %s", <-got)
 		}
 		time.Sleep(time.Second)
 		synctest.Wait()
@@ -31,8 +31,8 @@ func TestWaitOnlyNamesSlowAttendedPhases(t *testing.T) {
 		explained()
 		pipe()
 		interrupted()
-		if got != "slow" {
-			t.Fatal(got)
+		if len(got) != 1 || <-got != "slow" {
+			t.Fatal("only the slow attended phase should report progress")
 		}
 	})
 }

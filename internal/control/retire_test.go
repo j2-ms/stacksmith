@@ -447,3 +447,25 @@ func TestAfterRecoverySetupNeverPromisesAnUntouchedHost(t *testing.T) {
 		}
 	}
 }
+
+func TestReturningToInterruptedCLIPreparation(t *testing.T) {
+	previous := "/usr/local/bin/stacksmith.previous-" + strings.Repeat("a", 64)
+	p := plan.New(time.Now(), plan.Request{Action: "update", Target: "cli"}, discovery.Snapshot{Host: "cedar"}, nil,
+		plan.Impact{Recovery: "Restore from " + previous})
+	start := Receipt{SchemaVersion: 1, ID: p.ID, Action: "update", Target: "cli", Host: p.Host, Status: "started", Time: p.Created, Previous: previous}
+	end := start
+	end.Status, end.StoppedBefore = "failed", "dispatch"
+	read := func(path string) ([]byte, error) {
+		switch path {
+		case plans + "/" + p.ID + ".json":
+			return []byte(line(t, p)), nil
+		case plans + "/" + p.ID + ".used":
+			return []byte(line(t, start)), nil
+		}
+		return nil, os.ErrNotExist
+	}
+	item, _ := inspectItem(p.ID, journalRecord{start: &start, final: &end}, true, p.Created, true, read)
+	if item.Status != "failed" || !strings.Contains(item.Explanation, beforeReplacement) || strings.Contains(item.Explanation, "No host action") {
+		t.Fatal(item)
+	}
+}

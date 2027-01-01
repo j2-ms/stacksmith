@@ -35,7 +35,8 @@ func TestStableUpdateHelpShowsConsequencesBeforeTheExample(t *testing.T) {
 				}
 				at = i
 			}
-			if !strings.Contains(got, "\nstacksmith -v\n") || !strings.Contains(got, "\nsudo stacksmith-recover\n") || !strings.Contains(plain, "keep running") {
+			if !strings.Contains(got, "\nstacksmith -v\n") || !strings.Contains(got, "\nsudo stacksmith-recover\n") ||
+				!strings.Contains(got, "\nstacksmith resume\n") || !strings.Contains(plain, "keep running") {
 				t.Fatal(line, got)
 			}
 			if strings.HasPrefix(line, "plan ") {

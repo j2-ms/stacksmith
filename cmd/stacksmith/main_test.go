@@ -163,6 +163,9 @@ func TestWorkstationHelpSeparatesLocalChecksFromLinuxSetup(t *testing.T) {
 		if rowsUsed(text, width) > 23 || strings.Contains(text, "./probe setup") {
 			t.Fatalf("workstation help at %d: %s", width, text)
 		}
+		if width >= 44 && (!strings.Contains(text, "stacksmith upgrade --plan") || !strings.Contains(text, "./probe update --help")) {
+			t.Fatal(text)
+		}
 		for _, example := range []string{"stacksmith status", "stacksmith doctor", "stacksmith setup", "./probe --help --verbose"} {
 			if !strings.Contains(text, "\n  "+example) {
 				t.Fatalf("missing %s at %d: %s", example, width, text)

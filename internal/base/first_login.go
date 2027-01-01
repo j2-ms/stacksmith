@@ -63,7 +63,7 @@ func FirstPasswordFor(ctx context.Context, p plan.Plan) (bool, error) {
 
 func checkSeparatePassword(ctx context.Context, token string) error {
 	if chosen, ok := ctx.Value(passwordKey{}).(firstPassword); ok && bytes.Equal(chosen.value, bytes.TrimSpace([]byte(token))) {
-		return errors.New("Choose a separate temporary password for Portainer. No installation started.")
+		return errors.New("Choose a separate temporary password for Portainer.")
 	}
 	return nil
 }

@@ -741,6 +741,11 @@ func (p printer) updateHelp(o options, name string, t topic, example []string, p
 	} else if name == "update cli" {
 		p.text("Use --tag TAG --commit SHA for a stable release with an approved 40-character commit, or --candidate TAG for one trial. Both need a separate decision.")
 	}
+	p.text("To return to a saved preview")
+	p.raw("stacksmith resume")
+	if !preview {
+		p.text("This updater checks the installed file before reporting the new version.")
+	}
 	p.raw("")
 	p.recoveryCheck()
 	if !o.verbose {
@@ -791,8 +796,11 @@ func (p printer) taskAdvice(o options, name string, task []string, preview bool)
 		if name == "upgrade" && !preview {
 			p.text("Omit --plan to decide about restarts after the review.")
 		}
-		if name == "upgrade" && o.verbose {
-			p.text("A missing backup can block the upgrade. You can still see the proposed restarts. Routine maintenance leaves Portainer Server alone.")
+		if name == "upgrade" {
+			if o.verbose {
+				p.text("A missing backup can block the upgrade. You can still see the proposed restarts.")
+			}
+			p.text("For routine maintenance of Traefik or the Agent only")
 			p.raw("stacksmith maintenance update --plan")
 		}
 	case "maintenance", "status":

@@ -660,7 +660,6 @@ class Setup(ServerFixture):
                     term.process.send_signal(answer)
                 elif answer == "same":
                     term.send(SECRET + "\n")
-                    term.expect("separate temporary", error=True)
                 elif answer == "changed":
                     # Use a real occupied port in this offline fixture. Even
                     # after y, another check under the lock must precede use.
@@ -673,6 +672,11 @@ class Setup(ServerFixture):
                     code = 0
                 if code is not None:
                     term.finish(code)
+                if answer == "same":
+                    failure = " ".join(term.transcript[term.stderr].decode().split())
+                    self.assertIn("Choose a separate temporary password for Portainer.", failure)
+                    self.assertEqual(failure.count("did not start"), 1)
+                    self.assertNotIn("No installation started", failure)
                 self.assertTrue(termios.tcgetattr(term.stdout)[3] & termios.ECHO)
                 self.assertFalse((ROOT / "core").exists() or any((STATE / "plans").glob("*.used")))
                 self.assertEqual((CONFIG.read_bytes(), TOKEN.read_bytes()), settings)

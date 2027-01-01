@@ -133,7 +133,8 @@ Tailscale networking can still provide private browser and Agent access.
 ### Update or remove the CLI
 
 If you’re unsure which version is installed, run `stacksmith -v` on the
-Linux host. **On v0.4.0 or earlier, bare `update` runs service
+Linux host (`stacksmith --version` on clients without `-v`).
+**On v0.4.0 or earlier, bare `update` runs service
 maintenance.** Use the [older instructions](docs/release.md#update-the-cli).
 
 **On v0.5.0 or v0.6.0**, [prepare the first update](docs/release.md#prepare-the-first-update)

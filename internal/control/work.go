@@ -319,7 +319,11 @@ func inspectItem(id string, entry journalRecord, journalKnown bool, now time.Tim
 		}
 		if entry.final.StoppedBefore != "" {
 			item.StoppedBefore = entry.final.StoppedBefore
-			item.Explanation = stopExplanation(item.StoppedBefore) + " Plan consumed. Do not replay."
+			reason := stopExplanation(item.StoppedBefore)
+			if item.Action == "update" && item.Target == "cli" && item.StoppedBefore == "dispatch" {
+				reason = beforeReplacement
+			}
+			item.Explanation = reason + " Plan consumed. Do not replay."
 			if item.retiredServices() {
 				item.Explanation = retainedAfterRetirement + " " + item.Explanation
 			}

@@ -68,12 +68,16 @@ func (p printer) gettingStarted(workstation bool) {
 		// Keep the full index copyable and avoid repeating the path.
 		if len(p.invocation("stacksmith --help --verbose"))+2 > p.width {
 			sections = append(sections, cli.Section{Title: "On this workstation", Text: []string{
-				"Use status --help for SSH or catalog search TERM in an app checkout.",
+				"status --help (SSH), update --help (CLI)",
+				"Find apps with catalog search TERM.",
 			}})
+			sections = append(sections, p.commands("All commands", task("--help --verbose", "")))
 		} else {
 			sections = append(sections, p.commands("On this workstation",
 				task("status --help", "Check installed hosts over SSH"),
-				task("catalog search TERM", "Find an app in a local checkout")))
+				task("catalog search TERM", "Find an app in a local checkout"),
+				task("update --help", "How to update only the CLI"),
+				task("--help --verbose", "All commands")))
 		}
 	} else {
 		sections = append(sections, host.commands("Maintain this host",
@@ -81,8 +85,8 @@ func (p printer) gettingStarted(workstation bool) {
 			task("update", "Install the latest stable CLI"),
 			task("resume", "Return to saved work"),
 			task("uninstall", "Review what to remove or keep")))
+		sections = append(sections, p.commands("All commands", task("--help --verbose", "")))
 	}
-	sections = append(sections, p.commands("All commands", task("--help --verbose", "")))
 	p.sections(sections...)
 	p.text("Help -h or --help. Version -v or --version.")
 }
