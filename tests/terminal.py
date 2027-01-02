@@ -367,8 +367,9 @@ sys.exit(2)
                 plain = " ".join(result.split())
                 for part in ("lost", "empty", "compute", "urgent", "Public Agent access", "web", "api",
                              "Container is unhealthy", "Maintenance journal", "No Docker inventory evidence",
-                             "1 failed, 3 partial, 0 succeeded"):
+                             "1 failed, 3 partial"):
                     self.assertIn(part, plain)
+                self.assertNotIn("0 succeeded", plain)
                 self.assertIn(str(inventory), result)
                 self.assertEqual(len(self.log.read_text().splitlines()), 4)
                 self.assertNotIn("\x1b", result)
@@ -902,7 +903,8 @@ sys.exit(2)
                 self.assertEqual(second["exitCode"], 1)
                 self.assertIn("unexpected response", second["error"])
             else:
-                self.assertIn("1 failed, 1 partial, 0 succeeded", result.stdout)
+                self.assertIn("1 failed, 1 partial", result.stdout)
+                self.assertNotIn("0 succeeded", result.stdout)
                 self.assertIn("compute: Health", result.stdout)
                 self.assertNotIn("unrelated", result.stdout)
 

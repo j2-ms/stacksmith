@@ -151,8 +151,14 @@ func (p printer) fleetReport(rows []fleet.Result, o options, interrupted bool) {
 	if !single && (task != "export" || interrupted || p.guided) {
 		p.inventorySource(o)
 	}
-	if !single && (interrupted || totals[0]+totals[1] > 0) {
-		p.field("Requests", fmt.Sprintf("%d failed, %d partial, %d succeeded", totals[0], totals[1], totals[2]))
+	if !single && len(rows) > 0 && (interrupted || totals[0]+totals[1] > 0) {
+		var parts []string
+		for i, status := range []string{"failed", "partial", "succeeded"} {
+			if totals[i] > 0 {
+				parts = append(parts, checkCount(status, totals[i]))
+			}
+		}
+		p.field("Requests", strings.Join(parts, ", "))
 	}
 	if task == "export" && !interrupted {
 		p.warn("Export incomplete. Keep the existing inventory.")

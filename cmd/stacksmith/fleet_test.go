@@ -176,7 +176,7 @@ func TestFleetOutputAgreesWithExit(t *testing.T) {
 	t.Setenv("STACKSMITH_TEST_ROW_alpha", "0"+string(app))
 	t.Setenv("STACKSMITH_TEST_ROW_beta", "0"+strings.Replace(string(app), "demo", "PRIVATE", 1))
 	t.Setenv("STACKSMITH_TEST_ROW_gamma", "0"+strings.Replace(string(app), "/srv/catalogue", "/PRIVATE", 1))
-	run("verify demo --catalog /srv/catalogue --fleet", 1, []int{0, 1, 1}, "2 failed, 0 partial, 1 succeeded", "Verified private settings file", "DEMO_DIR", "Deployment and runtime health unchecked")
+	run("verify demo --catalog /srv/catalogue --fleet", 1, []int{0, 1, 1}, "2 failed, 1 succeeded", "Verified private settings file", "DEMO_DIR", "Deployment and runtime health unchecked")
 	run("verify --catalog /srv/catalogue demo --host alpha", 0, []int{0}, "alpha", "Verified private settings file", "owner 1000:1001")
 	t.Setenv("STACKSMITH_TEST_ROW_beta", `1{"schemaVersion":1,"error":{"code":"operation.failed","message":"PRIVATE"}}`)
 	run("verify demo --host beta", 1, []int{1}, "Application files unverified", "Deployment and runtime health unchecked.")
