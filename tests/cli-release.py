@@ -710,6 +710,11 @@ class Release(unittest.TestCase):
         self.assertIn("Refusing a downgrade", self.cli("update", "cli", ok=False)["error"]["message"])
         self.publish(old)
         self.assertIn("No newer version", self.cli("update", "cli", ok=False)["error"]["message"])
+        for flags in ((), ("--verbose",)):
+            # A script expecting a plan gets no approval when versions match.
+            _, failure = self.update_output("update", "cli", "--plan", *flags, pipe=True, code=1)
+            self.assertIn("No newer version", failure)
+            self.assertNotIn("apply --plan", failure)
         self.assertFalse(list(state.glob("plans/*.json")))
         self.check_live(old)
         self.assertFalse(downloads.exists())
@@ -794,13 +799,15 @@ exit 1
         self.check_live(old)
         self.assertFalse(cosign.exists())
 
-    def test_interrupt_during_resolver_or_private_cosign_download(self):
+    def check_interrupted_download(self, *flags):
         self.install()
         self.without_system_cosign()
+        record = runpy.run_path(str(fixtures / "terminal.py"))["record_session"]
         for marker, interrupt in ((Path("/hold-api"), signal.SIGINT), (Path("/hold"), signal.SIGINT),
                                   (Path("/hold"), signal.SIGHUP), (Path("/hold"), signal.SIGTERM)):
             marker.touch()
-            with subprocess.Popen([live, "update", "cli"], stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
+            with subprocess.Popen([live, "update", "cli", *flags], text=True,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
                 try:
                     for _ in range(200):
                         if Path("/downloading").exists() or process.poll() is not None:
@@ -808,14 +815,24 @@ exit 1
                         time.sleep(0.05)
                     self.assertTrue(Path("/downloading").exists())
                     process.send_signal(interrupt)
-                    process.communicate(timeout=5)
-                    self.assertEqual(process.returncode, 1)
+                    out, err = process.communicate(timeout=5)
+                    self.assertEqual((process.returncode, out), (1, ""))
+                    self.assertIn("Interrupted.", err)
                     self.assertFalse(list(state.glob(".release-*")))
+                    phase = "resolver" if marker.name == "hold-api" else "temporary Cosign"
+                    task = f"update cli, {interrupt.name} during {phase}" + (" --verbose" if flags else "")
+                    record(task, "pipe", process.returncode, out, err, "untrusted tool output")
                 finally:
                     marker.unlink(missing_ok=True)
                     Path("/downloading").unlink(missing_ok=True)
         self.assertFalse(cosign.exists() or self.prev.exists() or list(state.glob("plans/*.json")))
         self.check_live(old)
+
+    def test_interrupt_during_resolver_or_private_cosign_download(self):
+        self.check_interrupted_download()
+
+    def test_verbose_interrupt_during_download(self):
+        self.check_interrupted_download("--verbose")
 
     def test_first_install_reports_linked_binary_when_directory_sync_fails(self):
         sync = live.with_name("sync")
@@ -911,15 +928,14 @@ exec /usr/bin/sync "$@"
                 self.check_live(tag)
                 live.unlink()
 
-    def test_trial_review_defers_and_rechecks_the_same_publication(self):
-        self.install()
-        stable, trial = self.publish_trial()
-        with self.terminal([live, "update", "cli", "--candidate", new], width=80) as term:
+    def defer_trial(self, *flags):
+        with self.terminal([live, "update", "cli", "--candidate", new, *flags], width=80) as term:
             summary = term.question()
             for value in ("One-time prerelease", "Docker filter", "fail", "compatibility", commits[new],
                           "Rollback restores only the executable", "sudo stacksmith-recover"):
                 self.assertIn(value, summary)
             self.assertNotIn("SHA-256", summary)
+            self.assertEqual("Signed release verified" in summary, bool(flags))
             term.send("details\n")
             review = term.expect("> ")
             plan = review.split("Single-use plan ID\n")[1].splitlines()[0]
@@ -935,8 +951,16 @@ exec /usr/bin/sync "$@"
             term.send("\n")
             term.expect("Saved the review")
             term.finish()
+            term.record("update cli --candidate, details and defer" + (" --verbose" if flags else ""))
         self.check_live(old)
         self.assertFalse(self.prev.exists())
+        return plan
+
+    def test_trial_review_defers_and_rechecks_the_same_publication(self):
+        self.install()
+        stable, trial = self.publish_trial()
+        self.cli("work", "discard", self.defer_trial())
+        plan = self.defer_trial("--verbose")
         marker = state / "plans" / (plan + ".used")
         limited = api / "rate-limited"
         limited.touch()
@@ -969,6 +993,10 @@ exec /usr/bin/sync "$@"
         args = ("update", "cli", "--candidate", new)
         self.assertIn("Use --candidate", self.cli(*self.args, ok=False)["error"]["message"])
         self.cli("update", "cli", "--candidate", successor, ok=False)
+        for failure in self.refused_release("--tag", new, "--commit", commits[new]):
+            self.assertIn("Use --candidate", " ".join(failure.split()))
+        for failure in self.refused_release("--candidate", successor):
+            self.assertIn("Keep the stable CLI", " ".join(failure.split()))
         self.prev.write_bytes(b"conflict")
         self.assertIn("offline recovery", self.cli(*args, ok=False)["error"]["message"])
         self.assertEqual(self.prev.read_bytes(), b"conflict")
@@ -1657,6 +1685,34 @@ exec /usr/bin/sync "$@"
         self.assertNotIn("Single-use plan ID", output)
         return key
 
+    def update_output(self, *args, pipe=False, code=0):
+        """Capture an installed command that should finish without a question."""
+        task = "installed " + re.sub(r"\b[a-f0-9]{64}\b", "<id>", " ".join(args))
+        task = re.sub(r"\b[a-f0-9]{40}\b", "<commit>", task)
+        if pipe:
+            proc = subprocess.run([live, *args], input="yes\n", capture_output=True, text=True, timeout=30)
+            out, err = proc.stdout, proc.stderr
+            self.assertEqual(proc.returncode, code, (task, out, err))
+            if not code:
+                self.assertEqual(err, "")
+            record = runpy.run_path(str(fixtures / "terminal.py"))["record_session"]
+            record(task, "pipe", code, out, err, "untrusted tool output")
+        else:
+            with self.terminal([live, *args]) as term:
+                term.finish(code)
+                out, err = (term.transcript[fd].decode().replace("\r", "") for fd in (term.stdout, term.stderr))
+                term.record(task, "untrusted tool output")
+        self.assertNotRegex(out + err, r"\x1b|> |\[y/N\]")
+        if code:
+            self.assertEqual(out, "")
+        return out, err
+
+    def refused_release(self, *options):
+        for pipe in (False, True):
+            for flags in ((), ("--verbose",)):
+                _, err = self.update_output("update", "cli", *options, *flags, pipe=pipe, code=1)
+                yield err
+
     def expect_decision(self, term, *, removal=False, version=new):
         summary = term.expect("> ")
         prompt = " ".join(summary.split())
@@ -1710,26 +1766,52 @@ exec /usr/bin/sync "$@"
         self.check_live(target)
         self.assertEqual(digest(live.with_name("stacksmith-recover")), digest(fixtures / "recover-v2"))
 
-    def test_routine_stable_is_a_request_not_a_second_question(self):
+    def check_routine_update(self, *args):
         self.install()
         self.assertEqual(digest(live.with_name("stacksmith-recover")), digest(fixtures / "recover"))
-        with self.terminal([live, "update"], width=44) as term:
+        verbose = "--verbose" in args
+        task = " ".join(args)
+        with self.terminal([live, *args], width=80 if "cli" in args else 44) as term:
             term.finish()
-            self.assertEqual(" ".join(term.transcript[term.stdout].decode().split()),
-                             f"Updating Stacksmith from {old} to {new}. Services stay up. Stacksmith {new} installed.")
+            summary = " ".join(term.transcript[term.stdout].decode().split())
+            result = f"Updating Stacksmith from {old} to {new}. Services stay up. Stacksmith {new} installed."
+            if verbose:
+                self.assertTrue(summary.startswith(result), summary)
+                self.assertIn("sudo stacksmith-recover", summary)
+                self.assertIn(b"Checking that Stacksmith", term.transcript[term.stderr])
+                for noise in ("SHA-256", "plan", "apply", "approval", "--version", "> ", self.prev.name):
+                    self.assertNotIn(noise, summary)
+            else:
+                self.assertEqual(summary, result)
             self.assertNotIn(b"plan", term.transcript[term.stderr].lower())
-            term.record("update, matching helper")
+            term.record(task + ", matching helper")
         self.check_live(new)
         marker, = state.glob("plans/*.used")
         self.assertEqual([json.loads(line)["status"] for line in (state / "operations.jsonl").read_bytes().splitlines()],
                          ["started", "applied"])
         self.assertTrue((state / "cli-recovery" / (marker.stem + ".v2")).is_file())
-        with self.terminal([live, "update"], width=80) as term:
+        with self.terminal([live, *args], width=80) as term:
             term.finish()
-            self.assertEqual(term.transcript[term.stdout].decode().strip(),
-                             f"Stacksmith {new} is the latest stable version.")
-            term.record("update, already current")
+            answer = f"Stacksmith {new} is the latest stable version."
+            if verbose:
+                answer += " Compared versions only. The installed file was not checked against the signed release."
+                self.assertIn(b"Checking the latest stable version", term.transcript[term.stderr])
+            self.assertEqual(" ".join(term.transcript[term.stdout].decode().split()), answer)
+            term.record(task + ", already current")
         self.assertEqual(list(state.glob("plans/*.used")), [marker])
+        self.assertEqual(list(state.glob("plans/*.json")), [marker.with_suffix(".json")])
+
+    def test_routine_stable_is_a_request_not_a_second_question(self):
+        self.check_routine_update("update")
+
+    def test_verbose_routine_update(self):
+        self.check_routine_update("update", "--verbose")
+
+    def test_explicit_cli_request(self):
+        self.check_routine_update("update", "cli")
+
+    def test_explicit_cli_request_and_verbose_have_the_same_narrow_scope(self):
+        self.check_routine_update("update", "cli", "--verbose")
 
     def check_app_return(self, condition, *flags):
         # Pass a real saved app preview through two separate visits, then
@@ -1830,13 +1912,13 @@ exec /usr/bin/sync "$@"
     def test_verbose_update_after_uncertain_attempt(self):
         self.check_app_return("uncertain", "--verbose")
 
-    def check_direct_revalidation(self, change):
+    def check_direct_revalidation(self, change, *flags):
         self.install()
         hold, ready = api / "hold-recheck", api / "rechecking"
         hold.touch()
         self.addCleanup(hold.unlink, missing_ok=True)
         self.addCleanup(ready.unlink, missing_ok=True)
-        with self.terminal([live, "update"]) as term:
+        with self.terminal([live, "update", *flags]) as term:
             term.expect(f"Updating Stacksmith from {old} to {new}.")
             for _ in range(200):
                 if ready.exists() or term.process.poll() is not None:
@@ -1860,7 +1942,9 @@ exec /usr/bin/sync "$@"
             self.assertNotIn(b"apply --plan", term.transcript[term.stderr])
             if change == "lost helper":
                 self.assertIn("install or replace stacksmith-recover", " ".join(term.transcript[term.stderr].decode().split()))
-            term.record("routine update stopped before replacement, " + change)
+            if change == "lost terminal":
+                self.assertIn(b"sudo stacksmith-recover", term.transcript[term.stderr])
+            term.record("routine update stopped before replacement, " + change + (" --verbose" if flags else ""))
         self.assertFalse(self.prev.exists() or (state / "operations.jsonl").exists())
         self.assertFalse(list(state.glob("plans/*.used")))
         self.check_live(old)
@@ -1870,19 +1954,28 @@ exec /usr/bin/sync "$@"
     def test_direct_update_cannot_add_a_helper_during_revalidation(self):
         self.check_direct_revalidation("lost helper")
 
+    def test_verbose_update_cannot_add_a_helper_during_revalidation(self):
+        self.check_direct_revalidation("lost helper", "--verbose")
+
     def test_direct_update_cannot_follow_a_new_publication(self):
         self.check_direct_revalidation("new publication")
+
+    def test_verbose_update_cannot_follow_a_new_publication(self):
+        self.check_direct_revalidation("new publication", "--verbose")
 
     def test_direct_update_disconnect_under_lock(self):
         self.check_direct_revalidation("lost terminal")
 
-    def test_pin_to_v071_warns_and_preserves_offline_restore(self):
+    def test_verbose_update_disconnect_under_lock(self):
+        self.check_direct_revalidation("lost terminal", "--verbose")
+
+    def check_pin_to_v071(self, *flags):
         self.install()
         prior = "v0.7.1"
         self.publish(prior, release_id=40)
         self.publish(new)
         helper = live.with_name("stacksmith-recover")
-        argv = [live, "update", "cli", "--tag", prior, "--commit", commits[prior]]
+        argv = [live, "update", "cli", "--tag", prior, "--commit", commits[prior], *flags]
         with self.terminal(argv, width=44) as term:
             review = term.question()
             self.assertIn("Strict downgrade", review)
@@ -1890,7 +1983,7 @@ exec /usr/bin/sync "$@"
             self.assertIn("sudo stacksmith-recover", review)
             term.send("yes\n")
             term.finish()
-            term.record("review a downgrade to the earlier updater")
+            term.record("review a downgrade to the earlier updater" + (" --verbose" if flags else ""))
         self.check_live(prior)
         self.assertEqual(digest(helper), digest(fixtures / "recover"))
         self.assertIn("recovery", self.cli("update", "cli", ok=False)["error"]["message"])
@@ -1900,14 +1993,20 @@ exec /usr/bin/sync "$@"
             term.finish()
         self.check_live(old)
 
-    def test_direct_failed_version_check_explains_what_did_not_run(self):
+    def test_pin_to_v071_warns_and_preserves_offline_restore(self):
+        self.check_pin_to_v071()
+
+    def test_verbose_pin_to_v071(self):
+        self.check_pin_to_v071("--verbose")
+
+    def check_failed_version(self, *flags):
         self.install()
         # Same architecture, correctly signed bytes, unexpected version.
         candidate = releases / new / native
         try:
             shutil.copyfile(fixtures / successor / native, candidate)
             sign_fixture(new)
-            with self.terminal([live, "update"], width=80) as term:
+            with self.terminal([live, "update", *flags], width=80) as term:
                 term.finish(1)
                 self.assertNotIn(b"> ", term.transcript[term.stdout])
                 failure = " ".join(term.transcript[term.stderr].decode().split())
@@ -1915,7 +2014,7 @@ exec /usr/bin/sync "$@"
                     self.assertIn(fact, failure)
                 self.assertNotIn("may have changed", failure)
                 self.assertEqual(failure.count("sudo stacksmith-recover"), 1)
-                term.record("routine update, unexpected version")
+                term.record("routine update, unexpected version" + (" --verbose" if flags else ""))
         finally:
             shutil.copyfile(fixtures / new / native, candidate)
             sign_fixture(new)
@@ -1924,11 +2023,17 @@ exec /usr/bin/sync "$@"
         receipt = json.loads((state / "operations.jsonl").read_bytes().splitlines()[-1])
         self.assertEqual((receipt["status"], receipt["stoppedBefore"]), ("failed", "rename"))
 
-    def check_absent_tool(self, width, accept):
+    def test_direct_failed_version_check_explains_what_did_not_run(self):
+        self.check_failed_version()
+
+    def test_verbose_failed_version_check(self):
+        self.check_failed_version("--verbose")
+
+    def check_absent_tool(self, width, accept, *flags):
         self.install()
         helper = live.with_name("stacksmith-recover")
         helper.unlink()
-        with self.terminal([live, "update"], width=width) as term:
+        with self.terminal([live, "update", *flags], width=width) as term:
             question = term.question()
             self.assertIn("Also install stacksmith-recover", question)
             self.assertIn("Services stay up.", question)
@@ -1949,7 +2054,8 @@ exec /usr/bin/sync "$@"
                           "Changes\n", "Restarts", digest(fixtures / old / native), "--version"):
                 self.assertNotIn(noise, output)
             self.assertEqual("Offline recovery ready." in " ".join(output.split()), accept)
-            term.record("update, missing helper " + ("accepted" if accept else "deferred"))
+            task = "update, missing helper " + ("accepted" if accept else "deferred")
+            term.record(task + (" --verbose" if flags else ""))
         self.assertEqual(helper.exists(), accept)
         self.check_live(new if accept else old)
         self.assertEqual(len(list(state.glob("plans/*.used"))), int(accept))
@@ -1963,18 +2069,11 @@ exec /usr/bin/sync "$@"
     def test_absent_tool_defer(self):
         self.check_absent_tool(44, False)
 
-    def test_explicit_cli_request_and_verbose_have_the_same_narrow_scope(self):
-        self.install()
-        with self.terminal([live, "update", "cli", "--verbose"], width=80) as term:
-            term.finish()
-            summary = " ".join(term.transcript[term.stdout].decode().split())
-            for noise in ("SHA-256", "plan", "apply", "approval", "--version", "> ", self.prev.name):
-                self.assertNotIn(noise, summary)
-            self.assertIn(f"Stacksmith {new} installed.", summary)
-            self.assertIn("sudo stacksmith-recover", summary)
-            self.assertIn("Checking that Stacksmith", term.transcript[term.stderr].decode())
-            term.record("update cli --verbose, matching helper")
-        self.check_live(new)
+    def test_verbose_absent_tool_accept(self):
+        self.check_absent_tool(44, True, "--verbose")
+
+    def test_verbose_absent_tool_defer(self):
+        self.check_absent_tool(44, False, "--verbose")
 
     def test_stable_protects_other_saved_work(self):
         self.install()
@@ -1990,14 +2089,14 @@ exec /usr/bin/sync "$@"
         self.check_live(old)
         self.assertFalse(list(state.glob("plans/*.used")))
 
-    def test_stable_replaces_known_v070_tool_only_when_requested(self):
+    def check_earlier_tool(self, *flags):
         self.install()
         tool = live.with_name("stacksmith-recover")
         shutil.copyfile(fixtures / "recover-v2", tool)
         retained = live.with_name("stacksmith-recover.previous-" + digest(tool))
         self.addCleanup(retained.unlink, missing_ok=True)
         for accept, width in ((False, 44), (True, 80)):
-            with self.terminal([live, "update"], width=width) as term:
+            with self.terminal([live, "update", *flags], width=width) as term:
                 prompt = term.question()
                 self.assertIn("Also replace stacksmith-recover", prompt)
                 self.assertIn("previous", prompt)
@@ -2009,22 +2108,35 @@ exec /usr/bin/sync "$@"
                 term.send("yes\n" if accept else "\n")
                 term.finish()
                 self.assertEqual("Offline recovery ready." in " ".join(term.transcript[term.stdout].decode().split()), accept)
-                term.record("update, earlier trusted helper" + (" accepted" if accept else " deferred"))
+                task = "update, earlier trusted helper" + (" accepted" if accept else " deferred")
+                term.record(task + (" --verbose" if flags else ""))
             self.check_live(new if accept else old)
         self.assertEqual(digest(tool), digest(fixtures / "recover"))
         self.assertEqual(digest(retained), digest(fixtures / "recover-v2"))
         self.assertEqual(len(list(state.glob("plans/*.used"))), 1)
 
+    def test_stable_replaces_known_v070_tool_only_when_requested(self):
+        self.check_earlier_tool()
+
+    def test_verbose_replacement_of_earlier_tool(self):
+        self.check_earlier_tool("--verbose")
+
     def test_update_does_not_silently_follow_the_wrong_tool(self):
         self.install()
         helper = live.with_name("stacksmith-recover")
         helper.write_bytes(b"#!/bin/sh\ntouch /executed\n")
-        with self.terminal([live, "update"]) as term:
-            term.finish(1)
-            self.assertIn(b"Cannot confirm offline recovery", term.transcript[term.stderr])
-            self.assertNotIn(b"> ", term.transcript[term.stdout])
-            term.record("update, untrusted tool")
-        self.assertFalse(list(state.glob("plans/*.used")))
+        for flags in ((), ("--verbose",)):
+            with self.terminal([live, "update", *flags]) as term:
+                term.finish(1)
+                self.assertIn(b"Cannot confirm offline recovery", term.transcript[term.stderr])
+                self.assertFalse(term.transcript[term.stdout])
+                term.record("update, untrusted tool" + (" --verbose" if flags else ""))
+        for failure in self.refused_release():
+            self.assertIn("Cannot confirm offline recovery", failure)
+            self.assertIn(str(helper), failure)
+        self.assertEqual(helper.read_bytes(), b"#!/bin/sh\ntouch /executed\n")
+        self.assertFalse(list(state.glob("plans/*.json")))
+        self.assertFalse(self.prev.exists() or (state / "operations.jsonl").exists())
         self.check_live(old)
 
     def test_direct_terminal_update_applies_only_the_reviewed_plan(self):
@@ -2088,20 +2200,75 @@ exec /usr/bin/sync "$@"
         self.assertFalse(self.prev.exists() or (state / "operations.jsonl").exists())
         self.check_live(old)
 
-    def test_direct_terminal_previews_finish_without_a_decision(self):
+    def check_update_previews(self, *flags, pipe=False):
         self.install()
-        for args in (["update", "cli", "--plan"], ["plan", *self.args]):
-            with self.subTest(args=args), self.terminal(["stacksmith", *args]) as term:
-                term.finish()
-                review = term.transcript[term.stdout].decode().replace("\r", "")
+        plan = None
+        for args, selection in ((["update", "cli"], {"publishedStable": True}),
+                                (self.args, {}),
+                                (["update", "cli", "--candidate", new], {"candidate": True})):
+            if "--candidate" in args:
+                self.publish_trial()
+            previews = [["plan", *args], [*args, "--plan"]]
+            if pipe:
+                # Even an explicit release and a piped "yes" only save a review.
+                previews.insert(0, args)
+            for command in previews:
+                if plan:
+                    # Compare each form without a warning about a pending review.
+                    self.cli("work", "discard", plan)
+                review, progress = self.update_output(*command, *flags, pipe=pipe)
                 plan = self.preview_id(review)
+                saved = json.loads((state / "plans" / (plan + ".json")).read_bytes())
+                self.assertEqual(saved["request"], dict(action="update", target="cli", tag=new,
+                                                        commit=commits[new], **selection))
+                text = " ".join(review.split())
+                self.assertIn("Preview only. Nothing started.", text)
+                self.assertIn(f"Stacksmith {old} to {new}", text)
+                self.assertIn("Services stay up.", text)
+                self.assertEqual("Strict selection" in text, "--tag" in args)
+                self.assertEqual("One-time prerelease" in text, "--candidate" in args)
+                self.assertEqual("Signed release verified" in text, bool(flags))
+                self.assertEqual(commits[new] in review, bool(flags) or "--tag" in args or "--candidate" in args)
+                if flags and not pipe:
+                    self.assertIn("Checking", progress)
                 self.assertNotIn("SHA-256", review)
+                self.assertIn("\nsudo stacksmith-recover\n", review)
                 self.assertIn("\nstacksmith resume\n", review)
                 self.assertIn(f"\nsudo stacksmith apply --plan {plan}\n", review)
-                self.assertNotIn("[y/N]", review)
-                self.assertNotIn("> ", review)
         self.check_live(old)
+        journal = state / "operations.jsonl"
+        self.assertFalse(journal.exists() or self.prev.exists())
         self.assertFalse(list(state.glob("plans/*.used")))
+
+        # Use the exact ID from the last candidate preview, then try it
+        # again after the replacement. Only one attempt may reach the journal.
+        approve = ["apply", "--plan", plan, *flags]
+        receipt, _ = self.update_output(*approve, pipe=pipe)
+        self.assertIn(f"Stacksmith {new} installed.", receipt)
+        self.assertEqual("Version and file verified" in receipt, bool(flags))
+        self.assertEqual("\nsudo stacksmith-recover\n" in receipt, bool(flags))
+        self.check_live(new)
+        self.assertEqual(digest(self.prev), digest(fixtures / old / native))
+        before = journal.read_bytes()
+        records = [json.loads(line) for line in before.splitlines()]
+        self.assertEqual([(r["id"], r["status"]) for r in records], [(plan, "started"), (plan, "applied")])
+        _, failure = self.update_output(*approve, pipe=pipe, code=1)
+        self.assertIn("Do not replay.", " ".join(failure.split()))
+        self.assertIn(f"sudo stacksmith work {plan}", failure.splitlines())
+        self.assertEqual(journal.read_bytes(), before)
+        self.check_live(new)
+
+    def test_terminal_release_previews_and_explicit_apply(self):
+        self.check_update_previews()
+
+    def test_verbose_terminal_release_previews_and_explicit_apply(self):
+        self.check_update_previews("--verbose")
+
+    def test_redirected_release_previews_and_explicit_apply(self):
+        self.check_update_previews(pipe=True)
+
+    def test_verbose_redirected_release_previews_and_explicit_apply(self):
+        self.check_update_previews("--verbose", pipe=True)
 
     def test_direct_terminal_defer_and_interrupt_never_apply(self):
         self.install()
@@ -2112,33 +2279,40 @@ exec /usr/bin/sync "$@"
             term.send("\n")
             term.expect("Saved the review")
             term.finish()
-        with self.terminal(["stacksmith", *self.args]) as term:
-            self.expect_decision(term)
-            term.send("N\n")
-            term.expect("Saved the review")
-            term.finish()
-        for interrupt in (signal.SIGINT, signal.SIGHUP):
-            with self.subTest(interrupt=interrupt), self.terminal(["stacksmith", *self.args]) as term:
-                self.expect_decision(term)
-                term.send("y")  # No Enter.
-                term.process.send_signal(interrupt)
-                term.finish(1)
+        for flags in ((), ("--verbose",)):
+            argv = ["stacksmith", *self.args, *flags]
+            for interrupt in (None, signal.SIGINT, signal.SIGHUP):
+                with self.subTest(flags=flags, interrupt=interrupt), self.terminal(argv) as term:
+                    plan, _ = self.expect_decision(term)
+                    if interrupt:
+                        term.send("y")  # No Enter.
+                        term.process.send_signal(interrupt)
+                        term.finish(1)
+                    else:
+                        term.send("N\n")
+                        term.expect("Saved the review")
+                        term.finish()
+                    name = interrupt.name if interrupt else "defer"
+                    term.record("update cli --tag --commit, " + name + (" --verbose" if flags else ""))
+                    self.assertEqual(self.cli("work", plan)["items"][0]["status"], "unused")
         self.check_live(old)
         self.assertFalse(self.prev.exists() or list(state.glob("plans/*.used")))
         self.assertFalse((state / "operations.jsonl").exists())
 
-    def test_terminal_invalid_strict_arguments_never_select_stable(self):
+    def test_invalid_release_arguments_never_select_stable(self):
         self.install()
         for tag, commit in (("latest", commits[new]), (new, "short")):
-            args = [live, "update", "cli", "--tag", tag, "--commit", commit]
-            with self.subTest(tag=tag, commit=commit), self.terminal(args) as term:
-                term.finish(1)
-                failure = " ".join(term.transcript[term.stderr].decode().split())
-                self.assertIn("independently approved 40-character commit", failure)
+            for failure in self.refused_release("--tag", tag, "--commit", commit):
+                self.assertIn("independently approved 40-character commit", " ".join(failure.split()))
                 selected = new if tag == new else "vX.Y.Z"
-                self.assertIn(f"stacksmith update cli --tag {selected} --commit SHA --plan", failure)
+                self.assertIn(f"\nstacksmith update cli --tag {selected} --commit SHA --plan\n", failure)
                 self.assertNotIn(commit, failure)
-                self.assertNotIn(b"> ", term.transcript[term.stdout])
+        for options in (("--candidate", "latest"), ("--candidate", new, "--tag", old)):
+            for failure in self.refused_release(*options):
+                self.assertIn("Name one published prerelease without --tag or --commit.", " ".join(failure.split()))
+                self.assertIn("\nstacksmith update cli --candidate vX.Y.Z --plan\n", failure)
+                self.assertNotIn(new, failure)
+                self.assertNotIn(old, failure)
         self.assertFalse(state.exists() or (api / "requests").exists())
         self.check_live(old)
 
@@ -2168,6 +2342,7 @@ exec /usr/bin/sync "$@"
             self.assertIn("No change started.", saved)
             self.assertIn("stacksmith resume", saved)
             self.assertNotIn("> ", saved)
+            term.record("update --verbose, defer after correcting an answer")
         self.check_live(old)
         self.assertFalse((state / "plans" / (plan + ".used")).exists())
         with self.terminal(["stacksmith", "apply", "--plan", plan]) as term:
@@ -2175,6 +2350,7 @@ exec /usr/bin/sync "$@"
             receipt = term.transcript[term.stdout].decode().replace("\r", "")
             self.assertEqual(" ".join(receipt.split()), f"Stacksmith {new} installed. Offline recovery ready.")
             self.assertNotIn("> ", receipt)
+            term.record("apply --plan after reconnecting, missing helper")
         self.check_live(new)
         self.cli("apply", "--plan", plan, ok=False)
         self.check_live(new)
@@ -2232,7 +2408,7 @@ exec /usr/bin/sync "$@"
             first.expect(f"Stacksmith {new} installed.")
             first.finish()
             second.send("y\n")
-            second.expect("already consumed", error=True)
+            second.expect("Do not replay.", error=True)
             second.finish(1)
         self.assertEqual([p.stem for p in state.glob("plans/*.used")], [saved])
         self.assertEqual(self.cli("work", saved)["items"][0]["status"], "applied")
