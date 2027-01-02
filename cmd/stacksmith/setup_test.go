@@ -200,6 +200,24 @@ func TestGuidedSetupRequiresExplicitLocalTerminal(t *testing.T) {
 	}
 }
 
+func TestBlockedAgentSetupDoesNotOfferAServerOnlyCheck(t *testing.T) {
+	r := base.Readiness{Host: "cedar", Checks: []base.ReadinessCheck{
+		{ID: "docker.inventory", Status: "unchecked", Resource: "Docker inventory"},
+		{ID: "docker.labels", Status: "unchecked", Resource: "Traefik provider"},
+	}}
+	for role, retry := range map[string]string{"combined": "init combined --setup", "join": "join"} {
+		for _, verbose := range []bool{false, true} {
+			var out bytes.Buffer
+			g := guide{diag: printer{out: &out, width: 44}, defaults: options{firstHost: true, verbose: verbose}}
+			if !g.setupBlocked(r.Err(), role) || !strings.HasSuffix(out.String(), "\nstacksmith "+retry+"\n") ||
+				strings.Contains(out.String(), "init server") || strings.Contains(out.String(), "stacksmith setup") ||
+				strings.Contains(out.String(), "Traefik provider") != verbose {
+				t.Fatal(role, verbose, out.String())
+			}
+		}
+	}
+}
+
 func TestDeviceCorrectionRetainsOtherAnswers(t *testing.T) {
 	s := &base.Setup{Address: "100.64.0.1"}
 	if err := chooseDevices(s, nil, "100.64.0.2, 100.64.0.3"); err != nil {

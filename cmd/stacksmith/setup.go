@@ -18,25 +18,27 @@ func (g *guide) setupBlocked(err error, role string) bool {
 	if !ok {
 		return false
 	}
-	g.setupFindings(failure.Report)
+	g.setupFindings(failure.Report, role)
 	g.retrySetup(role)
 	return true
 }
 
-func (g *guide) setupFindings(r base.Readiness) {
+func (g *guide) setupFindings(r base.Readiness, role string) {
+	diag := g.diag
+	diag.guided = false // The next command belongs at the shell, even after a role menu.
 	title := "Setup stopped"
 	if r.Host != "" {
-		title = r.Host + g.diag.sep() + title
+		title = r.Host + diag.sep() + title
 	}
-	g.diag.title(title)
-	g.diag.readinessFindings(r, !g.defaults.verbose)
-	g.diag.raw("")
-	g.diag.text("No settings changed. No services started.")
+	diag.title(title)
+	diag.readinessFindings(r, !g.defaults.verbose, role)
+	diag.raw("")
+	diag.text("No settings changed. No services started.")
 	if slices.ContainsFunc(r.Checks, func(c base.ReadinessCheck) bool {
 		return c.Status == "blocked" && (strings.HasPrefix(c.ID, "docker.") || c.ID == "status" || c.ID == "core")
 	}) {
-		g.diag.text("Check for an existing installation")
-		g.diag.shell("stacksmith status")
+		diag.text("Check for an existing installation")
+		diag.shell("stacksmith status")
 	}
 }
 

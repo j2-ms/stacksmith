@@ -26,6 +26,17 @@ func readinessAdvice(check base.ReadinessCheck) string {
 	return check.Message
 }
 
+func healthPortBlocked(check base.ReadinessCheck) bool {
+	return check.ID == "host.health.8082" && check.Status == "blocked" && check.Resource == "Host TCP 127.0.0.2:8082"
+}
+
+func readinessResource(check base.ReadinessCheck) string {
+	if healthPortBlocked(check) {
+		return strings.TrimPrefix(check.Resource, "Host ") + " for Traefik health checks"
+	}
+	return check.Resource
+}
+
 func (p printer) readinessSummary(r base.Readiness) (blocked, unchecked int) {
 	counts := map[string]int{}
 	for _, check := range r.Checks {
@@ -41,7 +52,7 @@ func (p printer) readinessSummary(r base.Readiness) (blocked, unchecked int) {
 }
 
 func (p printer) readinessChecks(r base.Readiness, verbose bool) {
-	p.readinessFindings(r, !verbose)
+	p.readinessFindings(r, !verbose, "")
 	if !verbose {
 		return
 	}
@@ -57,7 +68,7 @@ func (p printer) readinessChecks(r base.Readiness, verbose bool) {
 	}
 }
 
-func (p printer) readinessFindings(r base.Readiness, compact bool) {
+func (p printer) readinessFindings(r base.Readiness, compact bool, role string) {
 	for _, group := range []struct{ status, title string }{
 		{"blocked", "Blocked"}, {"unchecked", "Unchecked"},
 	} {
@@ -79,8 +90,21 @@ func (p printer) readinessFindings(r base.Readiness, compact bool) {
 		p.readinessGroup(checks, len(checks) < all)
 		if len(checks) < all {
 			p.raw("")
-			p.text("--verbose lists each unchecked resource.")
+			// Only the Server has a separate read-only check. Combined
+			// and Agent setup also check the local Agent requirements.
+			if role == "server" {
+				p.text("Review local Server checks without setup")
+				p.shell("stacksmith init server --check --verbose")
+			} else {
+				p.text("--verbose lists each unchecked resource.")
+			}
 		}
+	}
+	if !compact && !p.guided && slices.ContainsFunc(r.Checks, healthPortBlocked) {
+		// A wildcard or dual-stack listener can block this bind too.
+		p.heading("Check for listeners on 127.0.0.2 or all addresses")
+		p.raw("ss -ltnp 'sport = :8082'")
+		p.text("If the owner is unclear, ask the host administrator.")
 	}
 }
 
@@ -101,7 +125,7 @@ func (p printer) readinessGroup(checks []base.ReadinessCheck, brief bool) {
 		if _, seen := resources[check.Message]; !seen {
 			actions = append(actions, check.Message)
 		}
-		resources[check.Message] = append(resources[check.Message], check.Resource)
+		resources[check.Message] = append(resources[check.Message], readinessResource(check))
 	}
 	for i, action := range actions {
 		if i > 0 || brief {
@@ -136,7 +160,11 @@ func uncheckedPrerequisites(checks []base.ReadinessCheck, address string) []base
 
 func (p printer) readiness(r base.Readiness, verbose bool) {
 	p.readinessSummary(r)
-	p.readinessChecks(r, verbose)
+	if verbose {
+		p.readinessChecks(r, true)
+	} else {
+		p.readinessFindings(r, true, "server")
+	}
 	if r.Err() == nil {
 		if !verbose {
 			p.text("The required Docker names and TCP ports 80, 443 and 8082 are available.")
@@ -185,14 +213,14 @@ func (g *guide) stopSetup(r base.Readiness, serverSelected bool) error {
 	if serverSelected {
 		// The operator chose the local Server. Keep that choice on retry.
 		// The protected setup still rechecks the host and all private inputs.
-		g.setupFindings(r)
+		g.setupFindings(r, "server")
 		g.retrySetup("server")
 		return applyFailed
 	}
 	diag := g.diag
 	diag.guided = false
 	diag.title(r.Host + diag.sep() + "Before setup")
-	diag.readinessFindings(r, !g.defaults.verbose)
+	diag.readinessFindings(r, !g.defaults.verbose, "server")
 	retry := []string{installedCLI, "init"}
 	if g.defaults.config != "" {
 		retry = append(retry, "--config", g.defaults.config)
@@ -308,7 +336,7 @@ func (g *guide) chooseSetup() ([]string, error) {
 		}
 		for _, finding := range r.Checks {
 			if finding.Status == status {
-				g.p.warn(finding.Resource)
+				g.p.warn(readinessResource(finding))
 				if !narrow {
 					g.p.text(explanation(readinessAdvice(finding)))
 				}
@@ -363,7 +391,7 @@ func (g *guide) chooseSetup() ([]string, error) {
 			return nil, back
 		case "details":
 			if details {
-				g.p.readinessFindings(r, false)
+				g.p.readinessFindings(r, false, "")
 				details = false
 				showRoles()
 				continue

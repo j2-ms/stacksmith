@@ -964,20 +964,42 @@ class Setup(ServerFixture):
             finally:
                 shutil.copyfile("/fixture/stacksmith", CLI)
             self.assertFalse(ROOT.exists() or STATE.exists())
+            check = ("init", "server", "--check", "--verbose")
             for flags in ((), ("--verbose",)):
                 with self.terminal(command=("setup", *flags)) as term:
                     self.prompt(term, "Choose 1 or 2", "1")
                     term.finish(1)
                     self.assertNotIn(b"(hidden)", term.transcript[term.stdout])
-                    error = " ".join(term.transcript[term.stderr].decode().split())
-                    for text in ("127.0.0.2:8082", "Identify the owner", "Check that Docker is running",
+                    screen = term.transcript[term.stderr].decode().replace("\r", "")
+                    error = " ".join(screen.split())
+                    for text in ("127.0.0.2:8082 for Traefik health checks", "Identify the owner", "Check that Docker is running",
                                  "Check Tailscale access", "Check that Compose v2 is available",
                                  "stacksmith init server --setup"):
                         self.assertEqual(error.count(text), 1, error)
                     for text in ("stacksmith_portainer-data", "stacksmith_management", "Host Tailscale TCP 443"):
                         self.assertEqual(text in error, bool(flags), error)
                     self.assertLess(error.index("Identify the owner"), error.index("Check that Docker"))
+                    self.assertEqual("\nss -ltnp 'sport = :8082'\n" in screen, bool(flags))
+                    self.assertEqual(f"\n{CLI} {' '.join(check)}\n" in screen, not flags)
+                    if not flags:
+                        last = Terminal.last_rows(screen, 44)
+                        for part in ("Setup stopped", "Traefik health checks", "No settings changed. No services started.",
+                                     "init server --check --verbose", "init server --setup"):
+                            self.assertIn(part, last)
                     record_setup(term, "setup, unavailable dependencies and busy port", flags)
+            # Follow the read-only suggestion with fixed arguments, never
+            # execute text from a terminal transcript.
+            for flags in ((), ("--verbose",)):
+                with self.terminal(command=(*check[:3], *flags)) as term:
+                    term.finish(2)
+                    result = term.transcript[term.stdout].decode().replace("\r", "")
+                    self.assertNotIn("> ", result)
+                    self.assertEqual("stacksmith_portainer-data" in result, bool(flags))
+                    self.assertIn("No plan saved.", result)
+                    self.assertEqual("\nss -ltnp 'sport = :8082'\n" in result, bool(flags))
+                    self.assertNotIn("--setup", result)
+                    record_setup(term, "init server --check, unavailable dependencies and busy port", flags)
+            self.assertFalse(ROOT.exists() or STATE.exists())
         for name, data in saved.items():
             (MOCK / name).write_bytes(data)
         (MOCK / "inventory-unavailable").unlink()

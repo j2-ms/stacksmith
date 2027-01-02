@@ -213,6 +213,7 @@ func TestInitShowsAllFindingsInPlaceWithoutRepeatingChecks(t *testing.T) {
 					{Status: "unchecked", Resource: "Tailscale Serve", Message: "Check Serve access."},
 					{Status: "blocked", Resource: "Portainer data", Message: "Keep the existing volume."},
 					{Status: "blocked", Resource: "TCP 443", Message: "Identify the owner."},
+					{ID: "host.health.8082", Status: "blocked", Resource: "Host TCP 127.0.0.2:8082", Message: "Identify the owner."},
 				}}, 2, nil
 			}
 			role, err := g.chooseSetup()
@@ -220,6 +221,7 @@ func TestInitShowsAllFindingsInPlaceWithoutRepeatingChecks(t *testing.T) {
 			if err != nil || calls != 1 || !slices.Equal(role, []string{"init", "filter"}) ||
 				strings.Contains(plain, "Combined") || strings.Contains(plain, "Type details") == verbose ||
 				strings.Contains(plain, "Docker Compose") != verbose || strings.Count(plain, "TCP 443") != 1 ||
+				strings.Count(plain, "Traefik health checks") != 1 || strings.Contains(plain, "ss -ltnp") ||
 				!strings.Contains(plain, "network app") || strings.Contains(plain, "--verbose") ||
 				!strings.Contains(plain, "Check Serve access.") || !strings.Contains(plain, "Keep the existing volume.") ||
 				strings.Index(plain, "Portainer data") > strings.Index(plain, "Tailscale Serve") {
@@ -345,8 +347,70 @@ func TestSetupReadinessStartsWithMissingPrerequisites(t *testing.T) {
 				t.Fatal(verbose, name, out.String())
 			}
 		}
-		if strings.Contains(text, "--verbose") == verbose || !verbose && rowsUsed(out.String(), 44) > 24 {
+		if strings.Contains(out.String(), "\nstacksmith init server --check --verbose\n") == verbose ||
+			strings.Contains(text, "ss -ltnp") || !verbose && rowsUsed(out.String(), 44) > 24 {
 			t.Fatal(verbose, out.String())
+		}
+	}
+}
+
+func TestBusyHealthPortKeepsTheServerCheckAndRetryVisible(t *testing.T) {
+	r := base.Readiness{Host: "cedar", Checks: []base.ReadinessCheck{
+		{ID: "docker.inventory", Status: "unchecked", Resource: "Docker containers and published ports"},
+		{ID: "tailscale", Status: "unchecked", Resource: "Tailscale"},
+		{ID: "tailscale.serve", Status: "unchecked", Resource: "Tailscale Serve", Message: "Confirm Serve status on this host"},
+		{ID: "docker.compose", Status: "unchecked", Resource: "Docker Compose", Message: "Check that Compose v2 is available"},
+		{ID: "docker.labels", Status: "unchecked", Resource: "Traefik provider", Message: "Check access to container labels"},
+		{ID: "host.health.8082", Status: "blocked", Resource: "Host TCP 127.0.0.2:8082", Message: "Address in use. Identify the owner before changing any listener"},
+	}}
+	const exe = "/usr/local/bin/stacksmith"
+	const inspect = "\n" + exe + " init server --check --verbose\n"
+	const retry = "\n" + exe + " init server --setup\n"
+	const listener = "\nss -ltnp 'sport = :8082'\n"
+	for _, width := range []int{20, 44, 80} {
+		for _, verbose := range []bool{false, true} {
+			var out bytes.Buffer
+			p := printer{out: &out, width: width, ascii: true, executable: func() string { return exe }}
+			g := guide{diag: p, defaults: options{verbose: verbose}}
+			g.diag.guided = true // A role menu can precede the blocked setup.
+			if !g.setupBlocked(r.Err(), "server") {
+				t.Fatal("setup did not stop")
+			}
+			screen := out.String()
+			text := strings.Join(strings.Fields(screen), " ")
+			if !strings.Contains(text, "TCP 127.0.0.2:8082 for Traefik health checks") ||
+				strings.Count(text, "Identify the owner") != 1 || !strings.Contains(text, "No settings changed. No services started.") ||
+				strings.Contains(screen, inspect) == verbose || !strings.HasSuffix(screen, retry) ||
+				strings.Contains(screen, listener) != verbose || strings.Contains(text, "host administrator") != verbose ||
+				strings.Contains(text, "stacksmith setup") || strings.Contains(text, "sudo") || strings.Contains(text, "> ") {
+				t.Fatal(width, verbose, screen)
+			}
+			if !verbose && width >= 44 && rowsUsed(screen, width) > 23 {
+				t.Fatal("the blocker scrolled past the returning shell prompt", screen)
+			}
+			out.Reset()
+			p.readiness(r, verbose)
+			if strings.Contains(out.String(), inspect) == verbose || strings.Contains(out.String(), listener) != verbose ||
+				strings.Contains(out.String(), "--setup") || !strings.Contains(out.String(), "No plan saved.") {
+				t.Fatal(width, verbose, out.String())
+			}
+		}
+	}
+}
+
+func TestListenerCommandRequiresTheKnownBlockedHostPort(t *testing.T) {
+	for _, c := range []base.ReadinessCheck{
+		{ID: "host.health.8082", Status: "clear", Resource: "Host TCP 127.0.0.2:8082"},
+		{ID: "host.health.8082", Status: "unchecked", Resource: "Host TCP 127.0.0.2:8082"},
+		{ID: "docker.health.8082", Status: "blocked", Resource: "Docker TCP 127.0.0.2:8082"},
+		{ID: "host.secondary.443", Status: "blocked", Resource: "Host TCP 127.0.0.2:443"},
+		{ID: "host.health.8082", Status: "blocked", Resource: "Unknown address"},
+	} {
+		var out bytes.Buffer
+		p := printer{out: &out, width: 44, ascii: true}
+		p.readiness(base.Readiness{Host: "cedar", Checks: []base.ReadinessCheck{c}}, true)
+		if strings.Contains(out.String(), "ss -ltnp") || !strings.Contains(out.String(), c.Resource) {
+			t.Fatal(c, out.String())
 		}
 	}
 }
