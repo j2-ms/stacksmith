@@ -11,6 +11,26 @@ import (
 	"github.com/j2-ms/stacksmith/internal/discovery"
 )
 
+func TestNameUnreadableFilesWithoutHidingOtherMaintenanceGaps(t *testing.T) {
+	for _, tc := range []struct {
+		script, service, issue string
+		extra                  bool
+	}{
+		{"known", "inactive", "maintenance.config-unreadable", false},
+		{"known", "inactive", "maintenance.config-invalid", false},
+		{"known", "absent", "maintenance.config-unreadable", true},
+		{"", "inactive", "maintenance.config-unreadable", true},
+	} {
+		s := discovery.Snapshot{Issues: []string{tc.issue, "maintenance.partial"}, Maintenance: discovery.Maintenance{
+			Installed: true, TimerKnown: true, TimerState: "inactive", ServiceState: tc.service, ScriptSHA256: tc.script,
+		}}
+		text := strings.Join((printer{}).coverageGaps(s), " ")
+		if !strings.Contains(text, coverageGap(tc.issue)) || strings.Contains(text, coverageGap("maintenance.partial")) != tc.extra {
+			t.Fatal(tc, text)
+		}
+	}
+}
+
 func TestHealthGuidanceUsesOnlyKnownFacts(t *testing.T) {
 	for _, tc := range []struct {
 		name   string

@@ -193,7 +193,7 @@ func coverageGap(id string) string {
 	case "maintenance.lock-unavailable":
 		return "Maintenance lock busy or unavailable. Check for a running updater."
 	case "maintenance.partial":
-		return "Maintenance is only partly installed. Check the remaining files with their owner."
+		return "Cannot confirm a complete maintenance installation. Check the files with their owner."
 	case "maintenance.config-invalid":
 		return "Check the format of the maintenance settings."
 	case "maintenance.config-unreadable":
@@ -356,6 +356,16 @@ func (p printer) coverageGaps(s discovery.Snapshot) []string {
 			}
 		case "maintenance.service-unknown":
 			if m.Installed && m.ServiceState == "" {
+				continue
+			}
+		case "maintenance.partial":
+			// If both units are present, an unreadable file can account
+			// for the whole gap. Don't also imply something was removed.
+			config := slices.Contains(s.Issues, "maintenance.config-unreadable") || slices.Contains(s.Issues, "maintenance.config-invalid")
+			script := slices.Contains(s.Issues, "maintenance.script-unreadable")
+			if m.Installed && m.TimerKnown && m.TimerState != "" && m.TimerState != "absent" &&
+				m.ServiceState != "" && m.ServiceState != "absent" && (config || script) &&
+				(m.ConfigKnown || config) && (m.ScriptSHA256 != "" || script) {
 				continue
 			}
 		}

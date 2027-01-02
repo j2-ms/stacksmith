@@ -75,7 +75,7 @@ func ScheduleChoice(s discovery.Snapshot) (action, reason string) {
 		return "install", "No timer found. A one-time service upgrade does not need a schedule."
 	}
 	if len(UnreadableUpdaterFiles(s)) > 0 {
-		return "", "Cannot read the private updater files safely."
+		return "", "Cannot verify the updater files."
 	}
 	if !m.Installed {
 		return "", "Cannot confirm the schedule. Check systemd and the private updater files on this host."

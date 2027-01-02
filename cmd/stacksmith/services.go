@@ -113,7 +113,7 @@ func (p printer) scheduleNext(s discovery.Snapshot, action string) {
 	case os.Geteuid() != 0 && (!s.Docker || len(files) > 0 || slices.Contains(s.Issues, "maintenance.journal-unreadable")):
 		p.next("Recheck with administrator access", "sudo", installedCLI, "status")
 	case len(files) > 0:
-		p.text("Check ownership, permissions and symbolic links")
+		p.text("Check owner, permissions and symbolic links")
 		for _, path := range files {
 			p.raw(path)
 		}
