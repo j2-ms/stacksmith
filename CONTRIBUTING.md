@@ -122,7 +122,9 @@ Use a **disposable Linux runner** for [the CI workflow](.github/workflows/ci.yml
 - Fresh containers on each architecture download and verify signed v0.3.0 through v0.6.0 in strict mode, compare installed bytes with the recorded digests and check temporary Cosign cleanup. Each needs public HTTPS access to GitHub and Sigstore and the distribution's curl package. It has no credentials, writable host paths or Docker socket.
 - For changes to the operator path, check the [terminal walkthrough](tests/terminal.py) and [documentation tests](tests/docs.py). Feedback from operators and contributors after release informs subsequent versions. Public signing, real DNS, tailnet access, authenticated Portainer rollout and recovery cutover remain separate operator decisions.
 
-To compare the recorded sessions, save one complete CI log per job.
+CI pairs recorded CLI sessions in each test step. A missing mode or
+different exit code fails the check. To inspect the actual conversations,
+save one complete CI log per job.
 Run `python3 tests/check-sessions.py arm64.log amd64.log linux.log` to
 match concise and verbose cases within each job by task, width and exit
 code. Use `--index` to locate the original lines. Read both streams and

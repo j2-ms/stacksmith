@@ -36,6 +36,8 @@ func TestRejectedSelectionsKeepOnlyUsableInputs(t *testing.T) {
 		{"--catalog /apps", "Use --catalog with catalog", "--config"},
 		{"--plan", "Name the change to preview", "--help"},
 		{"--invalid", "stacksmith --help --verbose", "private"},
+		{"help status --invalid private", "Remove it to check the full selection.", "private"},
+		{"status --invalid private --help", "Remove it to check the full selection.", "private"},
 		{"--component agent --help", "Use --component after adopt.", "See all commands"},
 		{"help --component agent", "Use --component after adopt.", "See all commands"},
 		{"-h --component agent", "Use --component after adopt.", "See all commands"},
