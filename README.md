@@ -156,9 +156,10 @@ and finish pending work first. To preview without installing, run
 `stacksmith update cli --plan`.
 
 **On v0.7.0 and v0.7.1**, `stacksmith update` asks before replacing
-the CLI, including when you move to v0.8.0.
+the CLI. [Save the review privately](docs/release.md#keep-an-independent-review)
+before approving.
 
-**On v0.8.0**, running `stacksmith update` in a local terminal installs
+**On v0.8.0 or later**, `stacksmith update` in a local terminal installs
 a routine signed stable update without another question. Stacksmith
 checks the new version and keeps the previous copy. It asks before
 adding or replacing the recovery tool or invalidating saved work.

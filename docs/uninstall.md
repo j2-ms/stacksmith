@@ -181,8 +181,8 @@ Keep a separate record of the host, scope, full removal ID, installed
 digest and expected survivors. Use `sudo stacksmith work ID --json` with
 the ID from the preview to export the original review privately.
 
-**Erasure removes that journal.** Stacksmith v0.8.0 creates a
-private directory outside the removal set before offering the decision,
+**Erasure removes that journal.** On v0.8.0 or later, Stacksmith creates
+a private directory outside the removal set before offering the decision,
 including for a JSON preview. It is owned by root (0700) with private
 files (0600). The preview shows its path. The first 16 characters of the
 ID locate the directory. Only the full ID authorizes the reviewed scope.
