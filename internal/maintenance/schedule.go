@@ -46,6 +46,19 @@ func pauseState(s discovery.Snapshot) error {
 	return nil
 }
 
+// UnreadableUpdaterFiles names only the paths that discovery could not
+// read safely. Never infer that these files are missing.
+func UnreadableUpdaterFiles(s discovery.Snapshot) []string {
+	var files []string
+	if slices.Contains(s.Issues, "maintenance.config-unreadable") {
+		files = append(files, configPath)
+	}
+	if slices.Contains(s.Issues, "maintenance.script-unreadable") {
+		files = append(files, scriptPath)
+	}
+	return files
+}
+
 // ScheduleChoice is guidance, never permission. The menu and status use
 // the same snapshot. Neither starts another privileged inspection.
 func ScheduleChoice(s discovery.Snapshot) (action, reason string) {
@@ -61,8 +74,8 @@ func ScheduleChoice(s discovery.Snapshot) (action, reason string) {
 		}
 		return "install", "No timer found. A one-time service upgrade does not need a schedule."
 	}
-	if slices.Contains(s.Issues, "maintenance.config-unreadable") || slices.Contains(s.Issues, "maintenance.script-unreadable") {
-		return "", "An administrator needs to check the private updater files."
+	if len(UnreadableUpdaterFiles(s)) > 0 {
+		return "", "Cannot read the private updater files safely."
 	}
 	if !m.Installed {
 		return "", "Cannot confirm the schedule. Check systemd and the private updater files on this host."

@@ -99,7 +99,7 @@ func (p printer) localBlocker(o options, err error) bool {
 		p.text(message)
 	}
 	if path, ok := errors.AsType[recovery.MissingSettings](err); ok {
-		explain("No recovery settings found. Check the app ID.")
+		explain("No recovery settings. Check the app ID.")
 		p.text("Expected file")
 		p.raw(string(path))
 		p.text("If backups should exist, check the mount and restore the original settings and password. Do not initialize a repository there.")

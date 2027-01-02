@@ -279,7 +279,8 @@ func TestScheduleReviewUsesObservedState(t *testing.T) {
 					strings.Contains(got, "maintenance enable --plan") ||
 					strings.Contains(got, "maintenance install --plan") ||
 					tc.name == "unknown script" && !strings.Contains(got, "unrecognized") ||
-					tc.name == "restricted" && !strings.Contains(got, "administrator") ||
+					tc.name == "restricted" && (os.Geteuid() == 0 && !strings.Contains(got, "/etc/stacksmith-maintenance.json") ||
+						os.Geteuid() != 0 && !strings.Contains(got, "administrator")) ||
 					tc.name == "enabled failed timer" && !strings.Contains(got, "timer failed") ||
 					tc.name == "runtime only" && !strings.Contains(got, "until reboot") {
 					t.Fatal(out.String())

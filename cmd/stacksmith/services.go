@@ -85,7 +85,9 @@ func (p printer) scheduleAdvice(s discovery.Snapshot) {
 	}
 	action, reason := maintenance.ScheduleChoice(s)
 	if action == "" {
-		p.text(reason)
+		if len(maintenance.UnreadableUpdaterFiles(s)) == 0 {
+			p.text(reason) // Status already names each unreadable file.
+		}
 		p.scheduleNext(s, action)
 		return
 	}
@@ -100,6 +102,7 @@ func (p printer) scheduleAdvice(s discovery.Snapshot) {
 }
 
 func (p printer) scheduleNext(s discovery.Snapshot, action string) {
+	files := maintenance.UnreadableUpdaterFiles(s)
 	switch {
 	case action == "disable":
 		p.next("Preview pausing the timer only", "sudo", installedCLI, "maintenance", "disable", "--plan")
@@ -107,9 +110,13 @@ func (p printer) scheduleNext(s discovery.Snapshot, action string) {
 		p.next("Preview resuming the schedule", "sudo", installedCLI, "maintenance", "enable", "--plan")
 	case action == "install":
 		p.next("Preview installing the updater with scheduling off", "sudo", installedCLI, "maintenance", "install", "--plan")
-	case os.Geteuid() != 0 && (!s.Docker || slices.Contains(s.Issues, "maintenance.config-unreadable") ||
-		slices.Contains(s.Issues, "maintenance.script-unreadable") || slices.Contains(s.Issues, "maintenance.journal-unreadable")):
+	case os.Geteuid() != 0 && (!s.Docker || len(files) > 0 || slices.Contains(s.Issues, "maintenance.journal-unreadable")):
 		p.next("Recheck with administrator access", "sudo", installedCLI, "status")
+	case len(files) > 0:
+		p.text("Check ownership, permissions and symbolic links")
+		for _, path := range files {
+			p.raw(path)
+		}
 	}
 }
 

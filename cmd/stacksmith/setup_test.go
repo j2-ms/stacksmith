@@ -157,6 +157,7 @@ func TestFirstHostAsksBeforeAnyServerChecks(t *testing.T) {
 		}
 		err := g.perform(o)
 		if !errors.Is(err, applyFailed) || !checked || !strings.Contains(strings.Join(strings.Fields(diag.String()), " "), "Keep the existing volume.") ||
+			strings.Contains(strings.Join(strings.Fields(out.String()), " "), "Checking this host") ||
 			!strings.Contains(diag.String(), "\nstacksmith status\n") || !strings.Contains(diag.String(), "\nstacksmith init server --setup\n") ||
 			strings.Contains(diag.String(), "\nstacksmith setup\n") || !strings.Contains(out.String(), "> ") {
 			t.Fatal(err, out.String(), diag.String())

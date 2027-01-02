@@ -13,8 +13,9 @@ import (
 
 const (
 	dockerAccessAdvice    = "Check that Docker is running and its local socket is accessible."
-	tailscaleAccessAdvice = "Check Tailscale access and this host's Tailscale IPv4 address."
+	tailscaleAccessAdvice = "Check Tailscale access and its IPv4 address."
 	serveAdvice           = "Check Tailscale Serve on this host."
+	healthListenerCheck   = "ss -ltnp 'sport = :8082'"
 )
 
 func readinessAdvice(check base.ReadinessCheck) string {
@@ -95,6 +96,11 @@ func (p printer) readinessFindings(r base.Readiness, compact bool, role string) 
 			checks = uncheckedPrerequisites(checks, r.Address, compact)
 		}
 		p.readinessGroup(checks, len(checks) < all)
+		// Beside a single conflict the command is unambiguous. With
+		// several ports, keep it under its own heading in the details.
+		if compact && !p.guided && len(checks) == 1 && healthPortBlocked(checks[0]) {
+			p.raw(healthListenerCheck)
+		}
 		if len(checks) < all {
 			p.raw("")
 			// Only the Server has a separate read-only check. Combined
@@ -110,7 +116,7 @@ func (p printer) readinessFindings(r base.Readiness, compact bool, role string) 
 	if !compact && !p.guided && slices.ContainsFunc(r.Checks, healthPortBlocked) {
 		// A wildcard or dual-stack listener can block this bind too.
 		p.heading("Find what blocks the Traefik health check")
-		p.raw("ss -ltnp 'sport = :8082'")
+		p.raw(healthListenerCheck)
 		p.text("Look for 127.0.0.2 or a wildcard address. If the owner is unclear, ask the host administrator.")
 	}
 }
@@ -275,7 +281,6 @@ func (g *guide) firstUse(o options) error {
 		if agent {
 			task.args, task.setup = []string{"join"}, false
 		} else {
-			g.p.text("Checking this host for Portainer and Traefik.")
 			// A privileged ReadSetup already performs the full check.
 			if !g.local || os.Geteuid() != 0 || o.verbose {
 				if err := g.firstHostCheck(); err != nil {

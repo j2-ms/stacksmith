@@ -149,7 +149,7 @@ func TestDeferredRemovalCanBeResumedByNumber(t *testing.T) {
 		t.Fatal(out.String())
 	}
 	text := strings.Join(strings.Fields(out.String()), " ")
-	for _, part := range []string{"Review Stacksmith removal", "Saved the review on", "No change started.",
+	for _, part := range []string{"Review Stacksmith removal", "Saved the review.", "No change started.",
 		"stacksmith resume", "Saved work", "Review Stacksmith removal", "Remove only the local executable", "Type remove", "Removed the CLI only"} {
 		var found bool
 		_, text, found = strings.Cut(text, part)

@@ -67,6 +67,7 @@ func (r Readiness) Err() error {
 // CheckServer does not read bootstrap settings or credentials, take the host
 // lock, create private state or stage a plan.
 func CheckServer(ctx context.Context) (Readiness, error) {
+	defer progress.Wait(ctx, "Checking this host for Portainer and Traefik")()
 	return checkRoleReadiness(ctx, Change{Target: "server"})
 }
 

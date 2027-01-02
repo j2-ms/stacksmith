@@ -122,6 +122,19 @@ func workGroup(item control.WorkItem, host string, blocked bool) int {
 	return 2
 }
 
+// Explain Docker access beside the numbered choices only when both
+// roles are available. Different settings for one role use the file paths.
+func compareSetupRoles(x control.WorkReport) bool {
+	var server, combined bool
+	for _, item := range x.Items {
+		if item.Action == "init" && item.Status == "unused" && item.Host == x.Host {
+			server = server || item.Target == "server"
+			combined = combined || item.Target == "combined"
+		}
+	}
+	return server && combined
+}
+
 func (p printer) workSources(item control.WorkItem) {
 	config, roots := item.Source.Config, item.Source.Catalogs
 	if config == "" {
@@ -333,6 +346,7 @@ func (p printer) workReport(x control.WorkReport, detail, verbose bool) {
 		times = workTimes(x.Items, verbose)
 	}
 	blocked := x.Incomplete()
+	compareRoles := !detail && p.guided && !blocked && compareSetupRoles(x)
 	if detail && !blocked && x.OtherWorkIncomplete {
 		p.warn("Check unfinished work and the operation journal before continuing.")
 		if !p.guided && !slices.ContainsFunc(x.Items, checkOfflineFirst) {
@@ -396,10 +410,16 @@ func (p printer) workReport(x control.WorkReport, detail, verbose bool) {
 			switch {
 			case item.Action == "prepare":
 				label += "prepare " + item.Target
-			case !detail && p.guided && item.Action == "init" && item.Target == "server":
-				label += "Server setup (Portainer gets direct Docker access)"
-			case !detail && p.guided && item.Action == "init" && item.Target == "combined":
-				label += "Combined setup (a local Agent gets Docker access)"
+			case group == 0 && item.Action == "init" && item.Target == "server":
+				label += "Server setup"
+				if compareRoles {
+					label += " (Portainer gets direct Docker access)"
+				}
+			case group == 0 && item.Action == "init" && item.Target == "combined":
+				label += "Combined setup"
+				if compareRoles {
+					label += " (a local Agent gets Docker access)"
+				}
 			case (detail || verbose) && (item.Action == "restore" || item.Action == "recover") && strings.Contains(item.Target, "@"):
 				label += taskName(item.Action, item.Target)
 			default:

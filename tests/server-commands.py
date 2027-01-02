@@ -113,10 +113,15 @@ class ServerCommands(service.ServiceCommands):
         try:
             check_updater(UPDATES[0])
             with self.guided("maintenance") as term:
-                term.expect("administrator")
+                term.expect(str(service.CONFIG))
             advice = " ".join(term.transcript[term.stdout].decode().split())
-            self.assertIn("check the private updater files", advice)
-            self.assertNotRegex(advice, "maintenance install|Type resume|apply --plan")
+            self.assertIn("Check ownership, permissions and symbolic links", advice)
+            self.assertEqual(advice.count(str(service.CONFIG)), 1)
+            self.assertNotIn(str(service.UPDATER), advice)
+            self.assertNotRegex(advice, "maintenance install|Type resume|apply --plan|administrator")
+            status_text = self.human("status", code=2)
+            self.assertIn(str(service.CONFIG), status_text.splitlines())
+            self.assertNotIn(str(service.UPDATER), status_text)
             self.assertEqual(service.CONFIG.readlink(), saved)
         finally:
             service.CONFIG.unlink()

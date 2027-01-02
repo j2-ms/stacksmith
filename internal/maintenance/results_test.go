@@ -141,6 +141,27 @@ func TestUpdateEvidenceIsBoundToTheManualRequest(t *testing.T) {
 	}
 }
 
+func TestScheduleIdentifiesOnlyUnreadableFiles(t *testing.T) {
+	for _, tc := range []struct {
+		issues, paths []string
+	}{
+		{[]string{"maintenance.config-unreadable"}, []string{configPath}},
+		{[]string{"maintenance.script-unreadable"}, []string{scriptPath}},
+		{[]string{"maintenance.script-unreadable", "maintenance.partial", "maintenance.config-unreadable"}, []string{configPath, scriptPath}},
+		{[]string{"maintenance.journal-unreadable"}, nil},
+	} {
+		s := discovery.Snapshot{Docker: true, Role: "server", Issues: tc.issues, Maintenance: discovery.Maintenance{
+			TimerKnown: true, NextRunKnown: true, TimerState: "absent", ServiceState: "absent",
+		}}
+		if got := UnreadableUpdaterFiles(s); !slices.Equal(got, tc.paths) {
+			t.Fatal(tc.issues, got)
+		}
+		if action, _ := ScheduleChoice(s); action != "" {
+			t.Fatal("missing timer with unreadable files", tc.issues, action)
+		}
+	}
+}
+
 func TestUsefulScheduleOnly(t *testing.T) {
 	s := discovery.Snapshot{Docker: true, Role: "server", Maintenance: discovery.Maintenance{
 		TimerKnown: true, NextRunKnown: true, TimerState: "absent", ServiceState: "absent",

@@ -1006,7 +1006,7 @@ class Setup(ServerFixture):
                     for text in ("stacksmith_portainer-data", "stacksmith_management", "Host Tailscale TCP 443"):
                         self.assertEqual(text in error, bool(flags), error)
                     self.assertLess(error.index("Identify the owner"), error.index("Check that Docker"))
-                    self.assertEqual("\nss -ltnp 'sport = :8082'\n" in screen, bool(flags))
+                    self.assertEqual(screen.count("\nss -ltnp 'sport = :8082'\n"), 1)
                     self.assertEqual(error.count("Check Tailscale Serve on this host."), 1)
                     self.assertEqual("\ntailscale serve status\n" in screen, bool(flags))
                     if flags:
@@ -1015,7 +1015,8 @@ class Setup(ServerFixture):
                     self.assertEqual(f"\n{CLI} {' '.join(check)}\n" in screen, not flags)
                     if not flags:
                         last = Terminal.last_rows(screen, 44)
-                        for part in ("Setup stopped", "Traefik health checks", "No settings changed. No services started.",
+                        self.assertLess(error.index("ss -ltnp"), error.index("Could not verify"))
+                        for part in ("Setup stopped", "Traefik health checks", "ss -ltnp", "No settings changed. No services started.",
                                      "init server --check --verbose", "init server --setup"):
                             self.assertIn(part, last)
                     record_setup(term, "setup, unavailable dependencies and busy port", flags)
@@ -1028,7 +1029,7 @@ class Setup(ServerFixture):
                     self.assertNotIn("> ", result)
                     self.assertEqual("stacksmith_portainer-data" in result, bool(flags))
                     self.assertIn("No plan saved.", result)
-                    self.assertEqual("\nss -ltnp 'sport = :8082'\n" in result, bool(flags))
+                    self.assertEqual(result.count("\nss -ltnp 'sport = :8082'\n"), 1)
                     self.assertNotIn("--setup", result)
                     record_setup(term, "init server --check, unavailable dependencies and busy port", flags)
             self.assertFalse(ROOT.exists() or STATE.exists())
@@ -1265,6 +1266,7 @@ class Setup(ServerFixture):
         with self.terminal(command=("setup", *flags), width=44) as term:
             choices = self.prompt(term, "view NUMBER", "view 1")
             self.assertNotIn("Combined setup", choices)
+            self.assertNotIn("Docker access", choices)
             self.assertLess(choices.index(str(second)), choices.index(str(first)))
             self.assertLess(choices.index("00:00:11"), choices.index("00:00:10"))
             self.assertNotIn(first_id, choices)

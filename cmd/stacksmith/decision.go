@@ -228,7 +228,7 @@ func (g *guide) review(x plan.Plan) error {
 			if install {
 				g.p.text("Kept the review on " + x.Host + ". No services started.")
 			} else {
-				g.p.text("Saved the review on " + x.Host + ". No change started.")
+				g.p.text("Saved the review. No change started.")
 			}
 			if !x.Current(time.Now()) {
 				g.p.text("The review expired. Run the original command to start again.")

@@ -360,7 +360,7 @@ func TestSetupReadinessStartsWithMissingPrerequisites(t *testing.T) {
 			t.Fatal("expected to stop before collecting credentials")
 		}
 		text := strings.Join(strings.Fields(out.String()), " ")
-		for _, want := range []string{"Could not verify", dockerAccessAdvice, "Check Tailscale access and this host's Tailscale IPv4 address.",
+		for _, want := range []string{"Could not verify", dockerAccessAdvice, "Check Tailscale access and its IPv4 address.",
 			"Check Tailscale Serve", "Check that Compose v2 is available.", "Check local address assignment",
 			"No settings changed. No services started.", "stacksmith init server --setup"} {
 			if strings.Count(text, want) != 1 {
@@ -411,7 +411,7 @@ func TestBusyHealthPortKeepsTheServerCheckAndRetryVisible(t *testing.T) {
 			if !strings.Contains(text, "TCP 127.0.0.2:8082 for Traefik health checks") ||
 				strings.Count(text, "Identify the owner") != 1 || !strings.Contains(text, "No settings changed. No services started.") ||
 				strings.Contains(screen, inspect) == verbose || !strings.HasSuffix(screen, retry) ||
-				strings.Contains(screen, listener) != verbose || strings.Contains(text, "host administrator") != verbose ||
+				strings.Count(screen, listener) != 1 || strings.Contains(text, "host administrator") != verbose ||
 				strings.Contains(text, "stacksmith setup") || strings.Contains(text, "sudo") || strings.Contains(text, "> ") {
 				t.Fatal(width, verbose, screen)
 			}
@@ -420,7 +420,7 @@ func TestBusyHealthPortKeepsTheServerCheckAndRetryVisible(t *testing.T) {
 			}
 			out.Reset()
 			p.readiness(r, verbose)
-			if strings.Contains(out.String(), inspect) == verbose || strings.Contains(out.String(), listener) != verbose ||
+			if strings.Contains(out.String(), inspect) == verbose || strings.Count(out.String(), listener) != 1 ||
 				strings.Contains(out.String(), "--setup") || !strings.Contains(out.String(), "No plan saved.") {
 				t.Fatal(width, verbose, out.String())
 			}
