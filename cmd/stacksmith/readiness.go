@@ -374,7 +374,6 @@ func (g *guide) chooseSetup() ([]string, error) {
 	if clear && !g.defaults.verbose {
 		g.p.text("Tailscale IPv4 " + r.Address)
 	}
-	g.p.text("No plan saved.")
 	if canSetup {
 		if unchecked > 0 {
 			g.p.text("Setup uses sudo.")

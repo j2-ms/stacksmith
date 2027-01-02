@@ -70,8 +70,11 @@ func TestInspectionStopsAtTheRequestedResult(t *testing.T) {
 							t.Fatal(out)
 						}
 					case "doctor", "verify":
-						if !strings.Contains(text, "2 passed") || strings.Count(text, "browser sign-in") != 1 ||
+						if strings.Contains(text, "2 checks passed") == verbose || strings.Count(text, "browser sign-in") != 1 ||
 							strings.Contains(text, "Host checks only") != (task == "verify") {
+							t.Fatal(out)
+						}
+						if !verbose && (!strings.Contains(out, "Docker inventory") || !strings.Contains(out, "Tailscale connection")) {
 							t.Fatal(out)
 						}
 					case "brief":
@@ -174,8 +177,9 @@ func TestInspectionSharesOnlyIdenticalHostChecks(t *testing.T) {
 			if verbose {
 				expected = len(rows)
 			}
-			if strings.Count(text, "Passed Docker inventory") != expected ||
-				strings.Count(text, "Passed Tailscale connection") != expected ||
+			if strings.Count(text, "Docker inventory") != expected ||
+				strings.Count(text, "Tailscale connection") != expected ||
+				strings.Contains(text, "2 checks passed: Docker inventory and Tailscale connection") == verbose ||
 				strings.Contains(text, "Per host") == verbose || strings.Contains(text, "--fleet") {
 				t.Fatal(got)
 			}
@@ -193,7 +197,7 @@ func TestInspectionSharesOnlyIdenticalHostChecks(t *testing.T) {
 		t.Fatal("health summary altered the per-host results")
 	}
 	o.verbose = false
-	for _, change := range []string{"scope", "message", "missing"} {
+	for _, change := range []string{"scope", "message", "missing", "duplicate"} {
 		r := observedReport(s, false)
 		switch change {
 		case "scope":
@@ -202,10 +206,14 @@ func TestInspectionSharesOnlyIdenticalHostChecks(t *testing.T) {
 			r.Findings[0].Message = "Observed different evidence."
 		case "missing":
 			r.Findings = r.Findings[:1]
+		case "duplicate":
+			r.Findings[1] = r.Findings[0]
 		}
 		rows[len(rows)-1].Output, _ = json.Marshal(r)
 		if got := inspectionScreen(t, 80, o, rows, 0); strings.Contains(got, "Per host") ||
-			strings.Count(got, "Health and access") != len(rows) {
+			strings.Count(got, "Health and access") != len(rows) ||
+			change != "message" && strings.Count(got, "2 checks passed") != len(rows)-1 ||
+			change == "scope" && !strings.Contains(got, "Docker inventory: another-resource") {
 			t.Fatal(got)
 		}
 	}

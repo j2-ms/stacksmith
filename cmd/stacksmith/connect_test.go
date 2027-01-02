@@ -35,7 +35,7 @@ func TestAgentContactNeedsFreshAnswer(t *testing.T) {
 		g.fresh = func() error {
 			fresh++
 			review := strings.Join(strings.Fields(out.String()), " ")
-			for _, want := range []string{name, o.config, "administer Docker on compute", "without credentials", "save a plan", "separate approval", "No forwarding", "[y/N]"} {
+			for _, want := range []string{name, o.config, "administer Docker on compute", "without credentials", "save a review", "separate approval", "No forwarding", "[y/N]"} {
 				if !strings.Contains(review, want) {
 					t.Fatal("incomplete decision", review)
 				}

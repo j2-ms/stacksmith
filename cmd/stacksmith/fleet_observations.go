@@ -296,9 +296,9 @@ func (p printer) fleetHealthAdvice(hosts []displayedHost, task string) {
 	}
 	switch {
 	case agent:
-		p.text("Check browser sign-in and any authenticated Agent connection separately in Portainer.")
+		p.text("Also check browser sign-in and any authenticated Agent connection in Portainer.")
 	case browser:
-		p.text("Check browser sign-in separately in Portainer.")
+		p.text("Check Portainer browser sign-in separately.")
 	}
 }
 

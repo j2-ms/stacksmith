@@ -119,8 +119,11 @@ func (c *Change) checkServer(ctx context.Context, host, requested string, lookup
 		return errors.New("The Server or its private inputs changed after review. Check the files and start setup again.")
 	}
 	name := c.ServerConfig.Server
-	progress.Report(ctx, "Checking DNS for "+name)
+	phase := "Checking DNS for " + name
+	progress.Report(ctx, phase)
+	done := progress.Wait(ctx, phase)
 	address, err := resolveServer(ctx, name, c.Address, join, lookup)
+	done()
 	if err != nil {
 		return err
 	}
@@ -129,6 +132,7 @@ func (c *Change) checkServer(ctx context.Context, host, requested string, lookup
 		return nil
 	}
 	progress.Report(ctx, "Checking Portainer status on "+name+" without credentials")
+	defer progress.Wait(ctx, "Checking the connection to Portainer")()
 	c.Version, err = readVersion(ctx, name, transport(net.JoinHostPort(address, "443")))
 	return err
 }

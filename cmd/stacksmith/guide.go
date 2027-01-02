@@ -219,7 +219,12 @@ func (g *guide) task(args []string) error {
 	if (cmd == "init" || cmd == "join") && o.config == "" && !o.setup && !o.check {
 		o.config = g.defaults.config
 	}
-	if cmd != "work" && cmd != "uninstall" && cmd != "catalog" {
+	switch {
+	case cmd == "work", cmd == "uninstall", cmd == "catalog":
+		// The first screen starts at the cursor.
+	case cmd == "prepare", cmd == "init" && o.config != "":
+		// The catalogue question or installation view already separates the review.
+	default:
 		g.p.raw("")
 	}
 	return g.perform(o)
@@ -292,8 +297,6 @@ func (g *guide) perform(o options) error {
 			phase = "Checking for service updates after the backup"
 		case cmd == "upgrade":
 			phase = "Checking managed services for updates"
-		case cmd == "join":
-			phase = "Checking the connection to Portainer"
 		case cmd == "maintenance" && target != "update" && target != "update-server":
 			phase = "Checking scheduled maintenance"
 		}

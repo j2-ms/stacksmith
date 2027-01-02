@@ -96,7 +96,13 @@ func (p printer) progress(ctx context.Context, verbose bool) context.Context {
 		// Keep a supplied file or directory copyable if a long step is
 		// interrupted. Never append the activity cue to the path itself.
 		title, path, hasPath := strings.Cut(phase, "\n")
-		p.text(title + "...")
+		// A long hostname may just fit a narrow screen. Don't turn its
+		// final characters into a different name or wrap dots alone.
+		last := title[strings.LastIndexByte(title, ' ')+1:]
+		if p.width == 0 || len(last)+3 <= p.width {
+			title += "..."
+		}
+		p.text(title)
 		if hasPath {
 			p.raw(path)
 		}

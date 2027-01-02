@@ -80,10 +80,16 @@ func TestNamedHealthChecks(t *testing.T) {
 					t.Fatal(err)
 				}
 				got := healthText(t, width, o, r)
-				for _, part := range []string{"cedar: Health and access", "2 passed", "Passed Docker inventory", "Passed Tailscale connection", "0 containers seen"} {
+				for _, part := range []string{"cedar: Health and access", "Docker inventory", "Tailscale connection", "0 containers seen"} {
 					if !strings.Contains(got, part) {
 						t.Fatalf("%d columns, %s missing %q: %s", width, request, part, got)
 					}
+				}
+				if strings.Contains(got, "2 passed") != issue ||
+					strings.Contains(got, "2 checks passed: Docker inventory and Tailscale connection") != (!issue && !o.verbose) ||
+					strings.Contains(got, "Passed Docker inventory") != (issue || o.verbose) ||
+					strings.Contains(got, "Passed Tailscale connection") != (issue || o.verbose) {
+					t.Fatal(got)
 				}
 				if strings.Contains(got, "browser sign-in") || strings.Contains(got, "authenticated Agent connection") ||
 					strings.Contains(got, "Evidence on") || strings.Contains(got, "Scope: cedar") || strings.Count(got, "cedar") != 1 {
@@ -314,7 +320,7 @@ func TestFleetHealthDoesNotRelyOnTheExpectedRole(t *testing.T) {
 		rows := []fleet.Result{{Name: "cedar", Role: "agent", Code: 2, Output: data}}
 		for _, verbose := range []bool{false, true} {
 			got := healthText(t, 44, options{args: []string{"doctor"}, host: "cedar", verbose: verbose}, rows)
-			if !strings.Contains(got, "Check browser sign-in and any authenticated Agent connection separately in Portainer.") || strings.Contains(got, "PRIVATE") {
+			if !strings.Contains(got, "Also check browser sign-in and any authenticated Agent connection in Portainer.") || strings.Contains(got, "PRIVATE") {
 				t.Fatal(findings, got)
 			}
 		}

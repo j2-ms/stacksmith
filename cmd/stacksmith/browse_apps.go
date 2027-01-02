@@ -154,7 +154,8 @@ func (g *guide) appInputs(selected catalog.Entry, index int, returnShown *bool) 
 		}
 		return true, nil
 	}
-	g.p.text("Keep existing credentials and volumes. Check existing files")
+	g.p.text("Keep existing credentials and volumes.")
+	g.p.text("Check app files")
 	g.p.command("sudo", installedCLI, "verify", selected.ID, "--catalog", selected.Root)
 	if !*returnShown {
 		g.p.text("For saved work")
@@ -162,7 +163,7 @@ func (g *guide) appInputs(selected catalog.Entry, index int, returnShown *bool) 
 		*returnShown = true
 	}
 	yes, err := g.confirm(cli.Question{
-		Review:  cli.Section{Text: []string{"For new apps only. Portainer deploys the app separately."}},
+		Review:  cli.Section{Text: []string{"New apps only. Deploy later in Portainer."}},
 		Prompt:  "Review file preparation?",
 		OnEnter: "keep browsing",
 	})

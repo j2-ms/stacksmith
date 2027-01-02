@@ -81,7 +81,7 @@ func TestRoleSelectionStartsWithOneReadOnlyHostCheck(t *testing.T) {
 				t.Fatal(calls, got, err, out.String())
 			}
 			text := strings.Join(strings.Fields(out.String()), " ")
-			if !strings.Contains(text, "Server readiness") || !strings.Contains(text, "No plan saved") ||
+			if !strings.Contains(text, "Server readiness") || strings.Contains(text, "No plan saved") ||
 				!strings.Contains(text, "Role name or letter") || strings.Contains(text, "Filter (f)") != (tc.config == "") ||
 				tc.blocked && (!strings.Contains(text, "Keep this deployment") || strings.Contains(text, "Server (s)")) {
 				t.Fatal(text)
@@ -182,7 +182,7 @@ func TestSetupReadinessStaysVisibleAtTheRolePrompt(t *testing.T) {
 			}
 			text := strings.Join(strings.Fields(out.String()), " ")
 			wantRole := status == "clear" || status == "unchecked" && os.Geteuid() != 0
-			if rowsUsed(out.String(), width) > 24 || !strings.Contains(text, "No plan saved.") ||
+			if rowsUsed(out.String(), width) > 24 || strings.Contains(text, "No plan saved.") ||
 				!strings.Contains(text, "Enter cancels.") || strings.Contains(text, "Combined") != wantRole {
 				t.Fatal("role prompt lost the result or offered an invalid role", width, out.String())
 			}

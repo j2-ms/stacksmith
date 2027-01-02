@@ -70,7 +70,7 @@ func (g *guide) reviewJoin(o *options, host string, settings base.JoinSettings) 
 	if settings.Routing {
 		review.Text = append(review.Text, "Setup includes Traefik for local apps.")
 	}
-	review.Text = append(review.Text, "An HTTPS check without credentials can save a plan. Installation needs separate approval. No forwarding changes.")
+	review.Text = append(review.Text, "Check HTTPS without credentials and save a review. Installation needs separate approval. No forwarding changes.")
 	if o.config != "" || o.verbose {
 		review.Steps = []cli.NextStep{{Title: "Selected Agent settings", Literal: path}}
 	}

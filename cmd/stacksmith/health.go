@@ -125,6 +125,23 @@ func (p printer) findings(r report, o options) bool {
 	return p.healthChecks(r, o, host)
 }
 
+// Only the two routine host checks can share a result. Keep separate rows
+// for baselines, named resources and reports with missing checks.
+func routinePasses(findings []discovery.Finding, host string) bool {
+	if len(findings) != 2 {
+		return false
+	}
+	var docker, tailscale bool
+	for _, f := range findings {
+		if f.Resource != host || f.Status != "passed" {
+			return false
+		}
+		docker = docker || f.ID == "inventory.docker"
+		tailscale = tailscale || f.ID == "tailscale.connected"
+	}
+	return docker && tailscale
+}
+
 func (p printer) healthChecks(r report, o options, host string) bool {
 	if len(r.Findings) == 0 {
 		p.warn("No checks reported. Docker inventory unknown. Check the host directly.")
@@ -153,14 +170,15 @@ func (p printer) healthChecks(r report, o options, host string) bool {
 	var inventory string
 	var needsReview bool
 	var lastStatus, lastDetail string
-	if o.verbose {
+	routine := routinePasses(findings, host)
+	if o.verbose && !routine {
 		counts := make(map[string]int)
 		for _, f := range findings {
 			counts[f.Status]++
 		}
 		p.counts(counts, checkOrder)
 	}
-	for _, f := range findings {
+	for i, f := range findings {
 		needsReview = needsReview || f.Status != "passed"
 		if f.ID == "inventory.docker" {
 			inventory = f.Status
@@ -183,7 +201,7 @@ func (p printer) healthChecks(r report, o options, host string) bool {
 		if o.verbose {
 			// A check ID must survive copying from even a 20-column SSH
 			// window. Wrapping it inside the check name can change the ID.
-			if !repeated {
+			if !repeated && (i > 0 || !routine) {
 				p.raw("")
 			}
 			p.title(explanationLabel(f.Status) + " " + name)
@@ -209,7 +227,11 @@ func (p printer) healthChecks(r report, o options, host string) bool {
 		}
 		checks = append(checks, cli.Check{Name: name, Result: cli.Result(f.Status), Detail: detail})
 	}
-	p.sections(cli.Section{Checks: checks})
+	if routine && !o.verbose {
+		p.field("2 checks passed", checks[0].Name+" and "+checks[1].Name)
+	} else {
+		p.sections(cli.Section{Checks: checks})
+	}
 	if len(recommendations) > 0 {
 		p.heading(checkCount("recommendation", len(recommendations)))
 		for _, item := range recommendations {

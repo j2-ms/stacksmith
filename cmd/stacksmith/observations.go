@@ -496,11 +496,11 @@ func (p printer) health(r report, o options) {
 		p.workstationAdvice(o)
 		return
 	}
-	if s := r.snapshot; s != nil && (s.Role == "server" || s.Role == "combined") {
-		p.text("Check browser sign-in separately in Portainer.")
-	}
 	if len(o.args) == 1 && o.args[0] == "verify" {
 		p.text("Host checks only. Name an app to check its prepared files.")
+	}
+	if s := r.snapshot; s != nil && (s.Role == "server" || s.Role == "combined") {
+		p.text("Check Portainer browser sign-in separately.")
 	}
 	if len(o.args) == 1 && o.args[0] == "doctor" && o.host == "" && !o.all && r.possibleNewServer() {
 		p.next("Planning a new Server here? Check readiness first", "stacksmith", "init", "server", "--check")

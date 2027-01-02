@@ -200,7 +200,7 @@ os.execv(args[0], args)
                        ("--host", HOSTNAME, "--inventory", inv), ("--fleet", "--inventory", inv)):
             for task in ("brief", "doctor", "verify"):
                 for verbose, run in enumerate(self.both(task, *target)):
-                    self.assertIn("2 passed", run.stdout)
+                    self.assertEqual("2 passed" in run.stdout, task == "brief")
                     self.assertEqual(HOSTNAME in run.stdout, task != "brief" or bool(target))
                     self.assertNotRegex(run.stdout, r"(?i)partial|failed|unverified|new SSH connection|\nstacksmith ")
                     for check in ("inventory.docker", "tailscale.connected"):
@@ -212,8 +212,12 @@ os.execv(args[0], args)
                         self.assertEqual("Keep this report private" in run.stdout, bool(target))
                     else:
                         detail = " ".join(run.stdout.split())
-                        self.assertIn("Passed Docker inventory", detail)
-                        self.assertIn("Passed Tailscale connection", detail)
+                        if verbose:
+                            self.assertIn("Passed Docker inventory", detail)
+                            self.assertIn("Passed Tailscale connection", detail)
+                        else:
+                            self.assertIn("2 checks passed: Docker inventory and Tailscale connection", detail)
+                            self.assertNotIn("Passed ", detail)
                         self.assertIn("browser sign-in", run.stdout)
                         self.assertEqual("Host checks only" in run.stdout, task == "verify")
         self.assertFalse(JOURNAL.exists() or (MOCK / "actions").exists())
@@ -375,6 +379,8 @@ os.execv(args[0], args)
                 term.finish()
                 text = " ".join(term.transcript[term.stdout].decode().split())
                 self.assertIn("No change started.", text)
+                self.assertNotIn("Saved the review for file preparation for", text)
+                self.assertNotIn(b"\r\n\r\n\r\n", term.transcript[term.stdout])
                 term.record(self.label(("catalog", *flags)), *self.hidden())
         for args in (("prepare", "notes"), ("plan", "prepare", "notes"), ("prepare", "notes", "--plan")):
             for run in self.both(*args):
