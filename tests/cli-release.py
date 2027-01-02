@@ -1881,6 +1881,36 @@ exec /usr/bin/sync "$@"
             marker = review.with_suffix(".used")
             marker.write_text("{}")
             marker.chmod(0o600)
+
+        def read_work(label, *selection):
+            with self.terminal([live, "work", *selection, *flags], width=44) as term:
+                term.finish(2 if condition == "uncertain" else 0)
+                term.record(task + " " + label, "PRIVATE_VALUE", "EXISTING_VALUE")
+                return " ".join(term.transcript[term.stdout].decode().split())
+
+        def read_preview(label, selected, status):
+            self.assertEqual(self.cli("work", selected)["items"][0]["status"], status)
+            detail = read_work(label, selected)
+            self.assertIn("no change needed at preview", detail.lower())
+            self.assertEqual("superseded" in detail, status == "superseded")
+            self.assertIn("Host not rechecked.", detail)
+            self.assertIn("CONTACT", detail)
+            self.assertNotRegex(detail, "apply --plan|Original plan|work discard|stacksmith resume|starting again")
+
+        # A returning operator may go straight to the read-only list.
+        # Follow both the interactive and machine-generated IDs without
+        # bringing back the checkout or the Docker socket.
+        listing = read_work("work")
+        self.assertEqual(key in listing, bool(flags) or condition != "checked")
+        if condition == "checked":
+            self.assertEqual(listing.count("no change needed at preview"), 2)
+            self.assertNotRegex(listing, "unused|stacksmith resume|apply --plan")
+            read_preview("work on terminal preview", key, "unused")
+            read_preview("work on JSON preview", public["id"], "unused")
+        elif pending:
+            self.assertIn("unused", listing)
+        else:
+            self.assertIn("uncertain", listing)
         for visit in range(2):
             with self.terminal([live, "resume", *flags], width=44) as term:
                 listing = term.question()
@@ -1914,6 +1944,9 @@ exec /usr/bin/sync "$@"
         self.assertTrue(review.exists())
         self.assertEqual(review.with_suffix(".used").exists(), condition == "uncertain")
         self.assertEqual((state / "operations.jsonl").exists(), condition == "checked")
+        if condition == "checked":
+            read_preview("work after CLI update", key, "superseded")
+            read_preview("work on JSON preview after CLI update", public["id"], "superseded")
 
     def test_update_after_completed_check(self):
         self.check_app_return("checked")

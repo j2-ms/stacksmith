@@ -76,10 +76,11 @@ type WorkItem struct {
 	PublishedStable bool   `json:"-"`
 }
 
-// Checked distinguishes a past local check from a decision still owed.
-// Keep "unused" in v1 JSON. Only apply consumes a review.
+// Checked identifies a past local observation. A later operation can
+// supersede the review without erasing what was checked. Only apply
+// consumes a review. Keep both statuses unchanged in v1 JSON.
 func (item WorkItem) Checked(host string) bool {
-	return item.noChange && item.Status == "unused" && host != "" && item.Host == host
+	return item.noChange && (item.Status == "unused" || item.Status == "superseded") && host != "" && item.Host == host
 }
 
 // FailedOperation is the v1 fallback when the final receipt gives no more

@@ -357,7 +357,7 @@ func (p printer) workReport(x control.WorkReport, detail, verbose bool) {
 		item := x.Items[i]
 		label := item.Status
 		checked := item.Checked(x.Host)
-		if checked {
+		if checked && item.Status == "unused" {
 			label = "no change needed at preview"
 		}
 		if detail && item.Status == "applied" {
@@ -390,7 +390,7 @@ func (p printer) workReport(x control.WorkReport, detail, verbose bool) {
 			}
 			if p.guided && !verbose && i < sharedUntil && item.Host == x.Host {
 				if n := historyCopies(x.Items[i:sharedUntil]); n > 1 {
-					if checked {
+					if checked && item.Status == "unused" {
 						p.text(fmt.Sprintf("%d-%d. prepare %s%sno change needed at preview. Latest first.", i+1, i+n, item.Target, p.sep()))
 					} else {
 						p.text(fmt.Sprintf("%d-%d. superseded%sprepare %s", i+1, i+n, p.sep(), item.Target))
@@ -460,6 +460,9 @@ func (p printer) workReport(x control.WorkReport, detail, verbose bool) {
 			p.text("Saved " + item.Created.UTC().Format("2006-01-02T15:04:05.999Z"))
 		}
 		if detail && checked {
+			if item.Status == "superseded" {
+				p.text("No change needed at preview.")
+			}
 			p.text("Host not rechecked.")
 			if item.Impact != nil {
 				p.earlierCheck(item, verbose)

@@ -36,7 +36,9 @@ Opening a check shows the earlier observation without reopening files,
 contacting services or asking you to start work. For prepared files use
 the displayed `verify APP` command to check the current catalogue. A
 routine CLI update can proceed without asking about a completed check.
-A saved change or uncertain outcome still matters.
+After the update, `work ID` still shows what the check found. The
+earlier review is superseded and cannot be used to start a change.
+Pending changes and uncertain outcomes still need attention.
 
 Your system may ask for sudo access to read these private records.
 Keep paths, identifiers and approvals private.

@@ -65,6 +65,10 @@ func TestOnlyAnIntactLocalCheckLeavesNoDecisionForTheNextUpdate(t *testing.T) {
 				if op.inputs.(*replacement).otherWork == tc.checked {
 					t.Fatal("update decision disagrees with the saved check")
 				}
+				operations{scope{}: "later CLI update"}.classify(&item)
+				if item.Checked(tc.host) != tc.checked || tc.checked && item.Status != "superseded" {
+					t.Fatal("later update lost the earlier observation or hid an unresolved attempt", item)
+				}
 			}
 		})
 	}
