@@ -194,6 +194,7 @@ func (u Upgrade) impact() plan.Impact {
 		i.Preserves = append(i.Preserves, "No scheduler will be installed or enabled.")
 	}
 	var outages, rollback, review, current []string
+	var snapshot string
 	var images, definitions bool
 	for _, c := range u.Services {
 		if c.current() {
@@ -233,7 +234,7 @@ func (u Upgrade) impact() plan.Impact {
 			if !c.current() {
 				outages = append(outages, "Portainer administration pauses during restart and any database migration.")
 				i.BackupRequired = true
-				i.Verification = append([]string{"Verified Portainer snapshot " + u.Backup.Snapshot + ". Recheck before replacement. Valid until " + u.Backup.Expires.UTC().Format(time.RFC3339) + "."}, i.Verification...)
+				snapshot = "Verified Portainer snapshot " + u.Backup.Snapshot + ". Recheck before replacement. Valid until " + u.Backup.Expires.UTC().Format(time.RFC3339) + "."
 				i.Recovery = "Preserve the Portainer backup, images and journal. Never downgrade a migrated database. Rehearse a compatible restore in isolation."
 			}
 		case "agent":
@@ -293,5 +294,10 @@ func (u Upgrade) impact() plan.Impact {
 		review = append(review, "Check only. No image pulls or restarts.")
 	}
 	review = append(review, "No CLI, app, schedule or other host changes.")
-	return i.WithReview(review...)
+	checks := i.Verification
+	if snapshot != "" {
+		// The short review already includes backup verification and expiry.
+		i.Verification = append([]string{snapshot}, checks...)
+	}
+	return i.WithReviewChecks(review, checks)
 }

@@ -5,7 +5,38 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/j2-ms/stacksmith/internal/progress"
 )
+
+func TestReviewAndProgressKeepCopyableValuesIntact(t *testing.T) {
+	for _, width := range []int{20, 44, 80} {
+		var out bytes.Buffer
+		p := printer{out: &out, width: width, ascii: true}
+		hash := strings.Repeat("a", 64)
+		manifest := "sha256:" + strings.Repeat("b", 64)
+		saved := "/private/settings for cedar."
+		iron := "IRON_PROXY_CONFIG_DIR=/srv/iron-proxy"
+		staging := "/var/lib/stacksmith/recovery/demo/restore-1234567890ab-example"
+		name := "VENDOR_DATABASE_CREDENTIALS_PASSWORD"
+		p.detail("Verified Portainer snapshot " + hash + ". Recheck before replacement.")
+		p.detail("Replace image sha256:" + hash + " with platform manifest " + manifest + ".")
+		p.detail("Check recovery records in /var/lib/stacksmith-maintenance.")
+		p.detail("Portainer deployment stays manual. " + iron + " IRON_PROXY_UID=1000")
+		p.detail("Supply privately in Portainer " + name + ", API_KEY")
+		p.detail(saved)
+		progress.Step(p.progress(t.Context(), false), "Staging a private plaintext archive\n"+staging)
+		got := out.String()
+		for _, value := range []string{hash, "sha256:" + hash, manifest, "/var/lib/stacksmith-maintenance", iron, saved, staging} {
+			if !strings.Contains(got, "\n"+value+"\n") {
+				t.Fatalf("%d columns lost %q in %s", width, value, got)
+			}
+		}
+		if !strings.Contains(got, name) {
+			t.Fatal("variable split across lines", got)
+		}
+	}
+}
 
 func TestSharedRenderingKeepsLiteralsAndWithholdsUnsafeValues(t *testing.T) {
 	t.Setenv("TERM", "xterm-256color")

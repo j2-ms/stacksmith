@@ -181,6 +181,12 @@ func TestOneReviewCoversOnlyLocalManagedServices(t *testing.T) {
 				if wantBackup && !strings.Contains(strings.Join(u.Impact.Verification, " "), u.Backup.Snapshot) {
 					t.Fatal("missing backup proof")
 				}
+				if wantBackup {
+					checks := strings.Join(u.Impact.ReviewChecks(), " ")
+					if !strings.Contains(checks, "HTTPS") || strings.Contains(checks, u.Backup.Snapshot) || strings.Contains(checks, "Valid until") {
+						t.Fatal("verbose duplicated the backup or lost the service checks", checks)
+					}
+				}
 				if strings.Contains(u.Impact.Downtime, "migration") != wantBackup ||
 					strings.Contains(u.Impact.Downtime, "Traefik") != tc.routing ||
 					strings.Contains(u.Impact.Downtime, "Agent") != (tc.role != "server") {

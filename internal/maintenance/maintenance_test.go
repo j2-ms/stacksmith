@@ -193,6 +193,11 @@ func TestPinnedAgentRollout(t *testing.T) {
 	if err != nil || !bytes.Contains(invocation(c), []byte(`if current != "2.99.2":`)) || len(c.Impact.Restarts) != 1 {
 		t.Fatal(c, err)
 	}
+	for _, fact := range []string{"Portainer Server 2.99.2", "No downgrades", "interrupts management", "timer stays off", "rollback"} {
+		if !strings.Contains(strings.Join(c.Impact.Review(), " "), fact) {
+			t.Fatal("missing Agent decision", fact, c.Impact.Review())
+		}
+	}
 	if _, err = prepare(s, "agent-vlatest", cfg, nil); err == nil {
 		t.Fatal("unpinned agent accepted")
 	}

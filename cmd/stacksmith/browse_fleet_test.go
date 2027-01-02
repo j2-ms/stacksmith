@@ -55,7 +55,7 @@ func TestFleetChangedBeforeConnectionOrAfterObservation(t *testing.T) {
 	for _, remove := range []bool{false, true} {
 		writeInventoryFixture(t, path, "alpha", "beta")
 		ctx := progress.With(t.Context(), func(message string) {
-			if message != "Inventory "+path+" for all 2 hosts" {
+			if message != "Checking inventory for all 2 hosts\n"+path {
 				t.Fatal(message)
 			}
 			if remove {

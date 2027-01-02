@@ -148,7 +148,7 @@ func (o options) selectedInventory(ctx context.Context) (selection fleet.Invento
 		return fleet.Inventory{}, inventoryError{"Unknown inventory host", o.inventory}
 	}
 	if !brief && safeInventoryPath(o.inventory) {
-		progress.Report(ctx, "Inventory "+o.inventory+" for "+o.scope(len(inv.Hosts)))
+		progress.Report(ctx, "Checking inventory for "+o.scope(len(inv.Hosts))+"\n"+o.inventory)
 	}
 	if ctx.Err() != nil {
 		return fleet.Inventory{}, ctx.Err()

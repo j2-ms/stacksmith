@@ -353,7 +353,7 @@ func (p printer) failure(o options, err error) {
 		return
 	}
 	if message, ok := strings.CutSuffix(err.Error(), " "+recovery.ProvisionGuide); ok {
-		p.text(message)
+		p.detail(message)
 		p.raw(recovery.ProvisionGuide)
 		return
 	}
@@ -399,7 +399,28 @@ func usageHint(message string) bool {
 	return false
 }
 
-var revision = regexp.MustCompile(`^[a-f0-9]{40}$`)
+var evidenceID = regexp.MustCompile(`^([a-f0-9]{40}|(sha256:)?[a-f0-9]{64})$`)
+var inputName = regexp.MustCompile(`^[A-Z_][A-Z_0-9]*$`)
+
+// Only strip sentence punctuation from known values embedded in prose.
+// A selected path or URL can legitimately end with a period.
+func reviewLiteral(word string) (string, bool) {
+	value := strings.TrimRight(word, ".,")
+	if evidenceID.MatchString(value) {
+		return value, true
+	}
+	if strings.HasPrefix(word, "/") {
+		switch value {
+		case "/var/lib/stacksmith-maintenance", "/etc/stacksmith-maintenance.json", "/srv/iron-proxy", "/usr/local/bin":
+			return value, true
+		}
+		if strings.HasPrefix(value, "/etc/stacksmith/recovery/") && strings.HasSuffix(value, ".json") {
+			return value, true
+		}
+		return word, true
+	}
+	return word, strings.HasPrefix(word, "https://") || strings.HasPrefix(word, "IRON_PROXY_") && strings.Contains(word, "=")
+}
 
 // Impact descriptions can contain absolute paths or long digests. Keep
 // these on their own logical lines even in a narrow terminal.
@@ -422,13 +443,17 @@ func (p printer) detail(s string) {
 			// The endpoint is part of the sentence, not a file to copy.
 			continue
 		}
-		if !strings.HasPrefix(word, "/") && !strings.HasPrefix(word, "https://") && !revision.MatchString(word) && !plan.ValidID.MatchString(word) {
+		value, literal := reviewLiteral(word)
+		if name := strings.TrimSuffix(word, ","); len(name) > p.width && inputName.MatchString(name) {
+			value, literal = name, true
+		}
+		if !literal {
 			continue
 		}
 		if i > start {
 			p.text(strings.Join(words[start:i], " "))
 		}
-		p.raw(word)
+		p.raw(value)
 		start = i + 1
 	}
 	if start < len(words) {
@@ -512,6 +537,9 @@ func taskName(action, target string) string {
 		case "disable":
 			return "scheduled maintenance pause"
 		}
+		if v, ok := strings.CutPrefix(target, "agent-v"); ok {
+			return "Portainer Agent update to " + v
+		}
 	case "uninstall":
 		return removalName(target)
 	case "backup":
@@ -577,9 +605,9 @@ func (p printer) reviewChecks(x plan.Plan) {
 			p.raw(cliupdate.InstalledPath)
 		}
 	default:
-		if len(x.Impact.Verification) > 0 {
+		if checks := x.Impact.ReviewChecks(); len(checks) > 0 {
 			p.heading("Checks")
-			for _, item := range x.Impact.Verification {
+			for _, item := range checks {
 				p.detail(item)
 			}
 		}

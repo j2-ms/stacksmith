@@ -92,7 +92,15 @@ func (p printer) renderer() cli.Renderer {
 // All terminal paths share the same progress policy, including apply,
 // which does not pass through the interactive guide. Pipes have no listener.
 func (p printer) progress(ctx context.Context, verbose bool) context.Context {
-	ctx = progress.With(ctx, func(phase string) { p.text(phase + "...") })
+	ctx = progress.With(ctx, func(phase string) {
+		// Keep a supplied file or directory copyable if a long step is
+		// interrupted. Never append the activity cue to the path itself.
+		title, path, hasPath := strings.Cut(phase, "\n")
+		p.text(title + "...")
+		if hasPath {
+			p.raw(path)
+		}
+	})
 	if !verbose {
 		return progress.StepsOnly(ctx)
 	}

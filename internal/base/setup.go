@@ -407,11 +407,11 @@ func createInput(path string, data []byte) error {
 // Advance the recorded state only after each exclusive write and directory
 // sync. A failed sync can leave a file on disk. Never retry it here.
 func (s *Setup) publish(ctx context.Context, config []byte, create func(string, []byte) error, inspect func() (existingInputs, error)) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	progress.Report(ctx, "Saving and checking private setup files")
 	write := func(path string, data []byte) error {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		progress.Report(ctx, "Saving "+path)
 		if err := ctx.Err(); err != nil {
 			return err
 		}

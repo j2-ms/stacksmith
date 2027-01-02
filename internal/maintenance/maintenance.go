@@ -303,7 +303,13 @@ func prepare(s discovery.Snapshot, target string, cfgBytes []byte, verify func(s
 		c.Impact.Preserves = append(c.Impact.Preserves, "Portainer Server and existing update policy")
 		c.Impact.Downtime = "brief routing or management interruption if an image changes"
 		c.Impact.Recovery = "The updater attempts scoped rollback on failure. Preserve pending journals and review recovery before retrying."
-		if target == "enable" || c.Target == "update" {
+		if version, pinned := strings.CutPrefix(c.Target, "agent-v"); pinned {
+			c.Impact = c.Impact.WithReviewChecks([]string{
+				"Match the Agent to Portainer Server " + version + ". Stop if the Server version differs. No downgrades.",
+				"Replacing the Agent briefly interrupts management. Apps and data stay in place. The timer stays off.",
+				"The updater attempts rollback on failure. Check recovery before retrying.",
+			}, []string{"Check the Agent's Compose project and local health. Confirm access in Portainer."})
+		} else {
 			lines := []string{"Run the installed updater once. Scheduling stays unchanged."}
 			if target == "enable" {
 				lines = []string{"Start the daily timer at 04:00 UTC, with up to 15 minutes of random delay.",

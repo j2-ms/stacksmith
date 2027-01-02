@@ -53,12 +53,26 @@ type Impact struct {
 type review struct {
 	digest   string
 	lines    []string
+	checks   []string
 	complete bool
 }
 
 func (i Impact) WithReview(lines ...string) Impact {
-	i.review = &review{digest: Digest(i), lines: slices.Clone(lines)}
+	return i.WithReviewChecks(lines, i.Verification)
+}
+
+// WithReviewChecks selects the checks that add information to the short
+// review. The entire verification record remains available in details.
+func (i Impact) WithReviewChecks(lines, checks []string) Impact {
+	i.review = &review{digest: Digest(i), lines: slices.Clone(lines), checks: slices.Clone(checks)}
 	return i
+}
+
+func (i Impact) ReviewChecks() []string {
+	if i.review == nil || i.review.digest != Digest(i) {
+		return slices.Clone(i.Verification)
+	}
+	return slices.Clone(i.review.checks)
 }
 
 // WithResult records the planner's positive evidence that this local task

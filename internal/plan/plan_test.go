@@ -52,6 +52,18 @@ func TestShortReviewStaysLocalAndFollowsTheWholeImpact(t *testing.T) {
 	}
 }
 
+func TestReviewChecksAreLocalAndBoundToTheFullImpact(t *testing.T) {
+	i := Impact{Verification: []string{"expiry", "integrity"}}
+	local := i.WithReviewChecks([]string{"verified until tomorrow"}, []string{"integrity"})
+	if Digest(local) != Digest(i) || !slices.Equal(local.ReviewChecks(), []string{"integrity"}) {
+		t.Fatal("changed the saved impact or lost the compact checks")
+	}
+	local.Verification = append(local.Verification, "new warning")
+	if !slices.Equal(local.ReviewChecks(), local.Verification) {
+		t.Fatal("stale checks hid new evidence")
+	}
+}
+
 func TestTimerPredictionDoesNotExpireApproval(t *testing.T) {
 	now := time.Now()
 	r := Request{Action: "maintenance", Target: "disable"}

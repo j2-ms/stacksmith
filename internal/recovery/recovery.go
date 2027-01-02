@@ -328,8 +328,9 @@ func (c *Change) describeStaging() {
 	c.Impact.Changes = []string{selected, c.Snapshot, "Read the encrypted backup from", reviewPath(c.Source),
 		"Write a private plaintext archive in a new directory under", private + "/" + c.Target}
 	c.Impact.Verification = []string{"Check archive integrity. Compare the snapshot and checksum with the independent receipt before an isolated import."}
-	c.Impact = c.Impact.WithReview(append(c.Impact.Changes, "Live services and data stay in place. Import separately in isolation.",
-		"Compare the snapshot with your independent receipt before proceeding.")...)
+	lines := append(c.Impact.Changes, "Live services and data stay in place. Import separately in isolation.",
+		"Compare the snapshot with your independent receipt before proceeding.")
+	c.Impact = c.Impact.WithReviewChecks(lines, []string{"Check archive integrity and compare its checksum with the receipt."})
 }
 
 func recent(when, now time.Time) bool { return !when.After(now) && now.Sub(when) < 24*time.Hour }
@@ -383,7 +384,7 @@ func (c *Change) Apply(ctx context.Context, operation string) error {
 		if syncDirectory(dir) != nil || record.save() != nil {
 			return progress.Failure("Cannot confirm the staging directory for this attempt. Check private recovery records. No archive was written")
 		}
-		progress.Step(ctx, "Staging a private plaintext archive in "+stage)
+		progress.Step(ctx, "Staging a private plaintext archive\n"+stage)
 		archive := filepath.Join(stage, c.Target+".tar.gz")
 		f, err := os.OpenFile(archive, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 		if err != nil {

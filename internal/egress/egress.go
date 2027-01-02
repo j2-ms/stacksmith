@@ -154,7 +154,8 @@ func (c Change) impact() plan.Impact {
 		"Expect HTTP 200 from https://" + c.Probe.Host + c.Probe.Allowed,
 		"Expect HTTP 403 from https://" + c.Probe.Host + c.Probe.Denied}
 	i.Verification = append(i.Verification, "Check proxy health and network membership. Test each client's isolation separately.")
-	return i.WithReview(append(i.Changes, "No policy or trust changes. Client isolation needs a separate test.")...)
+	lines := append(i.Changes, "No policy or trust changes. Client isolation needs a separate test.")
+	return i.WithReviewChecks(lines, []string{i.Verification[0], "Check proxy health and network membership."})
 }
 
 func Apply(ctx context.Context, c Change) error {
