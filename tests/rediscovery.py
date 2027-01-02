@@ -87,7 +87,7 @@ def update_and_recover(case, live, journal, check_retained):
             live.chmod(0o644)
             case.assertFalse(os.access(live, os.X_OK))
             with case.terminal([recover], width=80) as term:
-                term.expect("Applied receipt")
+                term.expect("The update record confirms the CLI directory was saved to disk.")
                 term.finish()
             case.assertFalse(os.access(live, os.X_OK), "The read-only check changed the CLI")
             check_retained()

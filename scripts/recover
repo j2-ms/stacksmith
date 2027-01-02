@@ -34,7 +34,7 @@ maximum = 8 << 20
 hex64 = re.compile("[0-9a-f]{64}")
 version = re.compile(r"v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)")
 command = "sudo stacksmith-recover"
-export_before_approval = "Before approval, save the matching row privately off this host\n" + command + " export"
+export_before_approval = "Before approval, save the review with this ID privately off this host\n" + command + " export"
 prepare_usage = "Use prepare for stable, --candidate TAG on v0.6.0 or --tag TAG --commit SHA."
 # The original first-update bridge and the helper shipped in v0.7.0.
 # Both native CI jobs check these exact copies against the updater.
@@ -227,7 +227,9 @@ def ask(word, *, cancelled=0, question="", details=""):
             details = ""
             continue
         if answer != (word + "\n").encode():
-            print("Cancelled. CLI unchanged.")
+            if not answer.endswith(b"\n"):
+                print()
+            print("Cancelled. Recovery tool unchanged." if word == "replace" else "Cancelled. CLI unchanged.")
             sys.exit(cancelled)
         return
 
@@ -255,7 +257,7 @@ def migrate(data, expected, before, reviewed, directory):
     old = protected(tool, private=False)
     if not reviewed:
         print("This installer includes a newer stacksmith-recover.")
-        print("Keep the earlier copy and access to past update records.")
+        print("The installer keeps the earlier copy. The new tool can check past updates.")
         details = f"Replace\n{tool}\nKeep the verified previous copy at\n{saved}\nNew tool SHA-256\n{expected}"
         # The signed installer must not continue to publish the CLI on no.
         fcntl.flock(directory, fcntl.LOCK_UN)
@@ -572,7 +574,8 @@ def inspect(*, proving=False, history=None):
         print("Previous CLI restored. The update cannot be replayed.")
     elif status == "applied":
         check(label == "new", "Live file disagrees with the applied receipt.")
-        print("Applied receipt reports successful directory sync. No later operation recorded.")
+        print("The update record confirms the CLI directory was saved to disk.")
+        print("No later operation recorded.")
     if status == "applied" and info["current"] in ("v0.7.0", "v0.7.1"):
         # A lost migration reply can leave this update selected for
         # rollback even though the installed helper is already newer.
@@ -658,7 +661,8 @@ def restore(lock, pointer, info):
     check(live.samefile(saved) and digest(live, True) == info["before"])
     publish(reviews / (key + ".restored"), encode(pointer))
     print("Restored Stacksmith", info["current"], "on", info["host"])
-    print("Check the services on this host\nstacksmith status")
+    print("Check the services on this host")
+    print(live, "status")
 
 
 # Published native digests, also checked by the reproducible builds in CI.
@@ -686,7 +690,7 @@ def prepare(args):
     print(host + "  Stacksmith", old)
     result = subprocess.run([live, "--json", "work"], cwd="/", capture_output=True,
                             stdin=subprocess.DEVNULL, timeout=30, env={"PATH": "/usr/local/bin:/usr/bin:/bin"})
-    check(result.returncode == 0, "Check saved work with sudo stacksmith work before preparing an update.")
+    check(result.returncode == 0, "Check saved work before preparing an update\nsudo stacksmith work")
     work = document(result.stdout)
     if any(row["status"] in ("unused", "uncertain") for row in work["items"]):
         # A plain preview from an earlier updater may have no recovery
@@ -721,7 +725,7 @@ def prepare(args):
             print(f"Stacksmith {old} is up to date. No update saved.")
             print("To check again later\n" + command + " prepare")
             return
-    check(result.returncode == 0, "No update prepared. Check the available version and sudo stacksmith work.")
+    check(result.returncode == 0, "No update prepared. Check the available version and saved work\nsudo stacksmith work")
     plan = document(result.stdout)
     info = review(plan)
     check(info["before"] == before and info["current"] == old)
@@ -845,12 +849,12 @@ def main(args):
         if result and args == ["restore"]:
             restore(lock, *result)
         elif result:
-            print('\nMatch "host" and the full "id" in the automatically saved review.')
-            print('Export privately for hashes and the "previous" path')
+            print("\nExport the automatically saved reviews in a private terminal")
             print(command + " export")
+            print('Match "host" and the full "id" above for the "previous" path and "before" hash.')
             # A PATH lookup can silently skip the very file we checked.
             if protected(live, private=False).st_mode & 0o111:
-                print("After a match, check startup as your usual user")
+                print("After a match, test as your usual user")
                 print(live, "--version" if re.fullmatch(r"v0\.[0-4]\.[0-9]+", result[1]["tag"]) else "-v")
             else:
                 print("Installed file is not executable. Ask the administrator to check permissions.")
