@@ -879,6 +879,8 @@ class Uninstall(InstalledHost):
                         if allowed:
                             display = term.question()
                             self.assertIn("Type " + allowed + " to review.", display)
+                            self.assertNotIn("What do you want", display)
+                            self.assertIn(socket.gethostname(), display)
                             self.assertEqual("Remove just the command" in display, allowed == "cli")
                             self.assertEqual("Keep the CLI." in display, allowed == "services")
                             term.send("all\n")

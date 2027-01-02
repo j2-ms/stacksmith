@@ -179,7 +179,8 @@ func TestRemovalPickerKeepsOnlyChoicesUnaffectedByLocalJobs(t *testing.T) {
 					strings.Count(text, job) != 1 || (want != "neither" && strings.Count(text, "Type "+want+" to review") != 2) ||
 					strings.Contains(text, "Remove just the command") != (want == "cli") ||
 					strings.Contains(text, "Keep the CLI.") != (want == "services") || strings.Contains(text, "--purge") ||
-					strings.Contains(text, "Remove those services") || strings.Contains(text, "apply --plan") {
+					strings.Contains(text, "Remove those services") || strings.Contains(text, "apply --plan") ||
+					!strings.Contains(text, x.Host) || strings.Contains(text, "What do you want") {
 					t.Fatal(want, verbose, width, err, text)
 				}
 			}

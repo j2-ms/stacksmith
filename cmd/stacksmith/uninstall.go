@@ -249,9 +249,9 @@ func (g *guide) chooseRemoval(x control.RemovalReport) error {
 	if !cliOnly || !services {
 		switch {
 		case !services:
-			p.title("Service removal is blocked")
+			p.title(x.Host + p.sep() + "Service removal is blocked")
 		case !all:
-			p.title("CLI removal is blocked")
+			p.title(x.Host + p.sep() + "CLI removal is blocked")
 		default:
 			p.title("CLI-only removal is blocked")
 		}
@@ -268,17 +268,18 @@ func (g *guide) chooseRemoval(x control.RemovalReport) error {
 	if all {
 		choices.Commands = append(choices.Commands, cli.Command{Text: "all", Description: "Remove those services, schedules and the CLI."})
 	}
-	p.sections(choices)
-	if all {
-		p.text("All choices keep settings, credentials, volumes, backups and history.")
-		p.text("For an erasure preview, cancel here and run")
-		p.shell("stacksmith uninstall all --purge --plan")
-	} else {
-		p.text("Settings, credentials, volumes, backups and history stay here.")
-	}
 	prompt := "Type a choice. Enter cancels."
 	if len(choices.Commands) == 1 {
+		p.text(choices.Commands[0].Description)
+		p.text("Settings, credentials, volumes, backups and history stay here.")
 		prompt = "Type " + choices.Commands[0].Text + " to review. Enter cancels."
+	} else {
+		p.sections(choices)
+		p.text("All choices keep settings, credentials, volumes, backups and history.")
+		if all {
+			p.text("For an erasure preview, cancel here and run")
+			p.shell("stacksmith uninstall all --purge --plan")
+		}
 	}
 	p.title(prompt)
 	for {
