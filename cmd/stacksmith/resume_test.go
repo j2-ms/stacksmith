@@ -53,7 +53,8 @@ func TestSetupWithSeveralSavedRolesAlwaysNumbersItsChoices(t *testing.T) {
 		}
 		before, _, ok := strings.Cut(out.String(), "Enter a record number")
 		if !ok || !strings.Contains(before, "\n1. ") || !strings.Contains(before, "\n2. ") ||
-			!strings.Contains(before, "Server and Traefik") || !strings.Contains(before, "Server, Agent and Traefik") ||
+			!strings.Contains(before, "Server setup (Portainer gets direct Docker access)") ||
+			!strings.Contains(before, "Combined setup (a local Agent gets Docker access)") ||
 			strings.Contains(before, "read only") || strings.Contains(before, "sudo ") || g.p.guided != guided {
 			t.Fatal(out.String())
 		}
@@ -148,7 +149,7 @@ func TestDeferredRemovalCanBeResumedByNumber(t *testing.T) {
 		t.Fatal(out.String())
 	}
 	text := strings.Join(strings.Fields(out.String()), " ")
-	for _, part := range []string{"Review Stacksmith removal", "Saved the review for Stacksmith removal", "No change started.",
+	for _, part := range []string{"Review Stacksmith removal", "Saved the review on", "No change started.",
 		"stacksmith resume", "Saved work", "Review Stacksmith removal", "Remove only the local executable", "Type remove", "Removed the CLI only"} {
 		var found bool
 		_, text, found = strings.Cut(text, part)

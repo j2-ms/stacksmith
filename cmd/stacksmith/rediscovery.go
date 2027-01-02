@@ -61,16 +61,6 @@ func (g *guide) rediscover(o options) (bool, error) {
 	case x.Installed.Target.Host() != "":
 		return true, g.resumeManagement(x.Host, x.Role, x.Installed.Target.Host(), x.Installed.LoginURL, x.Reconnect)
 	case len(x.Pending) > 1:
-		var direct, combined bool
-		for _, item := range x.Pending {
-			if item.Action == "init" {
-				direct = direct || item.Target == "server"
-				combined = combined || item.Target == "combined"
-			}
-		}
-		if direct && combined {
-			g.p.text("Server gives Portainer direct Docker access. Combined gives that access to a local Agent.")
-		}
 		return true, g.savedResult(g.chooseWork(control.WorkReport{Host: x.Host, Items: x.Pending}))
 	case len(x.Pending) == 1:
 		return true, g.savedResult(g.resumeSetup(x.Pending[0]))

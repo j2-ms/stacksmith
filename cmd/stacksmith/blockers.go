@@ -98,6 +98,21 @@ func (p printer) localBlocker(o options, err error) bool {
 		}
 		p.text(message)
 	}
+	if path, ok := errors.AsType[recovery.MissingSettings](err); ok {
+		explain("No recovery settings found. Check the app ID.")
+		p.text("Expected file")
+		p.raw(string(path))
+		p.text("If backups should exist, check the mount and restore the original settings and password. Do not initialize a repository there.")
+		p.text("For a new repository only")
+		p.raw(recovery.ProvisionGuide)
+		return true
+	}
+	if path, ok := errors.AsType[recovery.PasswordFileError](err); ok {
+		explain("Check the private restic password file")
+		p.raw(string(path))
+		p.text("Keep the original password on one line. It must be at least 16 bytes.")
+		return true
+	}
 	switch {
 	case errors.Is(err, control.ErrReconciliation):
 		explain("Cannot match this ID to an interrupted operation on this host. Check saved work and the journal on the original host.")
@@ -130,6 +145,10 @@ func (p printer) localBlocker(o options, err error) bool {
 	case errors.Is(err, maintenance.ErrNoManagedRole):
 		explain("Could not identify a managed Portainer Server or Agent. Check Docker and the installed services")
 		p.raw(sudoCLI + "status")
+	case errors.Is(err, maintenance.ErrStatusFile):
+		explain("Cannot read the Portainer status URL saved during setup.")
+		p.text("Check this private file")
+		p.raw("/etc/stacksmith/status-url")
 	case errors.Is(err, maintenance.ErrAgentOnlyServerUpdate):
 		explain("This host runs a Portainer Agent. On the host running Portainer Server, review the update")
 		p.raw(sudoCLI + "update server --plan")
@@ -140,12 +159,12 @@ func (p printer) localBlocker(o options, err error) bool {
 		explain("No maintenance timer identified. Check this host for missing or incomplete settings")
 		p.raw(sudoCLI + "status")
 	case errors.Is(err, maintenance.ErrUpdaterFiles):
-		explain("Cannot verify the installed updater and its settings. Check the installation and file ownership.")
+		explain("Cannot verify the updater or its settings. Check for missing files, incorrect ownership or unsafe permissions.")
 		if o.verbose {
 			p.raw("/usr/local/libexec/stacksmith-maintenance.py")
 			p.raw("/etc/stacksmith-maintenance.json")
 		}
-		p.raw(sudoCLI + "status")
+		p.next("Check maintenance in a terminal on the affected host", "sudo", installedCLI, "maintenance")
 	case errors.Is(err, base.ErrAgentSettings):
 		explain("Check the Agent settings. Use server and optional forwardAgent. Keep Server access settings in a separate file.")
 		if safeAbsolutePath(o.config) || safeRemotePath(o.config) {

@@ -393,11 +393,16 @@ func (p printer) workReport(x control.WorkReport, detail, verbose bool) {
 			if label != "" {
 				label += p.sep()
 			}
-			if item.Action == "prepare" {
+			switch {
+			case item.Action == "prepare":
 				label += "prepare " + item.Target
-			} else if (detail || verbose) && (item.Action == "restore" || item.Action == "recover") && strings.Contains(item.Target, "@") {
+			case !detail && p.guided && item.Action == "init" && item.Target == "server":
+				label += "Server setup (Portainer gets direct Docker access)"
+			case !detail && p.guided && item.Action == "init" && item.Target == "combined":
+				label += "Combined setup (a local Agent gets Docker access)"
+			case (detail || verbose) && (item.Action == "restore" || item.Action == "recover") && strings.Contains(item.Target, "@"):
 				label += taskName(item.Action, item.Target)
-			} else {
+			default:
 				label += savedTaskName(item)
 			}
 		}
@@ -446,7 +451,10 @@ func (p printer) workReport(x control.WorkReport, detail, verbose bool) {
 		} else if item.Status == "unused" && !item.Expires.IsZero() {
 			p.text("Expires " + item.Expires.UTC().Format("2 Jan 15:04:05 UTC"))
 		}
-		if !checked && item.Explanation != "" && (detail || item.Status == "uncertain" || item.Status == "failed") {
+		// The local evidence below already identifies the files to preserve
+		// and what to check. Keep specific failures and every list warning.
+		explained := detail && item.Host == x.Host && item.Recovery != nil && item.Explanation == control.FailedOperation
+		if !checked && !explained && item.Explanation != "" && (detail || item.Status == "uncertain" || item.Status == "failed") {
 			if item.Status == "uncertain" || item.Status == "failed" {
 				reason := item.Explanation
 				if detail && item.Host == x.Host {

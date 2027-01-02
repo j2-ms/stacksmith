@@ -82,6 +82,10 @@ func (item WorkItem) Checked(host string) bool {
 	return item.noChange && item.Status == "unused" && host != "" && item.Host == host
 }
 
+// FailedOperation is the v1 fallback when the final receipt gives no more
+// specific reason. A local file check can give the operator a better next step.
+const FailedOperation = "A failed operation may have changed the host. Check the result before further action."
+
 func (r WorkReport) Incomplete() bool {
 	return len(r.Unavailable) > 0 || slices.ContainsFunc(r.Items, func(item WorkItem) bool { return item.Status == "uncertain" })
 }
@@ -373,7 +377,7 @@ func inspectItem(id string, entry journalRecord, journalKnown bool, now time.Tim
 				item.Explanation = retainedAfterRetirement + " " + item.Explanation
 			}
 		} else if item.Status == "failed" {
-			item.Explanation = "A failed operation may have changed the host. Check the result before further action."
+			item.Explanation = FailedOperation
 		}
 	}
 	return item, nil

@@ -4,6 +4,7 @@ from contextlib import contextmanager
 import hashlib
 import json
 import os
+import select
 import shlex
 import shutil
 import signal
@@ -61,11 +62,9 @@ class Setup(ServerFixture):
         if config:
             args += ["--config", config]
         env = {"PATH": "/usr/bin:/bin", "TERM": "xterm", "NO_COLOR": "1", "LANG": "C.UTF-8"}
-        with Terminal(args, env, width, umask=umask) as term:
+        with Terminal(args, env, width, umask=umask, private=(PRIVATE, SECRET, PASSWORD)) as term:
             yield term
             for channel in term.transcript.values():
-                self.assertFalse(any(s.encode() in channel for s in (PRIVATE, SECRET, PASSWORD)),
-                                 "private fixture value appeared in a terminal stream")
                 self.assertNotIn(b"apply --plan", channel)
                 self.assertNotIn(b"Saved until", channel)
                 self.assertNotIn(b"to decide as of", channel)
@@ -92,7 +91,7 @@ class Setup(ServerFixture):
     def choose_role(self, term, role="server"):
         ready = self.prompt(term, "Server readiness", role)
         self.assertIn("Local checks passed", ready)
-        self.assertIn("No plan saved", ready)
+        self.assertNotIn("No plan saved", ready)
         self.assertIn("Combined", ready)
 
     def expect_plan(self, term, *, defer=True, role="server", verbose=False):
@@ -654,11 +653,21 @@ class Setup(ServerFixture):
                     self.prompt(term, ASK_TOKEN)
                     self.assertFalse(termios.tcgetattr(term.stdout)[3] & termios.ECHO)
                     start = len(term.transcript[term.stdout])
-                    term.send(SECRET * size)
-                    term.process.send_signal(signal.SIGHUP)
+                    # Keep this PTY open like a returning shell. Verify that
+                    # its next reader sees only a fresh Enter after exit.
+                    reader = os.open(term.tty, os.O_RDONLY | os.O_NOCTTY | os.O_NONBLOCK)
+                    try:
+                        term.send(SECRET * size)
+                        term.process.send_signal(signal.SIGHUP)
+                        term.process.wait(timeout=5)
+                        self.assertTrue(termios.tcgetattr(reader)[3] & termios.ECHO)
+                        term.send("\n")
+                        self.assertTrue(select.select([reader], [], [], 5)[0])
+                        self.assertTrue(os.read(reader, 4096) == b"\n", "hidden input left for the next reader")
+                    finally:
+                        os.close(reader)
                     term.finish(1)
                     self.assertFalse(term.transcript[term.stdout][start:].strip(), "input echoed after hangup")
-                    self.assertTrue(termios.tcgetattr(term.stdout)[3] & termios.ECHO)
                     self.assertFalse(ROOT.exists() or STATE.exists())
 
     def test_restrictive_umask_only_changes_new_files(self):
@@ -1230,8 +1239,10 @@ class Setup(ServerFixture):
         for flags in ((), ("--verbose",)):
             with self.terminal(command=("setup", *flags)) as term:
                 choices = self.prompt(term, "view NUMBER", "")
-                self.assertEqual(choices.count("Server gives Portainer direct Docker access."), 1)
-                self.assertEqual(choices.count("Combined gives that access to a local Agent."), 1)
+                self.assertIn("1. 00:00", choices)
+                self.assertLess(choices.index("Combined setup (a local Agent gets Docker access)"), choices.index("2. 00:00"))
+                self.assertGreater(choices.index("Server setup (Portainer gets direct Docker access)"), choices.index("2. 00:00"))
+                self.assertEqual(choices.count("Docker access"), 2)
                 term.finish()
                 record_setup(term, "setup, compare Server and Combined and leave both for later", flags)
         self.assertFalse(any((STATE / "plans").glob("*.used")) or (STATE / "operations.jsonl").exists())
@@ -1253,7 +1264,7 @@ class Setup(ServerFixture):
         before = [(p.stat().st_ino, p.read_bytes()) for p in (first, second, TOKEN)]
         with self.terminal(command=("setup", *flags), width=44) as term:
             choices = self.prompt(term, "view NUMBER", "view 1")
-            self.assertNotIn("Combined gives", choices)
+            self.assertNotIn("Combined setup", choices)
             self.assertLess(choices.index(str(second)), choices.index(str(first)))
             self.assertLess(choices.index("00:00:11"), choices.index("00:00:10"))
             self.assertNotIn(first_id, choices)
@@ -1282,7 +1293,8 @@ class Setup(ServerFixture):
 
     def cancel_after_readiness(self, flags):
         with self.terminal(command=("init", *flags), width=44) as term:
-            details = self.prompt(term, "No plan saved.")
+            details = self.prompt(term, "Role name or letter.")
+            self.assertNotIn("No plan saved.", details)
             self.assertIn("Local checks passed.", details)
             self.assertEqual("Clear" in details, bool(flags))
             (MOCK / "inventory-called").unlink()
@@ -1361,7 +1373,9 @@ class Setup(ServerFixture):
                     self.assertTrue(inventory.exists())
                     self.assertEqual(term.transcript[term.stdout].count(b"> "), int(command == ("join",)))
                     error = " ".join(term.transcript[term.stderr].decode().split())
-                    self.assertEqual("Checking the connection to Portainer" in error, not flags)
+                    if local:
+                        self.assertNotIn("Checking the connection to Portainer", error)
+                    self.assertNotRegex(term.transcript[term.stderr], rb"(?m)^\.{1,3}\r?$")
                     self.assertEqual("Checking DNS for " + HOST in error, bool(flags))
                     self.assertEqual("Checking Portainer status" in error, bool(flags) and not local)
                     if local:

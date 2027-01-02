@@ -32,7 +32,7 @@ UPDATES = (("update", "server"), ("maintenance", "update-server"))
 
 
 class ServerCommands(service.ServiceCommands):
-    def blocked(self, task, reason, *, path=None):
+    def blocked(self, task, reason, *, path=None, wire=None):
         def saved():
             return {p: p.read_bytes() for p in (JOURNAL, *PLANS.iterdir())}
 
@@ -40,15 +40,13 @@ class ServerCommands(service.ServiceCommands):
         args = (*task, "--plan", *self.flags)
         result = self.run_human(args, (1,))
         self.assertEqual(result.stdout, "")
+        if wire:
+            self.assertEqual(self.command(*args, code=1)["error"], dict(code="operation.failed", message=wire))
         errors = [result.stderr]
         if path:
             for width in (20, 44, 80):
-                with Terminal([CLI, *args], ENV, width) as term:
-                    try:
-                        term.finish(1)
-                    finally:
-                        if any(s.encode() in raw for raw in term.transcript.values() for s in self.hidden()):
-                            raise AssertionError("private fixture data in terminal output") from None
+                with Terminal([CLI, *args], ENV, width, private=self.hidden()) as term:
+                    term.finish(1)
                     self.assertFalse(term.transcript[term.stdout].strip())
                     errors.append(term.transcript[term.stderr].decode())
                     term.record(self.label(args), *self.hidden())
@@ -56,7 +54,8 @@ class ServerCommands(service.ServiceCommands):
             self.assertIn(reason, " ".join(text.split()))
             self.assertNotRegex(text, "apply --plan|Type backup|stacksmith backup portainer|Start now")
             if path:
-                self.assertIn(str(path), text.splitlines())
+                self.assertEqual(text.splitlines().count(str(path)), 1)
+                self.assertNotRegex(text, r"Check the protected\b|left by host setup|Check\r?\n/|app ID and\b")
         self.assertTrue(saved() == before, "blocked preview changed saved work")
         return result.stderr
 
@@ -67,7 +66,8 @@ class ServerCommands(service.ServiceCommands):
         status = ROOT / "status-url"
         original = status.read_bytes()
         status.unlink()
-        self.blocked(("upgrade",), "Check the protected", path=status)
+        self.blocked(("upgrade",), "Cannot read the Portainer status URL saved during setup.", path=status,
+                     wire=f"Check the protected {status} left by host setup.")
         private(status, original.decode())
 
         self.phase = "local Compose change | "
@@ -81,14 +81,18 @@ class ServerCommands(service.ServiceCommands):
         self.phase = "original Compose file | "
         self.blocked(("upgrade",), HTTPS)
 
-        self.phase = "no installed updater | "
-        for task in UPDATES:
-            error = self.blocked(task, "Cannot verify the installed updater")
-            self.assertIn("sudo stacksmith status", error.splitlines())
+        def check_updater(task):
+            error = self.blocked(task, "Cannot verify the updater or its settings.",
+                                 wire="expected a protected legacy or Core installation")
+            self.assertIn("sudo stacksmith maintenance", error.splitlines())
+            self.assertNotRegex(error, "stacksmith status|maintenance install|maintenance enable")
             for path in (service.CONFIG, service.UPDATER):
                 self.assertEqual(str(path) in error.splitlines(), bool(self.flags))
+
+        self.phase = "no installed updater | "
+        for task in UPDATES:
+            check_updater(task)
         self.assertFalse(service.ACTIONS.exists())
-        self.run_human(("status", *self.flags), (0, 2))
         with self.guided("maintenance") as term:
             choice = term.expect("sudo stacksmith maintenance install --plan")
             self.assertIn("No timer found.", " ".join(choice.split()))
@@ -96,6 +100,27 @@ class ServerCommands(service.ServiceCommands):
         key = self.previews("maintenance", "install", expect=("Scheduling stays off", *checks))
         self.apply(key, "Updater installed. Scheduling is off.")
         self.assertFalse(json.loads(service.CONFIG.read_text())["core"]["portainer_without_backup"])
+        self.phase = "updater installed | "
+        self.assertIn("No next run scheduled", self.human("status"))
+
+        # The same refusal can mean that an existing file is no longer
+        # trustworthy. Following the advice must not offer to reinstall.
+        self.phase = "linked updater settings | "
+        saved = service.CONFIG.with_suffix(".saved")
+        self.assertFalse(saved.exists() or saved.is_symlink())
+        service.CONFIG.rename(saved)
+        service.CONFIG.symlink_to(saved)
+        try:
+            check_updater(UPDATES[0])
+            with self.guided("maintenance") as term:
+                term.expect("administrator")
+            advice = " ".join(term.transcript[term.stdout].decode().split())
+            self.assertIn("check the private updater files", advice)
+            self.assertNotRegex(advice, "maintenance install|Type resume|apply --plan")
+            self.assertEqual(service.CONFIG.readlink(), saved)
+        finally:
+            service.CONFIG.unlink()
+            saved.rename(service.CONFIG)
 
         self.phase = "different Server in updater settings | "
         status.write_text("https://other.mydomain.test/api/status\n")
@@ -136,7 +161,11 @@ class ServerCommands(service.ServiceCommands):
         invalid, selected = "1" * 64, "2" * 64
         offline = self.snapshots(repo, password, invalid, selected)
         self.phase = "missing settings | "
-        self.blocked(BACKUP, "Do not initialize a repository there.", path=settings)
+        self.blocked(BACKUP, "Do not initialize a repository there.", path=settings,
+                     wire=f"No recovery settings found. Check the app ID and {settings}. If backups should exist, "
+                          "check the mount and restore the original settings and password. Do not initialize a "
+                          "repository there. For a new repository only, see "
+                          "https://github.com/j2-ms/stacksmith/blob/main/internal/recovery/README.md#provision-once")
         config.mkdir(mode=0o700)
         private(settings, json.dumps(dict(repository=str(repo), server="https://" + HOST)))
         self.phase = "missing mount | "
@@ -144,7 +173,8 @@ class ServerCommands(service.ServiceCommands):
         self.assertFalse(repo.exists())
         offline.rename(repo)
         self.phase = "missing password | "
-        self.blocked(BACKUP, "single-line restic password", path=password)
+        self.blocked(BACKUP, "Keep the original password on one line. It must be at least 16 bytes.", path=password,
+                     wire=f"Check {password} for a private, single-line restic password of at least 16 bytes.")
         private(password, PRIVATE)
         self.phase = "restored settings | "
         self.blocked(BACKUP, HTTPS)
@@ -163,6 +193,7 @@ class ServerCommands(service.ServiceCommands):
         self.assertIn("sudo stacksmith work " + failed, failure.stderr.splitlines())
         incomplete = self.human("work", failed)
         self.assertIn("Incomplete staging attempt", incomplete)
+        self.assertNotIn("A failed operation", " ".join(incomplete.split()))
         self.assertIn("Do not import", " ".join(incomplete.split()))
         self.assertNotIn("apply --plan", incomplete)
 

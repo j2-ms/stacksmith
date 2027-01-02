@@ -121,7 +121,7 @@ func readSettings(target string) (settings, error) {
 	path := configDir + "/" + target + ".json"
 	if err := readJSON(path, &s); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return s, missingSettings(path)
+			return s, MissingSettings(path)
 		}
 		return s, err
 	}
@@ -134,9 +134,10 @@ func readSettings(target string) (settings, error) {
 	if err := state.CheckPath(filepath.Join(s.Repository, "config"), true); err != nil {
 		return s, errors.New("Check that the intended restic repository is mounted and its config is private. Do not initialize over a missing or existing backup.")
 	}
-	pass, err := state.Read(configDir + "/" + target + ".password")
+	password := configDir + "/" + target + ".password"
+	pass, err := state.Read(password)
 	if err != nil || len(bytes.TrimSpace(pass)) < 16 || bytes.ContainsAny(bytes.TrimSpace(pass), "\n\r") {
-		return s, errors.New("Check " + configDir + "/" + target + ".password for a private, single-line restic password of at least 16 bytes.")
+		return s, PasswordFileError(password)
 	}
 	return s, nil
 }
@@ -148,12 +149,22 @@ func MissingSettingsFor(target string) error {
 	if !slug.MatchString(app) {
 		return nil
 	}
-	return missingSettings(configDir + "/" + app + ".json")
+	return MissingSettings(configDir + "/" + app + ".json")
 }
 
-func missingSettings(path string) error {
-	return errors.New("No recovery settings found. Check the app ID and " + path +
-		". If backups should exist, check the mount and restore the original settings and password. Do not initialize a repository there. For a new repository only, see " + ProvisionGuide)
+// Both errors carry only a locally constructed path. Keep their v1 messages
+// stable for scripts and exact matching by earlier fleet clients.
+type MissingSettings string
+
+func (path MissingSettings) Error() string {
+	return "No recovery settings found. Check the app ID and " + string(path) +
+		". If backups should exist, check the mount and restore the original settings and password. Do not initialize a repository there. For a new repository only, see " + ProvisionGuide
+}
+
+type PasswordFileError string
+
+func (path PasswordFileError) Error() string {
+	return "Check " + string(path) + " for a private, single-line restic password of at least 16 bytes."
 }
 
 func (s settings) source(target string) (string, error) {

@@ -37,9 +37,11 @@ def record_session(task, width, code, out, err, *private):
 class Terminal:
     """Separate PTYs let the test distinguish prompts/results from progress."""
 
-    def __init__(self, argv, env, width, *, umask=-1, uid=None, cwd=None):
+    def __init__(self, argv, env, width, *, umask=-1, uid=None, cwd=None, private=()):
         self.width = width
+        self.private = tuple(s.encode() for s in private)
         self.stdout, out = os.openpty()
+        self.tty = os.ttyname(out)
         self.stderr, err = os.openpty()
         for fd in (out, err):
             fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 24, width, 0, 0))
@@ -67,6 +69,10 @@ class Terminal:
                 self.open_fds.remove(fd)
             self.buffers[fd] += part
             self.transcript[fd] += part
+            # Fail before an expectation or exit-code error can print the
+            # transcript. A value may span consecutive reads.
+            if any(value in self.transcript[fd] for value in self.private):
+                raise AssertionError("private fixture value appeared in a terminal stream")
 
     def expect(self, text, *, error=False, timeout=15):
         target = self.stderr if error else self.stdout
@@ -757,7 +763,7 @@ sys.exit(2)
                     term.send("2\n")
                     review = term.question()
                     for part in (str(second), "SECOND_USER", "DB_PASSWORD", "Review file preparation? [y/N]",
-                                 "For new apps only.", "Portainer deploys the app separately.",
+                                 "New apps only.", "Deploy later in Portainer.",
                                  "sudo stacksmith verify demo --catalog "):
                         self.assertIn(part, review)
                     check = review.split("sudo stacksmith verify demo --catalog ", 1)[1]

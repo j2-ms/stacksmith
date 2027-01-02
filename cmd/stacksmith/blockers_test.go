@@ -31,6 +31,8 @@ func TestBlockedPreviewKeepsTheHostAndTheSelection(t *testing.T) {
 		{"plan init server", fleet.ErrPreview, "sudo stacksmith init server --check"},
 		{"plan join admin.mydomain.test --config /srv/agent.yml", base.ErrAgentSettings, "/srv/agent.yml"},
 		{"plan maintenance disable", maintenance.ErrNoTimer, "sudo stacksmith status"},
+		{"plan update server", maintenance.ErrUpdaterFiles, "sudo stacksmith maintenance"},
+		{"plan maintenance update-server", maintenance.ErrUpdaterFiles, "sudo stacksmith maintenance"},
 		{"plan backup notes", recovery.MissingSettingsFor("notes"), "/etc/stacksmith/recovery/notes.json"},
 		{"plan prepare notes --catalog /srv/app", fleet.ErrPreview, "sudo stacksmith verify notes --catalog /srv/app"},
 		{"plan egress init", egress.ErrAccountMissing, ironGuide},
@@ -59,6 +61,10 @@ func TestBlockedPreviewKeepsTheHostAndTheSelection(t *testing.T) {
 						strings.Contains(got, "apply --plan") || strings.Contains(got, "--fleet") || strings.Contains(got, "--host") {
 						t.Fatal(test.task, dest, verbose, width, out.String())
 					}
+					if test.cause == maintenance.ErrUpdaterFiles && (!strings.Contains(got, "terminal on the affected host") ||
+						!strings.Contains(out.String(), "\nsudo stacksmith maintenance\n") || strings.Contains(got, "maintenance install")) {
+						t.Fatal("check maintenance on the affected host before recommending installation", out.String())
+					}
 				}
 			}
 			o.asJSON = true
@@ -83,7 +89,10 @@ func TestLocalBlockerNamesAFirstStep(t *testing.T) {
 		{"update server", maintenance.ErrAgentOnlyServerUpdate, "host running Portainer Server", "sudo stacksmith update server --plan", ""},
 		{"maintenance install", maintenance.ErrPython, "Python 3.10", "/usr/bin/python3 --version", ""},
 		{"maintenance disable", maintenance.ErrNoTimer, "No maintenance timer", "sudo stacksmith status", ""},
-		{"update", maintenance.ErrUpdaterFiles, "file ownership", "sudo stacksmith status", "/etc/stacksmith-maintenance.json"},
+		{"update", maintenance.ErrUpdaterFiles, "incorrect ownership", "sudo stacksmith maintenance", "/etc/stacksmith-maintenance.json"},
+		{"upgrade", maintenance.ErrStatusFile, "Cannot read the Portainer status URL", "/etc/stacksmith/status-url", ""},
+		{"backup notes", recovery.MissingSettingsFor("notes"), "Check the app ID.", "/etc/stacksmith/recovery/notes.json", ""},
+		{"recover notes", recovery.PasswordFileError("/etc/stacksmith/recovery/notes.password"), "original password on one line", "/etc/stacksmith/recovery/notes.password", ""},
 		{"join cedar.example", base.ErrAgentSettings, "forwardAgent", "", bootstrapGuide + "join-an-agent"},
 		{"egress init", egress.ErrAccountMissing, "matching private group", ironGuide, "getent passwd stacksmith-iron"},
 		{"egress verify", egress.ErrAccountMismatch, "matching private group", ironGuide, "getent group stacksmith-iron"},
@@ -91,6 +100,8 @@ func TestLocalBlockerNamesAFirstStep(t *testing.T) {
 		{"rollout next", rollout.ErrToken, "Portainer access token", "/etc/stacksmith/rollout-key", "0600"},
 		{"restore notes", recovery.ErrNoReceipt, "independent receipt", "sudo stacksmith recover notes@SNAPSHOT --plan", ""},
 		{"apply", recovery.ErrBackupRequired, "Change did not start.", "sudo stacksmith backup portainer --plan", ""},
+		{"apply", maintenance.ErrStatusFile, "Change did not start.", "/etc/stacksmith/status-url", ""},
+		{"apply", recovery.MissingSettingsFor("notes"), "Change did not start.", recovery.ProvisionGuide, ""},
 		{"apply", control.ErrUsedReview, "Do not replay.", "sudo stacksmith work " + id, ""},
 		{"apply", control.ErrJournalReview, "Do not replay.", "sudo stacksmith work " + id, ""},
 		{"apply", control.ErrUnreadableReview, "Change did not start.", "sudo stacksmith work --verbose", ""},

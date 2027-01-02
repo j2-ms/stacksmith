@@ -95,12 +95,18 @@ func TestReturningToPrivateBackupAndStagingAttempts(t *testing.T) {
 			[]string{"File outcome unknown", "Check the original host", "Do not import or delete"}},
 	} {
 		item := control.WorkItem{ID: strings.Repeat("b", 64), Host: "cedar", Action: tc.action, Target: tc.target, Status: tc.status, Recovery: &tc.e}
+		if item.Status == "failed" {
+			item.Explanation = control.FailedOperation
+		}
 		work := control.WorkReport{Host: item.Host, Items: []control.WorkItem{item}}
 		for _, width := range []int{20, 44, 80} {
 			for _, verbose := range []bool{false, true} {
 				var out bytes.Buffer
 				p := printer{out: &out, width: width, ascii: true}
 				p.render(work, options{args: []string{"work"}, verbose: verbose}, 0)
+				if item.Status == "failed" && !strings.Contains(strings.Join(strings.Fields(out.String()), " "), control.FailedOperation) {
+					t.Fatal("missing warning in the list", out.String())
+				}
 				if strings.Contains(out.String(), dir) || strings.Contains(out.String(), checksum) {
 					t.Fatal("exposed private details in the list", out.String())
 				}
@@ -108,6 +114,7 @@ func TestReturningToPrivateBackupAndStagingAttempts(t *testing.T) {
 				p.render(work, options{args: []string{"work", item.ID}, verbose: verbose}, 0)
 				plain := strings.Join(strings.Fields(out.String()), " ")
 				if !strings.Contains(out.String(), "\n"+snap+"\n") || strings.Contains(plain, "stacksmith apply") || strings.Contains(plain, "[y/N]") ||
+					strings.Contains(plain, control.FailedOperation) ||
 					tc.action == "backup" && strings.Contains(plain, "import") ||
 					((tc.e.State != recovery.CompleteArchive || tc.status != "applied") && strings.Contains(plain, "Import only in isolation")) {
 					t.Fatal(tc.action, out.String())
