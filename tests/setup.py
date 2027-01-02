@@ -40,15 +40,17 @@ class Setup(ServerFixture):
         (app / ".env.example").write_text("DEMO_USER=\n")
         (app / "docker-compose.yml").write_text('services:\n  demo:\n    environment: ["${DEMO_USER}"]\n')
         args = ("prepare", "demo", "--catalog", str(app.parent))
-        for width in (20, 44, 80):
-            with self.terminal(command=args, width=width) as term:
-                term.finish()
-                result = " ".join(term.transcript[term.stdout].decode().split())
-                self.assertIn("No file changes needed for demo", result)
-                self.assertIn("DEMO_USER", result)
-                for unwanted in ("plan ID", "applied", "[y/N]", "> ", "Expires"):
-                    self.assertNotIn(unwanted, result)
-            self.assertFalse(list((STATE / "plans").glob("*")) or (STATE / "operations.jsonl").exists())
+        for flags in ((), ("--verbose",)):
+            for width in (20, 44, 80):
+                with self.terminal(command=(*args, *flags), width=width) as term:
+                    term.finish()
+                    result = " ".join(term.transcript[term.stdout].decode().split())
+                    self.assertIn("No file changes needed for demo", result)
+                    self.assertIn("DEMO_USER", result)
+                    for unwanted in ("plan ID", "applied", "[y/N]", "> ", "Expires", "Start now", "resume"):
+                        self.assertNotIn(unwanted, result)
+                    record_setup(term, "installed prepare demo --catalog /run/fixture/catalogue", flags)
+                self.assertFalse(list((STATE / "plans").glob("*")) or (STATE / "operations.jsonl").exists())
         preview = json.loads(self.run_cli(*args, "--plan", "--json").stdout)
         self.assertTrue((STATE / "plans" / (preview["id"] + ".json")).is_file())
         self.assertFalse((STATE / "operations.jsonl").exists())
@@ -62,17 +64,16 @@ class Setup(ServerFixture):
         with Terminal(args, env, width, umask=umask) as term:
             yield term
             for channel in term.transcript.values():
-                self.assertNotIn(PRIVATE.encode(), channel)
-                self.assertNotIn(SECRET.encode(), channel)
-                self.assertNotIn(PASSWORD.encode(), channel)
+                self.assertFalse(any(s.encode() in channel for s in (PRIVATE, SECRET, PASSWORD)),
+                                 "private fixture value appeared in a terminal stream")
                 self.assertNotIn(b"apply --plan", channel)
                 self.assertNotIn(b"Saved until", channel)
                 self.assertNotIn(b"to decide as of", channel)
                 self.assertNotIn(b"\x1b[", channel)
         for path in (STATE / "plans").glob("*"):
-            self.assertNotIn(PRIVATE.encode(), path.read_bytes())
-            self.assertNotIn(SECRET.encode(), path.read_bytes())
-            self.assertNotIn(PASSWORD.encode(), path.read_bytes())
+                data = path.read_bytes()
+                self.assertFalse(any(s.encode() in data for s in (PRIVATE, SECRET, PASSWORD)),
+                                 "private fixture value appeared in saved work")
 
     def prompt(self, term, expected, answer=None):
         text = " ".join(term.expect("> ").split())
@@ -643,6 +644,23 @@ class Setup(ServerFixture):
                 self.assertFalse(ROOT.exists() or STATE.exists())
                 self.assertTrue(termios.tcgetattr(term.stdout)[3] & termios.ECHO)
 
+    def test_hangup_during_a_paste_restores_echo_without_printing_pending_bytes(self):
+        # Signal immediately after each write. Waiting to see the partial
+        # line would miss the driver queue entirely.
+        for flags in ((), ("--verbose",)):
+            for size in (1, 32) * 4:
+                with self.terminal(command=(*SETUP, *flags)) as term:
+                    self.config(term)
+                    self.prompt(term, ASK_TOKEN)
+                    self.assertFalse(termios.tcgetattr(term.stdout)[3] & termios.ECHO)
+                    start = len(term.transcript[term.stdout])
+                    term.send(SECRET * size)
+                    term.process.send_signal(signal.SIGHUP)
+                    term.finish(1)
+                    self.assertFalse(term.transcript[term.stdout][start:].strip(), "input echoed after hangup")
+                    self.assertTrue(termios.tcgetattr(term.stdout)[3] & termios.ECHO)
+                    self.assertFalse(ROOT.exists() or STATE.exists())
+
     def test_restrictive_umask_only_changes_new_files(self):
         with self.terminal(umask=0o777) as term:
             self.config(term)
@@ -1204,6 +1222,19 @@ class Setup(ServerFixture):
         self.assertEqual(new["request"]["config"], str(chosen))
         self.assertFalse(CONFIG.exists() or any((STATE / "plans").glob("*.used")))
         self.assertEqual(before, (chosen.stat().st_ino, chosen.read_bytes(), TOKEN.read_bytes()))
+
+    def test_different_roles_need_a_docker_access_decision(self):
+        self.write_inputs()
+        self.earlier_review("server")
+        self.earlier_review("combined", second=1)
+        for flags in ((), ("--verbose",)):
+            with self.terminal(command=("setup", *flags)) as term:
+                choices = self.prompt(term, "view NUMBER", "")
+                self.assertEqual(choices.count("Server gives Portainer direct Docker access."), 1)
+                self.assertEqual(choices.count("Combined gives that access to a local Agent."), 1)
+                term.finish()
+                record_setup(term, "setup, compare Server and Combined and leave both for later", flags)
+        self.assertFalse(any((STATE / "plans").glob("*.used")) or (STATE / "operations.jsonl").exists())
 
     def test_two_custom_choices_in_one_minute_can_be_inspected_then_selected(self):
         self.choose_custom_settings(())
