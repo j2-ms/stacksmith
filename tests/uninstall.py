@@ -796,6 +796,21 @@ class Uninstall(InstalledHost):
         self.installed_server()
         env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "TERM": "dumb"}
         rollout = STATE / "rollout.json"
+        units = ("stacksmith-filter.socket", "stacksmith-filter.service")
+        handoff = "Hand off its consumers and retire the unit separately"
+        filter_socket = "filter socket present. Hand off Traefik discovery before CLI removal"
+
+        def check_handoffs(output, blocked):
+            text = " ".join(output.split())
+            self.assertEqual(text.count(filter_socket), 1)
+            self.assertEqual(text.count("Retire each unit separately."), 1)
+            self.assertNotIn(handoff, text)
+            for unit in units:
+                self.assertEqual(output.splitlines().count(unit), 1)
+            self.assertEqual("sudo stacksmith rollout status" in output.splitlines(), blocked)
+            self.assertNotIn("apply --plan", text)
+            self.assertNotIn("--erase", text)
+
         # The filter needs the executable, but retiring it with its owner
         # is a valid option. An unreadable rollout blocks both scopes.
         for blocked in (False, True):
@@ -803,22 +818,40 @@ class Uninstall(InstalledHost):
                 private(rollout, "{")
             checks = self.command("work", "removal", code=2)
             self.assertNotIn("servicesBlocked", checks)
-            self.assertTrue(any("filter" in reason for reason in checks["blockers"]))
+            self.assertIn(filter_socket, checks["blockers"])
+            for unit in units:
+                self.assertIn(f"{unit} present. {handoff}", checks["blockers"])
             before = set(PLANS.iterdir())
             for flags in ([], ["--verbose"]):
-                with Terminal([CLI, "uninstall", *flags], env, 44) as term:
-                    if blocked:
+                suffix = " verbose" if flags else ""
+                for width in (20, 44, 80):
+                    with Terminal([CLI, "uninstall", *flags], env, width) as term:
+                        if blocked:
+                            term.finish(1)
+                            self.assertEqual(term.transcript[term.stdout], b"")
+                        else:
+                            view = term.question()
+                            self.assertNotIn("Remove just the command", view)
+                            self.assertIn("Keep the CLI", view)
+                            term.send("\n")
+                            term.finish()
+                        output = term.transcript[term.stderr if blocked else term.stdout].decode()
+                        check_handoffs(output, blocked)
+                        if not blocked and width >= 44:
+                            self.assertIn("CLI-only removal is blocked", term.last_rows(output, width))
+                        self.assertEqual(output.splitlines().count("stacksmith uninstall all --purge --plan"),
+                                         0 if blocked else 1)
+                        term.record(("shared removal blocker" if blocked else "service removal available")
+                                    + suffix, PRIVATE)
+                    with Terminal([CLI, "uninstall", "cli", *flags], env, width) as term:
                         term.finish(1)
                         self.assertEqual(term.transcript[term.stdout], b"")
-                        self.assertIn("rollout status", " ".join(term.transcript[term.stderr].decode().split()))
-                    else:
-                        view = term.question()
-                        self.assertNotIn("Remove just the command", view)
-                        self.assertIn("Keep the CLI", view)
-                        term.send("\n")
-                        term.finish()
-                    term.record(("shared removal blocker" if blocked else "service removal available")
-                                + (" verbose" if flags else ""), PRIVATE)
+                        output = term.transcript[term.stderr].decode()
+                        check_handoffs(output, blocked)
+                        self.assertNotIn("--purge", output)
+                        self.assertEqual(output.splitlines().count("sudo stacksmith work removal"), 0 if blocked else 1)
+                        term.record(("CLI blocked by rollout and filter" if blocked else "CLI blocked by filter units")
+                                    + suffix, PRIVATE)
             self.assertEqual(set(PLANS.iterdir()), before)
             for scope in ("cli", "services", "all"):
                 self.command("uninstall", scope, "--plan", code=1 if blocked or scope == "cli" else 0)
@@ -1232,6 +1265,7 @@ class Uninstall(InstalledHost):
             self.assertIn("services", terminal.question())
             terminal.send("\n")
             terminal.finish()
+            self.assertIn("stacksmith uninstall all --purge --plan", terminal.transcript[terminal.stdout].decode().splitlines())
             terminal.record("uninstall, keep everything" + suffix, PRIVATE)
         self.assertFalse(STATE.exists())
         with Terminal([CLI, "uninstall", "all", "--purge", *flags], env, 40) as terminal:

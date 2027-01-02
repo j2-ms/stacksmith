@@ -87,7 +87,7 @@ func (p printer) localBlocker(o options, err error) bool {
 	if _, attempted := errors.AsType[*control.ApplyError](err); attempted || o.host != "" || o.all {
 		return false
 	}
-	if p.usedReview(err, control.Receipt{ID: o.id}) || p.rolloutBlocker(o, err) {
+	if p.usedReview(err, control.Receipt{ID: o.id}) || p.removalBlocker(o, err) {
 		return true
 	}
 	cmd, target := o.localCommand()
@@ -99,6 +99,12 @@ func (p printer) localBlocker(o options, err error) bool {
 		p.text(message)
 	}
 	switch {
+	case errors.Is(err, control.ErrReconciliation):
+		explain("Cannot match this ID to an interrupted operation on this host. Check saved work and the journal on the original host.")
+		p.raw(sudoCLI + "work --verbose")
+		if o.verbose {
+			p.raw("/var/lib/stacksmith/operations.jsonl")
+		}
 	case errors.Is(err, control.ErrUnreadableReview):
 		explain("Cannot read the saved review. Check the ID and the original host.")
 		p.raw(sudoCLI + "work --verbose")

@@ -672,6 +672,7 @@ func (p printer) reviewChecks(x plan.Plan) {
 	case r.Action == "uninstall":
 		p.text("Checked local dependencies and saved work.")
 		if r.Target == "all" || r.Target == "purge" {
+			p.text("CLI to remove")
 			p.raw(cliupdate.InstalledPath)
 		}
 	default:

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/j2-ms/stacksmith/internal/cliupdate"
 	"github.com/j2-ms/stacksmith/internal/control"
 	"github.com/j2-ms/stacksmith/internal/discovery"
 	"github.com/j2-ms/stacksmith/internal/plan"
@@ -150,6 +151,105 @@ func TestServiceChoiceRemainsWhenTheFilterNeedsTheCLI(t *testing.T) {
 	}
 	if strings.Contains(out.String(), "Remove just the command") || !strings.Contains(out.String(), "Keep the CLI") {
 		t.Fatal(out.String())
+	}
+}
+
+func TestRemovalGroupsOnlyMatchingUnitHandoffs(t *testing.T) {
+	const socket = "filter socket present. Hand off Traefik discovery before CLI removal"
+	const handoff = " present. Hand off its consumers and retire the unit separately"
+	const unavailable = "Cannot check local cron jobs. Have their owner inspect scheduled callers"
+	const preview = "stacksmith uninstall all --purge --plan"
+	units := []string{"stacksmith-filter.socket", "stacksmith-filter.service", "stacksmith-observer.timer", "stacksmith-observer.service"}
+	checks := cliupdate.RemovalChecks{Blockers: []string{socket}, Unavailable: []string{unavailable}}
+	for _, unit := range units {
+		checks.Blockers = append(checks.Blockers, unit+handoff)
+	}
+	original := checks.Err().Error()
+	for _, verbose := range []bool{false, true} {
+		for _, width := range []int{20, 44, 80} {
+			t.Run(fmt.Sprintf("%d/verbose=%t", width, verbose), func(t *testing.T) {
+				var out bytes.Buffer
+				g := simulatedTask(t, &out, "", freshAnswer{"Type a choice", "\n"})
+				g.p.width, g.diag.width, g.defaults.verbose = width, width, verbose
+				p := printer{out: &out, width: width, ascii: true}
+				report := control.RemovalReport{Host: "cedar", State: "present", RemovalChecks: checks}
+				check := func(stage string, rollout, picker bool) {
+					t.Helper()
+					raw := out.String()
+					out.Reset()
+					text := strings.Join(strings.Fields(raw), " ")
+					for _, unit := range units {
+						if strings.Count(raw, unit) != 1 || !strings.Contains(raw, "\n"+unit+"\n") {
+							t.Fatal(stage, unit, raw)
+						}
+					}
+					if strings.Count(text, socket) != 1 || !strings.Contains(text, unavailable) ||
+						strings.Count(text, "Retire each unit separately.") != 1 || strings.Contains(text, "Hand off its consumers") ||
+						strings.Contains(raw, "\nsudo stacksmith rollout status\n") != rollout ||
+						strings.Contains(raw, "\n"+preview+"\n") != picker || strings.Contains(raw, "> ") != picker ||
+						strings.Contains(text, "private record") || strings.Contains(text, "Remove just the command") ||
+						strings.Contains(text, "--erase") || strings.Contains(text, "apply --plan") {
+						t.Fatal(stage, raw)
+					}
+				}
+				for _, cmd := range []string{"uninstall cli", "plan uninstall cli"} {
+					p.failure(options{args: strings.Fields(cmd), verbose: verbose}, errors.Join(nil, checks.Err()))
+					if strings.Count(out.String(), "\nsudo stacksmith work removal\n") != 1 {
+						t.Fatal(cmd, out.String())
+					}
+					check(cmd, false, false)
+				}
+				x := plan.New(time.Now(), plan.Request{Action: "uninstall", Target: "cli"}, discovery.Snapshot{Host: report.Host}, nil, plan.Impact{})
+				g.recheck = func(context.Context, string, string) (plan.Plan, error) { return x, checks.Err() }
+				if err := g.recheckPlan(savedItem(x)); err != applyFailed || !strings.Contains(out.String(), "\nsudo stacksmith work removal\n") {
+					t.Fatal(err, out.String())
+				}
+				check("resume", false, false)
+				p.removal(report)
+				check("work removal", false, false)
+				if err := g.chooseRemoval(report); err != nil {
+					t.Fatal(err)
+				}
+				check("menu", false, true)
+				report.ServicesBlocked = true
+				report.Unavailable = []string{control.UnreadableRollout, unavailable}
+				if err := g.chooseRemoval(report); err != applyFailed {
+					t.Fatal(err)
+				}
+				check("blocked menu", true, false)
+				// A direct request can join the installation failure to a
+				// separate rollout finding. Keep both, without the wrapper.
+				blocked := &control.WorkBlockers{Reasons: []string{control.UnreadableRollout, original}, Cause: report.Err()}
+				p.failure(options{args: []string{"uninstall", "cli"}, verbose: verbose}, fmt.Errorf("private record: %w", blocked))
+				check("blocked CLI", true, false)
+				if checks.Err().Error() != original {
+					t.Fatal("changed the underlying blockers")
+				}
+			})
+		}
+	}
+}
+
+func TestRemovalKeepsSingleAndUnrecognizedUnitFindings(t *testing.T) {
+	const known = "stacksmith-filter.socket present. Hand off its consumers and retire the unit separately"
+	const unfamiliar = "stacksmith-extra.service present. Hand off its consumers and retire the unit separately"
+	const changed = "stacksmith-observer.service present. Hand off its consumers and retire the unit separately after review"
+	for _, width := range []int{20, 44, 80} {
+		var out bytes.Buffer
+		p := printer{out: &out, width: width, ascii: true}
+		p.removalReasons([]string{known}, false)
+		if got := strings.Join(strings.Fields(out.String()), " "); got != known+"." {
+			t.Fatal(got)
+		}
+	}
+	var out bytes.Buffer
+	p := printer{out: &out, width: 44, ascii: true}
+	p.removalReasons([]string{known, unfamiliar, changed}, false)
+	text := strings.Join(strings.Fields(out.String()), " ")
+	for _, finding := range []string{known, unfamiliar, changed} {
+		if !strings.Contains(text, finding+".") {
+			t.Fatal(text)
+		}
 	}
 }
 

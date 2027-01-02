@@ -17,6 +17,8 @@ import (
 	"github.com/j2-ms/stacksmith/internal/state"
 )
 
+var ErrReconciliation = errors.New("cannot reconcile this ID. Check the local saved plan, consumed marker and operation journal")
+
 // Review is part of the new removal plan only. Never invent a terminal
 // receipt for the old operation or make its approval reusable.
 type removalHistory struct {
@@ -121,7 +123,7 @@ func checkRetirement(ctx context.Context, current, host string, ids []string) (r
 		}
 		marker, ok := h.interrupted[id]
 		if !ok || marker.Host != host {
-			return approval, errors.New("cannot reconcile this ID. Check the local saved plan, consumed marker and operation journal")
+			return approval, ErrReconciliation
 		}
 		approval.Reviewed[id] = marker
 	}

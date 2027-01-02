@@ -77,6 +77,7 @@ func TestLocalBlockerNamesAFirstStep(t *testing.T) {
 		fact, command, extra string
 	}{
 		{"adopt", adopt.ErrNoComponent, "No matching components", "sudo stacksmith discover", ""},
+		{"uninstall cli", control.ErrReconciliation, "interrupted operation", "sudo stacksmith work --verbose", "/var/lib/stacksmith/operations.jsonl"},
 		{"plan maintenance install", maintenance.ErrNoManagedRole, "Portainer Server or Agent", "sudo stacksmith status", ""},
 		{"maintenance update-server", maintenance.ErrAgentOnlyServerUpdate, "host running Portainer Server", "sudo stacksmith update server --plan", ""},
 		{"update server", maintenance.ErrAgentOnlyServerUpdate, "host running Portainer Server", "sudo stacksmith update server --plan", ""},

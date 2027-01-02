@@ -11,6 +11,7 @@ import (
 	"github.com/j2-ms/stacksmith/internal/cliupdate"
 	"github.com/j2-ms/stacksmith/internal/control"
 	"github.com/j2-ms/stacksmith/internal/plan"
+	"github.com/j2-ms/stacksmith/internal/progress"
 	"github.com/j2-ms/stacksmith/internal/retire"
 )
 
@@ -109,6 +110,51 @@ func (p printer) checkAgentReviews() {
 	p.text("Match the host and full plan ID to the coordinator journal. Leave unmatched reviews alone.")
 }
 
+// The picker has individual findings. A direct removal can carry the same
+// checks joined with ". " by RemovalChecks.Err. Group only the exact unit
+// pairs. The live filter socket has a separate Traefik handoff.
+func (p printer) unitHandoffs(reasons []string) bool {
+	const handoff = "Hand off its consumers and retire the unit separately"
+	var units, other []string
+	for _, reason := range reasons {
+		parts := strings.Split(reason, ". ")
+		start := 0
+		for i := 1; i < len(parts); i++ {
+			if parts[i] != handoff {
+				continue
+			}
+			switch parts[i-1] {
+			case "stacksmith-filter.socket present", "stacksmith-filter.service present",
+				"stacksmith-observer.timer present", "stacksmith-observer.service present":
+				if start < i-1 {
+					other = append(other, strings.Join(parts[start:i-1], ". "))
+				}
+				units = append(units, strings.TrimSuffix(parts[i-1], " present"))
+				start = i + 1
+			}
+		}
+		if start < len(parts) {
+			other = append(other, strings.Join(parts[start:], ". "))
+		}
+	}
+	if len(units) == 0 {
+		return false
+	}
+	for _, reason := range other {
+		p.detail(explanation(reason))
+	}
+	if len(units) == 1 {
+		p.raw(units[0] + " present.")
+		p.text(handoff + ".")
+		return true
+	}
+	p.text("Hand off anything that uses these units. Retire each unit separately.")
+	for _, unit := range units {
+		p.raw(unit)
+	}
+	return true
+}
+
 // A host can have both an Agent review and unreadable coordinator
 // progress. Show each finding in its section but the status command once.
 func (p printer) removalReasons(reasons []string, statusShown bool) bool {
@@ -132,8 +178,10 @@ func (p printer) removalReasons(reasons []string, statusShown bool) bool {
 			p.checkAgentReviews()
 		}
 	}
-	for _, reason := range other {
-		p.detail(explanation(reason))
+	if !p.unitHandoffs(other) {
+		for _, reason := range other {
+			p.detail(explanation(reason))
+		}
 	}
 	return statusShown
 }
@@ -144,15 +192,29 @@ func (p printer) blockedWork(reasons []string, verbose bool) {
 	}
 }
 
-func (p printer) rolloutBlocker(o options, err error) bool {
+func (p printer) removalBlocker(o options, err error) bool {
+	cmd, target := o.localCommand()
 	blocked, ok := errors.AsType[*control.WorkBlockers](err)
-	if !ok || !slices.ContainsFunc(blocked.Reasons, func(reason string) bool { return rolloutFinding(reason) != "" }) {
+	if ok && slices.ContainsFunc(blocked.Reasons, func(reason string) bool { return rolloutFinding(reason) != "" }) {
+		if cmd == "apply" {
+			p.text("Change did not start.")
+		}
+		p.blockedWork(blocked.Reasons, o.verbose)
+		return true
+	}
+	if cmd != "uninstall" || target != "cli" {
 		return false
 	}
-	if cmd, _ := o.localCommand(); cmd == "apply" {
-		p.text("Change did not start.")
+	var reasons []string
+	if ok {
+		reasons = blocked.Reasons
+	} else if issue, found := errors.AsType[progress.Failure](err); found && issue.Error() == err.Error() {
+		reasons = []string{issue.Error()}
 	}
-	p.blockedWork(blocked.Reasons, o.verbose)
+	if !p.unitHandoffs(reasons) {
+		return false
+	}
+	p.next("Check removal without saving a plan", "sudo", installedCLI, "work", "removal")
 	return true
 }
 
@@ -177,9 +239,7 @@ func (g *guide) chooseRemoval(x control.RemovalReport) error {
 	}
 	if !x.LocalChecksPassed || !x.Clear() {
 		p.title("CLI-only removal is blocked")
-		for _, reason := range slices.Concat(x.Blockers, x.Unavailable) {
-			p.detail(explanation(reason))
-		}
+		p.removalReasons(slices.Concat(x.Blockers, x.Unavailable), false)
 		p.raw("")
 	}
 	choices := cli.Section{Title: "What do you want to review on " + x.Host + "?"}
@@ -192,7 +252,8 @@ func (g *guide) chooseRemoval(x control.RemovalReport) error {
 	)
 	p.sections(choices)
 	p.text("All choices keep settings, credentials, volumes, backups and history.")
-	p.text("For a separate erasure review, cancel and use uninstall all --purge --plan.")
+	p.text("For an erasure preview, cancel here and run")
+	p.shell("stacksmith uninstall all --purge --plan")
 	p.title("Type a choice. Enter cancels.")
 	for {
 		s, err := g.readDecision(&view)
