@@ -141,6 +141,16 @@ func readSettings(target string) (settings, error) {
 	return s, nil
 }
 
+// MissingSettingsFor constructs the same diagnostic from a validated local
+// selection without trusting a file name from a remote error.
+func MissingSettingsFor(target string) error {
+	app, _, _ := strings.Cut(target, "@")
+	if !slug.MatchString(app) {
+		return nil
+	}
+	return missingSettings(configDir + "/" + app + ".json")
+}
+
 func missingSettings(path string) error {
 	return errors.New("No recovery settings found. Check the app ID and " + path +
 		". If backups should exist, check the mount and restore the original settings and password. Do not initialize a repository there. For a new repository only, see " + ProvisionGuide)

@@ -8,11 +8,72 @@ import (
 	"github.com/j2-ms/stacksmith/internal/base"
 	"github.com/j2-ms/stacksmith/internal/control"
 	"github.com/j2-ms/stacksmith/internal/egress"
+	"github.com/j2-ms/stacksmith/internal/fleet"
 	"github.com/j2-ms/stacksmith/internal/maintenance"
 	"github.com/j2-ms/stacksmith/internal/plan"
 	"github.com/j2-ms/stacksmith/internal/recovery"
 	"github.com/j2-ms/stacksmith/internal/rollout"
 )
+
+// Match only causes relevant to the original selection. Unknown or older
+// diagnostics stay private on the peer. Never import remote prose.
+func (o options) previewDiagnostics() []error {
+	if o.asJSON || len(o.args) == 0 || o.args[0] != "plan" {
+		return nil
+	}
+	cmd, target := o.localCommand()
+	known := []error{control.ErrAdministrator, &control.InventoryError{OS: "linux"}}
+	switch cmd {
+	case "adopt":
+		return append(known, adopt.ErrNoComponent)
+	case "join":
+		return append(known, base.ErrAgentSettings)
+	case "maintenance", "update":
+		return append(known, maintenance.ErrNoManagedRole, maintenance.ErrPython, maintenance.ErrNoTimer, maintenance.ErrUpdaterFiles)
+	case "backup", "restore", "recover":
+		return append(known, recovery.MissingSettingsFor(target))
+	case "egress":
+		return append(known, egress.ErrAccountMissing, egress.ErrAccountMismatch)
+	}
+	return known
+}
+
+func (p printer) previewProblem(o options, r fleet.Result) {
+	p.warn("Preview blocked on " + r.Name)
+	// The SSH account may be unprivileged. Never propose a change or send
+	// another request. Make clear where the operator can check locally.
+	switch {
+	case errors.Is(r.PreviewFailure, control.ErrAdministrator):
+		p.text("Check that the inventory selects an authorized administrator. SSH requests do not add sudo.")
+	case errors.Is(r.PreviewFailure, fleet.ErrPreview):
+		cmd, target := o.localCommand()
+		switch {
+		case cmd == "init" && (target == "server" || target == "combined"):
+			p.text("Check Server requirements on that host")
+			p.raw(sudoCLI + "init server --check")
+		case cmd == "prepare":
+			p.text("Check the catalogue and existing files on that host")
+			p.command(withRoots([]string{"sudo", installedCLI, "verify", target}, o.roots)...)
+		case cmd == "join":
+			p.text("Check the Agent settings and access to Portainer Server from that host.")
+			p.raw(bootstrapGuide + "join-an-agent")
+		case cmd == "egress":
+			p.text("Check the Iron Proxy installation on that host")
+			p.raw(ironGuide)
+		default:
+			p.text("Check the services and outstanding issues on that host")
+			p.raw(sudoCLI + "status")
+		}
+	default:
+		selection := options{args: o.args, config: o.config, roots: o.roots, verbose: o.verbose}
+		if _, ok := errors.AsType[*control.InventoryError](r.PreviewFailure); ok {
+			p.text("Docker inventory incomplete. Check Docker and access to its local socket.")
+			p.raw(sudoCLI + "status")
+		} else {
+			p.failure(selection, r.PreviewFailure)
+		}
+	}
+}
 
 const (
 	ironGuide        = "https://github.com/j2-ms/stacksmith/blob/main/docs/iron-proxy.md#prepare-once"
@@ -75,7 +136,7 @@ func (p printer) localBlocker(o options, err error) bool {
 		p.raw(sudoCLI + "status")
 	case errors.Is(err, base.ErrAgentSettings):
 		explain("Check the Agent settings. Use server and optional forwardAgent. Remove Server access settings.")
-		if safeAbsolutePath(o.config) {
+		if safeAbsolutePath(o.config) || safeRemotePath(o.config) {
 			p.raw(o.config)
 		} else if o.config == "" && cmd == "join" {
 			p.raw(base.SetupFile)

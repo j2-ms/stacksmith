@@ -172,11 +172,11 @@ func (p printer) fleetReport(rows []fleet.Result, o options, interrupted bool) {
 	for i := 0; i < totals[0]; {
 		r := hosts[i].Result
 		i++
-		// A missing SSH client can fail every read in the same way. Give
-		// one explanation, keeping each name and every original wire row.
-		if o.all && !isChange(task) {
+		// A shared blocker can affect every host. Give one explanation,
+		// keeping each name, separate apply outcomes and all wire rows.
+		if o.all && (!isChange(task) || task == "plan") {
 			names := []string{r.Name}
-			for i < totals[0] && hosts[i].Error == r.Error {
+			for i < totals[0] && hosts[i].Error == r.Error && hosts[i].PreviewFailure == r.PreviewFailure {
 				names = append(names, hosts[i].Name)
 				i++
 			}
@@ -273,6 +273,10 @@ func (p printer) fleetReport(rows []fleet.Result, o options, interrupted bool) {
 }
 
 func (p printer) failedRequest(r fleet.Result, o options) {
+	if o.args[0] == "plan" && r.PreviewFailure != nil {
+		p.previewProblem(o, r)
+		return
+	}
 	if o.args[0] == "apply" && strings.HasPrefix(r.Error, "apply outcome uncertain") {
 		p.unconfirmedApply(r.Name, o)
 		return

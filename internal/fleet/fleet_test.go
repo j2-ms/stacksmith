@@ -3,6 +3,7 @@ package fleet
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,6 +11,39 @@ import (
 
 	"github.com/j2-ms/stacksmith/internal/catalog"
 )
+
+func TestOnlyLocalDiagnosticsLeaveARefusedPreview(t *testing.T) {
+	known := errors.New("known local reason")
+	reply := func(message string) []byte {
+		data, err := json.Marshal(map[string]any{"schemaVersion": 1, "error": map[string]string{"code": "operation.failed", "message": message}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	for _, tc := range []struct {
+		data []byte
+		want error
+	}{
+		{reply(known.Error()), known},
+		{reply(known.Error() + "\nprivate data"), ErrPreview},
+		{reply("private data"), ErrPreview},
+		{reply(""), nil}, {[]byte("invalid"), nil},
+		{[]byte(`{"schemaVersion":2,"error":{"code":"operation.failed","message":"known local reason"}}`), nil},
+		{[]byte(`{"schemaVersion":1,"error":{"code":"other","message":"known local reason"}}`), nil},
+	} {
+		row := Result{Name: "worker", Role: "agent", Code: 1, Error: "original message"}
+		before, err := json.Marshal(row)
+		if err != nil {
+			t.Fatal(err)
+		}
+		row.PreviewFailure = previewFailure(tc.data, []error{nil, known})
+		after, err := json.Marshal(row)
+		if row.PreviewFailure != tc.want || err != nil || string(before) != string(after) {
+			t.Fatal("refusal changed", row.PreviewFailure, string(after))
+		}
+	}
+}
 
 func TestNoFleetWideMutation(t *testing.T) {
 	for _, args := range [][]string{{"apply", "--plan", "abc"}, {"doctor", "--fleet"}, {"discover", ";sh"}, {"update"}, {"plan", "$(echo)"}} {

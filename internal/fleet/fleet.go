@@ -98,6 +98,9 @@ type Result struct {
 	Code   int             `json:"exitCode"`
 	Output json.RawMessage `json:"output,omitempty"`
 	Error  string          `json:"error,omitempty"`
+	// A locally recognized preview error is for human advice only. Never
+	// relay the peer's message or change the established machine response.
+	PreviewFailure error `json:"-"`
 }
 
 const NotStarted = "Interrupted before this host was checked. No connection requested."
@@ -113,6 +116,12 @@ func (inv Inventory) Unchecked(names []string) []Result {
 }
 
 func Run(ctx context.Context, inv Inventory, name string, args []string) ([]Result, error) {
+	return RunWithDiagnostics(ctx, inv, name, args, nil)
+}
+
+// RunWithDiagnostics accepts only caller-supplied local errors as reasons
+// for a failed preview. A response can never supply text or a command.
+func RunWithDiagnostics(ctx context.Context, inv Inventory, name string, args []string, known []error) ([]Result, error) {
 	if len(args) == 0 {
 		return nil, errors.New("supply a fleet command")
 	}
@@ -195,6 +204,9 @@ func Run(ctx context.Context, inv Inventory, name string, args []string) ([]Resu
 				r.Error = "Application files unverified. Check the catalogue and any managed files on this host. Deployment and runtime health unchecked."
 			default:
 				r.Error = "Could not confirm the SSH response. Check access and the installed CLI on this host."
+				if len(known) > 0 && args[0] == "plan" && r.Code == 1 && !buf.overflow {
+					r.PreviewFailure = previewFailure(buf.Bytes(), known)
+				}
 			}
 			r.Code = 1
 		} else {

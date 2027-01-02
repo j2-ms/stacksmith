@@ -231,12 +231,14 @@ func machineIdentity() ([]byte, error) {
 	return machine, nil
 }
 
+var ErrAdministrator = errors.New("Stacksmith needs administrator access for this change. If you have permission, use sudo with the verified installation.")
+
 func authorized() error {
 	if runtime.GOOS != "linux" {
 		return errors.New("Run this change on the Linux host you want to manage.")
 	}
 	if os.Geteuid() != 0 {
-		return errors.New("Stacksmith needs administrator access for this change. If you have permission, use sudo with the verified installation.")
+		return ErrAdministrator
 	}
 	return nil
 }

@@ -165,15 +165,16 @@ func (o *options) validateScope(args []string) error {
 	return nil
 }
 
+func safeRemotePath(value string) bool {
+	return path.IsAbs(value) && path.Clean(value) == value && fleet.ValidArgument(value)
+}
+
 func (o options) remotePaths() error {
-	valid := func(value string) bool {
-		return path.IsAbs(value) && path.Clean(value) == value && fleet.ValidArgument(value)
-	}
-	if o.config != "" && !valid(o.config) {
+	if o.config != "" && !safeRemotePath(o.config) {
 		return errors.New("Use a clean absolute Linux path without spaces for --config on the remote host.")
 	}
 	for _, root := range o.roots {
-		if !valid(root) {
+		if !safeRemotePath(root) {
 			return errors.New("Use a clean absolute Linux path without spaces for --catalog on the remote host.")
 		}
 	}

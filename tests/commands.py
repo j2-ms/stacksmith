@@ -32,12 +32,12 @@ class HumanCommands(InstalledHost):
 
     def label(self, args):
         # Keep the fixture and option names in the index, never a real review ID.
-        fixture = self._testMethodName.removeprefix("test_").replace("_", " ")
+        fixture = self._testMethodName.removeprefix("test_").removeprefix("verbose_").replace("_", " ")
         text = " ".join(map(str, args)).replace(HOSTNAME, "cedar")
         command = re.sub(r"[a-f0-9]{64}", "<id>", text) or "(no arguments)"
         return f"command {fixture} {self.phase}{command}"
 
-    def run_human(self, args, codes=(0,), *, cwd=MOCK):
+    def run_human(self, args, codes=(0,), *, cwd=MOCK, host_report=False):
         p = subprocess.run([CLI, *args], cwd=cwd, env=ENV, stdin=subprocess.DEVNULL,
                            capture_output=True, text=True, timeout=20)
         text = p.stdout + p.stderr
@@ -50,7 +50,10 @@ class HumanCommands(InstalledHost):
         self.assertIn(p.returncode, codes, (self.label(args), p.stdout, p.stderr))
         self.assertTrue(text.strip(), self.label(args))
         self.assertNotRegex(text, r"\x1b|(?m:^> )|\[y/N\]|Try again:|Choose \[1\]")
-        if p.returncode == 1:
+        if host_report:
+            self.assertEqual(p.stderr, "", self.label(args))
+            self.assertIn(HOSTNAME, p.stdout)
+        elif p.returncode == 1:
             self.assertTrue(p.stderr.strip(), self.label(args))
         elif args and args[0] == "export":
             self.assertIn("schemaVersion", json.loads(p.stdout))
@@ -117,15 +120,18 @@ os.execv(args[0], args)
             self.both("verify", "notes", *target)
             self.both("plan", "adopt", "--component", "agent", *target)
             self.both("plan", "prepare", "notes", "--catalog", MOCK, *target)
-        for target in (("--host", HOSTNAME), ("--fleet",)):
+        for target in (("--host", HOSTNAME), ("--fleet",), single, fleet):
             self.both(*target, codes=(0, 2))
-            self.both("status", *target, codes=(0, 2))
+            if "--inventory" not in target:
+                self.both("status", *target, codes=(0, 2))
         for args in (("catalog", "list"), ("catalog", "search", "notes"), ("secrets", "list", "notes")):
+            self.both(*args, *single)
             self.both(*args, "--catalog", MOCK, *single)
         self.both("prepare", "notes", "--catalog", MOCK, "--plan", *single)
         self.both("adopt", "agent", "--plan", *single)
         self.both("adopt", "agent")
         self.both("adopt", "--component", "agent", "--plan")
+        self.remote_previews(single, fleet)
         self.both("status", "--host", "missing", "--inventory", inv, codes=(1,))
         self.both("status", "--host", HOSTNAME, "--fleet", codes=(1,))
         for task in ("status", "next", "resume", "start:" + HOSTNAME, "approve:" + ID, "discard:" + ID):
@@ -136,6 +142,63 @@ os.execv(args[0], args)
             run = self.run_human(("apply", "--plan", key, *single, *flags))
             self.assertNotIn("apply --plan", run.stdout)
         self.assertFalse((MOCK / "actions").exists())
+
+    def remote_previews(self, single, fleet):
+        # One installed Agent is the full fleet here. The named-host
+        # shorthand and both explicit previews must reach the same planner.
+        config = ("--config", ROOT / "bootstrap.yml")
+        before = JOURNAL.read_bytes()
+        for args in (("init", "server"), ("init", "server", *config), ("init", "combined"),
+                     ("init", "combined", *config), ("init", "filter"), ("join", HOST), ("join", HOST, *config),
+                     ("adopt", "agent"), ("adopt", "--component", "agent"), ("prepare", "notes"),
+                     ("maintenance", "install"), ("maintenance", "enable"), ("maintenance", "disable"),
+                     ("maintenance", "update"), ("maintenance", "update-server"), ("maintenance", "agent-v2.33.3"),
+                     ("update",), ("update", "server"), ("backup", "notes"), ("backup", "portainer"),
+                     ("restore", "notes"), ("restore", "notes@" + ID), ("recover", "notes@" + ID),
+                     ("recover", "notes"), ("egress", "init"), ("egress", "verify")):
+            expected = None
+            for command in (("plan", *args, *single), (*args, "--plan", *single), ("plan", *args, *fleet)):
+                for flags in ((), ("--verbose",)):
+                    run = self.run_human((*command, *flags), codes=(0, 1), host_report=True)
+                    if expected is None:
+                        expected = run.returncode
+                    self.assertEqual(run.returncode, expected)
+                    self.assertNotIn("SSH response", run.stdout)
+                    self.assertNotIn("unexpected plan", run.stdout)
+                    if run.returncode:
+                        self.assertIn("Preview blocked on", run.stdout)
+                        self.assertNotIn("apply --plan", run.stdout)
+                        if args[0] in ("backup", "recover", "restore"):
+                            app = args[1].split("@")[0]
+                            self.assertIn(f"/etc/stacksmith/recovery/{app}.json", run.stdout.splitlines())
+                        if args == ("maintenance", "disable"):
+                            self.assertIn("sudo stacksmith status", run.stdout.splitlines())
+            if args[0] in ("backup", "recover", "restore", "update", "maintenance", "egress"):
+                self.assertEqual(expected, 1, args)
+            if args[0] in ("adopt", "prepare"):
+                self.assertEqual(expected, 0, args)
+        self.assertEqual(before, JOURNAL.read_bytes())
+
+    def test_default_catalogue_previews(self):
+        terminal.Walkthrough.catalogue_app(MOCK, "notes", "NOTES_USER", managed=True)
+        for args in (("prepare", "notes"), ("plan", "prepare", "notes"), ("prepare", "notes", "--plan")):
+            for run in self.both(*args):
+                self.assertIn(str(MOCK), run.stdout.splitlines())
+                self.assertEqual(run.stdout.count("apply --plan "), 1)
+        self.assertFalse(JOURNAL.exists() or (STATE / "services/notes/secrets.env").exists())
+
+    def prepare_selected_app(self, app, *flags):
+        key = self.command("prepare", app, "--catalog", MOCK, "--plan")["id"]
+        self.phase = f"apply {app} | "
+        run = self.run_human(("apply", "--plan", key, *flags))
+        self.assertNotIn("apply --plan", run.stdout)
+        self.assertEqual(self.command("work", key)["items"][0]["status"], "applied")
+        return key
+
+    def test_verbose_files_and_return(self):
+        for app, variable in (("notes", "NOTES_USER"), ("public", "CONTACT")):
+            terminal.Walkthrough.catalogue_app(MOCK, app, variable, managed=app == "notes")
+            self.prepare_selected_app(app, "--verbose")
 
     def test_files_and_return(self):
         other = MOCK / "second"
@@ -164,12 +227,9 @@ os.execv(args[0], args)
                      ("plan", "prepare", "notes", *one)):
             self.both(*args)
         self.assertFalse(JOURNAL.exists())
-        self.phase = "after preparation | "
-        for flags, app in (((), "notes"), (("--verbose",), "public")):
-            review = self.command("prepare", app, *one, "--plan")
-            key = review["id"]
-            run = self.run_human(("apply", "--plan", key, *flags))
-            self.assertNotIn("apply --plan", run.stdout)
+        for app in ("notes", "public"):
+            key = self.prepare_selected_app(app)
+            self.phase = "after preparation | "
             self.both("verify", app, *one)
             for row in self.both("work", key):
                 self.assertEqual("Original plan" in row.stdout, "--verbose" in row.args)

@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/j2-ms/stacksmith/internal/catalog"
+	"github.com/j2-ms/stacksmith/internal/control"
 	"github.com/j2-ms/stacksmith/internal/fleet"
 )
 
@@ -114,6 +115,18 @@ func TestFleetOutputAgreesWithExit(t *testing.T) {
 		run("--host alpha", 0, []int{0}, "alpha", "Inventory read")
 		run("--fleet", 1, []int{0, 0, 1}, "gamma", "Failed", "2 succeeded")
 		run("status --host gamma", 1, []int{1}, "gamma", "Failed")
+	})
+
+	t.Run("distinguish a refusal from a lost reply without forwarding private text", func(t *testing.T) {
+		refused := `1{"schemaVersion":1,"error":{"code":"operation.failed","message":"PRIVATE"}}`
+		t.Setenv("STACKSMITH_TEST_ROW_alpha", strings.Replace(refused, "PRIVATE", control.ErrAdministrator.Error(), 1))
+		t.Setenv("STACKSMITH_TEST_ROW_beta", refused)
+		t.Setenv("STACKSMITH_TEST_ROW_gamma", "1PRIVATE")
+		for _, mode := range []string{"", " --verbose"} {
+			run("init server --plan --host alpha"+mode, 1, []int{1}, "Preview blocked on alpha", "authorized administrator")
+			run("plan init server --fleet"+mode, 1, []int{1, 1, 1}, "Preview blocked on alpha", "authorized administrator",
+				"Preview blocked on beta", "sudo stacksmith init server --check", "gamma: Failed", "SSH response")
+		}
 	})
 
 	const good = `0{"schemaVersion":1,"observedAt":"2026-01-01T01:00:00Z","role":"agent","completeDockerInventory":true,"containers":2,"checks":{"passed":{"inventory.docker":1}}}`

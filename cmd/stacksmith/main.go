@@ -513,7 +513,7 @@ func dispatch(ctx context.Context, o options) (any, int, error) {
 		if e != nil {
 			return nil, 1, e
 		}
-		rows, e := fleet.Run(ctx, inv, o.host, o.remote)
+		rows, e := fleet.RunWithDiagnostics(ctx, inv, o.host, o.remote, o.previewDiagnostics())
 		if ctx.Err() != nil && (o.args[0] == "export" || o.args[0] == "plan" && !o.asJSON) {
 			return rows, 1, ctx.Err()
 		}

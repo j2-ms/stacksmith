@@ -13,11 +13,61 @@ import (
 	"github.com/j2-ms/stacksmith/internal/control"
 	"github.com/j2-ms/stacksmith/internal/discovery"
 	"github.com/j2-ms/stacksmith/internal/egress"
+	"github.com/j2-ms/stacksmith/internal/fleet"
 	"github.com/j2-ms/stacksmith/internal/maintenance"
 	"github.com/j2-ms/stacksmith/internal/plan"
 	"github.com/j2-ms/stacksmith/internal/recovery"
 	"github.com/j2-ms/stacksmith/internal/rollout"
 )
+
+func TestBlockedPreviewKeepsTheHostAndTheSelection(t *testing.T) {
+	for _, test := range []struct {
+		task  string
+		cause error
+		want  string
+	}{
+		{"plan adopt agent", control.ErrAdministrator, "authorized administrator"},
+		{"plan adopt agent", adopt.ErrNoComponent, "sudo stacksmith discover"},
+		{"plan init server", fleet.ErrPreview, "sudo stacksmith init server --check"},
+		{"plan join admin.mydomain.test --config /srv/agent.yml", base.ErrAgentSettings, "/srv/agent.yml"},
+		{"plan maintenance disable", maintenance.ErrNoTimer, "sudo stacksmith status"},
+		{"plan backup notes", recovery.MissingSettingsFor("notes"), "/etc/stacksmith/recovery/notes.json"},
+		{"plan prepare notes --catalog /srv/app", fleet.ErrPreview, "sudo stacksmith verify notes --catalog /srv/app"},
+		{"plan egress init", egress.ErrAccountMissing, ironGuide},
+		{"plan egress init", &control.InventoryError{OS: "linux"}, "sudo stacksmith status"},
+	} {
+		for _, dest := range []string{" --host worker", " --fleet"} {
+			o, err := parse(strings.Fields(test.task + dest))
+			if err != nil || len(o.previewDiagnostics()) == 0 {
+				t.Fatal(test.task, dest, err)
+			}
+			rows := []fleet.Result{{Name: "worker", Role: "agent", Code: 1, Error: "PRIVATE", PreviewFailure: test.cause}}
+			if o.all {
+				second := rows[0]
+				second.Name = "second"
+				rows = append(rows, second)
+			}
+			for _, verbose := range []bool{false, true} {
+				o.verbose = verbose
+				for _, width := range []int{20, 44, 80} {
+					var out bytes.Buffer
+					p := printer{out: &out, width: width, ascii: true}
+					p.fleet(rows, o)
+					got := strings.Join(strings.Fields(out.String()), " ")
+					if strings.Count(got, test.want) != 1 || strings.Count(got, "Preview blocked on worker") != 1 ||
+						strings.Contains(got, "second") != o.all || strings.Contains(got, "PRIVATE") ||
+						strings.Contains(got, "apply --plan") || strings.Contains(got, "--fleet") || strings.Contains(got, "--host") {
+						t.Fatal(test.task, dest, verbose, width, out.String())
+					}
+				}
+			}
+			o.asJSON = true
+			if o.previewDiagnostics() != nil {
+				t.Fatal("machine response requested human advice")
+			}
+		}
+	}
+}
 
 func TestLocalBlockerNamesAFirstStep(t *testing.T) {
 	id := strings.Repeat("b", 64)
