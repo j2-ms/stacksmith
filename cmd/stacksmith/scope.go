@@ -21,6 +21,8 @@ var (
 	errApplyID            = errors.New("apply requires the full 64-character plan ID")
 	errApplyUsage         = errors.New("expected apply --plan <id> on one host")
 	errMissingTask        = errors.New("Name the task. Use init with --config or catalog with --catalog.")
+	errComponentOrder     = errors.New("--component follows adopt")
+	errReconciledID       = errors.New("supply each reconciled full plan ID exactly once")
 	errLocalLicenses      = errors.New("licenses accepts only --json")
 	errInventorySelection = errors.New("select --host or --fleet with --inventory")
 	errPlanOnly           = errors.New("--plan requires a host change")

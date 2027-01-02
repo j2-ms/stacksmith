@@ -264,6 +264,12 @@ func (p printer) failure(o options, err error) {
 		return
 	case p.scopeFailure(o, task, err):
 		return
+	case errors.Is(err, errComponentOrder):
+		p.text("Use --component after adopt.")
+		return
+	case errors.Is(err, errReconciledID):
+		p.text("Use --reconciled once per full plan ID.")
+		return
 	case errors.Is(err, errApplyID), errors.Is(err, errApplyUsage):
 		if errors.Is(err, errApplyID) {
 			p.text("Copy the full 64-character plan ID from the original review.")
@@ -390,12 +396,13 @@ func (p printer) failure(o options, err error) {
 			return
 		}
 	}
+	noTask := len(o.args) == 0 || slices.Equal(o.args, []string{"help"})
 	switch {
-	case len(o.args) == 0 && message != "unknown option":
+	case noTask && message != "unknown option":
 		// A known flag with a missing value or specific correction
 		// doesn't need a trip through the entire command index.
 		return
-	case !known || len(o.args) == 0:
+	case !known || noTask:
 		p.next("See all commands", "stacksmith", "--help", "--verbose")
 	case o.args[0] == "help" || usageHint(message):
 		p.suggestHelp(o, "Usage", usage)

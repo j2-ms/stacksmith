@@ -104,7 +104,7 @@ func parse(args []string) (options, error) {
 				continue
 			case "--reconciled":
 				if !plan.ValidID.MatchString(v) || slices.Contains(o.reconciled, v) {
-					return o, errors.New("supply each reconciled full plan ID exactly once")
+					return o, errReconciledID
 				}
 				o.reconciled = append(o.reconciled, v)
 				continue
@@ -127,7 +127,7 @@ func parse(args []string) (options, error) {
 				o.roots = append(o.roots, v)
 			case "--component":
 				if len(o.args) == 0 || o.args[len(o.args)-1] != "adopt" {
-					componentError = errors.New("--component follows adopt")
+					componentError = errComponentOrder
 					if len(o.args) == 0 || !nearWord(o.args[len(o.args)-1], "adopt") {
 						return o, componentError
 					}
