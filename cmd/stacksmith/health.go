@@ -158,7 +158,7 @@ func (p printer) healthChecks(r report, o options, host string) bool {
 		for _, f := range findings {
 			counts[f.Status]++
 		}
-		p.counts(counts)
+		p.counts(counts, checkOrder)
 	}
 	for _, f := range findings {
 		needsReview = needsReview || f.Status != "passed"

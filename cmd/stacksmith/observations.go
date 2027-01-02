@@ -452,9 +452,9 @@ func (p printer) maintenance(s discovery.Snapshot, o options) {
 
 var checkOrder = []string{"failed", "unverified", "recommendation", "passed"}
 
-func (p printer) counts(counts map[string]int) {
+func (p printer) counts(counts map[string]int, order []string) {
 	var parts []string
-	for _, status := range checkOrder {
+	for _, status := range order {
 		if n := counts[status]; n > 0 {
 			parts = append(parts, checkCount(status, n))
 		}
@@ -595,7 +595,7 @@ func (p printer) hostBrief(host string, b brief, verbose, partial bool) {
 		title += p.sep() + "partial"
 	}
 	p.title(title)
-	p.counts(briefCounts(b))
+	p.counts(briefCounts(b), checkOrder)
 	p.briefWarnings(b)
 	p.inventory(b.CompleteDockerInventory, b.Containers)
 	if !b.ObservedAt.IsZero() {

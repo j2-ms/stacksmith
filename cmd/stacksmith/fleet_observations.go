@@ -467,7 +467,7 @@ func (p printer) fleetSummaries(hosts []displayedHost) {
 			continue
 		}
 		p.title(label)
-		p.counts(briefCounts(*b))
+		p.counts(briefCounts(*b), checkOrder)
 		p.briefWarnings(*b)
 		if !b.CompleteDockerInventory {
 			p.inventory(false, b.Containers)

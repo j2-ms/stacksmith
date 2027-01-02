@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"errors"
-	"fmt"
 	"os"
 	"slices"
 	"strings"
@@ -54,7 +53,7 @@ func (p printer) readinessSummary(r base.Readiness) (blocked, unchecked int) {
 	if len(r.Checks) > 0 && counts["clear"] == len(r.Checks) {
 		p.text("Local checks passed.")
 	} else {
-		p.text(fmt.Sprintf("%d blocked, %d unchecked, %d clear", counts["blocked"], counts["unchecked"], counts["clear"]))
+		p.counts(counts, []string{"blocked", "unchecked", "clear"})
 	}
 	return counts["blocked"], counts["unchecked"]
 }

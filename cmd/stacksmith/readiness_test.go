@@ -271,6 +271,31 @@ func TestServerReadinessHelpAndReports(t *testing.T) {
 	}
 }
 
+func TestReadinessCountsOnlyReportedOutcomes(t *testing.T) {
+	for _, tc := range []struct{ statuses, want string }{
+		{"", "No checks reported."},
+		{"clear", "Local checks passed."},
+		{"blocked", "1 blocked"},
+		{"unchecked clear", "1 unchecked, 1 clear"},
+		{"clear blocked blocked", "2 blocked, 1 clear"},
+	} {
+		r := base.Readiness{Host: "cedar"}
+		for _, status := range strings.Fields(tc.statuses) {
+			r.Checks = append(r.Checks, base.ReadinessCheck{Status: status})
+		}
+		for _, verbose := range []bool{false, true} {
+			var out bytes.Buffer
+			p := printer{out: &out, width: 44, ascii: true}
+			p.readiness(r, verbose)
+			text := out.String()
+			if !strings.Contains(text, tc.want+"\n") || strings.Contains(text, "0 blocked") ||
+				strings.Contains(text, "0 clear") || strings.Contains(text, "0 unchecked") {
+				t.Fatal(tc.statuses, verbose, text)
+			}
+		}
+	}
+}
+
 func TestReadinessSharesAdviceWithoutLosingResources(t *testing.T) {
 	r := base.Readiness{Host: "cedar", Checks: []base.ReadinessCheck{
 		{Status: "clear", Resource: "Docker inventory"},
