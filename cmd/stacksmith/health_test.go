@@ -220,6 +220,74 @@ func TestFleetHealthRanksObservedFailuresAheadOfGaps(t *testing.T) {
 	}
 }
 
+func TestFleetHealthKeepsAccessGapsWithoutRepeatingAgentAdvice(t *testing.T) {
+	s := emptyHealthHost()
+	s.Role = "agent"
+	s.Containers = []discovery.Container{{Name: "worker", Kind: "agent", State: "running", AgentSecret: true}}
+	data, err := json.Marshal(observedReport(s, false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	only := fleet.Result{Name: s.Host, Role: "agent", Code: 2, Output: data}
+	combined := fleet.Result{Name: s.Host, Role: "combined", Code: 2, Output: data}
+	older := fleet.Result{Name: "elm", Role: "agent", Output: json.RawMessage(`{"schemaVersion":1,"host":"elm","findings":[{"id":"inventory.docker","resource":"elm","status":"passed"}]}`)}
+	failed := fleet.Result{Name: "lost", Role: "server", Code: 1, Error: "Unable to connect.", Output: data}
+	for _, tc := range []struct {
+		host             string
+		rows             []fleet.Result
+		browser, generic bool
+	}{
+		{s.Host, []fleet.Result{only}, false, false},
+		{"", []fleet.Result{only}, false, false},
+		{s.Host, []fleet.Result{combined}, true, false},
+		{"", []fleet.Result{only, older}, true, true},
+		{"", []fleet.Result{only, failed}, false, false},
+	} {
+		before, _ := json.Marshal(tc.rows)
+		for _, task := range []string{"doctor", "verify"} {
+			for _, width := range []int{20, 44, 80} {
+				for _, verbose := range []bool{false, true} {
+					o := options{args: []string{task}, verbose: verbose, host: tc.host, all: tc.host == "", inventory: defaultInventory}
+					got := healthText(t, width, o, tc.rows)
+					if strings.Contains(got, "browser sign-in") != tc.browser ||
+						strings.Contains(got, "any authenticated Agent connection") != tc.generic ||
+						strings.Contains(got, "Host checks only") != (task == "verify") ||
+						strings.Contains(got, "Check ID: agent.management-connectivity (high)") != verbose ||
+						strings.Count(got, "Verify the authenticated Portainer connection and confirm ordinary clients are denied.") != 1 {
+						t.Fatal(task, width, got)
+					}
+				}
+			}
+		}
+		if after, _ := json.Marshal(tc.rows); !bytes.Equal(before, after) {
+			t.Fatal("health rendering changed the fleet rows")
+		}
+	}
+}
+
+func TestFleetHealthDoesNotRelyOnTheExpectedRole(t *testing.T) {
+	inventory := discovery.Finding{ID: "inventory.docker", Status: "passed", Resource: "cedar"}
+	check := discovery.Finding{ID: "agent.management-connectivity", Status: "unverified", Resource: "worker", Message: "Check in Portainer."}
+	for _, findings := range [][]discovery.Finding{
+		{inventory}, {check},
+		{{ID: inventory.ID, Status: "unverified", Resource: "cedar"}, check},
+		{{ID: inventory.ID, Status: "passed", Resource: "elm"}, check},
+		{inventory, check, {ID: "docker.metadata-incomplete", Status: "unverified"}},
+		{inventory, {ID: check.ID, Status: "passed", Resource: "worker", Message: "OK"}},
+		{inventory, {ID: check.ID, Status: "unverified", Resource: "worker"}},
+		{inventory, {ID: check.ID, Status: "unverified", Resource: "worker", Message: "PRIVATE\x1b[0m"}},
+	} {
+		data, _ := json.Marshal(report{SchemaVersion: 1, Host: "cedar", Findings: findings})
+		rows := []fleet.Result{{Name: "cedar", Role: "agent", Code: 2, Output: data}}
+		for _, verbose := range []bool{false, true} {
+			got := healthText(t, 44, options{args: []string{"doctor"}, host: "cedar", verbose: verbose}, rows)
+			if !strings.Contains(got, "Check browser sign-in and any authenticated Agent connection separately in Portainer.") || strings.Contains(got, "PRIVATE") {
+				t.Fatal(findings, got)
+			}
+		}
+	}
+}
+
 func TestBriefPrivacyAndInvestigation(t *testing.T) {
 	useSyntheticSSH(t)
 	const path = "PRIVATE inventory.yml"

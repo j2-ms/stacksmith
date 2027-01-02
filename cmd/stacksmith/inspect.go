@@ -148,7 +148,11 @@ func (o options) selectedInventory(ctx context.Context) (selection fleet.Invento
 		return fleet.Inventory{}, inventoryError{"Unknown inventory host", o.inventory}
 	}
 	if !brief && safeInventoryPath(o.inventory) {
-		progress.Report(ctx, "Checking inventory for "+o.scope(len(inv.Hosts))+"\n"+o.inventory)
+		phase := "Checking inventory for " + o.scope(len(inv.Hosts))
+		if !o.reportsInventoryPath() {
+			phase += "\n" + o.inventory
+		}
+		progress.Report(ctx, phase)
 	}
 	if ctx.Err() != nil {
 		return fleet.Inventory{}, ctx.Err()
@@ -161,6 +165,15 @@ func (o options) selectedInventory(ctx context.Context) (selection fleet.Invento
 		return fleet.Inventory{}, inventoryError{"The inventory changed. No connection started. Check the selected hosts", o.inventory}
 	}
 	return inv, nil
+}
+
+// Keep the file with the result when possible. An export writes a document
+// instead, and a brief never discloses the private path.
+func (o options) reportsInventoryPath() bool {
+	if len(o.args) == 0 || o.args[0] == "export" || o.args[0] == "brief" {
+		return false
+	}
+	return o.all || o.verbose && o.inventory != defaultInventory && (o.args[0] == "doctor" || o.args[0] == "verify")
 }
 
 func (o options) scope(total int) string {

@@ -149,7 +149,7 @@ func (p printer) fleetReport(rows []fleet.Result, o options, interrupted bool) {
 	if task != "brief" && safeInventoryPath(o.inventory) && !single {
 		p.raw("Inventory: " + o.inventory)
 	}
-	if !single && (interrupted || isChange(task) || totals[0]+totals[1] > 0) {
+	if !single && (interrupted || totals[0]+totals[1] > 0) {
 		p.field("Requests", fmt.Sprintf("%d failed, %d partial, %d succeeded", totals[0], totals[1], totals[2]))
 	}
 	if task == "export" && !interrupted {
@@ -234,15 +234,10 @@ func (p printer) fleetReport(rows []fleet.Result, o options, interrupted bool) {
 		}
 	}
 	if single && task != "brief" && o.inventory != defaultInventory && safeInventoryPath(o.inventory) &&
-		(totals[0] != 0 || o.verbose && (task == "doctor" || task == "verify")) {
+		(totals[0] != 0 || o.reportsInventoryPath()) {
 		p.raw("Inventory: " + o.inventory)
 	}
-	if slices.ContainsFunc(confirmed, func(h displayedHost) bool { return h.health != nil && len(h.health.Findings) != 0 && !h.linuxRequired }) {
-		if task == "verify" {
-			p.text("Host checks only. Name an app to check its prepared files.")
-		}
-		p.text("Check browser sign-in and any authenticated Agent connection separately in Portainer.")
-	}
+	p.fleetHealthAdvice(confirmed, task)
 	if interrupted || len(rows) == 0 || task == "apply" || task == "plan" {
 		return
 	}
@@ -270,6 +265,54 @@ func (p printer) fleetReport(rows []fleet.Result, o options, interrupted bool) {
 		p.text("For one inventory host, replace --fleet with --host NAME.")
 	}
 	p.followUp(o)
+}
+
+func (p printer) fleetHealthAdvice(hosts []displayedHost, task string) {
+	var checked, browser, agent bool
+	for _, h := range hosts {
+		if h.health == nil || len(h.health.Findings) == 0 || h.linuxRequired {
+			continue
+		}
+		checked = true
+		browser = browser || h.Role != "agent"
+		if !h.agentAdviceCovered() {
+			agent = true
+			break
+		}
+	}
+	if checked && task == "verify" {
+		p.text("Host checks only. Name an app to check its prepared files.")
+	}
+	switch {
+	case agent:
+		p.text("Check browser sign-in and any authenticated Agent connection separately in Portainer.")
+	case browser:
+		p.text("Check browser sign-in separately in Portainer.")
+	}
+}
+
+// Installed health reports carry findings, not an observed role. Never
+// rely on an expected Agent role alone, or let one host's advice cover
+// another host with an incomplete inventory or an older set of checks.
+func (h displayedHost) agentAdviceCovered() bool {
+	var inventory, advised bool
+	for _, f := range h.health.Findings {
+		switch {
+		case f.ID == "inventory.docker":
+			if f.Status != "passed" || f.Resource != h.Name {
+				return false
+			}
+			inventory = true
+		case strings.HasPrefix(f.ID, "docker."):
+			return false
+		case f.ID == "agent.management-connectivity":
+			if f.Status != "unverified" || !validArgument(f.Resource) || !validArgument(f.Message) {
+				return false
+			}
+			advised = true
+		}
+	}
+	return inventory && advised
 }
 
 func (p printer) failedRequest(r fleet.Result, o options) {
