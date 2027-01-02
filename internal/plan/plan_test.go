@@ -18,17 +18,18 @@ func TestResultRequiresPositiveLocalEvidence(t *testing.T) {
 			t.Fatalf("skipped decision for %+v", i)
 		}
 	}
-	i := Impact{}.WithResult("checked")
-	if !slices.Equal(i.Result(), []string{"checked"}) {
+	i := Impact{Verification: []string{"original check"}}.WithResultChecks([]string{"checked"}, []string{"completed check"})
+	if !slices.Equal(i.Result(), []string{"checked"}) || !slices.Equal(i.ReviewChecks(), []string{"completed check"}) {
 		t.Fatal(i)
 	}
 	encoded, err := json.Marshal(i)
 	var saved Impact
-	if err != nil || json.Unmarshal(encoded, &saved) != nil || len(saved.Result()) != 0 || Digest(saved) != Digest(i) {
+	if err != nil || json.Unmarshal(encoded, &saved) != nil || len(saved.Result()) != 0 || Digest(saved) != Digest(i) ||
+		!slices.Equal(saved.ReviewChecks(), i.Verification) {
 		t.Fatal("a saved or remote impact cannot bypass approval", string(encoded))
 	}
 	i.Verification = append(i.Verification, "New evidence")
-	if len(i.Result()) != 0 {
+	if len(i.Result()) != 0 || !slices.Equal(i.ReviewChecks(), i.Verification) {
 		t.Fatal("stale result after impact changed")
 	}
 }
@@ -49,6 +50,18 @@ func TestShortReviewStaysLocalAndFollowsTheWholeImpact(t *testing.T) {
 	p.Impact.Verification = append(p.Impact.Verification, "Earlier outcomes remain unconfirmed")
 	if p.Impact.Review() != nil {
 		t.Fatal("a stale summary hid a new warning")
+	}
+}
+
+func TestReviewChecksAreLocalAndBoundToTheFullImpact(t *testing.T) {
+	i := Impact{Verification: []string{"expiry", "integrity"}}
+	local := i.WithReviewChecks([]string{"verified until tomorrow"}, []string{"integrity"})
+	if Digest(local) != Digest(i) || !slices.Equal(local.ReviewChecks(), []string{"integrity"}) {
+		t.Fatal("changed the saved impact or lost the compact checks")
+	}
+	local.Verification = append(local.Verification, "new warning")
+	if !slices.Equal(local.ReviewChecks(), local.Verification) {
+		t.Fatal("stale checks hid new evidence")
 	}
 }
 

@@ -88,12 +88,12 @@ func numbers(tag string) []int {
 
 func (cfg settings) validate() error {
 	if cfg.BatchSize < 1 || cfg.BatchSize > 5 || len(cfg.Endpoints) == 0 {
-		return errors.New("expected a v1 inventory, a named canary and batchSize from 1 to 5")
+		return errors.New("Set batchSize from 1 to 5 and list at least one Portainer environment in rollout.json.")
 	}
 	seen := map[int]bool{}
 	for _, id := range cfg.Endpoints {
 		if id <= 0 || seen[id] {
-			return errors.New("each configured endpoint must map to one distinct agent-only inventory host")
+			return errors.New("Assign a different positive Portainer environment ID to each Agent in rollout.json.")
 		}
 		seen[id] = true
 	}
@@ -109,7 +109,7 @@ func (c coordinator) validate() error {
 	}
 	for name := range c.config.Endpoints {
 		if c.inv.Hosts[name].Role != "agent" {
-			return errors.New("each configured endpoint must map to one distinct agent-only inventory host")
+			return errors.New("Each host in rollout.json must have the role agent in the selected inventory.")
 		}
 	}
 	return nil
@@ -124,7 +124,14 @@ func (c coordinator) call(ctx context.Context, name string, args []string, out a
 	rows, err := c.remote(ctx, c.inv, name, args)
 	if err != nil || len(rows) != 1 || rows[0].Name != name || rows[0].Role != "agent" || rows[0].Error != "" ||
 		(rows[0].Code != 0 && !(args[0] == "discover" && rows[0].Code == 2)) || json.Unmarshal(rows[0].Output, out) != nil {
-		return fmt.Errorf("%s failed on %s; inspect host status and journal before continuing", args[0], name)
+		switch args[0] {
+		case "apply":
+			return fmt.Errorf("Could not confirm the Agent change on %s", name)
+		case "plan":
+			return fmt.Errorf("Could not confirm the review on %s. Check saved work on that host before requesting another review.", name)
+		default:
+			return fmt.Errorf("Could not check %s. Confirm SSH access and the installed CLI on that host.", name)
+		}
 	}
 	return nil
 }
@@ -136,34 +143,47 @@ func (c coordinator) observe(ctx context.Context, name, target string) (discover
 		return a, err
 	}
 	m := s.Maintenance
-	if s.SchemaVersion != 1 || !s.Docker || s.Host != name || s.Role != "agent" || s.OS != "linux" ||
-		!m.Installed || !m.ConfigKnown || m.Core || len(m.Pending) != 0 || m.StatusURL != c.config.Server+"/api/status" ||
-		!m.TimerKnown || m.Enabled || m.Active || m.PortainerAutoUpdate {
-		return a, fmt.Errorf("ineligible %s: require exact host, trusted agent-only maintenance, no pending journal and no competing timer", name)
+	switch {
+	case s.SchemaVersion != 1 || s.Host != name || s.OS != "linux":
+		return a, fmt.Errorf("Cannot confirm the Linux host %s. Check the inventory and installed CLI.", name)
+	case !s.Docker:
+		return a, fmt.Errorf("Docker inventory incomplete on %s. Check Docker access there.", name)
+	case s.Role != "agent" || !m.Installed || !m.ConfigKnown || m.Core:
+		return a, fmt.Errorf("Check the standalone Agent and its maintenance settings on %s.", name)
+	case len(m.Pending) != 0:
+		return a, fmt.Errorf("Maintenance is unfinished on %s. Preserve the journal and resolve recovery first.", name)
+	case m.StatusURL != c.config.Server+"/api/status":
+		return a, fmt.Errorf("The Server address on %s differs from the coordinator settings.", name)
+	case !m.TimerKnown:
+		return a, fmt.Errorf("Cannot check the maintenance timer on %s. Check systemd on that host.", name)
+	case m.Enabled || m.Active:
+		return a, fmt.Errorf("The maintenance timer on %s must be inactive and disabled at boot. Coordinate a pause with its owner.", name)
+	case m.PortainerAutoUpdate:
+		return a, fmt.Errorf("Automatic Server updates are allowed on %s. Review the updater policy with its owner.", name)
 	}
 	for _, issue := range s.Issues {
 		if strings.HasPrefix(issue, "maintenance.") {
-			return a, fmt.Errorf("maintenance discovery incomplete on %s", name)
+			return a, fmt.Errorf("Maintenance checks incomplete on %s. Check status on that host.", name)
 		}
 	}
 	for _, x := range s.Containers {
 		if x.Kind == "portainer" || x.Name == "portainer_agent__stacksmith_previous" {
-			return a, fmt.Errorf("unexpected server or rollback container on %s", name)
+			return a, fmt.Errorf("Found a Server or a previous Agent on %s. Preserve the containers and check recovery.", name)
 		}
 		if x.Kind != "agent" {
 			continue
 		}
 		if a.ID != "" || !plan.ValidID.MatchString(x.ID) || x.Name != "portainer_agent" || x.State != "running" ||
 			x.Project != "" || !image.MatchString(x.Image) || x.Health != "" && x.Health != "healthy" {
-			return a, fmt.Errorf("unexpected or unhealthy agent on %s", name)
+			return a, fmt.Errorf("Cannot confirm one healthy standalone Agent on %s. Check its image, name and state.", name)
 		}
 		a = x
 	}
 	if a.ID == "" || target != "" && a.Image != "portainer/agent:"+target {
-		return a, fmt.Errorf("agent on %s is not at the required version", name)
+		return a, fmt.Errorf("Cannot confirm the required Agent version on %s.", name)
 	}
 	if err := c.check(ctx, c.config.Endpoints[name], a); err != nil {
-		return a, fmt.Errorf("could not confirm authenticated Portainer access to the running agent on %s", name)
+		return a, fmt.Errorf("Cannot confirm authenticated Portainer access to the running Agent on %s.", name)
 	}
 	return a, nil
 }
@@ -171,7 +191,7 @@ func (c coordinator) observe(ctx context.Context, name, target string) (discover
 func (c coordinator) confirm(ctx context.Context, p Progress) error {
 	current, err := c.status(ctx)
 	if err != nil || !version.MatchString(current) || current != p.Version {
-		return errors.New("Portainer server unavailable or version changed; stop rollout")
+		return errors.New("Portainer Server is unavailable or its version changed. Check the Server before continuing.")
 	}
 	for _, v := range p.Verified {
 		a, err := c.observe(ctx, v.Host, p.Version)
@@ -179,7 +199,7 @@ func (c coordinator) confirm(ctx context.Context, p Progress) error {
 			return err
 		}
 		if a.ID != v.ContainerID {
-			return fmt.Errorf("previously verified agent changed on %s; review drift", v.Host)
+			return ReviewError(fmt.Sprintf("The verified Agent on %s changed. Check its container ID before continuing.", v.Host))
 		}
 	}
 	return nil
@@ -190,12 +210,12 @@ func (c coordinator) stage(ctx context.Context, p *Progress) error {
 	// unused batch. Keep the original evidence even for a direct next.
 	if p.Pending != "" || p.Status == "verification-required" {
 		if !p.canResume() {
-			return errors.New("pending host and batch disagree. Check rollout status and host journals")
+			return ReviewError("The pending host does not match the batch. Check the host journals.")
 		}
-		return errors.New("resolve uncertain apply with rollout resume before planning")
+		return ReviewError("Verify the previous Agent change before preparing another batch.")
 	}
 	if p.Status == "verified" && !p.canDiscard() {
-		return errors.New(invalidVerified)
+		return ReviewError(invalidVerified)
 	}
 	if err := c.confirm(ctx, *p); err != nil {
 		return err
@@ -203,7 +223,7 @@ func (c coordinator) stage(ctx context.Context, p *Progress) error {
 	pending := []string{p.Canary}
 	if len(p.Verified) > 0 {
 		if p.Verified[0].Host != p.Canary {
-			return errors.New("missing verified canary")
+			return ReviewError("Cannot confirm the first Agent. Check its journal before continuing.")
 		}
 		pending = nil
 		for name := range c.config.Endpoints {
@@ -215,7 +235,7 @@ func (c coordinator) stage(ctx context.Context, p *Progress) error {
 		pending = pending[:min(len(pending), c.config.BatchSize)]
 	}
 	if len(pending) == 0 {
-		return errors.New("rollout already complete")
+		return ReviewError("This rollout is already complete.")
 	}
 	p.Executable = c.executable
 	p.Status = "approval-required"
@@ -229,10 +249,10 @@ func (c coordinator) stage(ctx context.Context, p *Progress) error {
 		}
 		direction := slices.Compare(numbers(strings.TrimPrefix(a.Image, "portainer/agent:")), numbers(p.Version))
 		if direction > 0 {
-			return fmt.Errorf("refusing an agent downgrade on %s", name)
+			return fmt.Errorf("The Agent on %s is newer than the Server. Downgrades are blocked.", name)
 		}
 		if name == p.Canary && direction == 0 {
-			return errors.New("choose a canary that needs an upgrade to exercise replacement before expanding")
+			return errors.New("The first Agent must need an upgrade. Choose one running an older release than the Server.")
 		}
 		var req plan.Plan
 		target := "agent-v" + p.Version
@@ -244,13 +264,13 @@ func (c coordinator) stage(ctx context.Context, p *Progress) error {
 		if !req.Matches(id) || req.Host != name || req.Request.Action != "maintenance" || req.Request.Target != target ||
 			req.Request.Config != "" || len(req.Request.Catalogs) != 0 || len(req.Request.Reconciled) != 0 || !slices.Equal(req.Impact.Restarts, []string{"portainer_agent"}) ||
 			!req.Current(now) {
-			return fmt.Errorf("unexpected, expired or non-agent plan from %s", name)
+			return fmt.Errorf("Cannot confirm a current Agent-only review from %s. Check saved work there.", name)
 		}
 		p.Batch = append(p.Batch, batchPlan{name, c.config.Endpoints[name], a.ID, a.Image, id, req.Expires})
 	}
 	// An older Agent can still issue a time-limited v1 review.
 	if p.batchExpired(c.now()) {
-		return errors.New("batch expired during staging. Check host clocks and connectivity, then stage again")
+		return errors.New("The batch expired during preparation. Check host clocks and connections before requesting a new review.")
 	}
 	p.Approval = p.approvalID()
 	p.Next = "rollout approve:" + p.Approval
@@ -259,7 +279,7 @@ func (c coordinator) stage(ctx context.Context, p *Progress) error {
 
 func (c coordinator) verify(ctx context.Context, p *Progress) error {
 	if !p.canResume() {
-		return errors.New("no pending agent verification")
+		return ReviewError("No Agent is waiting for verification.")
 	}
 	if err := c.confirm(ctx, *p); err != nil {
 		return err
@@ -269,32 +289,40 @@ func (c coordinator) verify(ctx context.Context, p *Progress) error {
 	if err != nil {
 		return err
 	}
-	p.Verified = append(p.Verified, verified{x.Host, a.ID, x.PlanID, c.now().UTC()})
-	p.Pending = ""
-	p.Batch = p.Batch[1:]
-	p.Status = "verified"
-	p.Next = "rollout next"
-	if len(p.Verified) == len(c.config.Endpoints) {
-		p.Status = "complete"
-		p.Next = "rollout status"
+	// A failed save may have replaced the progress file before the audit
+	// failed. Keep the pending host and its plan visible to the caller
+	// until the entire write succeeds. Only status can tell what survived.
+	next := *p
+	next.Verified = append(next.Verified, verified{x.Host, a.ID, x.PlanID, c.now().UTC()})
+	next.Pending = ""
+	next.Batch = next.Batch[1:]
+	next.Status = "verified"
+	next.Next = "rollout next"
+	if len(next.Verified) == len(c.config.Endpoints) {
+		next.Status = "complete"
+		next.Next = "rollout status"
 	}
-	return c.save(*p)
+	if err := c.save(next); err != nil {
+		return ReviewError(fmt.Sprintf("The Agent on %s passed verification. Could not confirm that the coordinator saved this result.", x.Host))
+	}
+	*p = next
+	return nil
 }
 
 func (c coordinator) approve(ctx context.Context, p *Progress, id string) error {
 	if p.Executable != c.executable {
-		return errors.New("The coordinator executable changed. Check status and stage a fresh batch with rollout next.")
+		return ReviewError("The coordinator CLI changed. Review a fresh batch.")
 	}
 	if p.Status != "approval-required" || p.Pending != "" || len(p.Batch) == 0 || !plan.ValidID.MatchString(id) || id != p.Approval {
-		return errors.New("expected the full current batch approval ID")
+		return ReviewError("No current batch matches this approval ID.")
 	}
 	if id != p.approvalID() {
-		return errors.New("batch identity mismatch")
+		return ReviewError("The saved batch no longer matches its approval ID.")
 	}
 	// A later host can still have a legacy deadline. Check the entire
 	// batch before contacting any host and again before first dispatch.
 	if p.batchExpired(c.now()) {
-		return errors.New("Batch expired. Review a fresh batch with rollout next.")
+		return ReviewError("Batch expired. Review a fresh batch.")
 	}
 	p.Approval = ""
 	p.Next = ""
@@ -309,10 +337,10 @@ func (c coordinator) approve(ctx context.Context, p *Progress, id string) error 
 		}
 		now := c.now()
 		if p.batchExpired(now) {
-			return errors.New("Batch expired. Review a fresh batch with rollout next.")
+			return ReviewError("Batch expired. Review a fresh batch.")
 		}
 		if a.ID != x.PreviousID || a.Image != x.PreviousImage || !x.Expires.IsZero() && !now.Before(x.Expires) {
-			return fmt.Errorf("%s changed or approval expired; review and run rollout next", x.Host)
+			return ReviewError(fmt.Sprintf("The Agent on %s changed or its review expired. Review a fresh batch.", x.Host))
 		}
 		p.Pending = x.Host
 		p.Status = "verification-required"
@@ -329,7 +357,7 @@ func (c coordinator) approve(ctx context.Context, p *Progress, id string) error 
 		}
 		if receipt.SchemaVersion != 1 || receipt.Host != x.Host || receipt.ID != x.PlanID || receipt.Action != "maintenance" ||
 			receipt.Target != "agent-v"+p.Version || receipt.Status != "applied" {
-			return fmt.Errorf("receipt mismatch on %s; verify the host and use rollout resume", x.Host)
+			return fmt.Errorf("The receipt from %s does not match the approved change", x.Host)
 		}
 		if err = c.verify(ctx, p); err != nil {
 			return err
@@ -349,21 +377,21 @@ func (c coordinator) run(ctx context.Context, p Progress, target string) (Progre
 	op, arg, hasArg := strings.Cut(target, ":")
 	if op == "start" {
 		if !hasArg || c.config.Endpoints[arg] <= 0 {
-			return p, errors.New("choose a configured canary with rollout start:<hostname>")
+			return p, errors.New("Choose the first Agent from the hosts listed in rollout.json.")
 		}
 		if p.Status != "" && p.Status != "complete" && p.Status != "discarded" {
-			return p, errors.New("an active rollout already exists; inspect rollout status")
+			return p, ReviewError("An Agent rollout is already in progress.")
 		}
 		v, err := c.status(ctx)
 		if err != nil || !version.MatchString(v) {
-			return p, errors.New("cannot establish Portainer server version")
+			return p, errors.New("Cannot confirm the Portainer Server version. Check the configured Server and HTTPS access.")
 		}
 		p = Progress{SchemaVersion: 1, Binding: binding, Version: v, Canary: arg, Verified: []verified{}, Impact: "Agent replacement may briefly interrupt management. Applications and timers remain untouched. Verify each agent from Portainer before advancing."}
 		err = c.stage(ctx, &p)
 		return p, err
 	}
 	if p.SchemaVersion != 1 || p.Binding != binding || p.Status == "discarded" {
-		return p, errors.New("no matching active rollout; check inventory, endpoint settings and rollout status")
+		return p, ReviewError("No active rollout matches the inventory and Portainer settings.")
 	}
 	var err error
 	switch {
@@ -373,7 +401,7 @@ func (c coordinator) run(ctx context.Context, p Progress, target string) (Progre
 		// Recheck under the coordinator lock. Another operator might have
 		// staged a batch or dispatched an Agent since the status check.
 		if !p.canDiscard() || !plan.ValidID.MatchString(arg) || arg != p.Approval && arg != p.discardID() {
-			return p, errors.New("Use the full discard ID from rollout status. Resolve any pending verification first.")
+			return p, ReviewError("Use the full discard ID for this batch. Resolve any pending verification first.")
 		}
 		p.Batch, p.Approval, p.Status, p.Next = nil, "", "discarded", "rollout status"
 		err = c.save(p)

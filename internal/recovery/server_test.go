@@ -274,6 +274,17 @@ func TestNoAdministrativeRequestToAnUnverifiedServer(t *testing.T) {
 	}
 }
 
+func TestBackupReadNamesTheCurrentPhase(t *testing.T) {
+	seen := map[string]bool{}
+	for _, phase := range []BackupCheck{ForReview, AfterApproval, AfterDownloads, BeforeRestart, BeforeUpdater} {
+		line := phase.message()
+		if line == "" || seen[line] || strings.Contains(line, "this review") != (phase == ForReview) {
+			t.Fatal(phase, line)
+		}
+		seen[line] = true
+	}
+}
+
 func TestBackupGateEvidenceAndRecoveryDecision(t *testing.T) {
 	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
 	origin := "https://admin.mydomain.test:9443"

@@ -62,6 +62,20 @@ jobs:
           ref: 161292abc812f1aff7195236452bce876136d31a
           path: .v0.6.0
           persist-credentials: false
+      - name: Check out the published v0.7.0 source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: j2-ms/stacksmith
+          ref: c8f6150d65883b81775a0808bd6ee95ec6f83f83
+          path: .v0.7.0
+          persist-credentials: false
+      - name: Check out the published v0.7.1 source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: j2-ms/stacksmith
+          ref: 3254538145824e240c89efe9ff2003c73d18cbdf
+          path: .v0.7.1
+          persist-credentials: false
       - name: Check out the first independently pinned recovery helper
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -87,15 +101,19 @@ jobs:
           fixture=$(mktemp -d "$RUNNER_TEMP/stacksmith.XXXXXXXX")
           echo "4e9b766893f7e73aa8f0e04e9d0124f636c4eb03b85f7fc6015d57971c75a520  .recovery-v1/scripts/recover" | sha256sum -c -
           cp .recovery-v1/scripts/recover "$fixture/recover-v1"
+          echo "417041d7dc90a57e5301e9e178744a82628e6caabfd3209c74df205d4d7fd8ca  .v0.7.0/scripts/recover" | sha256sum -c -
+          cmp .v0.7.0/scripts/recover .v0.7.1/scripts/recover
+          cp .v0.7.0/scripts/recover "$fixture/recover-v2"
           sha256sum LICENSE NOTICE > "$fixture/licenses.sha256"
           # Rebuild published versions with the installers they shipped.
           # Only the synthetic stable, candidate and successor use this checkout.
-          for tag in v0.1.0 v0.2.0 v0.3.0 v0.4.0 v0.5.0 v0.6.0 v1.2.3 v1.2.4 v1.2.5; do
+          for tag in v0.1.0 v0.2.0 v0.3.0 v0.4.0 v0.5.0 v0.6.0 v0.7.0 v0.7.1 v1.2.3 v1.2.4 v1.2.5; do
             mkdir "$fixture/$tag"
             src=".$tag"
             case "$tag" in
               v0.[123].0) cp "$src/scripts/verify-release.sh" "$fixture/$tag/install.sh" ;;
               v0.[456].0) cp "$src/scripts/start" "$fixture/$tag/install.sh" ;;
+              v0.7.[01]) bash "$src/scripts/build-installer" > "$fixture/$tag/install.sh" ;;
               v1.2.[345])
                 src=.
                 bash scripts/build-installer > "$fixture/$tag/install.sh"
@@ -109,18 +127,20 @@ jobs:
                 -o "$fixture/$tag/stacksmith-linux-$arch" ./cmd/stacksmith
             done
           done
-          for tag in v0.1.0 v0.2.0 v0.3.0 v0.4.0 v0.5.0 v0.6.0; do
+          for tag in v0.1.0 v0.2.0 v0.3.0 v0.4.0 v0.5.0 v0.6.0 v0.7.0 v0.7.1; do
             (cd "$fixture/$tag" && sha256sum --strict -c "$GITHUB_WORKSPACE/tests/$tag.sha256")
           done
           # Existing install commands must keep working with the pinned launcher.
           cmp "$fixture/v0.5.0/install.sh" "$fixture/v0.6.0/install.sh"
           cmp "$fixture/v0.6.0/install.sh" scripts/start
           cp README.md docs/release.md scripts/{start,recover} \
-            tests/{cli-release,offline-recovery,terminal,work,operator-session,rediscovery}.py "$fixture/"
+            tests/{cli-release,offline-recovery,terminal,work,operator-session,rediscovery,readiness}.py "$fixture/"
+          sessions=$(mktemp "$RUNNER_TEMP/release-sessions.XXXXXXXX")
           docker run --rm --network none --security-opt no-new-privileges \
             --mount "type=bind,src=$fixture,dst=/fixture,readonly" \
             python:3.13-slim@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f \
-            python3 -IS /fixture/cli-release.py
+            python3 -IS /fixture/cli-release.py | tee "$sessions"
+          python3 tests/check-sessions.py "$sessions"
           echo "releases=$fixture" >> "$GITHUB_OUTPUT"
       - name: Exercise Server readiness, setup and removal across versions without a network
         env:
@@ -132,16 +152,29 @@ jobs:
           cp "$RELEASES/v1.2.4/$binary" "$fixture/stacksmith"
           cp "$RELEASES/v0.5.0/$binary" "$fixture/stacksmith-v0.5.0"
           cp "$RELEASES/v0.6.0/$binary" "$fixture/stacksmith-v0.6.0"
-          cp tests/{readiness,setup,terminal,uninstall}.py "$fixture/"
+          cp "$RELEASES/v0.7.1/$binary" "$fixture/stacksmith-v0.7.1"
+          cp tests/{readiness,setup,terminal,uninstall,commands,service-commands,server-commands,rollout-commands}.py "$fixture/"
           cp -R internal/base/assets "$fixture/assets"
+          # Supply the dedicated proxy account only to the positive service cases.
+          printf '%s\n' 'root:x:0:0:root:/root:/bin/sh' \
+            'stacksmith-iron:x:31027:31027::/nonexistent:/usr/sbin/nologin' > "$fixture/passwd"
+          printf '%s\n' 'root:x:0:' 'stacksmith-iron:x:31027:' > "$fixture/group"
+          sessions=$(mktemp "$RUNNER_TEMP/server-sessions.XXXXXXXX")
           # Only this network namespace may bind the simulated Tailscale address.
-          for script in readiness setup uninstall; do
+          for script in readiness setup uninstall commands service-commands server-commands rollout-commands; do
+            accounts=()
+            if [[ $script == service-commands ]]; then
+              accounts=(--mount "type=bind,src=$fixture/passwd,dst=/etc/passwd,readonly"
+                        --mount "type=bind,src=$fixture/group,dst=/etc/group,readonly")
+            fi
             docker run --rm --network none --security-opt no-new-privileges \
               --sysctl net.ipv4.ip_nonlocal_bind=1 \
               --mount "type=bind,src=$fixture,dst=/fixture,readonly" \
+              "${accounts[@]}" \
               python:3.13-slim@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f \
-              python3 -IS "/fixture/$script.py"
+              python3 -IS "/fixture/$script.py" | tee -a "$sessions"
           done
+          python3 tests/check-sessions.py "$sessions"
       - name: Install signed releases v0.3.0 through v0.6.0 with the pinned launcher and real temporary Cosign
         run: |
           set -euo pipefail
@@ -197,6 +230,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends restic systemd-container
       - name: Validate and test
         run: |
+          set -euo pipefail
           go mod verify
           test -z "$(gofmt -l ./*.go cmd internal scripts tests)" || { gofmt -l ./*.go cmd internal scripts tests; exit 1; }
           command -v jq
@@ -204,7 +238,9 @@ jobs:
           bash tests/verify-release.sh
           python3 -ISB scripts/test_candidate.py
           python3 tests/docs.py
-          python3 tests/terminal.py
+          sessions=$(mktemp "$RUNNER_TEMP/terminal-sessions.XXXXXXXX")
+          python3 tests/terminal.py | tee "$sessions"
+          python3 tests/check-sessions.py "$sessions"
           STACKSMITH_TEST_SYSTEMD=1 go test -race -count=1 -v ./...
           python3 -m unittest discover -s internal/maintenance/assets -v
       - name: Verify catalogue directory ownership and permissions

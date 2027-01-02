@@ -4,14 +4,20 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/j2-ms/stacksmith/internal/cliupdate"
+	"github.com/j2-ms/stacksmith/internal/plan"
 	"github.com/j2-ms/stacksmith/internal/progress"
 	"github.com/j2-ms/stacksmith/internal/rollout"
 	"github.com/j2-ms/stacksmith/internal/state"
 )
+
+var ErrReconciliation = errors.New("cannot reconcile this ID. Check the local saved plan, consumed marker and operation journal")
 
 // Review is part of the new removal plan only. Never invent a terminal
 // receipt for the old operation or make its approval reusable.
@@ -21,6 +27,31 @@ type removalHistory struct {
 	work          WorkReport
 }
 
+// Include the exact interrupted operations in both the evidence and the
+// decision. Removing the CLI never resolves an earlier uncertain outcome.
+func (h removalHistory) reconciliation(impact plan.Impact, ids []string) plan.Impact {
+	lines := impact.Review()
+	if len(ids) == 0 {
+		return impact
+	}
+	impact.Verification = append(impact.Verification, "Approval confirms independent reconciliation for this removal only. Earlier outcomes remain unconfirmed in the journal.")
+	if len(lines) != 0 {
+		lines = append(lines, "Check first: Confirm the outcome of each interruption independently. Removal leaves the journal unconfirmed.")
+	}
+	for _, id := range ids {
+		marker := h.Reviewed[id]
+		summary := fmt.Sprintf("Interrupted %s %s on %s at %s", marker.Action, marker.Target, marker.Host, marker.Time.Format(time.RFC3339))
+		impact.Verification = append(impact.Verification, summary, id)
+		if len(lines) != 0 {
+			lines = append(lines, summary, id)
+		}
+	}
+	if len(lines) == 0 {
+		return impact
+	}
+	return impact.WithReview(lines...)
+}
+
 type RemovalReport struct {
 	SchemaVersion int    `json:"schemaVersion"`
 	Host          string `json:"host"`
@@ -28,11 +59,15 @@ type RemovalReport struct {
 	cliupdate.RemovalChecks
 	LocalChecksPassed bool     `json:"localChecksPassed"`
 	ExternalReview    []string `json:"externalReview"`
+
+	// Navigation only. The public report checks CLI-only removal.
+	AllBlocked  bool     `json:"-"`
+	ServiceJobs []string `json:"-"`
 }
 
 // RemovalReadiness is a snapshot. No operation lock, plan or journal is
 // created. Preview and apply must always recheck under the host lock.
-func RemovalReadiness(ctx context.Context) (RemovalReport, error) {
+func RemovalReadiness(ctx context.Context, human bool) (RemovalReport, error) {
 	var report RemovalReport
 	host, err := localOperator()
 	if err != nil {
@@ -43,12 +78,11 @@ func RemovalReadiness(ctx context.Context) (RemovalReport, error) {
 	}}
 	// A writer may stage work during slow service probes. Take the private
 	// snapshot last, without holding the operation lock during those probes.
-	progress.Report(ctx, "Checking the installed CLI, service dependencies and maintenance")
+	defer progress.IfSlow(ctx, "Checking saved work and what depends on Stacksmith")()
 	_, dependencies := cliupdate.CheckRemoval(ctx)
 	if err := ctx.Err(); err != nil {
 		return report, err
 	}
-	progress.Report(ctx, "Checking saved work and rollout progress")
 	err = state.ReadLocked(func() {
 		h := inspectHistory(ctx, host, "")
 		report.State = h.State
@@ -63,12 +97,24 @@ func RemovalReadiness(ctx context.Context) (RemovalReport, error) {
 	if err := ctx.Err(); err != nil {
 		return report, err
 	}
+	// All scopes require the same saved work, rollout and machine checks.
+	report.ServicesBlocked = !report.Clear() || dependencies.ServicesBlocked
 	report.Blockers = append(report.Blockers, dependencies.Blockers...)
 	report.Unavailable = append(report.Unavailable, dependencies.Unavailable...)
 	if _, err := machineIdentity(); err != nil {
+		report.ServicesBlocked = true
 		report.Unavailable = append(report.Unavailable, "machine identity unavailable. Check /etc/machine-id")
 	}
 	report.LocalChecksPassed = report.Clear()
+	// The filter and observer can be retired with their owner. Independent
+	// jobs can instead require the CLI, services or both. Use the same
+	// scope checks as retirement, without reading job contents into the UI.
+	if human && !report.ServicesBlocked && !cliupdate.CheckJobs(true, true).Clear() {
+		report.AllBlocked = true
+		jobs := cliupdate.CheckJobs(false, true)
+		report.ServicesBlocked = !jobs.Clear()
+		report.ServiceJobs = slices.Concat(jobs.Blockers, jobs.Unavailable)
+	}
 	return report, ctx.Err()
 }
 
@@ -89,7 +135,7 @@ func checkRetirement(ctx context.Context, current, host string, ids []string) (r
 		}
 		marker, ok := h.interrupted[id]
 		if !ok || marker.Host != host {
-			return approval, errors.New("cannot reconcile this ID. Check the local saved plan, consumed marker and operation journal")
+			return approval, ErrReconciliation
 		}
 		approval.Reviewed[id] = marker
 	}
@@ -97,6 +143,30 @@ func checkRetirement(ctx context.Context, current, host string, ids []string) (r
 	checkRollout(&checks, state.Read)
 	return approval, checks.Err()
 }
+
+// CLI-only removal checks the installation even when saved work blocks
+// every scope. Keep those dependencies visible alongside the rollout.
+func removalErrors(history, installation error) error {
+	err := errors.Join(history, installation)
+	if blocked, ok := history.(*cliupdate.WorkBlockers); ok && installation != nil {
+		if dependencies, ok := installation.(*cliupdate.WorkBlockers); ok {
+			return &cliupdate.WorkBlockers{Reasons: slices.Concat(blocked.Reasons, dependencies.Reasons), Cause: err}
+		}
+		if issue, ok := errors.AsType[progress.Failure](installation); ok {
+			return &cliupdate.WorkBlockers{Reasons: append(blocked.Reasons, issue.Error()), Cause: err}
+		}
+	}
+	return err
+}
+
+// These findings are also part of the v1 JSON removal report.
+const (
+	OpenAgentReview          = "An Agent rollout is open on this host. Check rollout status with the coordinator first. After the batch is withdrawn, check work --verbose and use work discard ID for each unused Agent review"
+	UnreadableRollout        = "cannot read rollout progress. Check rollout status on the coordinator before continuing"
+	RolloutBetweenBatches    = "unfinished rollout. Check rollout status on the coordinator. Continue the rollout or stop between verified batches with rollout discard:ID"
+	RolloutAwaitingApproval  = "unfinished rollout. Check rollout status on the coordinator. Finish the rollout or withdraw the unused batch with rollout discard:ID"
+	RolloutNeedsVerification = "unfinished rollout. Check rollout status and resolve any pending verification on the coordinator before continuing"
+)
 
 func (item WorkItem) agentRollout() bool {
 	return item.Action == "maintenance" && strings.HasPrefix(item.Target, "agent-v")
@@ -108,7 +178,7 @@ func (h history) rolloutChecks() cliupdate.RemovalChecks {
 	checks := cliupdate.RemovalChecks{Blockers: []string{}, Unavailable: h.Unavailable}
 	for _, item := range h.Items {
 		if item.Status == "unused" && item.agentRollout() {
-			checks.Blockers = append(checks.Blockers, "An Agent rollout is open on this host. Check rollout status with the coordinator first. After the batch is withdrawn, check work --verbose and use work discard ID for each unused Agent review")
+			checks.Blockers = append(checks.Blockers, OpenAgentReview)
 			break
 		}
 	}
@@ -141,12 +211,12 @@ func checkRollout(checks *cliupdate.RemovalChecks, read func(string) ([]byte, er
 	var r rollout.Progress
 	switch {
 	case err != nil || json.Unmarshal(data, &r) != nil || !r.ValidSaved():
-		checks.Unavailable = append(checks.Unavailable, "cannot read rollout progress. Check rollout status on the coordinator before continuing")
+		checks.Unavailable = append(checks.Unavailable, UnreadableRollout)
 	case r.Status == "verified" && r.Pending == "" && r.Approval == "":
-		checks.Blockers = append(checks.Blockers, "unfinished rollout. Check rollout status on the coordinator. Continue the rollout or stop between verified batches with rollout discard:ID")
+		checks.Blockers = append(checks.Blockers, RolloutBetweenBatches)
 	case r.Status == "approval-required" && r.Pending == "":
-		checks.Blockers = append(checks.Blockers, "unfinished rollout. Check rollout status on the coordinator. Finish the rollout or withdraw the unused batch with rollout discard:ID")
+		checks.Blockers = append(checks.Blockers, RolloutAwaitingApproval)
 	case r.Status != "complete" && r.Status != "discarded" || r.Pending != "" || len(r.Batch) > 0 || r.Approval != "":
-		checks.Blockers = append(checks.Blockers, "unfinished rollout. Check rollout status and resolve any pending verification on the coordinator before continuing")
+		checks.Blockers = append(checks.Blockers, RolloutNeedsVerification)
 	}
 }

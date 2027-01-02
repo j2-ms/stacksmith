@@ -34,16 +34,21 @@ maximum = 8 << 20
 hex64 = re.compile("[0-9a-f]{64}")
 version = re.compile(r"v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)")
 command = "sudo stacksmith-recover"
-# The original bridge in the v0.5.0 and v0.6.0 instructions. Its immutable
-# source and digest are checked against the updater in both native CI jobs.
-previous_tools = {"4e9b766893f7e73aa8f0e04e9d0124f636c4eb03b85f7fc6015d57971c75a520"}
+export_before_approval = "Before approval, save the review with this ID privately off this host\n" + command + " export"
+prepare_usage = "Use prepare for stable, --candidate TAG on v0.6.0 or --tag TAG --commit SHA."
+# The original first-update bridge and the helper shipped in v0.7.0.
+# Both native CI jobs check these exact copies against the updater.
+previous_tools = {
+    "4e9b766893f7e73aa8f0e04e9d0124f636c4eb03b85f7fc6015d57971c75a520",
+    "417041d7dc90a57e5301e9e178744a82628e6caabfd3209c74df205d4d7fd8ca",
+}
 no_deadline = "0001-01-01T00:00:00Z"
 missing_selection = "An update was started but its recovery record is missing."
 
 
-def check(ok, reason="The retained review and operation records disagree."):
+def check(ok, reason="The saved review and operation records disagree."):
     if not ok:
-        sys.exit("Stop. " + reason + " Preserve the files and journal. Never replay a plan.")
+        sys.exit("Stop. " + reason + "\nKeep the files and journal. Never replay a plan.")
 
 
 def protected(path, *, directory=False, private=True, optional=False):
@@ -204,15 +209,29 @@ def check_lock(lock):
           "Host lock changed.")
 
 
-def ask(word, *, cancelled=0):
+def ask(word, *, cancelled=0, question="", details=""):
     # No pipes, pasted answers from an earlier question, EOF or default yes.
-    check(os.isatty(3) and sys.stdout.isatty() and sys.stderr.isatty(), "Use a private terminal.")
-    sys.stdout.flush()
-    termios.tcflush(3, termios.TCIFLUSH)
-    print("Type", word, "to continue. Enter cancels.\n> ", end="", flush=True)
-    if os.read(3, 80) != (word + "\n").encode():
-        print("Cancelled. The installed CLI is unchanged.")
-        sys.exit(cancelled)
+    if not (os.isatty(3) and sys.stdout.isatty() and sys.stderr.isatty()):
+        sys.exit("Use a private terminal to approve this change.")
+    while True:
+        if details:
+            print("Type details for paths and checks.")
+        if question:
+            print(question)
+        sys.stdout.flush()
+        termios.tcflush(3, termios.TCIFLUSH)
+        print("Type", word, "to continue. Enter cancels.\n> ", end="", flush=True)
+        answer = os.read(3, 80)
+        if details and answer == b"details\n":
+            print(details)
+            details = ""
+            continue
+        if answer != (word + "\n").encode():
+            if not answer.endswith(b"\n"):
+                print()
+            print("Cancelled. Recovery tool unchanged." if word == "replace" else "Cancelled. CLI unchanged.")
+            sys.exit(cancelled)
+        return
 
 
 def probe(path, expected):
@@ -237,17 +256,12 @@ def migrate(data, expected, before, reviewed, directory):
     saved = tool.with_name(tool.name + ".previous-" + before)
     old = protected(tool, private=False)
     if not reviewed:
-        print("Replace the earlier offline recovery tool before installing the CLI?")
-        print(tool)
-        print("Retain the verified earlier tool at")
-        print(saved)
-        print("New helper SHA-256")
-        print(expected)
-        print("After a disconnect, the installed tool can still check earlier updates.")
-        print(command)
+        print("This installer includes a newer stacksmith-recover.")
+        print("The installer keeps the earlier copy. The new tool can check past updates.")
+        details = f"Replace\n{tool}\nKeep the verified previous copy at\n{saved}\nNew tool SHA-256\n{expected}"
         # The signed installer must not continue to publish the CLI on no.
         fcntl.flock(directory, fcntl.LOCK_UN)
-        ask("replace", cancelled=1)
+        ask("replace", cancelled=1, question="Replace the recovery tool and continue installation?", details=details)
         fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
     with tempfile.TemporaryDirectory(dir=tool.parent, prefix=".stacksmith-recover.") as temp:
         staged = Path(temp) / tool.name
@@ -475,6 +489,14 @@ def receipts(pointer, info):
     return marker, records, later
 
 
+def show_copy(saved, backup, info):
+    if backup == info["before"]:
+        print("Recovery copy matches", info["current"])
+    else:
+        print("Recovery copy missing" if backup is None else "Unrecognized recovery copy")
+    print(saved)
+
+
 def inspect(*, proving=False, history=None):
     protected(reviews, directory=True)
     selected = current
@@ -483,30 +505,26 @@ def inspect(*, proving=False, history=None):
         if protected(archived, optional=True):
             selected = archived
     pointer = read(selected)
-    check(not history or pointer["id"] == history, "No retained selection for this review.")
+    check(not history or pointer["id"] == history, "No saved update selected for this ID.")
     check(pointer["machine"] == machine(), "The recovery record belongs to a different machine.")
     info = verified_review(pointer["id"])
     key, before, after = info["id"], info["before"], info["after"]
-    print(info["host"] + ": Stacksmith", info["current"], "to", info["tag"])
-    print("Review:", info["created"])
+    # Several previews can name the same versions. Only this ID identifies
+    # the selected update amongst the rows in the independent export.
+    print(info["host"] + "  Stacksmith", info["current"], "to", info["tag"])
     print(key)
     marker, records, later = receipts(pointer, info)
     status = records[-1]["status"] if records else "marker only" if marker else "no start recorded"
-    print("Journal:", status)
+    if history or status != "applied":
+        print("Update record:", status)
     saved = Path(info["previous"])
     backup = digest(saved, True)
-    print("Recovery copy:", "absent" if backup is None else "old" if backup == before else "unknown")
+    if history or backup not in (None, before):
+        show_copy(saved, backup, info)
     check(backup in (None, before), "The recovery copy has changed.")
-    if backup == before:
-        print("Previous executable matches the reviewed SHA-256")
-        print(saved)
-        print(before)
-    else:
-        print("Expected path")
-        print(saved)
     markers_match = pointer["markers"] == hashlib.sha256(encode(other_markers(key))).hexdigest()
     if history:
-        print("Earlier evidence only. Current settings and the live file are unchecked.")
+        print("History only. Installed CLI, settings and signatures unchecked.")
         # An interruption can leave a start marker before the journal append.
         # A changed set alone cannot tell us which operation began or when.
         check(later or markers_match,
@@ -515,95 +533,122 @@ def inspect(*, proving=False, history=None):
         if restored(pointer):
             check(status == "applied")
             print("A separate restore was also recorded.")
-        print("This check cannot restore or repeat an earlier update.")
+        print("History cannot restore or repeat an update.")
         if status != "applied":
             sys.exit(2)
         check(backup == before, "The previous executable is missing.")
         return
     active = digest(live)
     label = {before: "old", after: "new", None: "absent"}.get(active, "unknown")
-    print("Live file:", label)
-    print(live)
+    if status == "applied" and label == "new" and backup == before:
+        print("Installed file matches", info["tag"] + ". Recovery copy matches", info["current"] + ".")
+    elif (not marker or status == "applied") and label == "old" and backup == before:
+        print("Installed file and recovery copy match", info["current"] + ".")
+    else:
+        print("Live file:", label)
+        print(live)
+        show_copy(saved, backup, info)
     check(label in ("old", "new"), "Cannot confirm the installed file.")
     check(label == "old" or backup == before, "The previous executable is missing.")
     check(not later, "Other operations are recorded. Check compatibility and the later work first.")
     check(markers_match, "The set of other operations changed. Check the private work history.")
-    print("Earlier journal and other start markers match. No later operation recorded.")
     check(compatibility() == pointer["settings"], "Settings changed. Confirm compatibility separately.")
-    print("Metadata unchanged for bootstrap, status, rollout and maintenance settings.")
     if "serviceSettings" in pointer:
         check(service_settings() == pointer["serviceSettings"],
               "Service or backup settings changed. Confirm compatibility separately.")
-        print("Checked Agent and Cloudflare files where present and direct entries in")
-        print("/etc/stacksmith/core")
-        print("/etc/stacksmith/recovery")
     else:
         check(info["expires"] != no_deadline, "Missing service and backup settings evidence.")
-        print("Earlier review. Nested service, backup and credential files were unchecked.")
-    print("Unchecked: file contents, deeper folders, other paths, volumes and databases.")
     if info["expires"] != no_deadline:
         # A v1 client cannot read v2 reviews even if none was ever used.
         # Check on each side of the restore decision. A preview alone
         # cannot authorize a change or prove an operation took place.
         info["newerReviews"] = any(p.suffix == ".discarded" or p.suffix == ".json" and not schema(read(p))
                                    for p in plans.iterdir())
-        if info["newerReviews"]:
-            print("Newer reviews are present. Stacksmith v0.6.0 and earlier cannot read v2 reviews")
-            print("or discarded records. Saved work and first-update preparation may stop.")
-            print("Keep the records. Restoring only the executable leaves these reviews in place.")
     if proving:
         check(status == "started" and label == "old" and backup == before)
         return info
     check(marker or label == "old", "The live path changed without a consumed marker.")
+    did_restore = status == "applied" and restored(pointer)
+    if did_restore:
+        check(label == "old" and live.samefile(saved))
+        print("Previous CLI restored. The update cannot be replayed.")
+    elif status == "applied":
+        check(label == "new", "Live file disagrees with the applied receipt.")
+        print("The update record confirms the CLI directory was saved to disk.")
+        print("No later operation recorded.")
+    if status == "applied" and info["current"] in ("v0.7.0", "v0.7.1"):
+        # A lost migration reply can leave this update selected for
+        # rollback even though the installed helper is already newer.
+        info["keptTool"] = digest(tool, True)
+        if info["keptTool"] and info["keptTool"] not in previous_tools:
+            print(info["current"], "does not recognize the installed recovery tool.")
+            print("That version blocks CLI updates and erasure. Keep the tool for offline recovery.")
+    print("Metadata unchanged for the settings checked. Contents and data unchecked.")
+    if "serviceSettings" not in pointer:
+        print("Earlier review. Nested service, backup and credential files were unchecked.")
+    if info.get("newerReviews"):
+        print("Stacksmith v0.6.0 and earlier cannot read v2 reviews or discarded records.")
+        print("These records will remain. Saved work and update preparation may stop.")
+    print("Signatures unavailable. CLI startup and service health unchecked.")
+    if did_restore:
+        return None
     if status != "applied":
         if records and "stoppedBefore" in records[-1]:
             check(label == "old")
-            print("Replacement was not attempted. The original file is live.")
+            print("Replacement was not attempted. Check the cause before a fresh review.")
         elif not marker:
             now = datetime.now(timezone.utc).replace(tzinfo=None)
             if (pointer["prepared"] and backup == before and
                     instant(info["created"])[0] <= now < instant(info["expires"])[0]):
-                print("Recovery ready. No update started. Review the saved update on this host\nstacksmith resume")
+                print("Recovery ready.")
+                print(export_before_approval)
+                print("Review this update before", info["expires"] + "\nstacksmith resume")
             else:
-                print("No replacement recorded. Check saved work on this host\nsudo stacksmith work")
+                print("Check saved work on this host\nsudo stacksmith work")
             sys.exit(2)
         elif label == "new":
-            print("Durability unconfirmed. The new file is present without an applied receipt.")
+            print("The new file is present without an applied receipt. It may not survive a restart.")
             print("Restore and further CLI updates are blocked.")
-            print("Keep both executables, the private review and the journal.")
-            print("Ask the host owner to check storage and compare both file digests")
-            print("with the independent review. Seek help before making changes.")
-            print("Removal reconciliation cannot clear this update.")
+            print("Keep both executables, the review and the journal private.")
+            print("Ask the host owner to check storage and compare both SHA-256 values")
+            print("with the independent review before making changes.")
+            print("The removal option --reconciled cannot clear this update.")
         else:
-            print("Durability unconfirmed. Check the host and reconcile the operation privately.")
+            print("Cannot confirm which version would survive a restart.")
+            print("Check the installed file and private journal before acting.")
         print("Do not replay this plan.")
         sys.exit(2)
-    if restored(pointer):
-        check(label == "old" and live.samefile(saved))
-        print("Previous CLI restored. The update remains recorded and cannot be replayed.")
-        print("Check the active version\nstacksmith --version")
-        return None
-    check(label == "new", "Live file disagrees with the applied receipt.")
-    print("Applied receipt agrees with disk. Directory sync reported successful.")
-    print("The new CLI's startup and service health are unchecked.")
-    print("Confirm the previous CLI can read today's settings and data before restoring.")
     return pointer, info
 
 
 def restore(lock, pointer, info):
     key, saved = info["id"], Path(info["previous"])
-    print("Restore only Stacksmith", info["current"], "on", info["host"] + "?")
-    print("Services keep running. Settings, credentials, data and journals stay in place.")
-    print("Continue only if the previous CLI can read the current state.")
+    print("\nServices keep running. Settings, credentials, data and journals stay in place.")
+    print("Continue only if", info["current"], "can read the current settings and data.")
+    details = f"Previous CLI\n{saved}\nChecked metadata for bootstrap, status, rollout and maintenance settings."
+    if "serviceSettings" in pointer:
+        details += ("\nAlso checked Agent and Cloudflare files where present and direct entries in"
+                    "\n/etc/stacksmith/core\n/etc/stacksmith/recovery")
+    details += "\nUnchecked: settings contents, deeper folders, other paths, volumes and databases."
+    question = "Restore only Stacksmith " + info["current"] + " on " + info["host"] + "?"
     # Leave the host available during the decision. Recheck this same lock
     # and every material input when the operator returns.
     fcntl.flock(lock, fcntl.LOCK_UN)
-    ask("restore")
+    ask("restore", question=question, details=details)
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     # Do not accept the approval for different files, work or a new host.
     check_lock(lock)
-    with redirect_stdout(io.StringIO()):
-        check(inspect() == (pointer, info), "The selected update or newer work changed while you decided.")
+    try:
+        with redirect_stdout(io.StringIO()):
+            selected = inspect()
+    except SystemExit as stop:
+        # An incomplete receipt has a normal diagnostic on stdout, which
+        # this second check suppresses to avoid repeating the review.
+        if stop.code == 2:
+            print("Restore stopped. The update is no longer confirmed. Check again on this host\n" + command,
+                  file=sys.stderr)
+        raise
+    check(selected == (pointer, info), "The selected update or newer work changed while you decided.")
     check_lock(lock)
     publish(reviews / (key + ".restoring"), encode(pointer))
     with tempfile.TemporaryDirectory(dir=live.parent, prefix=".stacksmith-restore.") as temp:
@@ -616,7 +661,8 @@ def restore(lock, pointer, info):
     check(live.samefile(saved) and digest(live, True) == info["before"])
     publish(reviews / (key + ".restored"), encode(pointer))
     print("Restored Stacksmith", info["current"], "on", info["host"])
-    print("Check the active version and this host\nstacksmith --version\nstacksmith status")
+    print("Check the services on this host")
+    print(live, "status")
 
 
 # Published native digests, also checked by the reproducible builds in CI.
@@ -632,31 +678,34 @@ legacy = {
 def prepare(args):
     before = digest(live, True)
     old = legacy.get(before)
-    check(old, "Use this one-time step only with an official v0.5.0 or v0.6.0 installation.")
-    check(not args or (len(args) == 2 and args[0] == "--candidate" and old == "v0.6.0"
-                       and version.fullmatch(args[1])) or
-          (len(args) == 4 and args[0] == "--tag" and args[2] == "--commit"
-           and version.fullmatch(args[1]) and re.fullmatch("[0-9a-f]{40}", args[3])),
-          "Use prepare for stable, --candidate TAG on v0.6.0 or --tag TAG --commit SHA.")
+    if not old:
+        sys.exit("Use prepare only with an official Stacksmith v0.5.0 or v0.6.0 installation.")
+    if args and not ((len(args) == 2 and args[0] == "--candidate" and old == "v0.6.0"
+                      and version.fullmatch(args[1])) or
+                     (len(args) == 4 and args[0] == "--tag" and args[2] == "--commit"
+                      and version.fullmatch(args[1]) and re.fullmatch("[0-9a-f]{40}", args[3]))):
+        sys.exit(prepare_usage)
     host = os.uname().nodename
     check(re.fullmatch("[a-zA-Z0-9][a-zA-Z0-9_.-]{0,254}", host), "Check the hostname.")
-    print(host + ": Stacksmith", old)
+    print(host + "  Stacksmith", old)
     result = subprocess.run([live, "--json", "work"], cwd="/", capture_output=True,
                             stdin=subprocess.DEVNULL, timeout=30, env={"PATH": "/usr/local/bin:/usr/bin:/bin"})
-    check(result.returncode == 0, "Check saved work with sudo stacksmith work before preparing an update.")
+    check(result.returncode == 0, "Check saved work before preparing an update\nsudo stacksmith work")
     work = document(result.stdout)
     if any(row["status"] in ("unused", "uncertain") for row in work["items"]):
         # A plain preview from an earlier updater may have no recovery
         # evidence at all. Only inspect() can offer the matching return.
-        print("Earlier work needs attention. No update prepared.", file=sys.stderr)
-        print("Check the original host and saved work\nsudo stacksmith work", file=sys.stderr)
-        print("Let an unprepared update expire. Only continue an update after its offline check says Recovery ready.",
-              file=sys.stderr)
+        print("Earlier work needs attention. No update prepared.\nsudo stacksmith work", file=sys.stderr)
+        print("Let an unprepared update expire. Continue only if its offline check says Recovery ready.", file=sys.stderr)
         if protected(tool, private=False, optional=True) and digest(tool) == digest(Path(sys.argv[1])):
             print(command, file=sys.stderr)
         sys.exit(1)
-    print("Save a recovery copy and check for a signed update.")
-    print("The CLI and services stay in place. Updating needs separate approval.")
+    if args:
+        print("Candidate" if args[0] == "--candidate" else "Version", args[1])
+        if args[0] == "--tag":
+            print("Source commit\n" + args[3])
+    print("Save a recovery copy and check for a signed update?")
+    print("Services keep running. Installing the update needs separate approval.")
     ask("prepare")
     saved = live.with_name("stacksmith.previous-" + before)
     if protected(saved, private=False, optional=True):
@@ -664,7 +713,7 @@ def prepare(args):
         check(digest(saved, True) == before)
         probe(saved, old)
     install()
-    print("Checking the release and signatures with the installed CLI.", flush=True)
+    print("Checking release signatures...", flush=True)
     check(digest(live, True) == before)
     result = subprocess.run([live, "--json", "update", "cli", "--plan", *args], cwd="/", capture_output=True,
                             stdin=subprocess.DEVNULL, timeout=440, env={"PATH": "/usr/local/bin:/usr/bin:/bin"})
@@ -674,9 +723,9 @@ def prepare(args):
         message = f"Published stable matches the running version {old}. No newer version selected."
         if document(result.stdout) == dict(schemaVersion=1, error=dict(code="operation.failed", message=message)):
             print(f"Stacksmith {old} is up to date. No update saved.")
-            print("The recovery tool is installed. Next time, run\n" + command + " prepare")
+            print("To check again later\n" + command + " prepare")
             return
-    check(result.returncode == 0, "No update prepared. Check the available version and sudo stacksmith work.")
+    check(result.returncode == 0, "No update prepared. Check the available version and saved work\nsudo stacksmith work")
     plan = document(result.stdout)
     info = review(plan)
     check(info["before"] == before and info["current"] == old)
@@ -694,25 +743,23 @@ def prepare(args):
             sync_dir(state)
         publish(review_path(plan), encode(plan))
         arm(info["id"], prepared=True)
-    print(info["host"] + ":", old, "to", info["tag"])
-    print("Recovery ready. No update started. Keep this review privately.")
-    print("Previous executable")
-    print(saved)
-    print("Saved update")
+    print("Recovery ready. No update started.")
+    print(info["host"] + "  Stacksmith", old, "to", info["tag"])
     print(info["id"])
-    print("For an independent copy before approval\n" + command + " export")
+    print(export_before_approval)
     print("After a disconnect\n" + command)
-    print("Select this saved update before", info["expires"] + "\nstacksmith resume")
+    print("Review this update before", info["expires"] + "\nstacksmith resume")
 
 
 def usage():
-    print("Check a Stacksmith CLI update offline on the original Linux host.")
-    print("For application archives, use stacksmith recover --help.")
-    print("\nCheck only\n" + command)
-    print("\nSave private update evidence (JSON lines)\n" + command + " export")
-    print("\nCheck an earlier update using the full ID from export\n" + command + " history ID")
-    print("\nReview restoring the previous CLI. Requires separate approval.\n" + command + " restore")
-    print("\nBefore the first update from v0.5.0 or v0.6.0 only\n" + command + " prepare")
+    print("Check a CLI update offline on the original Linux host\n" + command)
+    print("\nReview restoring the previous CLI. Requires approval.\n" + command + " restore")
+    print("\nExport private update records with paths and hashes (JSON lines)\n" + command + " export")
+    print("\nCheck an earlier update by full ID from export\n" + command + " history ID")
+    print("\nPrepare the first update from v0.5.0 or v0.6.0 only\n" + command + " prepare")
+    print("For an approved revision add --tag TAG --commit SHA.")
+    print("For a trial on v0.6.0 add --candidate TAG instead.")
+    print("\nFor application archives\nstacksmith recover --help")
 
 
 def main(args):
@@ -720,14 +767,30 @@ def main(args):
         usage()
         return
     history = len(args) == 2 and args[0] == "history" and hex64.fullmatch(args[1])
+    if args[:1] == ["history"] and not history:
+        print("Use history ID with the full update ID from the private export\n" + command + " export",
+              file=sys.stderr)
+        sys.exit(2)
     migration = len(args) == 2 and args[0] == "--install-reviewed"
     if args and not history and not migration and args[0] != "prepare" and args not in (
             ["restore"], ["export"], ["--install"], ["--self-test"], ["--arm"], ["--probe"]):
-        print("Unknown option. See the available commands\nstacksmith-recover --help", file=sys.stderr)
+        print("Unknown option. Check the available commands\nstacksmith-recover --help", file=sys.stderr)
         sys.exit(2)
     if os.geteuid() != 0:
-        sys.exit("Use administrator access on the original Linux host. Start with a read-only check\n" + command)
-    check(sys.version_info >= (3, 10), "Ask the administrator for Python 3.10 or newer.")
+        suffix = ""
+        if history:
+            suffix = " history ID"
+        elif args in (["export"], ["restore"], ["prepare"]):
+            suffix = " " + args[0]
+        elif args[:2] == ["prepare", "--candidate"]:
+            suffix = " prepare --candidate TAG"
+        elif args[:2] == ["prepare", "--tag"]:
+            suffix = " prepare --tag TAG --commit SHA"
+        elif args[:1] == ["prepare"]:
+            sys.exit(prepare_usage)
+        sys.exit("Administrator access required on the original Linux host\n" + command + suffix)
+    if sys.version_info < (3, 10):
+        sys.exit("Ask the administrator for Python 3.10 or newer.")
     for path in (Path("/"), Path("/usr"), Path("/usr/local"), live.parent, Path("/var"), Path("/var/lib")):
         protected(path, directory=True, private=False)
     if args == ["--self-test"]:
@@ -753,11 +816,12 @@ def main(args):
         else:
             check(inspect(proving=True)["id"] == key)
         return
-    if not args or history:
-        print("Offline check only. Signatures unavailable. No approval granted.")
-        if not protected(state, directory=True, optional=True) or not protected(reviews, directory=True, optional=True):
-            print("No update review retained here. Check the original approval and operation journal.")
-            sys.exit(2)
+    if not protected(state, directory=True, optional=True) or not protected(reviews, directory=True, optional=True):
+        message = "No update review here. If you expected one, check the original host and journal."
+        if args in (["restore"], ["export"]):
+            sys.exit(message)
+        print(message)
+        sys.exit(2)
     with locked(args == ["restore"]) as lock:
         protected(reviews, directory=True)
         if args == ["export"]:
@@ -774,10 +838,10 @@ def main(args):
         if not protected(current, optional=True):
             unselected = unselected_reviews()
             if not unselected:
-                print("No update review retained here. Check the original approval and operation journal.")
+                print("No update review here. If you expected one, check the original host and journal.")
                 sys.exit(2)
             journal_prefix(unselected)
-            print("A review is saved. No update selected for recovery.")
+            print("No update selected for recovery. A saved review alone cannot confirm an update.")
             print("If you expected a replacement, check the installed file and journal before using the CLI.")
             sys.exit(2)
         result = inspect()
@@ -785,14 +849,33 @@ def main(args):
         if result and args == ["restore"]:
             restore(lock, *result)
         elif result:
-            print("If the CLI will not start, review a separate restore\n" + command + " restore")
+            print("\nExport the automatically saved reviews in a private terminal")
+            print(command + " export")
+            print('Match "host" and the full "id" above for the "previous" path and "before" hash.')
+            # A PATH lookup can silently skip the very file we checked.
+            if protected(live, private=False).st_mode & 0o111:
+                print("After a match, test as your usual user")
+                print(live, "--version" if re.fullmatch(r"v0\.[0-4]\.[0-9]+", result[1]["tag"]) else "-v")
+            else:
+                print("Installed file is not executable. Ask the administrator to check permissions.")
+            print("If startup fails, check", result[1]["current"], "can read your settings and data before restoring")
+            print(command + " restore")
 
 
 try:
     main(sys.argv[2:])
 except BlockingIOError:
-    check(False, "Another operation is active. Wait for it to finish.")
-except (KeyboardInterrupt, OSError, ValueError, KeyError, IndexError, TypeError, AttributeError,
+    sys.exit("Another operation is active. Wait for it to finish before checking again.")
+except KeyboardInterrupt:
+    if sys.argv[2:] == ["restore"]:
+        sys.exit("\nRestore interrupted. Check the result before acting again\n" + command)
+    if sys.argv[2:3] == ["prepare"]:
+        sys.exit("\nPreparation interrupted. Check the installed files and saved work.\n"
+                 "Continue only if the offline check says Recovery ready for this ID.")
+    if sys.argv[2:3] in (["--install"], ["--install-reviewed"], ["--arm"], ["--probe"]):
+        check(False, "Interrupted. Verify both installed files against the independent review.")
+    sys.exit("\nInterrupted. Discard partial results and check again.")
+except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError,
         RecursionError, OverflowError, subprocess.SubprocessError):
     check(False, "Recovery could not finish. Check the installed file and private evidence.")
 PY

@@ -11,6 +11,26 @@ import (
 	"github.com/j2-ms/stacksmith/internal/discovery"
 )
 
+func TestNameUnreadableFilesWithoutHidingOtherMaintenanceGaps(t *testing.T) {
+	for _, tc := range []struct {
+		script, service, issue string
+		extra                  bool
+	}{
+		{"known", "inactive", "maintenance.config-unreadable", false},
+		{"known", "inactive", "maintenance.config-invalid", false},
+		{"known", "absent", "maintenance.config-unreadable", true},
+		{"", "inactive", "maintenance.config-unreadable", true},
+	} {
+		s := discovery.Snapshot{Issues: []string{tc.issue, "maintenance.partial"}, Maintenance: discovery.Maintenance{
+			Installed: true, TimerKnown: true, TimerState: "inactive", ServiceState: tc.service, ScriptSHA256: tc.script,
+		}}
+		text := strings.Join((printer{}).coverageGaps(s), " ")
+		if !strings.Contains(text, coverageGap(tc.issue)) || strings.Contains(text, coverageGap("maintenance.partial")) != tc.extra {
+			t.Fatal(tc, text)
+		}
+	}
+}
+
 func TestHealthGuidanceUsesOnlyKnownFacts(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -20,7 +40,7 @@ func TestHealthGuidanceUsesOnlyKnownFacts(t *testing.T) {
 		{"empty", func(*discovery.Snapshot) {}, "0 containers seen"},
 		{"existing", func(s *discovery.Snapshot) { s.Role = "combined" }, "Observed role: combined"},
 		{"previous installation", func(s *discovery.Snapshot) { s.Maintenance.History = []string{"agent"} }, "0 containers seen"},
-		{"recovery", func(s *discovery.Snapshot) { s.Maintenance.Pending = []string{"agent"} }, "resolve recovery"},
+		{"recovery", func(s *discovery.Snapshot) { s.Maintenance.Pending = []string{"agent"} }, "Resolve recovery first."},
 		{"rollback Agent", func(s *discovery.Snapshot) {
 			s.Containers = []discovery.Container{{Name: "portainer_agent__stacksmith_previous"}}
 		}, "Preserve it and check the recovery journal"},
@@ -30,7 +50,7 @@ func TestHealthGuidanceUsesOnlyKnownFacts(t *testing.T) {
 		{"unknown", func(s *discovery.Snapshot) { s.Maintenance = discovery.Maintenance{} }, "0 containers seen"},
 		{"workstation", func(s *discovery.Snapshot) {
 			s.OS, s.Docker, s.Issues = "windows", false, []string{"host.unsupported"}
-		}, "stacksmith status --help"},
+		}, "stacksmith doctor --help"},
 		{"restricted", func(s *discovery.Snapshot) {
 			s.Docker, s.Issues = false, []string{"docker.unavailable", "maintenance.journal-unreadable"}
 		}, "The number of containers is unknown."},
@@ -99,7 +119,7 @@ func TestWorkstationAdviceAndExitStatus(t *testing.T) {
 			if !json.Valid(out.Bytes()) || !strings.Contains(out.String(), "host.unsupported") {
 				t.Fatal(out.String())
 			}
-		} else if !strings.Contains(out.String(), "stacksmith status --help") {
+		} else if !strings.Contains(out.String(), "stacksmith doctor --help") || strings.Contains(out.String(), "stacksmith status") {
 			t.Fatal(out.String())
 		}
 	}
@@ -133,10 +153,14 @@ func TestObservationUrgencyAndEveryCheck(t *testing.T) {
 	r := observedReport(s, false)
 	p.health(r, options{args: []string{"doctor"}})
 	got = out.String()
-	for _, part := range []string{"resolve recovery", "app-4: unhealthy", "7 failed", "Container health: app-0", "stacksmith doctor --verbose"} {
+	for _, part := range []string{"Interrupted maintenance: agent", "rollback containers", "Resolve recovery first.",
+		"exit-code. Review the service journal.", "app-4: unhealthy", "7 failed", "Container health: app-0", "stacksmith doctor --verbose"} {
 		if !strings.Contains(got, part) {
 			t.Fatalf("missing %q in %s", part, got)
 		}
+	}
+	if strings.Contains(got, "Pending maintenance on agent") || strings.Contains(got, "Last maintenance service result") {
+		t.Fatal("check details repeated the condition", got)
 	}
 	out.Reset()
 	p.health(r, options{args: []string{"doctor"}, verbose: true})

@@ -25,7 +25,6 @@ import (
 	"github.com/j2-ms/stacksmith/internal/filter"
 	"github.com/j2-ms/stacksmith/internal/fleet"
 	"github.com/j2-ms/stacksmith/internal/plan"
-	"github.com/j2-ms/stacksmith/internal/progress"
 	"github.com/j2-ms/stacksmith/internal/rollout"
 )
 
@@ -42,20 +41,34 @@ type options struct {
 	asJSON, all, preview, verbose, ascii bool
 	check, setup, firstHost, candidate   bool
 	interactive, purge, coverage         bool
+	inventorySet, requestedUpdate        bool
 	id, config, inventory, host          string
 	tag, commit, erase                   string
 }
 
+// The first occurrence has already passed the option switch, so this
+// can only carry a known flag. Preserve the machine diagnostic.
+type duplicateOption string
+
+func (duplicateOption) Error() string { return "duplicate option" }
+
 func parse(args []string) (options, error) {
 	o := options{inventory: defaultInventory, asJSON: slices.Contains(args, "--json"), verbose: slices.Contains(args, "--verbose"), ascii: slices.Contains(args, "--ascii")}
 	seen := map[string]bool{}
+	var componentError error
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		if strings.HasPrefix(a, "--") && a != "--catalog" && a != "--reconciled" {
 			if seen[a] {
-				return o, errors.New("duplicate option")
+				return o, duplicateOption(a)
 			}
 			seen[a] = true
+			// Never reuse a conflicting release in an example, even after
+			// an unrelated parse failure or an early help request.
+			if seen["--candidate"] && (seen["--tag"] || seen["--commit"]) {
+				o.tag = ""
+				return o, cliupdate.ErrCandidateSyntax
+			}
 		}
 		switch a {
 		case "--json", "--ascii", "--verbose":
@@ -91,7 +104,7 @@ func parse(args []string) (options, error) {
 				continue
 			case "--reconciled":
 				if !plan.ValidID.MatchString(v) || slices.Contains(o.reconciled, v) {
-					return o, errors.New("supply each reconciled full plan ID exactly once")
+					return o, errReconciledID
 				}
 				o.reconciled = append(o.reconciled, v)
 				continue
@@ -103,6 +116,7 @@ func parse(args []string) (options, error) {
 				continue
 			case "--inventory":
 				o.inventory = v
+				o.inventorySet = true
 				continue
 			case "--host":
 				o.host = v
@@ -113,17 +127,29 @@ func parse(args []string) (options, error) {
 				o.roots = append(o.roots, v)
 			case "--component":
 				if len(o.args) == 0 || o.args[len(o.args)-1] != "adopt" {
-					return o, errors.New("--component follows adopt")
+					componentError = errComponentOrder
+					if len(o.args) == 0 || !nearWord(o.args[len(o.args)-1], "adopt") {
+						return o, componentError
+					}
+					// Keep the selection for a spelling correction. Don't
+					// change the command or let it reach dispatch.
 				}
 				o.args = append(o.args, v)
 			}
 			o.remote = append(o.remote, a, v)
 		case "--plan":
 			o.remote = append(o.remote, a)
-			if len(o.args) > 0 && o.args[0] == "apply" {
+			if len(o.args) > 0 && o.args[0] == "apply" || slices.Equal(o.args, []string{"help", "apply"}) {
+				if slices.Contains(args, "-h") || slices.Contains(args, "--help") || o.args[0] == "help" {
+					// Help is offline. A missing or abbreviated example ID cannot authorize anything.
+					if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
+						i++
+					}
+					continue
+				}
 				i++
 				if i >= len(args) || !plan.ValidID.MatchString(args[i]) {
-					return o, errors.New("apply requires the full 64-character plan ID")
+					return o, errApplyID
 				}
 				o.id = args[i]
 				o.remote = append(o.remote, o.id)
@@ -139,6 +165,9 @@ func parse(args []string) (options, error) {
 				o.args = append([]string{"help"}, o.args...)
 			}
 		case "--version", "-v":
+			if componentError != nil {
+				return o, componentError
+			}
 			if slices.Contains(args, "--help") || slices.Contains(args, "-h") {
 				o.args = []string{"help", "version"}
 				return o, nil
@@ -147,11 +176,14 @@ func parse(args []string) (options, error) {
 			return o, nil
 		default:
 			if strings.HasPrefix(a, "-") {
-				return o, errors.New("unknown option; see --help")
+				return o, unknownOption(i)
 			}
 			o.args = append(o.args, a)
 			o.remote = append(o.remote, a)
 		}
+	}
+	if componentError != nil {
+		return o, componentError
 	}
 	// "help COMMAND" and "COMMAND --help" both describe the request.
 	// Neither needs a usable inventory, setup files or private access.
@@ -168,7 +200,7 @@ func parse(args []string) (options, error) {
 		return o, errors.New("Use the inventory name under hosts for --host. Put the SSH login or address in the inventory.")
 	}
 	if len(o.args) == 0 && (o.config != "" || len(o.roots) != 0) {
-		return o, errors.New("Name the task. Use init with --config or catalog with --catalog.")
+		return o, errMissingTask
 	}
 	if len(o.args) > 0 && (o.args[0] == "resume" || o.args[0] == "catalog" && len(o.args) == 1) {
 		if len(o.args) != 1 || o.all || o.host != "" || o.asJSON || o.config != "" || len(o.roots) > 0 && o.args[0] != "catalog" {
@@ -203,7 +235,7 @@ func parse(args []string) (options, error) {
 	if err := o.validateScope(command); err != nil {
 		return o, err
 	}
-	if o.candidate && (!slices.Equal(command, []string{"update", "cli"}) || seen["--tag"] || seen["--commit"] ||
+	if o.candidate && (!slices.Equal(command, []string{"update", "cli"}) ||
 		cliupdate.ValidateCandidate(o.tag) != nil) {
 		return o, cliupdate.ErrCandidateSyntax
 	}
@@ -212,7 +244,7 @@ func parse(args []string) (options, error) {
 	}
 	if len(command) > 0 && command[0] == "licenses" {
 		if len(o.args) != 1 || o.host != "" || o.all || o.config != "" || len(o.roots) != 0 {
-			return o, errors.New("licenses accepts only --json")
+			return o, errLocalLicenses
 		}
 	}
 	if len(command) > 0 && command[0] == "upgrade" &&
@@ -241,10 +273,10 @@ func parse(args []string) (options, error) {
 		if len(o.args) != 0 && o.args[0] == "apply" {
 			return o, errors.New("Choose exactly one --host NAME from the inventory to apply this change.")
 		}
-		return o, errors.New("select --host or --fleet with --inventory")
+		return o, errInventorySelection
 	}
 	if o.preview && (len(o.args) == 0 || !isChange(o.args[0])) {
-		return o, errors.New("--plan requires a host change")
+		return o, errPlanOnly
 	}
 	// Only a named host gets the --plan shorthand. Send the same plan
 	// command that the transport already accepts and the renderer reviews.
@@ -255,10 +287,21 @@ func parse(args []string) (options, error) {
 		o.preview = false
 	}
 	if len(o.args) > 0 {
+		if o.args[0] == "socket-filter" && (o.all || o.host != "") {
+			return o, filter.ErrActivation
+		}
+		// Only an explicit plan can preview changes across a fleet.
+		// A bare update still goes through routeUpdate's ambiguity check.
+		if (o.all || o.host != "") && isChange(o.args[0]) && o.args[0] != "plan" && !slices.Equal(o.args, []string{"update"}) {
+			if o.all {
+				return o, errFleetChange
+			}
+			return o, errRemoteChange
+		}
 		switch o.args[0] {
 		case "apply":
 			if len(o.args) != 1 || o.id == "" || o.config != "" || o.all || len(o.roots) > 0 {
-				return o, errors.New("expected apply --plan <id> on one host")
+				return o, errApplyUsage
 			}
 		}
 	}
@@ -290,8 +333,12 @@ func execute(ctx context.Context, args []string, out, errOut io.Writer) int {
 	}
 	diag := p
 	diag.out = errOut
+	if err != nil && !o.asJSON {
+		diag.parseFailure(o, args, err)
+		return 1
+	}
 	if interactive {
-		ctx = progress.With(ctx, func(phase string) { diag.field("Working", phase) })
+		ctx = diag.progress(ctx, o.verbose)
 	}
 	if err == nil && len(o.args) == 0 {
 		switch {
@@ -307,6 +354,10 @@ func execute(ctx context.Context, args []string, out, errOut io.Writer) int {
 	}
 	if err == nil {
 		err = o.routeUpdate(interactive)
+	}
+	if err == nil && interactive && (o.host != "" || o.all) {
+		cmd, target := o.localCommand()
+		err = validateProtectionTarget(cmd, target, true)
 	}
 	if err == nil && task {
 		g := newGuide(ctx, os.Stdin, p, diag, o)
@@ -352,10 +403,19 @@ func execute(ctx context.Context, args []string, out, errOut io.Writer) int {
 				return code
 			}
 			err = e
+			if !o.asJSON && (o.all || o.host != "") && o.args[0] == "plan" && errors.Is(e, context.Canceled) {
+				if rows, ok := result.([]fleet.Result); ok {
+					diag.interruptedPreviews(rows, o)
+					return 1
+				}
+			}
 			if !o.asJSON && (o.all || o.host != "" && o.args[0] == "export") && errors.Is(e, context.Canceled) &&
 				slices.Contains([]string{"status", "discover", "doctor", "brief", "export", "verify"}, o.args[0]) {
 				if rows, ok := result.([]fleet.Result); ok && len(rows) > 0 {
 					diag.interruptedFleet(rows, o)
+					if o.args[0] != "export" {
+						return 1 // The report already explains the interruption.
+					}
 				}
 			}
 			if receipt, ok := result.(control.Receipt); ok && len(receipt.Components) > 0 {
@@ -421,7 +481,7 @@ func dispatch(ctx context.Context, o options) (any, int, error) {
 	}
 	if o.args[0] == "rollout" {
 		if o.preview || o.host != "" || o.all || len(o.args) != 2 || o.config != "" || len(o.roots) != 0 {
-			return nil, 1, errors.New("use rollout start:<canary>, status, next, approve:<id>, discard:<id> or resume with --inventory")
+			return nil, 1, errRolloutScope
 		}
 		inv, e := readInventory(o.inventory)
 		if e != nil {
@@ -444,7 +504,7 @@ func dispatch(ctx context.Context, o options) (any, int, error) {
 			}
 		}
 		if err != nil && x.Pending != "" {
-			return nil, 1, fmt.Errorf("%w. %w", err, errRolloutPending)
+			return nil, 1, fmt.Errorf("%s %w", explanation(err.Error()), errRolloutPending)
 		}
 		return x, 0, err
 	}
@@ -453,8 +513,8 @@ func dispatch(ctx context.Context, o options) (any, int, error) {
 		if e != nil {
 			return nil, 1, e
 		}
-		rows, e := fleet.Run(ctx, inv, o.host, o.remote)
-		if o.args[0] == "export" && ctx.Err() != nil {
+		rows, e := fleet.RunWithDiagnostics(ctx, inv, o.host, o.remote, o.previewDiagnostics())
+		if ctx.Err() != nil && (o.args[0] == "export" || o.args[0] == "plan" && !o.asJSON) {
 			return rows, 1, ctx.Err()
 		}
 		code := 0
@@ -506,7 +566,7 @@ func dispatch(ctx context.Context, o options) (any, int, error) {
 	switch cmd {
 	case "socket-filter":
 		if len(args) != 1 || o.preview || o.asJSON || o.host != "" || o.all {
-			return nil, 1, errors.New("Only systemd starts socket-filter. To install it on Linux, review stacksmith init filter --plan.")
+			return nil, 1, filter.ErrActivation
 		}
 		return nil, 0, filter.Serve()
 	case "catalog":
@@ -529,9 +589,15 @@ func dispatch(ctx context.Context, o options) (any, int, error) {
 		if o.erase != "" {
 			ctx = control.WithErasure(ctx, o.id, o.erase)
 		}
-		r, e := control.Apply(ctx, o.id, version)
+		r, e := control.Apply(ctx, o.id, version, o.requestedUpdate)
 		if _, attempted := errors.AsType[*control.ApplyError](e); e != nil && !attempted {
-			return nil, 1, fmt.Errorf("Apply stopped before dispatch. %w", e)
+			if o.asJSON {
+				return nil, 1, fmt.Errorf("Apply stopped before dispatch. %w", e)
+			}
+			if errors.Is(e, cliupdate.ErrRecoverySetup) {
+				return nil, 1, e
+			}
+			return nil, 1, fmt.Errorf("Change did not start. %w", e)
 		}
 		return r, 0, e
 	case "status", "discover", "export", "doctor", "verify", "brief":
@@ -575,7 +641,7 @@ func dispatch(ctx context.Context, o options) (any, int, error) {
 			return nil, 1, errors.New("Name the configured Portainer Server or run join in a private Linux terminal.")
 		}
 		if cmd == "uninstall" && target == "" {
-			return work(ctx, options{args: []string{"work", "removal"}})
+			return work(ctx, options{args: []string{"work", "removal"}, asJSON: o.asJSON})
 		}
 		if o.purge {
 			target = "purge"
@@ -592,7 +658,10 @@ func dispatch(ctx context.Context, o options) (any, int, error) {
 			}
 			r.Catalogs = o.roots
 		}
-		p, e := control.Stage(ctx, r, version, o.interactive)
+		p, routine, e := control.Stage(ctx, r, version, o.interactive)
+		if routine && e == nil {
+			return verifiedUpdate{p}, 0, nil
+		}
 		return p, 0, e
 	}
 	return nil, 1, errors.New("unknown command")

@@ -49,13 +49,14 @@ func TestFleetRequiresExplicitValidInventoryScope(t *testing.T) {
 
 func TestFleetChangedBeforeConnectionOrAfterObservation(t *testing.T) {
 	t.Chdir(t.TempDir())
+	t.Setenv("PATH", t.TempDir())
 	writeInventoryFixture(t, "fleet.yml", "fallback")
 	const path = "checked file.yml"
 	o := options{args: []string{"status"}, all: true, inventory: path, verbose: true}
 	for _, remove := range []bool{false, true} {
 		writeInventoryFixture(t, path, "alpha", "beta")
 		ctx := progress.With(t.Context(), func(message string) {
-			if message != "Inventory "+path+" for all 2 hosts" {
+			if message != "Checking inventory for all 2 hosts" {
 				t.Fatal(message)
 			}
 			if remove {
@@ -71,6 +72,26 @@ func TestFleetChangedBeforeConnectionOrAfterObservation(t *testing.T) {
 			!remove && !strings.Contains(err.Error(), "No connection started") {
 			t.Fatal(err, inv)
 		}
+		for _, machine := range []bool{false, true} {
+			writeInventoryFixture(t, path, "alpha", "beta")
+			args := []string{"status", "--fleet", "--verbose", "--inventory", path}
+			if machine {
+				args = append(args, "--json")
+			}
+			var out, diag bytes.Buffer
+			if code := execute(ctx, args, &out, &diag); code != 1 {
+				t.Fatal(code, out.String(), diag.String())
+			}
+			if machine {
+				if !json.Valid(out.Bytes()) || !strings.Contains(out.String(), err.Error()) || diag.Len() != 0 {
+					t.Fatal(out.String(), diag.String())
+				}
+			} else if out.Len() != 0 || strings.Count(diag.String(), path) != 1 ||
+				remove != strings.Contains(diag.String(), "\n"+path+"\n") ||
+				!remove && !strings.Contains(diag.String(), "stacksmith inventory check --inventory 'checked file.yml'") {
+				t.Fatal(out.String(), diag.String())
+			}
+		}
 	}
 	// Once selected, a later file edit cannot redirect the in-memory mapping.
 	writeInventoryFixture(t, path, "alpha", "beta")
@@ -81,6 +102,112 @@ func TestFleetChangedBeforeConnectionOrAfterObservation(t *testing.T) {
 	writeInventoryFixture(t, path, "injected")
 	if len(inv.Hosts) != 2 || inv.Hosts["beta"].Address != "ops@beta" || inv.Hosts["alpha"].Address != "ops@alpha" {
 		t.Fatal(inv)
+	}
+}
+
+func TestFleetInventoryProgressAndResults(t *testing.T) {
+	useSyntheticSSH(t)
+	const path = "private list.yml"
+	x := testPlan()
+	writeInventoryFixture(t, path, x.Host)
+	s := emptyHealthHost()
+	s.Host, s.Role, s.SchemaVersion, s.Containers = x.Host, "server", 1, []discovery.Container{}
+	for _, tc := range []struct {
+		command string
+		reply   any
+		want    string
+	}{
+		{"plan adopt --component maintenance --fleet", x, "stacksmith apply --plan " + x.ID + " --host " + x.Host + " --inventory 'private list.yml'"},
+		{"status --fleet", s, x.Host + ": Inventory read"},
+		{"status --host " + x.Host, s, x.Host + ": Inventory read"},
+		{"doctor --host " + x.Host, observedReport(s, false), x.Host + ": Health and access"},
+	} {
+		data, err := json.Marshal(tc.reply)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("STACKSMITH_TEST_ROW_ops@"+x.Host, "0"+string(data))
+		o, err := parse(append(strings.Fields(tc.command), "--inventory", path))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, width := range []int{20, 44, 80} {
+			for _, verbose := range []bool{false, true} {
+				o.verbose = verbose
+				var diag bytes.Buffer
+				ctx := (printer{out: &diag, width: width, ascii: true}).progress(t.Context(), verbose)
+				result, code, err := dispatch(ctx, o)
+				if err != nil || code != 0 {
+					t.Fatal(tc.command, code, err)
+				}
+				out := inspectionScreen(t, width, o, result, code)
+				if !strings.Contains(strings.Join(strings.Fields(out), " "), tc.want) ||
+					strings.Contains(out, "Requests:") || strings.Contains(out, "Inventory: "+path) != (o.all || verbose) ||
+					strings.Contains(diag.String(), path) ||
+					strings.Contains(diag.String(), "Checking inventory") != verbose || !verbose && diag.Len() != 0 {
+					t.Fatal(tc.command, out, diag.String())
+				}
+			}
+		}
+	}
+}
+
+func TestFailedFleetSelectionNamesTheFileOnce(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("PATH", t.TempDir()) // No SSH client or connection.
+	const path = "selected list.yml"
+	writeInventoryFixture(t, path, "cedar")
+	for _, task := range []string{"status --host cedar", "status --host missing", "plan adopt --host cedar", "export --host cedar", "export --fleet", "brief --fleet"} {
+		for _, verbose := range []bool{false, true} {
+			args := append(strings.Fields(task), "--inventory", path)
+			if verbose {
+				args = append(args, "--verbose")
+			}
+			for _, terminal := range []bool{false, true} {
+				var out, diag bytes.Buffer
+				ctx := t.Context()
+				if terminal {
+					ctx = (printer{out: &diag, width: 44, ascii: true}).progress(ctx, verbose)
+				}
+				code := execute(ctx, args, &out, &diag)
+				got := out.String() + diag.String()
+				want := 1
+				if strings.HasPrefix(task, "brief") {
+					want = 0
+				}
+				if code != 1 || strings.Count(got, path) != want || strings.Contains(got, "ops@") ||
+					strings.HasPrefix(task, "export") && !strings.Contains(out.String(), "stacksmith status "+strings.TrimPrefix(task, "export ")+" --inventory 'selected list.yml'") {
+					t.Fatal(args, terminal, code, out.String(), diag.String())
+				}
+			}
+		}
+	}
+}
+
+func TestSelectedExportKeepsThePathOffTheDocument(t *testing.T) {
+	const path = "selected list.yml"
+	inv := fleet.Inventory{SchemaVersion: 1, Hosts: map[string]fleet.Host{"cedar": {Role: "agent", Address: "ops@cedar"}}}
+	for _, host := range []string{"cedar", ""} {
+		o := options{args: []string{"export"}, host: host, all: host == "", inventory: path, verbose: true}
+		var out, diag bytes.Buffer
+		p := printer{out: &out, width: 44, ascii: true}
+		d := printer{out: &diag, width: 44, ascii: true}
+		for _, machine := range []bool{true, false} {
+			o.asJSON = machine
+			out.Reset()
+			diag.Reset()
+			if code := p.inventoryResult(inv, o, 0, d); code != 0 || !json.Valid(out.Bytes()) ||
+				strings.Contains(out.String(), path) || machine && diag.Len() != 0 || !machine && strings.Count(diag.String(), path) != 1 {
+				t.Fatal(host, machine, code, out.String(), diag.String())
+			}
+		}
+		for _, failure := range []string{fleet.NotStarted, "Interrupted during SSH."} {
+			diag.Reset()
+			d.interruptedFleet([]fleet.Result{{Name: "cedar", Code: 1, Error: failure}}, o)
+			if strings.Count(diag.String(), path) != 1 || strings.Contains(diag.String(), "stacksmith status") {
+				t.Fatal(host, failure, diag.String())
+			}
+		}
 	}
 }
 
@@ -105,7 +232,7 @@ func TestFleetDirectFollowUpPreservesScopeAndAgentOutput(t *testing.T) {
 			(printer{out: &out, width: 44, ascii: true}).fleet(rows, o)
 			want := "\nstacksmith doctor " + scope + " --inventory 'an inventory.yml'\n"
 			if strings.Contains(strings.Join(strings.Fields(out.String()), " "), "replace --fleet with --host NAME") != o.all ||
-				!strings.Contains(out.String(), want) || strings.Contains(out.String(), "--host alpha") ||
+				!strings.Contains(out.String(), want) || !o.all && strings.Count(out.String(), path) != 1 || strings.Contains(out.String(), "--host alpha") ||
 				strings.Contains(out.String(), "> ") || strings.Contains(out.String(), "sudo ") {
 				t.Fatal(out.String())
 			}

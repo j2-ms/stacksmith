@@ -18,6 +18,10 @@ and check what happens to an existing installation.
 
 1. Follow the [CLI guidance](https://github.com/j2-ms/handbook/blob/main/experiences/cli.md).
    Sketch the first useful result, one mistake and a return after interruption.
+   Compare complete runs including the previous client. Check what each line
+   helps the operator decide, verify or recover. Keep private evidence even
+   when the task needs only a short answer. See the [CLI review](docs/cli-audit.md)
+   for examples of decisions, negative assertions and independent trials.
 2. Check [command routing](cmd/stacksmith/main.go). For routine changes,
    use Stacksmith's existing [help](cmd/stacksmith/help.go),
    [result renderer](cmd/stacksmith/render.go) and
@@ -113,10 +117,19 @@ Use a **disposable Linux runner** for [the CI workflow](.github/workflows/ci.yml
 
 - The Linux job checks privileged catalogue ownership, Docker adoption, refusal on drift and replay, encrypted recovery, Traefik routing, timer preservation and [observer access](tests/observer.sh) on real systemd. Some scripts create services, bind ports, manipulate accounts or start containers. [Portainer access](internal/base/access_linux_test.go) uses disposable TLS, local addresses and a simulated operator-controlled forward. A [separate namespace](internal/base/ports_linux_test.go) checks that a nonroot process without capabilities cannot bind a free low port, then connects to Traefik on 80 and 443 on both aliases and forces a known collision. It publishes no ports and changes no host settings. The [image check](internal/maintenance/registry_linux_test.go) compares current public Docker manifests and version tags with local Docker metadata without starting the containers.
 - [Maintenance](tests/live-maintenance.sh) checks real systemd timers, including a pause while an updater is running. A [separate boot test](tests/boot-maintenance.sh) starts a network-isolated systemd guest with a protected copy of the CLI. It verifies observer retirement, then installs and removes a socket-activated filter with a simulated Docker inventory. Two more boots check that a timer paused through the CLI stays disabled. The runner itself never reboots.
-- The native AMD64 and ARM64 jobs [rebuild v0.1.0 through v0.6.0](docs/releasing.md#reproduction-and-tests) and exercise the README installer, upgrades, offline recovery and rollback. Three synthetic versions cover a stable installation, a one-time CLI trial and a later stable update. [First update and interruption tests](tests/offline-recovery.py) exercise the actual older updaters. `tests/cli-release.py` writes system paths inside a network-disabled disposable container with simulated downloads and signatures. Run it through the job, never directly on a host. The [operator session test](tests/operator-session.py) simulates sign-in under an ordinary UID. A separate administrator process checks the exact request. Neither modifies sudo policy.
+- The native AMD64 and ARM64 jobs [rebuild v0.1.0 through v0.7.1](docs/releasing.md#reproduction-and-tests) and exercise the README installer, upgrades, offline recovery and rollback. Three synthetic versions cover a stable installation, a one-time CLI trial and a later stable update. [First update and interruption tests](tests/offline-recovery.py) exercise the actual older updaters. `tests/cli-release.py` writes system paths inside a network-disabled disposable container with simulated downloads and signatures. Run it through the job, never directly on a host. The [operator session test](tests/operator-session.py) simulates sign-in under an ordinary UID. A separate administrator process checks the exact request. Neither modifies sudo policy.
 - Both architectures run [readiness](tests/readiness.py), [guided setup](tests/setup.py) and [removal](tests/uninstall.py) with the release candidate in network-disabled containers. These tests use synthetic inventories, real socket binds and pseudoterminals. Removal uses simulated Docker and systemd responses. It covers the Server, Agent, Traefik, filter, retained volumes and interrupted erasure. Check that the token never appears on either output stream and that signals during hidden input restore terminal echo.
 - Fresh containers on each architecture download and verify signed v0.3.0 through v0.6.0 in strict mode, compare installed bytes with the recorded digests and check temporary Cosign cleanup. Each needs public HTTPS access to GitHub and Sigstore and the distribution's curl package. It has no credentials, writable host paths or Docker socket.
 - For changes to the operator path, check the [terminal walkthrough](tests/terminal.py) and [documentation tests](tests/docs.py). Feedback from operators and contributors after release informs subsequent versions. Public signing, real DNS, tailnet access, authenticated Portainer rollout and recovery cutover remain separate operator decisions.
+
+CI pairs recorded CLI sessions in each test step. A missing mode or
+different exit code fails the check. To inspect the actual conversations,
+save one complete CI log per job.
+Run `python3 tests/check-sessions.py arm64.log amd64.log linux.log` to
+match concise and verbose cases within each job by task, width and exit
+code. Use `--index` to locate the original lines. Read both streams and
+follow the next step. Matching labels alone cannot establish the quality
+of the output. Keep labels free of credentials, IDs and private paths.
 
 ## Try it with a new operator
 
@@ -131,7 +144,9 @@ time without naming a command.
 | Manage this Docker host from the Portainer Server you already use. | Can they keep the existing Server, check private access, register this host and recognize its workloads? |
 | Keep a record of what’s running without changing who manages it. | Can they see which components were detected and correct a choice? |
 | Find out which services would restart. Leave them running. | Can they stop after review and confirm the schedule stayed in place? |
-| Update only the tool. Pause at the decision and return later. | Can they find the original plan, tell whether it is still usable and verify the active version? |
+| Update the CLI without interrupting services. | Do they recognize routine success and identify an extra installation when a recovery tool is missing? |
+| Review a CLI update without installing it. Return to it later. | Can they find the saved review and tell whether it is still usable? |
+| Retire a test installation and check the outcome after losing the terminal. | Can they distinguish retained data from permanent loss and check the result without the CLI? |
 
 Start each goal from a known state. Supply test-only DNS, credentials
 and devices for sign-in. For the second goal, provide a separate test

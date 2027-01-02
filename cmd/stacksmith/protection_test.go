@@ -81,34 +81,48 @@ func TestReturningToPrivateBackupAndStagingAttempts(t *testing.T) {
 	}{
 		{"backup", "fixture", "applied", recovery.Evidence{State: recovery.SavedReceipt, FollowUp: recovery.FollowUp{Snapshot: snap, Receipt: dir + snap + ".json", Checksum: checksum}},
 			[]string{"Matching backup receipt", dir + snap + ".json", "off-host", "password separately"}},
+		{"backup", "fixture", "applied", recovery.Evidence{State: recovery.Unknown, FollowUp: recovery.FollowUp{Snapshot: snap, Receipt: dir + snap + ".json"}, Problem: "Backup receipt missing."},
+			[]string{"Expected backup receipt", dir + snap + ".json", "Do not rely on this backup"}},
+		{"backup", "fixture", "uncertain", recovery.Evidence{State: recovery.SavedReceipt, FollowUp: recovery.FollowUp{Snapshot: snap, Receipt: dir + snap + ".json", Checksum: checksum}},
+			[]string{"Matching backup receipt", "operation remains unresolved", "Check the journal", "Do not replay"}},
 		{"restore", "fixture", "applied", recovery.Evidence{State: recovery.CompleteArchive, FollowUp: f},
-			[]string{"restore rehearsal for fixture", archive, marker, checksum, "Integrity alone cannot prove recovery", "check the restored data", "remove this private plaintext copy"}},
+			[]string{"restore rehearsal for fixture", archive, marker, checksum, "Stop on any mismatch", "Import only in isolation", "Check the restored data", "removing the private plaintext copy"}},
 		{"recover", "fixture@" + snap, "uncertain", recovery.Evidence{State: recovery.CompleteArchive, FollowUp: f},
-			[]string{"recovery on a replacement host", "operation remains unresolved", "Do not replay", archive, marker, checksum, "independent backup receipt", "Import only in isolation"}},
+			[]string{"recovery on a replacement host", "operation remains unresolved", "Do not replay", archive, marker, checksum, "independent backup receipt", "Do not import or delete"}},
 		{"restore", "fixture", "failed", recovery.Evidence{State: recovery.IncompletePlaintext, FollowUp: recovery.FollowUp{Snapshot: snap, Receipt: marker, Archive: archive}, Problem: "Plaintext present without VERIFIED.json."},
-			[]string{"Incomplete staging attempt", "without VERIFIED.json", archive, marker, "Do not import or delete"}},
+			[]string{"Incomplete staging attempt", "without VERIFIED.json", archive, "Expected verification file", marker, "Do not import or delete"}},
 		{"restore", "fixture", "applied", recovery.Evidence{State: recovery.Unknown, FollowUp: recovery.FollowUp{Snapshot: snap}, Problem: "Check the original host."},
 			[]string{"File outcome unknown", "Check the original host", "Do not import or delete"}},
 	} {
 		item := control.WorkItem{ID: strings.Repeat("b", 64), Host: "cedar", Action: tc.action, Target: tc.target, Status: tc.status, Recovery: &tc.e}
+		if item.Status == "failed" {
+			item.Explanation = control.FailedOperation
+		}
 		work := control.WorkReport{Host: item.Host, Items: []control.WorkItem{item}}
-		for _, width := range []int{44, 80} {
-			var out bytes.Buffer
-			p := printer{out: &out, width: width, ascii: true}
-			p.workReport(work, false, true)
-			if strings.Contains(out.String(), dir) || strings.Contains(out.String(), checksum) {
-				t.Fatal("exposed private details in the list", out.String())
-			}
-			out.Reset()
-			p.workReport(work, true, false)
-			plain := strings.Join(strings.Fields(out.String()), " ")
-			if !strings.Contains(out.String(), "\n"+snap+"\n") || strings.Contains(plain, "stacksmith apply") || strings.Contains(plain, "[y/N]") ||
-				(tc.e.State != recovery.CompleteArchive && strings.Contains(plain, "Import only in isolation")) {
-				t.Fatal(tc.action, out.String())
-			}
-			for _, part := range tc.want {
-				if !strings.Contains(plain, part) {
-					t.Fatalf("missing %q in %s", part, out.String())
+		for _, width := range []int{20, 44, 80} {
+			for _, verbose := range []bool{false, true} {
+				var out bytes.Buffer
+				p := printer{out: &out, width: width, ascii: true}
+				p.render(work, options{args: []string{"work"}, verbose: verbose}, 0)
+				if item.Status == "failed" && !strings.Contains(strings.Join(strings.Fields(out.String()), " "), control.FailedOperation) {
+					t.Fatal("missing warning in the list", out.String())
+				}
+				if strings.Contains(out.String(), dir) || strings.Contains(out.String(), checksum) {
+					t.Fatal("exposed private details in the list", out.String())
+				}
+				out.Reset()
+				p.render(work, options{args: []string{"work", item.ID}, verbose: verbose}, 0)
+				plain := strings.Join(strings.Fields(out.String()), " ")
+				if !strings.Contains(out.String(), "\n"+snap+"\n") || strings.Contains(plain, "stacksmith apply") || strings.Contains(plain, "[y/N]") ||
+					strings.Contains(plain, control.FailedOperation) ||
+					tc.action == "backup" && strings.Contains(plain, "import") ||
+					((tc.e.State != recovery.CompleteArchive || tc.status != "applied") && strings.Contains(plain, "Import only in isolation")) {
+					t.Fatal(tc.action, out.String())
+				}
+				for _, part := range tc.want {
+					if !strings.Contains(plain, part) {
+						t.Fatalf("missing %q in %s", part, out.String())
+					}
 				}
 			}
 		}
@@ -167,6 +181,7 @@ func TestProtectionReviewPathsAndExistingProxy(t *testing.T) {
 		g := simulatedTask(t, &out, "")
 		g.p.width = width
 		if g.directReview(x) != 0 || !strings.Contains(out.String(), "\nsudo stacksmith egress verify --plan\n") ||
+			!strings.Contains(out.String(), "\nIRON_PROXY_CONFIG_DIR=") ||
 			strings.Contains(out.String(), x.ID) || strings.Contains(out.String(), "[y/N]") {
 			t.Fatal(out.String())
 		}
@@ -178,7 +193,7 @@ func TestProtectionResultsStayLocal(t *testing.T) {
 	const stage = dir + "restore-aaaaaaaaaaaa-321645/"
 	snap := strings.Repeat("a", 64)
 	checksum := strings.Repeat("c", 64)
-	backup := recovery.FollowUp{Snapshot: snap, Receipt: dir + snap + ".json"}
+	backup := recovery.FollowUp{Snapshot: snap, Checksum: checksum, Receipt: dir + snap + ".json"}
 	staged := recovery.FollowUp{Snapshot: snap, Checksum: checksum, Archive: stage + "portainer.tar.gz", Receipt: stage + "VERIFIED.json"}
 	init := egress.Change{Target: "init", UID: 987, GID: 988}
 	probe := egress.Change{Target: "verify", Probe: egress.Probe{Host: "example.com", Allowed: "/open", Denied: "/closed"}}
@@ -189,7 +204,7 @@ func TestProtectionResultsStayLocal(t *testing.T) {
 		{control.Receipt{Action: "backup", Target: "portainer", Recovery: backup},
 			[]string{"Backup verified", "\n" + snap + "\n", backup.Receipt, "sudo stacksmith restore portainer@" + snap + " --plan\n"}},
 		{control.Receipt{Action: "restore", Target: "portainer", Recovery: staged},
-			[]string{"plaintext", staged.Archive, staged.Receipt, checksum, "isolation"}},
+			[]string{"plaintext", staged.Archive, "Compare VERIFIED.json with your independent backup receipt", staged.Receipt, checksum, "isolation"}},
 		{control.Receipt{Action: "recover", Target: "portainer@" + snap, Recovery: staged},
 			[]string{staged.Archive, staged.Receipt, checksum, "independent backup receipt"}},
 		{control.Receipt{Action: "egress", Target: "init", Egress: init.FollowUp()},
@@ -206,13 +221,15 @@ func TestProtectionResultsStayLocal(t *testing.T) {
 		if err != nil || err2 != nil || !bytes.Equal(want, got) {
 			t.Fatalf("local result changed the machine receipt: %s", got)
 		}
-		for _, width := range []int{44, 80} {
+		for _, width := range []int{20, 44, 80} {
 			var b bytes.Buffer
 			p := printer{out: &b, width: width, ascii: true}
 			p.success(r, options{})
 			text := b.String()
 			t.Logf("%s %s at %d columns: %d rows", r.Action, r.Target, width, rowsUsed(text, width))
-			if rowsUsed(text, width) > 23 || strings.Contains(text, "stacksmith doctor") || strings.Contains(text, r.ID) {
+			if width >= 44 && rowsUsed(text, width) > 23 || strings.Contains(text, "stacksmith doctor") || strings.Contains(text, r.ID) ||
+				!strings.Contains(text, r.Host) || r.Action != "egress" && !strings.Contains(text, "portainer") ||
+				r.Action == "backup" && strings.Contains(text, checksum) {
 				t.Fatal(text)
 			}
 			for _, part := range tc.want {
@@ -221,8 +238,28 @@ func TestProtectionResultsStayLocal(t *testing.T) {
 				}
 			}
 			b.Reset()
-			p.receipt(plain, options{})
-			if strings.Contains(b.String(), "sudo stacksmith") || strings.Contains(b.String(), dir) || strings.Contains(b.String(), "https://") {
+			p.receipt(r, options{verbose: true})
+			switch r.Action {
+			case "backup":
+				if !strings.Contains(b.String(), "\n"+checksum+"\n") {
+					t.Fatal("missing local archive checksum", b.String())
+				}
+			case "restore", "recover":
+				if !strings.Contains(strings.Join(strings.Fields(b.String()), " "), "Target, Snapshot and Checksum") ||
+					!strings.Contains(b.String(), "\n"+checksum+"\n") {
+					t.Fatal("unclear comparison with independent receipt", b.String())
+				}
+			}
+			b.Reset()
+			p.receipt(plain, options{verbose: true})
+			if r.Action == "egress" && r.Target == "init" {
+				message := strings.Join(strings.Fields(b.String()), " ")
+				if !strings.Contains(message, "Iron Proxy files verified") || !strings.Contains(message, "before deploying") ||
+					strings.Contains(message, "Created") || strings.Contains(message, "IRON_PROXY_") {
+					t.Fatal("remote success must not infer new files or a container identity", b.String())
+				}
+			}
+			if strings.Contains(b.String(), "sudo stacksmith") || strings.Contains(b.String(), dir) || strings.Contains(b.String(), "https://") || strings.Contains(b.String(), checksum) {
 				t.Fatal("inferred local details from a machine receipt", b.String())
 			}
 		}

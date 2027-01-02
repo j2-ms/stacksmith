@@ -21,4 +21,7 @@ func (*Change) PrepareRecovery(context.Context, string) error    { return unsupp
 func CheckRemoval(context.Context) (Removal, RemovalChecks) {
 	return Removal{}, RemovalChecks{Unavailable: []string{"CLI removal requires the installed Linux CLI"}}
 }
+func CheckJobs(cli, services bool) RemovalChecks {
+	return RemovalChecks{Unavailable: []string{"Local job checks require Linux"}}
+}
 func (Removal) Apply(context.Context) error { return unsupported }

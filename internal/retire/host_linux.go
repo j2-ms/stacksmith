@@ -97,7 +97,13 @@ func Plan(ctx context.Context, e Evidence, target, current string) (Change, erro
 	if !ValidTarget(target) {
 		return Change{}, errOwnership
 	}
-	progress.Step(ctx, "Checking service ownership, schedules and other consumers on "+e.Host)
+	phase := "Checking service ownership and dependencies on " + e.Host
+	if current == "" {
+		progress.Report(ctx, phase)
+		defer progress.Wait(ctx, phase)()
+	} else {
+		progress.Step(ctx, phase)
+	}
 	s, err := discovery.Collect(ctx)
 	if err != nil {
 		return Change{}, err
@@ -106,7 +112,7 @@ func Plan(ctx context.Context, e Evidence, target, current string) (Change, erro
 		return Change{}, errors.New("Check the independent maintenance lock and recovery records before removal.")
 	}
 	if target == "purge" {
-		progress.Step(ctx, "Checking the private files, saved executables, recovery records and mounted volumes")
+		progress.Report(ctx, "Checking private files, recovery records and volumes")
 	}
 	return inspect(ctx, e, s, target, current)
 }
@@ -164,14 +170,22 @@ func (c Change) steps(ctx context.Context) []step {
 		add("removal of "+s.Network.Name, func() error { return c.removeNetwork(ctx) })
 	}
 	if s.Filter != nil {
-		add("removal of the Docker filter and socket", func() error {
+		add("removal of the Stacksmith Docker filter and its socket", func() error {
 			if err := s.checkConsumers(ctx, purge); err != nil {
 				return err
 			}
 			return stopUnit(ctx, *s.Filter, purge)
 		})
 	}
-	add("service retirement and retained volumes", func() error { return c.verify(ctx, false) })
+	add("service retirement and retained volumes", func() error {
+		if err := c.verify(ctx, false); err != nil {
+			return err
+		}
+		if purge {
+			progress.Step(ctx, "Erasing the reviewed data")
+		}
+		return nil
+	})
 	if purge {
 		for _, v := range s.Volumes {
 			add("erasure of "+v.Name, func() error { return c.removeVolume(ctx, v) })
@@ -198,13 +212,16 @@ func (c Change) Apply(ctx context.Context, id string) error {
 		return errOwnership
 	}
 	scheduled := slices.ContainsFunc(c.Services.Schedules, func(u unit) bool { return u.Name == timer })
-	s, release, err := maintenance.LockRetirement(ctx, scheduled)
+	// Repeat the same safety checks with the maintenance lock held.
+	// The first pass has already named each check for the operator.
+	locked := progress.StepsOnly(ctx)
+	s, release, err := maintenance.LockRetirement(locked, scheduled)
 	if err != nil {
 		return err
 	}
 	err = func() error {
 		defer release()
-		fresh, err := inspect(ctx, c.evidence, s, c.Target, id)
+		fresh, err := inspect(locked, c.evidence, s, c.Target, id)
 		if err != nil {
 			return err
 		}
@@ -216,6 +233,9 @@ func (c Change) Apply(ctx context.Context, id string) error {
 			!scheduled && len(fresh.Maintenance) != len(c.Maintenance) {
 			return progress.Failure(errDrift.Error())
 		}
+		if len(c.Record.Reviewed) > 0 {
+			progress.Step(ctx, "Stopping and removing the reviewed services")
+		}
 		if err := execute(ctx, c.steps(ctx)); err != nil {
 			return err
 		}
@@ -225,7 +245,7 @@ func (c Change) Apply(ctx context.Context, id string) error {
 		if c.Target == "purge" {
 			for i := len(fresh.Maintenance) - 1; i >= 0; i-- {
 				if err := fresh.Maintenance[i].remove(ctx); err != nil {
-					return progress.Failure("Check the protected maintenance directory and lock before continuing.")
+					return c.afterDataErasure("Check the maintenance directory and lock. CLI removal was not attempted")
 				}
 			}
 		}
@@ -240,11 +260,20 @@ func (c Change) Apply(ctx context.Context, id string) error {
 		}
 		return nil
 	}
-	progress.Step(ctx, "Checking remaining CLI dependencies before removing the executable")
+	progress.Report(ctx, "Checking remaining CLI dependencies")
 	if err := cliupdate.Removal(c.Installation).Apply(ctx); err != nil {
-		// Only this path confirms both ordinary service retirement and
-		// a stop before unlink. Never infer retained data after erasure.
-		if c.Target == "all" && errors.Is(err, cliupdate.ErrBeforeChange) {
+		if c.Target == "purge" {
+			reason := "CLI removal is unconfirmed"
+			if errors.Is(err, cliupdate.ErrBeforeChange) {
+				reason = "CLI removal was not attempted"
+			}
+			if detail, ok := errors.AsType[progress.Failure](err); ok {
+				reason += ". " + detail.Error()
+			}
+			return c.afterDataErasure(reason)
+		}
+		// Only ordinary service retirement can prove data was retained.
+		if errors.Is(err, cliupdate.ErrBeforeChange) {
 			return err
 		}
 		return progress.Failure("The reviewed services were retired. Check the installed CLI path and journal before further action.")

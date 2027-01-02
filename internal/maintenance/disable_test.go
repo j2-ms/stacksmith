@@ -117,18 +117,22 @@ Job=`
 }
 
 func TestDisableOnlyTheTimer(t *testing.T) {
+	if !errors.Is(pauseState(discovery.Snapshot{}), ErrNoTimer) {
+		t.Fatal("expected an unidentified timer")
+	}
 	s := discovery.Snapshot{OS: "linux", Role: "unknown", Maintenance: discovery.Maintenance{
-		Installed: true, TimerKnown: true, NextRunKnown: true, ServiceState: "activating",
+		Installed: true, TimerKnown: true, NextRunKnown: true, ServiceState: "activating", ServiceResult: "exit-code",
 		Pending: []string{"agent"},
 	}, Issues: []string{"maintenance.journal-unreadable"}}
 	for _, tc := range []struct {
 		file, active string
 		want         []string
+		scope        string
 	}{
-		{"enabled", "active", []string{"disable", "--now", "--job-mode=fail", discovery.TimerName}},
-		{"enabled", "inactive", []string{"disable", "--now", "--job-mode=fail", discovery.TimerName}},
-		{"disabled", "active", []string{"stop", "--job-mode=fail", discovery.TimerName}},
-		{"disabled", "inactive", nil},
+		{"enabled", "active", []string{"disable", "--now", "--job-mode=fail", discovery.TimerName}, "Stop the active timer. Disable it at boot."},
+		{"enabled", "inactive", []string{"disable", "--now", "--job-mode=fail", discovery.TimerName}, "It is already inactive."},
+		{"disabled", "active", []string{"stop", "--job-mode=fail", discovery.TimerName}, "It is already disabled at boot."},
+		{"disabled", "inactive", nil, "No next run. The timer stays off at boot."},
 	} {
 		m := &s.Maintenance
 		m.TimerState, m.TimerFileState = tc.active, tc.file
@@ -142,15 +146,28 @@ func TestDisableOnlyTheTimer(t *testing.T) {
 				t.Fatal(i)
 			}
 			brief := strings.Join(i.Review(), " ")
-			for _, want := range []string{"service is activating", "Pending recovery remains for agent", "journal unreadable"} {
-				if !strings.Contains(strings.Join(i.Preserves, " "), want) || !strings.Contains(brief, want) {
-					t.Fatalf("missing %q: %+v", want, i)
+			for _, want := range []string{"service is activating", "Pending recovery remains for agent", "journal unreadable", "Last service failure retained"} {
+				if !strings.Contains(strings.Join(i.Preserves, " "), want) {
+					t.Fatalf("missing saved evidence %q: %+v", want, i)
 				}
 			}
-			if !strings.Contains(brief, "missed run") || strings.Contains(brief, "legacy owner") != (owner == legacyJob) ||
-				!m.Disabled() && !strings.Contains(brief, string(owner)+" "+discovery.TimerName) ||
+			for _, want := range []string{"service is activating", "still change workloads", "last run failed", "Recovery pending for agent",
+				"Keep the journal and rollback containers", "Cannot read the maintenance journal", "Recovery status remains unknown"} {
+				if strings.Count(brief, want) != 1 {
+					t.Fatalf("expected %q once in %s", want, brief)
+				}
+			}
+			if !strings.Contains(brief, tc.scope) || strings.Contains(brief, "Any update in progress") || strings.Contains(brief, "No other schedules change.") == m.Disabled() ||
+				!strings.Contains(brief, "missed run") || strings.Contains(brief, "legacy owner") != (owner == legacyJob) ||
+				!m.Disabled() && (!strings.Contains(brief, "timer: "+discovery.TimerName) ||
+					strings.Contains(brief, "Legacy timer:") != (owner == legacyJob)) ||
 				(len(i.Result()) != 0) != m.Disabled() {
 				t.Fatal("incorrect pause review", brief)
+			}
+			checks := strings.Join(i.ReviewChecks(), " ")
+			if strings.Contains(checks, discovery.TimerName) || !strings.Contains(checks, "boot link") ||
+				strings.Contains(checks, "Verified the timer owner") != m.Disabled() {
+				t.Fatal("missing or repeated timer verification", checks)
 			}
 			if !strings.Contains(i.Recovery, "missed run") || !strings.Contains(i.Verification[0], string(owner)+" "+discovery.TimerName) {
 				t.Fatal(i)

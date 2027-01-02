@@ -26,11 +26,12 @@ const (
 
 type displayedHost struct {
 	fleet.Result
-	priority int
-	snapshot *discovery.Snapshot
-	warnings []string
-	health   *report
-	summary  *brief
+	priority      int
+	snapshot      *discovery.Snapshot
+	warnings      []string
+	health        *report
+	summary       *brief
+	linuxRequired bool
 }
 
 func (h *displayedHost) assess(o options) {
@@ -48,6 +49,7 @@ func (h *displayedHost) assess(o options) {
 			return
 		}
 		h.snapshot = &s
+		h.linuxRequired = s.OS != "" && s.OS != "linux"
 		h.warnings = hostWarnings(s)
 		switch {
 		case s.Tailscale.AgentFunnel || len(s.Maintenance.Pending) > 0:
@@ -66,6 +68,7 @@ func (h *displayedHost) assess(o options) {
 			return
 		}
 		h.health = &x
+		h.linuxRequired = x.workstation()
 		inventory := false
 		for _, f := range x.Findings {
 			switch {
@@ -92,6 +95,7 @@ func (h *displayedHost) assess(o options) {
 			return
 		}
 		h.summary = &b
+		h.linuxRequired = b.Checks["unverified"]["host.unsupported"] > 0
 		switch {
 		case b.Checks["failed"]["network.agent.funnel"] > 0 || b.Checks["failed"]["maintenance.pending"] > 0:
 			h.priority = urgentFailure
@@ -133,23 +137,34 @@ func (p printer) fleet(rows []fleet.Result, o options) {
 	p.fleetReport(rows, o, false)
 }
 
+const briefPrivacy = "Keep this report private. It names inventory hosts."
+
 func (p printer) fleetReport(rows []fleet.Result, o options, interrupted bool) {
 	hosts, totals := fleetDisplay(rows, o)
-	if !interrupted {
-		p.title("Fleet" + p.sep() + o.scope(len(rows)))
+	single := !interrupted && o.host != "" && len(rows) == 1
+	task := o.args[0]
+	if !interrupted && !single {
+		p.title("Fleet" + p.sep() + hostCount(len(rows)))
 	}
-	if o.args[0] != "brief" && safeInventoryPath(o.inventory) {
-		p.raw(o.inventory)
+	// A failed export includes the selection in the status command below.
+	// An interrupted one has no next command.
+	if !single && (task != "export" || interrupted || p.guided) {
+		p.inventorySource(o)
 	}
-	p.text(fmt.Sprintf("Requests%s%d failed, %d partial, %d succeeded", p.sep(), totals[0], totals[1], totals[2]))
-	if o.args[0] == "export" {
+	if !single && len(rows) > 0 && (interrupted || totals[0]+totals[1] > 0) {
+		var parts []string
+		for i, status := range []string{"failed", "partial", "succeeded"} {
+			if totals[i] > 0 {
+				parts = append(parts, checkCount(status, totals[i]))
+			}
+		}
+		p.field("Requests", strings.Join(parts, ", "))
+	}
+	if task == "export" && !interrupted {
 		p.warn("Export incomplete. Keep the existing inventory.")
 	}
-	if o.args[0] == "verify" && len(o.args) == 1 {
-		p.text("Host checks only. Name an app to check its prepared files.")
-	}
-	if o.args[0] == "brief" {
-		p.text("Keep this report private. It names inventory hosts.")
+	if task == "brief" && !interrupted {
+		p.text(briefPrivacy)
 	}
 	confirmed := hosts[totals[0]:]
 	if len(rows) > 1 && len(confirmed) > 0 && confirmed[0].priority <= needsAttention {
@@ -160,26 +175,51 @@ func (p printer) fleetReport(rows []fleet.Result, o options, interrupted bool) {
 			}
 			names = append(names, h.Name)
 		}
-		p.warn("Needs attention" + p.sep() + strings.Join(names, ", "))
+		p.field("Needs attention", strings.Join(names, ", "))
 	}
-	for _, h := range hosts[:totals[0]] {
-		p.failedRequest(h.Result)
+	for i := 0; i < totals[0]; {
+		r := hosts[i].Result
+		i++
+		// A shared blocker can affect every host. Give one explanation,
+		// keeping each name, separate apply outcomes and all wire rows.
+		if o.all && (!isChange(task) || task == "plan") {
+			names := []string{r.Name}
+			for i < totals[0] && hosts[i].Error == r.Error && hosts[i].PreviewFailure == r.PreviewFailure {
+				names = append(names, hosts[i].Name)
+				i++
+			}
+			r.Name = strings.Join(names, ", ")
+		}
+		if !single {
+			p.raw("")
+		}
+		p.failedRequest(r, o)
 	}
+	var reviewChecks bool
 	compact := o.all && !o.verbose && len(confirmed) > 1
 	switch {
 	case compact && !slices.ContainsFunc(confirmed, func(h displayedHost) bool { return h.snapshot == nil || h.snapshot.OS != "linux" }):
 		if totals[0] > 0 {
-			p.raw("")
-			p.title("Reported inventories")
+			p.heading("Reported inventories")
 		}
 		p.fleetSnapshots(confirmed, o)
 	case compact && !slices.ContainsFunc(confirmed, func(h displayedHost) bool { return h.summary == nil }):
 		p.fleetSummaries(confirmed)
+	case compact && samePassedChecks(confirmed):
+		names := make([]string, len(confirmed))
+		for i, h := range confirmed {
+			names[i] = h.Name
+		}
+		p.heading("Health and access on " + strings.Join(names, ", "))
+		p.text("Per host")
+		p.healthChecks(*confirmed[0].health, o, confirmed[0].Name)
 	default:
 		for _, h := range confirmed {
 			host := o
 			host.host, host.all = h.Name, false
-			p.raw("")
+			if !single {
+				p.raw("")
+			}
 			switch {
 			case h.snapshot != nil:
 				if h.snapshot.Role != h.Role {
@@ -187,43 +227,146 @@ func (p printer) fleetReport(rows []fleet.Result, o options, interrupted bool) {
 				}
 				p.snapshot(*h.snapshot, host, h.Code)
 			case h.health != nil:
-				p.findings(*h.health, host)
+				if p.findings(*h.health, host) && !h.linuxRequired {
+					reviewChecks = true
+				}
 			case h.summary != nil:
-				p.title(h.Name)
-				p.brief(*h.summary, o.verbose)
+				p.hostBrief(h.Name, *h.summary, o.verbose, h.Code == 2)
 			case !p.remoteResult(h.Result, host):
-				p.warn(h.Name + p.sep() + "Cannot confirm this response. Verify the host directly.")
+				if task == "apply" {
+					p.unconfirmedApply(h.Name, o)
+				} else {
+					p.warn(h.Name + p.sep() + "Cannot confirm this response. Verify the host directly.")
+				}
 			}
 		}
 	}
-	if interrupted || len(rows) == 0 || o.args[0] == "apply" || o.args[0] == "plan" {
-		return
+	customHost := single && o.inventory != defaultInventory
+	if customHost && task != "export" && (totals[0] != 0 || o.verbose && (task == "doctor" || task == "verify")) {
+		p.inventorySource(o)
 	}
-	if o.all && len(rows) > 1 && o.args[0] != "export" {
-		if compact && totals[0] == 0 && safeInventoryPath(o.inventory) {
-			p.text("For one inventory host, replace --fleet with --host NAME.")
-		} else {
-			p.raw("")
-			p.text("For one host, replace --fleet with --host NAME. Use the inventory name. This opens a new SSH connection.")
-		}
+	p.fleetHealthAdvice(confirmed, task)
+	if interrupted || len(rows) == 0 || task == "apply" || task == "plan" {
+		return
 	}
 	if totals[0] > 0 {
-		if o.args[0] == "brief" && o.verbose {
-			p.investigateBrief(o, " with a new SSH connection per host")
-		} else if o.args[0] == "export" && safeInventoryPath(o.inventory) {
-			p.next("After resolving the failure, check the same selection over SSH", o.command("status")...)
-		} else if !o.verbose && len(confirmed) > 0 && len(o.args) == 1 {
-			p.text("For details on a confirmed host, add --verbose.")
+		if task == "export" && safeInventoryPath(o.inventory) {
+			p.next("After resolving the failure, check the selection over SSH", o.command("status")...)
+		} else if o.all && len(rows) > 1 && len(confirmed) > 0 {
+			if !o.verbose && len(o.args) == 1 {
+				p.text("For details on one host, replace --fleet with --host NAME --verbose. This opens a new SSH connection.")
+			} else {
+				p.text("To recheck one host over SSH, replace --fleet with --host NAME.")
+			}
 		}
 		return
+	}
+	// Recheck only when a Linux host has more to show. An older CLI can
+	// omit a check, and a complete status read can still carry a failure.
+	if !reviewChecks && !slices.ContainsFunc(confirmed, func(h displayedHost) bool {
+		return h.health == nil && !h.linuxRequired &&
+			(h.priority != noProblems || h.snapshot != nil && needsHealthCheck(*h.snapshot, h.Code))
+	}) {
+		if customHost && o.verbose && (task == "status" || task == "discover") {
+			p.inventorySource(o)
+		}
+		return
+	}
+	if o.all && len(rows) > 1 {
+		p.text("For one inventory host, replace --fleet with --host NAME.")
 	}
 	p.followUp(o)
 }
 
-func (p printer) failedRequest(r fleet.Result) {
-	p.raw("")
+func (p printer) fleetHealthAdvice(hosts []displayedHost, task string) {
+	var checked, browser, agent bool
+	for _, h := range hosts {
+		if h.health == nil || len(h.health.Findings) == 0 || h.linuxRequired {
+			continue
+		}
+		checked = true
+		browser = browser || h.Role != "agent"
+		if !h.agentAdviceCovered() {
+			agent = true
+			break
+		}
+	}
+	if checked && task == "verify" {
+		p.text("Host checks only. Name an app to check its prepared files.")
+	}
+	switch {
+	case agent:
+		p.text("Also check browser sign-in and any authenticated Agent connection in Portainer.")
+	case browser:
+		p.text("Check Portainer browser sign-in separately.")
+	}
+}
+
+// Installed health reports carry findings, not an observed role. Never
+// rely on an expected Agent role alone, or let one host's advice cover
+// another host with an incomplete inventory or an older set of checks.
+func (h displayedHost) agentAdviceCovered() bool {
+	var inventory, advised bool
+	for _, f := range h.health.Findings {
+		switch {
+		case f.ID == "inventory.docker":
+			if f.Status != "passed" || f.Resource != h.Name {
+				return false
+			}
+			inventory = true
+		case strings.HasPrefix(f.ID, "docker."):
+			return false
+		case f.ID == "agent.management-connectivity":
+			if f.Status != "unverified" || !validArgument(f.Resource) || !validArgument(f.Message) {
+				return false
+			}
+			advised = true
+		}
+	}
+	return inventory && advised
+}
+
+func (p printer) failedRequest(r fleet.Result, o options) {
+	if o.args[0] == "plan" && r.PreviewFailure != nil {
+		p.previewProblem(o, r)
+		return
+	}
+	if o.args[0] == "apply" && strings.HasPrefix(r.Error, "apply outcome uncertain") {
+		p.unconfirmedApply(r.Name, o)
+		return
+	}
 	p.warn(r.Name + p.sep() + "Failed")
-	p.text(r.Error)
+	if strings.HasPrefix(r.Error, "unexpected ") {
+		p.text(explanation("Received an " + r.Error))
+		return
+	}
+	p.text(explanation(r.Error))
+}
+
+// A compact fleet can share host-wide passes. Keep separate reports for
+// resource checks, different evidence or an older CLI missing a check.
+func samePassedChecks(hosts []displayedHost) bool {
+	if len(hosts) < 2 || hosts[0].health == nil {
+		return false
+	}
+	first := hosts[0]
+	for _, h := range hosts {
+		if h.health == nil || h.priority != noProblems || len(h.health.Findings) != len(first.health.Findings) {
+			return false
+		}
+		for i, f := range h.health.Findings {
+			ref := first.health.Findings[i]
+			if f.Status != "passed" || f.Resource != h.Name || ref.Resource != first.Name ||
+				f.ID != "inventory.docker" && f.ID != "tailscale.connected" {
+				return false
+			}
+			f.Resource = ref.Resource
+			if f != ref {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // Shared statements cover all confirmed hosts below, never failed requests.
@@ -233,17 +376,23 @@ func (p printer) fleetSnapshots(hosts []displayedHost, o options) {
 	first := hosts[0].snapshot
 	tailscale := tailscaleGap(first.Tailscale)
 	sameTailscale := true
+	noDockerLists := true
 	m := first.Maintenance
 	sameMaintenance := m.Installed && m.TimerKnown && m.NextRunKnown &&
 		m.ServiceResult == "success" && m.ServiceState == "inactive" && len(m.Pending) == 0
 	for i, h := range hosts {
 		s := *h.snapshot
 		sameTailscale = sameTailscale && tailscaleGap(s.Tailscale) == tailscale
+		noDockerLists = noDockerLists && !s.Docker && len(s.Containers) == 0
 		sameMaintenance = sameMaintenance && !slices.Contains(s.Issues, "maintenance.partial") && reflect.DeepEqual(s.Maintenance, first.Maintenance)
-		gaps[i] = p.coverageGaps(s, p.width < 44)
+		gaps[i] = p.coverageGaps(s)
 		for _, gap := range gaps[i] {
 			affected[gap]++
 		}
+	}
+	if noDockerLists {
+		p.inventory(false, 0)
+		p.text("Check the Docker service and account access on each reported host.")
 	}
 	if sameTailscale {
 		p.tailscaleStatus(tailscale)
@@ -270,8 +419,10 @@ func (p printer) fleetSnapshots(hosts []displayedHost, o options) {
 			if s.Role == "unknown" {
 				p.warn("Role unknown. Expected " + h.Role + ".")
 			}
-			p.inventory(false, len(s.Containers))
-			p.dockerAdvice(o)
+			if !noDockerLists {
+				p.inventory(false, len(s.Containers))
+				p.dockerAdvice(o)
+			}
 		}
 		if !sameTailscale {
 			p.tailscaleStatus(tailscaleGap(s.Tailscale))
@@ -282,7 +433,7 @@ func (p printer) fleetSnapshots(hosts []displayedHost, o options) {
 			}
 		}
 		if o.args[0] == "discover" {
-			p.owners(s)
+			p.containers(s, false)
 		}
 		if !sameMaintenance {
 			p.maintenance(s, o)
@@ -305,6 +456,9 @@ func (p printer) fleetSummaries(hosts []displayedHost) {
 			last = b.ObservedAt
 		}
 		label := h.Name + p.sep() + b.Role
+		if h.Code == 2 {
+			label += p.sep() + "partial"
+		}
 		if b.CompleteDockerInventory {
 			label += p.sep() + containersSeen(b.Containers)
 		}
@@ -313,7 +467,8 @@ func (p printer) fleetSummaries(hosts []displayedHost) {
 			continue
 		}
 		p.title(label)
-		p.counts(briefCounts(*b))
+		p.counts(briefCounts(*b), checkOrder)
+		p.briefWarnings(*b)
 		if !b.CompleteDockerInventory {
 			p.inventory(false, b.Containers)
 		}

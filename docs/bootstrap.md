@@ -1,8 +1,10 @@
 # Bring up a new host
 
-Start with [`stacksmith setup`](#guided-server-setup). Choose to run Portainer here or [connect this host](#join-an-agent) to an existing Server. After a disconnect or CLI reinstall, run the same command to [find earlier work](release.md#verify-removal-and-reinstall). To inspect prerequisites separately, use the [readiness check](#check-server-readiness).
+Run [`stacksmith setup`](#guided-server-setup) on the Docker host. Choose to run Portainer here or [connect this host](#join-an-agent) to an existing Server. After a disconnect or CLI reinstall, use the same command to [find earlier work](#continue-setup).
 
-[Confirm that sudo selects the verified CLI](release.md#find-the-active-copy). Inspect existing installations with `sudo stacksmith status` and `sudo stacksmith doctor`. To keep managing one, [review adoption](operators.md#baseline-a-host). To repurpose a former Agent, [retire its legacy updater](../internal/maintenance/README.md#retire-a-legacy-updater) separately. Pausing or adopting it leaves the installation in place. Bootstrap never replaces it.
+For a new Server, you can [check prerequisites separately](#check-server-readiness). To inspect an existing host, start with `stacksmith status` and `stacksmith doctor` as your usual user. If private checks are incomplete, [confirm that sudo selects the verified CLI](release.md#find-the-active-copy) before repeating them with sudo. You can [record a baseline](operators.md#baseline-a-host) without changing who manages the services.
+
+To repurpose a former Agent, [retire its legacy updater](../internal/maintenance/README.md#retire-a-legacy-updater) separately. Pausing it or recording a baseline leaves the installation in place. Setup never replaces it.
 
 | Choose | Local Docker administration | HTTPS |
 | --- | --- | --- |
@@ -72,12 +74,17 @@ Setup can ask for sudo to finish checking the host. Signing in with sudo never a
 2. Choose browser devices by Tailscale name or number, separated by commas. For example, enter `fern,kite`. In a list of several devices, replace a rejected entry or type `-` to remove it. For a device missing from the list, independently verify and enter its individual Tailscale IPv4. A manual IP has no identity check. If you operate a restricted forward, read [separate management access](#separate-management-access) before entering `loopback`.
 3. In device mode, decide separately whether local processes can reach sign-in and the API for [backups and Server upgrades](../internal/recovery/README.md#operation-and-verification). Enter keeps access limited to status. Portainer requires authentication for administration.
 4. Wait for **(hidden)**. Enter a [Cloudflare token](#management-dns-and-credentials) or the absolute path of a protected root-owned file containing it. Existing valid inputs at the default paths are reused.
-5. Review the access list and certificate contact. Type a listed field to correct one answer. When creating new settings, type `peers` to grant joining Agents status access only. At either review, `details` shows the files or the full plan in place. At the first review, **y** saves private settings. Enter cancels. If all settings are present and current, setup skips this decision.
-6. Check the installation and access list. **y** approves installation. Enter keeps the plan for later.
+5. Review the access list and certificate contact. Type a listed field to correct one answer. When creating new settings, type `peers` to grant joining Agents status access only. Type `details` for the file paths and permissions. **y** saves the private settings without starting services. Enter cancels. If all settings are present and current, setup skips this decision.
+6. Check the installation and access list. Type `details` for the full plan. **y** approves installation. Enter keeps the plan for later.
 7. Generate a unique temporary password in your password manager. Use 20 to 64 printable ASCII characters without spaces, with at least eight different characters. Wait for **Temporary password for admin (hidden)**. Submitting it starts the final checks and installation. Enter with no password cancels before the plan is consumed.
 
-After a pause, run `stacksmith setup` on the same host. If installation already succeeded, [complete sign-in](#complete-sign-in) with the password you saved. Otherwise check what Stacksmith found.
+After installation, [sign in, change the password and verify your Docker host](#complete-sign-in).
 
+### Continue setup
+
+After a pause or [CLI reinstall](release.md#verify-removal-and-reinstall), run `stacksmith setup` on the same host. If it finds saved work, Stacksmith uses sudo to check the private records and local services. That check grants no access to Portainer and starts no services.
+
+- **Portainer or an Agent is already running.** Check the Server name. Answer **y** for one HTTPS status check without credentials. Enter skips contact. Services, ownership and settings stay in place either way. Sign in with your existing account and check the environment on **Home**. If you disconnected before [first sign-in](#complete-sign-in) or [Agent registration](#register-the-agent), finish that step.
 - **Settings without a recorded role.** Server and Combined share the same file. Choose **Server** for direct Docker access or **Combined** for access through a local Agent. Enter keeps the settings and quits. You still review the installation separately. If only a Cloudflare token remains and it was for apps on a standalone Agent, quit and restore the [Agent settings](#join-an-agent) first.
 - **A saved plan.** Setup rechecks the latest plan for the same role and default settings. For another settings file, check its path before allowing a recheck. Use `stacksmith resume` to choose a specific plan and `--verbose` for older records.
 - **An older expired review or a changed host.** Review the task again. New reviews have no decision deadline. If you used `--config`, use the same role and protected file again. Check [saved work](work.md) if you are unsure which file you selected.
@@ -90,7 +97,11 @@ Redirected input or output, `--json`, remote targets and custom paths cannot sta
 
 ### Other roles
 
-Run `stacksmith init` for a host check and a choice of roles. **Server** is the first option in `stacksmith setup`. **Combined** adds a separate local Agent for Docker access. **Filter** installs just the [Traefik socket filter](#filter-only-and-partial-failures). The filter does not take a settings file. You can also go straight to `stacksmith init combined --setup`. The explicit `stacksmith init server --setup` form remains available.
+Run `stacksmith init` for a host check and a choice of roles. If the summary omits findings, type `details` to read them without repeating the check. Enter leaves without selecting a role.
+
+- **Server** (`s`) gives Portainer direct Docker access. This is the first option in `stacksmith setup`. To go there directly, run `stacksmith init server --setup`.
+- **Combined** (`c`) adds a local Agent for Docker access. To go there directly, run `stacksmith init combined --setup`. [Register the Agent](#register-the-agent) once at `portainer_agent:9001`. Skip forwarding on this host.
+- **Filter** (`f`) installs just the [Traefik socket filter](#filter-only-and-partial-failures). It takes no settings file.
 
 ### Earlier versions
 
@@ -198,7 +209,7 @@ Protect the generated `core/.env` and backups as credentials. Transfer just the 
 
 ## Join an Agent
 
-Use Docker Engine 28 or later with storage at `/var/lib/docker` on the joining host. Plan a private connection from the Server to this Agent on TCP 9001. Keep it restricted to that Server.
+Use Docker Engine 28 or later with storage at `/var/lib/docker` on the joining host.
 
 Before sharing a secret, arrange a private route from the Server to this Agent on TCP 9001. Confirm who will register the Agent in Portainer. Separately, check that the joining host can read `GET https://admin.example.net/api/status` over trusted HTTPS without credentials. Use the reviewed Server name on TCP 443, even with a separate management listener. A new Server can allow the joining host's Tailscale IPv4 through `peers` in setup or `agentIPs` in [private settings](#server-or-combined). This grants only the status request. Keep the Agent out of `adminIPs`. If an existing Server denies the check, review the live status route with its administrator. Editing bootstrap settings alone leaves installed routes unchanged.
 

@@ -26,13 +26,37 @@ func TestServerSettingsWithoutAPlanRequireAFreshDockerChoice(t *testing.T) {
 		{"\n", "", back}, {"q\n", "", quit}, {"2", "", io.EOF},
 	} {
 		var out bytes.Buffer
-		g := simulatedTask(t, &out, "1\n", freshAnswer{"Docker on cedar?", "join\n2\n"}, freshAnswer{"Docker on cedar?", tc.input})
+		g := simulatedTask(t, &out, "1\n", freshAnswer{"Docker on cedar?", "join\n2\n"}, freshAnswer{"Choose 1 for Server", tc.input})
 		g.p.width = 44
 		role, err := g.savedServerRole("cedar")
 		text := strings.Join(strings.Fields(out.String()), " ")
 		if !errors.Is(err, tc.err) || role != tc.role || !strings.Contains(text, "Portainer gets direct Docker access") ||
-			!strings.Contains(text, "A local Agent gets Docker access") || !strings.Contains(text, "Enter keeps the settings") {
+			strings.Count(text, "A local Agent gets Docker access") != 1 || !strings.Contains(text, "Enter keeps the settings") {
 			t.Fatal(tc, role, err, text)
+		}
+	}
+}
+
+func TestSettingsCorrectionKeepsTheReviewAndDiscardsPastedApproval(t *testing.T) {
+	s := &base.Setup{Host: "cedar", Address: "100.64.0.1", Config: base.Config{Server: "admin.orchard.test", Email: "ops@orchard.test"}}
+	for _, verbose := range []bool{false, true} {
+		var out bytes.Buffer
+		g := simulatedTask(t, &out, "yes\n",
+			freshAnswer{"Save private settings", "details\nyes\n"},
+			freshAnswer{base.TokenFile, "typo\nyes\n"},
+			freshAnswer{"Save private settings", "email\n"})
+		g.defaults.verbose = verbose
+		g.p.width = 44
+		choice, err := g.settingsChoice(s, false, []string{"email", "access", "token"})
+		text := strings.Join(strings.Fields(out.String()), " ")
+		files := 1
+		if verbose {
+			files++ // one verbose display and one explicit request
+		}
+		if choice != "email" || err != nil || strings.Count(text, s.Config.Email) != 1 ||
+			strings.Count(text, "To edit,") != 1 || strings.Count(text, "Save private settings") != 3 ||
+			strings.Count(text, base.TokenFile) != files || strings.Contains(text, "Type details for file paths") == verbose {
+			t.Fatal(choice, err, out.String())
 		}
 	}
 }
@@ -128,12 +152,14 @@ func TestFirstHostAsksBeforeAnyServerChecks(t *testing.T) {
 			}
 			checked = true
 			return base.Readiness{Host: "compute", Checks: []base.ReadinessCheck{
-				{Status: "blocked", Resource: "Portainer data", Message: "Keep the existing volume."},
+				{ID: "docker.volume.data", Status: "blocked", Resource: "Portainer data", Message: "Keep the existing volume."},
 			}}, 2, nil
 		}
 		err := g.perform(o)
 		if !errors.Is(err, applyFailed) || !checked || !strings.Contains(strings.Join(strings.Fields(diag.String()), " "), "Keep the existing volume.") ||
-			!strings.Contains(diag.String(), "\nstacksmith status\n") || !strings.Contains(out.String(), "> ") {
+			strings.Contains(strings.Join(strings.Fields(out.String()), " "), "Checking this host") ||
+			!strings.Contains(diag.String(), "\nstacksmith status\n") || !strings.Contains(diag.String(), "\nstacksmith init server --setup\n") ||
+			strings.Contains(diag.String(), "\nstacksmith setup\n") || !strings.Contains(out.String(), "> ") {
 			t.Fatal(err, out.String(), diag.String())
 		}
 	}
@@ -171,6 +197,24 @@ func TestGuidedSetupRequiresExplicitLocalTerminal(t *testing.T) {
 		p.failure(options{args: []string{"plan", "init", role}}, base.ErrServerInputs)
 		if !strings.Contains(out.String(), "\nstacksmith init "+role+" --setup\n") {
 			t.Fatal(out.String())
+		}
+	}
+}
+
+func TestBlockedAgentSetupDoesNotOfferAServerOnlyCheck(t *testing.T) {
+	r := base.Readiness{Host: "cedar", Checks: []base.ReadinessCheck{
+		{ID: "docker.inventory", Status: "unchecked", Resource: "Docker inventory"},
+		{ID: "docker.labels", Status: "unchecked", Resource: "Traefik provider"},
+	}}
+	for role, retry := range map[string]string{"combined": "init combined --setup", "join": "join"} {
+		for _, verbose := range []bool{false, true} {
+			var out bytes.Buffer
+			g := guide{diag: printer{out: &out, width: 44}, defaults: options{firstHost: true, verbose: verbose}}
+			if !g.setupBlocked(r.Err(), role) || !strings.HasSuffix(out.String(), "\nstacksmith "+retry+"\n") ||
+				strings.Contains(out.String(), "init server") || strings.Contains(out.String(), "stacksmith setup") ||
+				strings.Contains(out.String(), "Traefik provider") != verbose {
+				t.Fatal(role, verbose, out.String())
+			}
 		}
 	}
 }

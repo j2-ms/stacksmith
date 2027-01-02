@@ -46,25 +46,55 @@ func (e inventoryError) Error() string {
 
 func (p printer) inventoryFailure(e inventoryError) {
 	p.text(e.problem)
-	if safeInventoryPath(e.path) {
-		p.raw(e.path)
+	// Show the selected file once, in the offline check when possible.
+	file := func(check string) {
+		if !safeInventoryPath(e.path) {
+			return
+		}
+		if check == "" || p.guided {
+			p.raw(e.path)
+		} else {
+			p.next(check, "stacksmith", "inventory", "check", "--inventory", e.path)
+		}
 	}
 	switch e.problem {
 	case "Inventory file not found":
-		p.text("Check the path or create a private fleet file. By default Stacksmith looks for fleet.yml in the current directory.")
+		file("")
+		if e.path == defaultInventory {
+			p.text("Use --inventory FILE if your inventory is outside the current directory.")
+		} else {
+			p.text("Check the selected --inventory path.")
+		}
 	case "Inventory access denied", "Could not read inventory":
-		p.text("Check the file and read access with its owner. Keep the file private.")
+		file("")
+		p.text("Check read access with the file owner. Keep the file private.")
+		return
 	case "Unknown inventory host":
-		p.text("For --host use the exact Linux hostname under hosts. The SSH login or destination belongs in address.")
+		p.text("Use the exact hostname under hosts for --host. Put the SSH login in address.")
+		if safeInventoryPath(e.path) {
+			file("List inventory names without connecting")
+			return
+		}
 	case "Invalid v1 fleet inventory":
-		p.text("Check the schema, hostnames, unique SSH addresses and roles. Keep the existing file while checking a proposal.")
+		file("")
+		p.text("Check the format, hostnames, unique SSH addresses and roles. Keep the original inventory.")
 	default:
-		p.text("Check the selected file and hostnames before continuing.")
+		file("Check the selected file without connecting")
+		return
 	}
-	p.next("See a private example and how to check it offline", "stacksmith", "inventory", "--help")
-	if safeInventoryPath(e.path) && e.problem != "Inventory file not found" {
-		p.next("After reviewing the file, validate it without connecting", "stacksmith", "inventory", "check", "--inventory", e.path)
+	if e.path == "" {
+		// Brief hides both the selected path and custom executable paths.
+		p.briefNext("See an example", "stacksmith", "inventory", "--help")
+		return
 	}
+	p.next("See an example and check the file offline", "stacksmith", "inventory", "--help")
+}
+
+func hostCount(n int) string {
+	if n == 1 {
+		return "1 host"
+	}
+	return fmt.Sprintf("%d hosts", n)
 }
 
 func (p printer) checkedInventory(inv fleet.Inventory, o options) {
@@ -72,7 +102,7 @@ func (p printer) checkedInventory(inv fleet.Inventory, o options) {
 	if safeInventoryPath(o.inventory) {
 		p.raw(o.inventory)
 	}
-	p.text(fmt.Sprintf("Entries%s%d. No connections made.", p.sep(), len(inv.Hosts)))
+	p.text(hostCount(len(inv.Hosts)) + ". No connections made.")
 	for _, name := range slices.Sorted(maps.Keys(inv.Hosts)) {
 		h := inv.Hosts[name]
 		p.field(name, h.Role)
@@ -83,7 +113,7 @@ func (p printer) checkedInventory(inv fleet.Inventory, o options) {
 			}
 		}
 	}
-	p.text("Confirm each address, host key and Portainer role independently before using this file.")
+	p.text("Verify SSH addresses, host keys and Portainer roles independently.")
 }
 
 func readInventory(path string) (fleet.Inventory, error) {
@@ -127,7 +157,9 @@ func (o options) selectedInventory(ctx context.Context) (selection fleet.Invento
 		return fleet.Inventory{}, inventoryError{"Unknown inventory host", o.inventory}
 	}
 	if !brief && safeInventoryPath(o.inventory) {
-		progress.Report(ctx, "Inventory "+o.inventory+" for "+o.scope(len(inv.Hosts)))
+		// Name the file with the result or next command, including when
+		// progress isn't visible or the connection fails.
+		progress.Report(ctx, "Checking inventory for "+o.scope(len(inv.Hosts)))
 	}
 	if ctx.Err() != nil {
 		return fleet.Inventory{}, ctx.Err()
@@ -140,6 +172,12 @@ func (o options) selectedInventory(ctx context.Context) (selection fleet.Invento
 		return fleet.Inventory{}, inventoryError{"The inventory changed. No connection started. Check the selected hosts", o.inventory}
 	}
 	return inv, nil
+}
+
+func (p printer) inventorySource(o options) {
+	if len(o.args) > 0 && o.args[0] != "brief" && safeInventoryPath(o.inventory) {
+		p.raw("Inventory: " + o.inventory)
+	}
 }
 
 func (o options) scope(total int) string {
@@ -181,19 +219,24 @@ func (p printer) inventoryResult(inv fleet.Inventory, o options, code int, diag 
 }
 
 func (p printer) exportAdvice(coverage fleet.Coverage, o options, code int) {
+	if (o.host != "" || o.all) && o.verbose && o.inventory != defaultInventory {
+		p.inventorySource(o)
+	}
 	if coverage.Issue != "" {
-		p.warn("Observation only. This result cannot be used as a fleet inventory.")
+		p.warn("Cannot use this result as a fleet inventory. Keep the original file.")
 		switch coverage.Issue {
 		case "linux-required":
 			p.text("Run export on the Linux host or use --host NAME with a private inventory and an installed CLI.")
 		case "docker-unavailable":
-			p.text("Docker inventory unavailable. Have an administrator check Docker access on the Linux host.")
+			p.text("Could not confirm a complete Docker inventory. Have an administrator check Docker access on the Linux host.")
 		case "role-unknown":
-			p.text("Role unknown. Confirm Portainer Server or Agent is installed. An empty host has no role to export.")
+			p.text("Role unknown. Confirm Portainer Server or Agent is installed.")
 		default:
 			p.text("Check the hostname, SSH address, role and project names.")
 		}
-		p.next("See how to create a private inventory", "stacksmith", "inventory", "--help")
+		if coverage.Issue == "invalid-inventory" {
+			p.next("See a valid inventory", "stacksmith", "inventory", "--help")
+		}
 		return
 	}
 	if o.host != "" {
@@ -219,8 +262,8 @@ func (p printer) exportAdvice(coverage fleet.Coverage, o options, code int) {
 	}
 	if o.coverage {
 		p.text("Save this report privately. Only its inventory field can be used as a fleet file.")
-	} else if code == 2 || o.host != "" {
-		p.text("Use export --coverage on the next check to save coverage alongside the inventory.")
+	} else if code == 2 || len(coverage.Unselected) != 0 {
+		p.text("Add --coverage to save the checked scope with the inventory.")
 	}
 }
 

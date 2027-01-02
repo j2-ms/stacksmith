@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -11,6 +12,37 @@ import (
 	"github.com/j2-ms/stacksmith/internal/plan"
 	"github.com/j2-ms/stacksmith/internal/progress"
 )
+
+const temporaryPassword = "Generate a temporary password in your password manager. Use 20 to 64 printable ASCII characters without spaces. Include at least eight distinct characters."
+
+// A fresh, local command expresses intent only for an ordinary, verified
+// stable replacement. Neither a saved request, a preview nor sudo can stand
+// in for that command. The controller checks the scope again under lock.
+type verifiedUpdate struct{ plan.Plan }
+
+func (g *guide) installRequested(o options, x plan.Plan) error {
+	r := x.Request
+	if !g.local || !g.direct || !o.interactive || !o.offerDecision() ||
+		!slices.Equal(o.args, []string{"update", "cli"}) || o.tag != "" || o.commit != "" || o.candidate ||
+		!plan.ValidID.MatchString(g.binding) || !x.Matches(x.ID) || !x.Current(time.Now()) ||
+		r.Action != "update" || r.Target != "cli" || !r.PublishedStable || r.Candidate {
+		g.diag.warn("Cannot confirm the requested update. Nothing installed.")
+		return applyFailed
+	}
+	// No input is requested. Check the originating terminal again after the
+	// download in case it disappeared while the release was being verified.
+	var notice bytes.Buffer
+	p := g.p
+	p.out = &notice
+	p.text("Updating Stacksmith from " + version + " to " + r.Tag + ". Services stay up.")
+	if _, err := notice.WriteTo(g.p.out); err != nil || g.fresh == nil || g.fresh() != nil || g.ctx.Err() != nil {
+		g.diag.warn("Update interrupted before installation. Check saved work on this host.")
+		return applyFailed
+	}
+	install := *g
+	install.reviewed = &x
+	return install.perform(options{args: []string{"apply"}, id: x.ID, requestedUpdate: true, verbose: o.verbose})
+}
 
 // A direct, explicit preview always stops after saving the plan. A guided task
 // uses the same planner but supplies its own decision after the review.
@@ -92,7 +124,7 @@ func decisionPrompt(x plan.Plan) (question, word string) {
 			return "Check the saved baselines on " + host + "?", ""
 		}
 		if r.Target == "" || r.Target == "all" {
-			return "Record baselines for all recognized components on " + host + "?", ""
+			return "Save the new baselines on " + host + "?", ""
 		}
 		return "Record a baseline for " + r.Target + " on " + host + "?", ""
 	case "prepare":
@@ -133,7 +165,7 @@ func (g *guide) readDecision(view *bytes.Buffer) (string, error) {
 
 func (g *guide) review(x plan.Plan) error {
 	if now := time.Now(); !x.Matches(x.ID) || !x.Current(now) {
-		g.diag.warn("This plan is invalid or expired. Review a new plan before continuing.")
+		g.diag.warn("This review is invalid or expired. Run the original command again.")
 		return applyFailed
 	}
 	if x.Request.Config != "" && !validArgument(x.Request.Config) {
@@ -166,29 +198,23 @@ func (g *guide) review(x plan.Plan) error {
 	p := g.p
 	p.guided, p.out = true, &buf
 	install := x.Request.Action == "init" && (x.Request.Target == "server" || x.Request.Target == "combined") || x.Request.Action == "join"
-	lines := x.Impact.Review()
-	full := g.defaults.verbose || !install && len(lines) == 0
-	switch {
-	case full:
-		p.review(x, options{})
-	case install:
-		p.installReview(x)
-	default:
-		p.shortReview(x, lines)
-	}
+	full := p.proposal(x, g.defaults)
 	for {
-		if full {
+		// Show the available choices once. On a typo repeat just the
+		// question and the exact action required, never the preceding lesson.
+		if buf.Len() != 0 {
 			p.raw("")
-		} else {
-			p.text("Type details for the full review.")
-		}
-		if install {
-			if x.Request.Action == "init" && g.local {
-				p.text("After yes, set a temporary admin password.")
+			if !full {
+				p.text("Type details for the full review.")
 			}
-			p.text("Enter keeps the settings for later.")
-		} else {
-			p.text("Press Enter to decide later.")
+			if install {
+				if x.Request.Action == "init" && g.local {
+					p.text("After yes, set a temporary admin password.")
+				}
+				p.text("Enter keeps the review for later.")
+			} else {
+				p.text("Press Enter to decide later.")
+			}
 		}
 		if word == "" {
 			p.title(question + " [y/N]")
@@ -200,9 +226,9 @@ func (g *guide) review(x plan.Plan) error {
 		answer := strings.ToLower(s)
 		if err != nil || answer == "" || answer == "n" || answer == "no" {
 			if install {
-				g.p.text("Settings saved on " + x.Host + ". No services started.")
+				g.p.text("Kept the review on " + x.Host + ". No services started.")
 			} else {
-				g.p.text("Saved the review for " + taskName(x.Request.Action, x.Request.Target) + " on " + x.Host + ". No change started.")
+				g.p.text("Saved the review. No change started.")
 			}
 			if !x.Current(time.Now()) {
 				g.p.text("The review expired. Run the original command to start again.")
@@ -219,21 +245,20 @@ func (g *guide) review(x plan.Plan) error {
 		// Reading details, correcting an answer and approving all use
 		// the same review. Never carry an answer forward.
 		if now := time.Now(); !x.Matches(x.ID) || !x.Current(now) {
-			g.diag.warn("This plan changed or expired. The change has not started. Review a new plan.")
+			g.diag.warn("This review changed or expired. Nothing started. Run the original command again.")
 			return applyFailed
 		}
 		if answer == "details" {
-			p.review(x, options{})
+			p.evidence(x)
 			full = true
 			continue
 		}
-		full = false
 		if word == "" && answer != "y" && answer != "yes" {
 			g.diag.warn("Answer y for yes or n for no. Enter means no.")
 			continue
 		}
 		if word != "" && s != word {
-			g.diag.warn("Type " + word + " or press Enter to decide later.")
+			g.diag.warn("That did not match. Enter saves this for later.")
 			continue
 		}
 		// The answer never supplies the target or ID. Apply reloads and
@@ -260,38 +285,34 @@ func (g *guide) continueLater(r plan.Request) {
 }
 
 func (g *guide) applyReviewed(x plan.Plan) error {
+	selected := *g
+	selected.reviewed = &x
 	args := []string{"apply", "--plan", x.ID}
 	if x.Request.Action == "uninstall" && x.Request.Target == "purge" {
 		args = append(args, "--erase", x.Host)
 	}
 	if !g.local || x.Request.Action != "init" || x.Request.Target != "server" && x.Request.Target != "combined" {
 		if !g.defaults.verbose {
-			phase := "Starting " + taskName(x.Request.Action, x.Request.Target)
-			switch {
-			case x.Request.Action == "upgrade":
-				phase = "Rechecking the selected service images"
-			case x.Request.Action == "update" && x.Request.Target == "cli":
-				phase = "Verifying the release and preparing offline recovery"
-			case x.Request.Action == "backup":
-				phase = "Creating and verifying the encrypted backup"
+			switch x.Request.Action {
+			case "upgrade":
+				progress.Step(g.ctx, "Rechecking the selected service images")
+			case "backup":
+				progress.Step(g.ctx, "Creating the encrypted backup")
 			}
-			progress.Step(g.ctx, phase)
 		}
-		return g.task(args)
+		return selected.task(args)
 	}
 	g.p.raw("")
 	g.p.title("First sign-in as admin")
-	g.p.text("Generate a temporary password in your password manager. Use 20 to 64 printable ASCII characters without spaces. Include at least eight distinct characters.")
+	g.p.text(temporaryPassword)
 	g.p.text("Portainer reads it from a private file at startup. Change it after signing in.")
-	g.p.text("Enter cancels installation and keeps the settings.")
+	g.p.text("Enter cancels installation and keeps the review.")
 	for {
 		// Never normalize the password. A pasted space must be rejected
 		// here rather than silently changing what the operator will type.
 		value, err := navigation(g.hiddenInput("Temporary password for admin"))
 		if err != nil || value == "" {
-			g.p.text("Installation has not started. Settings saved.")
-			g.continueLater(x.Request)
-			return err
+			return g.stopBeforePassword(x.Request, err)
 		}
 		password := []byte(value)
 		ctx, err := base.WithFirstPassword(g.ctx, x.ID, password)
@@ -303,10 +324,25 @@ func (g *guide) applyReviewed(x plan.Plan) error {
 		defer clear(password)
 		// Do not carry a private answer into a correction, a later review
 		// or another action in a longer session.
-		selected := *g
 		selected.ctx = ctx
 		return selected.task(args)
 	}
+}
+
+func (g *guide) stopBeforePassword(r plan.Request, err error) error {
+	if errors.Is(err, errTerminalRestore) {
+		g.diag.warn(errTerminalRestore.Error())
+	} else if errors.Is(err, errHiddenUnavailable) {
+		g.diag.warn(explanation(errHiddenUnavailable.Error()))
+	}
+	g.p.text("Installation has not started. The review is saved.")
+	g.continueLater(r)
+	if err != nil && !errors.Is(err, quit) && !errors.Is(err, back) {
+		// The result above is final. Never print an input error or the
+		// generic interruption message after a private prompt.
+		return applyFailed
+	}
+	return err
 }
 
 func canReselect(r plan.Request) bool {
@@ -322,9 +358,7 @@ func (p printer) installReview(x plan.Plan) {
 		title = "Connect to " + x.Request.Target
 	}
 	p.title(x.Host + p.sep() + title)
-	if x.Request.Config != "" {
-		p.raw(x.Request.Config)
-	}
+	p.planSources(x.Request.Config, nil)
 	p.setupLines(x.Impact.Changes)
 	if len(x.Impact.Preserves) > 0 {
 		p.text("Unchanged" + p.sep() + strings.Join(x.Impact.Preserves, ", ") + ".")
@@ -341,15 +375,15 @@ func (g *guide) afterChange(x control.Receipt, o options) error {
 	var buf bytes.Buffer
 	p := g.p
 	p.out = &buf
-	// Each receipt includes the follow-up command before returning to the shell.
 	p.guided = false
-	if x.Status != "applied" || o.verbose {
-		p.receipt(x, o)
+	if step != nil && !step.verified && x.Status == "applied" {
+		p.backupReceipt(x, o.verbose, false)
 	} else {
-		p.success(x, o)
+		p.receipt(x, o)
 	}
 	if _, err := buf.WriteTo(g.p.out); err != nil {
-		g.diag.warn("Could not display the result. Check the host and operation journal. Do not repeat the change.")
+		g.diag.warn("Could not display the result. Do not repeat the change.")
+		g.diag.checkOutcome(x, o.id)
 		return applyFailed
 	}
 	if x.Status != "applied" {

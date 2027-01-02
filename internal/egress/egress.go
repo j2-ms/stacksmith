@@ -33,6 +33,10 @@ const fileMode = 0440
 const network = "stacksmith_iron_clients"
 const container = "stacksmith_iron_proxy"
 
+var ErrAccountMissing = errors.New("create the dedicated stacksmith-iron system user and matching private group first")
+
+var ErrAccountMismatch = errors.New("expected a non-root stacksmith-iron user with matching private group")
+
 //go:embed policy.yaml
 var initialPolicy []byte
 
@@ -56,27 +60,27 @@ func (c Change) FollowUp() FollowUp {
 	if c.Target == "verify" {
 		return FollowUp{Probe: c.Probe}
 	}
-	outcome := "Created the Iron Proxy files. Keep an encrypted backup of the full directory."
+	outcome := "Created the Iron Proxy files. Keep an encrypted backup of the directory."
 	if c.Existing != "" {
-		outcome = "Checked the existing Iron Proxy files. The certificate authority and policy are unchanged."
+		outcome = "Iron Proxy files verified. Certificate authority and policy unchanged."
 	}
 	return FollowUp{Deployment: []string{
-		outcome, "Deployment stays in Portainer. Check the container user mapping before using these settings.",
+		outcome, "Check the container user and group before deploying in Portainer.",
 		"IRON_PROXY_CONFIG_DIR=" + root, fmt.Sprintf("IRON_PROXY_UID=%d", c.UID), fmt.Sprintf("IRON_PROXY_GID=%d", c.GID),
-		"Once the proxy is healthy, review the test destinations", "sudo stacksmith egress verify --plan",
+		"When the proxy is healthy, review the test destinations", "sudo stacksmith egress verify --plan",
 	}}
 }
 
 func identity() (int, int, error) {
 	u, e := user.Lookup(account)
 	if e != nil {
-		return 0, 0, errors.New("create the dedicated stacksmith-iron system user and matching private group first")
+		return 0, 0, ErrAccountMissing
 	}
 	uid, e1 := strconv.Atoi(u.Uid)
 	gid, e2 := strconv.Atoi(u.Gid)
 	group, e3 := user.LookupGroup(account)
 	if e1 != nil || e2 != nil || e3 != nil || group.Gid != u.Gid || uid <= 0 || gid <= 0 {
-		return 0, 0, errors.New("expected a non-root stacksmith-iron user with matching private group")
+		return 0, 0, ErrAccountMismatch
 	}
 	return uid, gid, nil
 }
@@ -154,7 +158,8 @@ func (c Change) impact() plan.Impact {
 		"Expect HTTP 200 from https://" + c.Probe.Host + c.Probe.Allowed,
 		"Expect HTTP 403 from https://" + c.Probe.Host + c.Probe.Denied}
 	i.Verification = append(i.Verification, "Check proxy health and network membership. Test each client's isolation separately.")
-	return i.WithReview(append(i.Changes, "No policy or trust changes. Client isolation needs a separate test.")...)
+	lines := append(i.Changes, "No policy or trust changes. Client isolation needs a separate test.")
+	return i.WithReviewChecks(lines, []string{i.Verification[0], "Check proxy health and network membership."})
 }
 
 func Apply(ctx context.Context, c Change) error {

@@ -53,19 +53,39 @@ type Impact struct {
 type review struct {
 	digest   string
 	lines    []string
+	checks   []string
 	complete bool
 }
 
 func (i Impact) WithReview(lines ...string) Impact {
-	i.review = &review{digest: Digest(i), lines: slices.Clone(lines)}
+	return i.WithReviewChecks(lines, i.Verification)
+}
+
+// WithReviewChecks selects the checks that add information to the short
+// review. The entire verification record remains available in details.
+func (i Impact) WithReviewChecks(lines, checks []string) Impact {
+	i.review = &review{digest: Digest(i), lines: slices.Clone(lines), checks: slices.Clone(checks)}
 	return i
+}
+
+func (i Impact) ReviewChecks() []string {
+	if i.review == nil || i.review.digest != Digest(i) {
+		return slices.Clone(i.Verification)
+	}
+	return slices.Clone(i.review.checks)
 }
 
 // WithResult records the planner's positive evidence that this local task
 // is already complete. Empty changes alone never skip a decision. An
 // interactive check may finish here without writing an unused approval.
 func (i Impact) WithResult(lines ...string) Impact {
-	i = i.WithReview(lines...)
+	return i.WithResultChecks(lines, i.Verification)
+}
+
+// WithResultChecks records what was actually checked when no replacement
+// is needed. Keep instructions for a future change out of that result.
+func (i Impact) WithResultChecks(lines, checks []string) Impact {
+	i = i.WithReviewChecks(lines, checks)
 	i.review.complete = len(i.Changes) == 0 && len(i.Restarts) == 0 && !i.BackupRequired
 	return i
 }

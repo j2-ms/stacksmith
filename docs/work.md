@@ -22,16 +22,32 @@ If you saved more than one review for the same role and destination with
 the default settings, `setup` offers the latest one. Run `stacksmith resume`
 to compare earlier choices or open a different review.
 
-In `resume`, select a number to open a task. Type `view 2` to inspect the
-second record and return to the list. Your numbers stay bound to the
-original entries. Enter stops. Your system may ask for sudo access to
-read these private records. Keep paths, identifiers and approvals private.
+In `resume`, type `view 2` to inspect the second record without rechecking
+it. Type `list` to see the same numbers again. Each number stays bound to
+the original record. Enter stops. Use `stacksmith resume --verbose` to
+include older records and times down to the second.
+
+When a preview confirms that nothing needs changing, it appears in
+**History**. Repeated checks of the same app and catalogue revision can
+share a row. The lowest number in the row is the latest check. An older
+**applied** entry records when a change actually ran.
+
+Opening a check shows the earlier observation without reopening files,
+contacting services or asking you to start work. For prepared files use
+the displayed `verify APP` command to check the current catalogue. A
+routine CLI update can proceed without asking about a completed check.
+After the update, `work ID` still shows what the check found. The
+earlier review is superseded and cannot be used to start a change.
+Pending changes and uncertain outcomes still need attention.
+
+Your system may ask for sudo access to read these private records.
+Keep paths, identifiers and approvals private.
 
 ## Resume an unused plan
 
-1. Confirm the host and original settings. Type `details` to see the full review. Answer **y** to recheck it. This can contact services or download signed files. The change still needs a separate decision.
-2. Take the time you need. For a change, check the effects and recovery, then answer the question if authorized. Enter keeps your choices for later. A local Server installation asks for a temporary password in private. Enter without a password cancels.
-3. Stacksmith checks everything again under the host lock. A changed executable, device, input, host or effect can require a new review. An unavailable service can time out. A required backup still needs to match and be recent. Neither condition sets a time limit for your decision.
+1. Check the host and task. Enter its number to recheck it. Local checks start immediately. Before checking another service, downloading signed files or reopening selected settings or catalogues, Stacksmith explains what it needs and asks first. At that question, `details` shows the saved review.
+2. Review the current effects and recovery. Type `details` for the full plan. Only approve the change if authorized. Enter keeps your choices for later. A local Server installation asks for a temporary password in private. Enter without a password cancels.
+3. Stacksmith checks the plan again under the host lock. A changed executable, device, input, host or effect can require a new review. An unavailable service can time out. A required backup still needs to match and be recent. Neither condition sets a time limit for your decision.
 
 A **plan** records the proposed change and the original observations. It
 gives no permission to act. **Approval** lets Stacksmith attempt that
@@ -41,11 +57,16 @@ independent evidence of both approval and outcome.
 An administrator can read recent records with `sudo stacksmith work`.
 The list includes all unused and uncertain items plus up to ten other
 recent items. Use `--verbose` to include older history, times and full
-IDs. In a private Bash session, inspect the original effects and receipts.
+IDs. Looking up one record shows the full effects before a pending
+decision. For attempted changes it shows the outcome. Add `--verbose`
+for the original review and recorded times. A check that found no change
+shows what was verified at the time, even with `--verbose`. To inspect
+all recorded effects for that check, use `sudo stacksmith work ID --json`
+in private. To look up a record by its full ID in Bash, run
 
 ```bash
 sudo stacksmith work --verbose
-read -r -p 'Full review ID ' id && sudo stacksmith work "$id"
+read -r -p 'Full review ID ' id && sudo stacksmith work "$id" --verbose
 ```
 
 These reads never start a change. To abandon the selected unused review
@@ -72,7 +93,7 @@ Stacksmith compares the saved plan, its `.used` marker and the operation journal
 | `superseded` | The journal shows a new operation on these resources, a CLI update or a removal. An earlier review format can also require a fresh review. Check the latest outcome and review the task again. |
 | `discarded` | This review was withdrawn without starting it. The original settings remain available. |
 | `applied` | The marker and both receipts agree. Verify the actual result on the host. |
-| `failed` | The plan is consumed. **The host may have changed.** Check which steps finished. If `uninstall all` stopped before deleting the CLI, [check the retired services and retained data](uninstall.md#if-the-cli-stays-after-service-retirement). Resolve the cause before reviewing a fresh plan. |
+| `failed` | The plan is consumed. **The host may have changed.** Check which steps finished. If `uninstall all` stopped before deleting the CLI, [check what survived](uninstall.md#if-the-cli-stays-after-service-retirement). Erasure may already have removed data. Resolve the cause before reviewing a fresh plan. |
 | `uncertain` | A record is missing, damaged or inconsistent, or a consumed plan has no final receipt. Stop, preserve the evidence and check the host and journal. Never replay the ID. |
 
 An absent state directory can mean a fresh installation or moved or lost records. If you expected work here, locate that state before continuing. If an operation holds the lock, check who is working on this host. For an interrupted CLI replacement or removal, [check the installed file without running it](release.md#check-the-installed-file).
@@ -85,7 +106,13 @@ sudo stacksmith work removal
 
 Run `sudo stacksmith work removal` for a read-only check. The report separates known blockers, unavailable evidence and callers you must review with their owners. It checks saved work, rollout progress, the installed CLI, filter and observer dependencies, and maintenance journals. An ordinary unused review does not block removal. An open Agent rollout review belongs to the coordinator. Finish or withdraw the batch there, then discard the unused host review before replacing or removing the CLI. Check [removal choices and retained data](uninstall.md) before proceeding. A missing receipt needs [independent reconciliation](release.md#reconcile-interrupted-work-before-removal).
 
-`stacksmith uninstall cli` checks the same dependencies. After moving any external callers, answer **y** to review removal. Enter at this first question exits without saving anything. Record the digest and ID off-host, then type `remove` to remove the CLI or press Enter to defer. Use `stacksmith resume` to return to an ordinary removal. An unresolved earlier outcome needs [independent reconciliation](release.md#reconcile-interrupted-work-before-removal) and can block resumption.
+`stacksmith uninstall cli` checks the same dependencies and saves a review.
+Hand off external callers before removal. Type `details` to read the full
+review and keep the digest and ID off-host. Type `remove` to remove the CLI
+or press Enter to defer. In `stacksmith resume`, selecting that review checks
+dependencies again before asking for `remove`. An unresolved earlier outcome
+needs [independent reconciliation](release.md#reconcile-interrupted-work-before-removal)
+and can block resumption.
 
 Hand off fleet calls, external jobs and custom services even when local checks pass. A [removal preview and approval](release.md#uninstall-the-cli) still require their own checks.
 
@@ -105,10 +132,15 @@ after a rollback, a later operation on the same resources or a CLI
 replacement or removal invalidates earlier reviews. Check the result
 before requesting a fresh decision. **Never auto-retry.**
 
+An explicit preview still returns the complete v2 plan even when no change
+was needed. Its status in `work --json` remains `unused` until it is used,
+discarded or superseded. Only the private local copy can carry the extra
+observation bound to the plan's fingerprint. It grants no permission.
+Without that evidence, even a plan with an empty change list stays open.
 
 For `work`, add `--json` for one private v1 document. The optional `items[].expires` is absent for v2 previews. Exit 1 means the request failed or was refused. Exit 2 means incomplete evidence or a removal blocker. Exit 0 reports a completed check. Inspect `items[].status` even on exit 0, since a confirmed `failed` receipt is a known outcome. The `state` field distinguishes `present`, `absent` and `unavailable` at the expected location.
 
-On a failed receipt, `items[].stoppedBefore` can identify a step Stacksmith never attempted. `dispatch` means no host action started. `rename` means the CLI replacement stopped before swapping files. A recovery copy may exist. `unlink` means removal stopped before deleting the CLI. For `uninstall all`, that stop confirms service retirement with data retained. If the field is absent, including on older failures, check the outcome on the host. Never replay a consumed ID.
+On a failed receipt, `items[].stoppedBefore` can identify a step Stacksmith never attempted. `dispatch` means the reviewed operation did not start. For a CLI update, the recovery tool or its records may already have changed. [Check offline recovery](release.md#interruption-and-rollback) before continuing. `rename` means the CLI replacement stopped before swapping files. A recovery copy may exist. `unlink` means removal stopped before deleting the CLI. For `uninstall all` without `--purge`, that stop confirms service retirement with data retained. With `--purge`, [check the independent record and remaining resources](uninstall.md#check-a-disconnect-without-stacksmith) even if the CLI is still installed. If the field is absent, including on older failures, check the outcome on the host. Never replay a consumed ID.
 
 On a detailed `upgrade` record, `items[].components` lists each verified outcome in execution order. An earlier service can have changed even if a later one failed. Keep the originals and backup, check the service health and [follow the recovery guidance](../internal/maintenance/README.md#upgrade-this-host). Never infer that an absent component list means all services are current.
 

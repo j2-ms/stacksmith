@@ -36,6 +36,16 @@ func (r *Readiness) add(id, resource, status, message string) {
 	r.Checks = append(r.Checks, ReadinessCheck{id, resource, status, message})
 }
 
+// ReadinessError retains each check for the terminal while keeping the
+// original failure description and classification for other callers.
+type ReadinessError struct {
+	Report Readiness
+	cause  progress.Failure
+}
+
+func (e *ReadinessError) Error() string { return e.cause.Error() }
+func (e *ReadinessError) Unwrap() error { return e.cause }
+
 // Err returns only fixed descriptions and validated addresses. Apply can
 // safely include these in diagnostics without exposing subprocess output.
 func (r Readiness) Err() error {
@@ -49,7 +59,7 @@ func (r Readiness) Err() error {
 		}
 	}
 	if len(issues) != 0 {
-		return progress.Failure(strings.Join(issues, ". ") + ".")
+		return &ReadinessError{Report: r, cause: progress.Failure(strings.Join(issues, ". ") + ".")}
 	}
 	return nil
 }
@@ -57,10 +67,11 @@ func (r Readiness) Err() error {
 // CheckServer does not read bootstrap settings or credentials, take the host
 // lock, create private state or stage a plan.
 func CheckServer(ctx context.Context) (Readiness, error) {
-	return checkRoleReadiness(ctx, "server")
+	defer progress.Wait(ctx, "Checking this host for Portainer and Traefik")()
+	return checkRoleReadiness(ctx, Change{Target: "server"})
 }
 
-func checkRoleReadiness(ctx context.Context, role string) (Readiness, error) {
+func checkRoleReadiness(ctx context.Context, c Change) (Readiness, error) {
 	if runtime.GOOS != "linux" {
 		return Readiness{}, errors.New("Check Server readiness locally on the Linux host.")
 	}
@@ -68,7 +79,7 @@ func checkRoleReadiness(ctx context.Context, role string) (Readiness, error) {
 	if err != nil {
 		return Readiness{}, err
 	}
-	r := checkHost(ctx, s, Change{Target: role})
+	r := checkHost(ctx, s, c)
 	return r, ctx.Err()
 }
 

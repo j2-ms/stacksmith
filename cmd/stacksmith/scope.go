@@ -14,9 +14,29 @@ import (
 	"github.com/j2-ms/stacksmith/internal/plan"
 )
 
+var (
+	errSchedule           = errors.New("For the schedule and last run, use stacksmith maintenance on the host or stacksmith status for a report. Actions are install, enable, disable and update.")
+	errResumeTerminal     = errors.New("Use stacksmith resume in a terminal on the original Linux host. For scripts, read saved work there with sudo stacksmith work --json.")
+	errDiscardID          = errors.New("Use work discard with the full 64-character ID from work --verbose.")
+	errApplyID            = errors.New("apply requires the full 64-character plan ID")
+	errApplyUsage         = errors.New("expected apply --plan <id> on one host")
+	errMissingTask        = errors.New("Name the task. Use init with --config or catalog with --catalog.")
+	errComponentOrder     = errors.New("--component follows adopt")
+	errReconciledID       = errors.New("supply each reconciled full plan ID exactly once")
+	errLocalLicenses      = errors.New("licenses accepts only --json")
+	errInventorySelection = errors.New("select --host or --fleet with --inventory")
+	errPlanOnly           = errors.New("--plan requires a host change")
+	errRemotePrepare      = errors.New("Preview remote file preparation with prepare APP --host NAME --catalog PATH --plan. Use the catalogue path on that Linux host.")
+	errRemoteChange       = errors.New("unsupported remote operation")
+	errRemoteSearch       = errors.New("unsupported remote argument")
+	errSearchHelp         = errors.New("Choose a search term that works on the selected host.")
+	errFleetChange        = errors.New("use an explicit host for changes")
+	errRolloutScope       = errors.New("use rollout start:<canary>, status, next, approve:<id>, discard:<id> or resume with --inventory")
+)
+
 func terminalRequired(command string) error {
 	if command == "resume" {
-		return errors.New("Use stacksmith resume in a terminal on the original Linux host. For scripts, read saved work there with sudo stacksmith work --json.")
+		return errResumeTerminal
 	}
 	return errors.New("Use catalog in a terminal. For scripts, use catalog list or catalog search TERM.")
 }
@@ -42,7 +62,10 @@ func (o *options) validateScope(args []string) error {
 		return err
 	}
 	if cmd == "work" && target == "discard" && (len(args) != 3 || !plan.ValidID.MatchString(args[2])) {
-		return errors.New("Use work discard with the full 64-character ID from work --verbose.")
+		return errDiscardID
+	}
+	if slices.Equal(args, []string{"maintenance", "update", "server"}) {
+		return errSchedule
 	}
 	if len(args) > 2 && !(cmd == "work" && target == "discard") && cmd != "catalog" && cmd != "secrets" && cmd != "update" {
 		return errors.New("Unexpected extra arguments. Check the command and target.")
@@ -66,13 +89,13 @@ func (o *options) validateScope(args []string) error {
 		if target != "check" || o.host != "" || o.all {
 			return errors.New("Use inventory check --inventory FILE to validate one file locally. This check never connects to a host.")
 		}
-	case "status", "discover", "export", "brief":
+	case "status", "discover", "export", "brief", "doctor":
 		if target != "" {
 			return errors.New("Choose a destination with --host NAME or omit it to check this host.")
 		}
 	case "version":
 		if target != "" || o.host != "" || o.all {
-			return errors.New("Version shows this copy of Stacksmith. Use stacksmith --version without a target.")
+			return errors.New("Version shows this copy of Stacksmith. Use stacksmith -v without a target.")
 		}
 	case "rollout":
 		if err := rolloutAction(target); err != nil {
@@ -95,7 +118,7 @@ func (o *options) validateScope(args []string) error {
 			break // choose a local schedule action interactively
 		}
 		if !maintenance.ValidTarget(target) {
-			return errors.New("Choose maintenance install, enable, disable or update. To check the schedule, use status on the host.")
+			return errSchedule
 		}
 	case "join":
 		if target == "" && (o.preview || o.args[0] == "plan" || o.host != "" || o.all) || target != "" && !base.ValidServer(target) {
@@ -125,10 +148,13 @@ func (o *options) validateScope(args []string) error {
 		return nil
 	}
 	if cmd == "prepare" && !o.preview && o.args[0] != "plan" {
-		return errors.New("Preview remote file preparation with prepare APP --host NAME --catalog PATH --plan. Use the catalogue path on that Linux host.")
+		return errRemotePrepare
 	}
 	if err := o.remotePaths(); err != nil {
 		return err
+	}
+	if cmd == "catalog" && target == "search" && !fleet.ValidArgument(args[2]) {
+		return errRemoteSearch
 	}
 	// The SSH transport recognizes the command by its first word. Keep
 	// option/value pairs and the relative order of catalogue roots intact.
@@ -150,15 +176,16 @@ func (o *options) validateScope(args []string) error {
 	return nil
 }
 
+func safeRemotePath(value string) bool {
+	return path.IsAbs(value) && path.Clean(value) == value && fleet.ValidArgument(value)
+}
+
 func (o options) remotePaths() error {
-	valid := func(value string) bool {
-		return path.IsAbs(value) && path.Clean(value) == value && fleet.ValidArgument(value)
-	}
-	if o.config != "" && !valid(o.config) {
+	if o.config != "" && !safeRemotePath(o.config) {
 		return errors.New("Use a clean absolute Linux path without spaces for --config on the remote host.")
 	}
 	for _, root := range o.roots {
-		if !valid(root) {
+		if !safeRemotePath(root) {
 			return errors.New("Use a clean absolute Linux path without spaces for --catalog on the remote host.")
 		}
 	}

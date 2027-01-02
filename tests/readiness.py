@@ -79,7 +79,7 @@ case "$0 $*" in
   "/usr/bin/tailscale status --json --peers=false") cat status ;;
   "/usr/bin/tailscale status --json") if [ -f peers ]; then cat peers; else cat status; fi ;;
   "/usr/bin/tailscale serve status --json") cat serve ;;
-  "/usr/bin/docker compose version") echo "Docker Compose version v2.40.0" ;;
+  "/usr/bin/docker compose version") test ! -f no-compose; echo "Docker Compose version v2.40.0" ;;
   "/usr/bin/docker ps -aq --filter label=traefik.enable") cat labels ;;
   "/usr/bin/docker volume ls --format {{.Name}}") cat volumes ;;
   "/usr/bin/docker network ls --format {{.Name}}") cat networks ;;
@@ -254,6 +254,27 @@ sys.exit(1)
                 self.assertNotIn("sudo", text)
         self.assertEqual(len(calls.read_text().splitlines()), 1)
 
+        # On a return visit the operator already asked to find saved work.
+        # Explain the local check and pass only setup to sudo. A refused
+        # request must leave both private files and the service state alone.
+        self.write_inputs()
+        before = {path: path.stat().st_ino for path in ROOT.iterdir()}
+        with terminal([CLI, "setup"], env, 44, uid=uid) as term:
+            term.finish(1)
+            text = " ".join(term.transcript[term.stdout].decode().split())
+            for part in ("sudo", socket.gethostname(), "saved work"):
+                self.assertIn(part, text)
+            self.assertNotIn("> ", text)
+            self.assertNotIn(PRIVATE, text)
+        self.assertEqual(before, {path: path.stat().st_ino for path in ROOT.iterdir()})
+        self.assertFalse(STATE.exists())
+        args = ["setup", "--ascii"]
+        binding = [socket.gethostname(), installation, "direct", "-", args]
+        identity = hashlib.sha256(json.dumps(binding, separators=(",", ":")).encode()).hexdigest()
+        check = [str(CLI), "--local-task", "direct", identity, "-", *args]
+        self.assertEqual([json.loads(line) for line in calls.read_text().splitlines()],
+                         [["--", *protected], ["--", *check]])
+
     def check(self, code=0):
         result = self.run_cli("init", "server", "--check", "--json", code=code)
         report = json.loads(result.stdout)
@@ -271,9 +292,16 @@ sys.exit(1)
         self.assertEqual({k for k in checks if k.startswith("host.")}, {
             "host.tailscale.80", "host.tailscale.443", "host.secondary.80",
             "host.secondary.443", "host.health.8082"})
-        result = self.run_cli("init", "server", "--check", "--verbose")
-        for name in [*VOLUMES, NETWORK, "127.0.0.2:8082", IP + ":443", "No plan saved"]:
-            self.assertIn(name, result.stdout)
+        record = runpy.run_path("/fixture/terminal.py")["record_session"]
+        for flags in ((), ("--verbose",)):
+            result = self.run_cli("init", "server", "--check", *flags)
+            self.assertIn("No plan saved", result.stdout)
+            self.assertIn("stacksmith init server --setup", result.stdout)
+            self.assertNotIn("stacksmith setup", result.stdout)
+            for name in [*VOLUMES, NETWORK, "127.0.0.2:8082", IP + ":443"]:
+                self.assertEqual(name in result.stdout, bool(flags))
+            record("init server --check, clear" + (" --verbose" if flags else ""), "pipe", 0,
+                   result.stdout, result.stderr, PRIVATE)
         self.assertFalse(ROOT.exists() or STATE.exists())
 
     def test_all_name_and_listener_conflicts_without_containers(self):
@@ -285,9 +313,35 @@ sys.exit(1)
                 "docker.volume." + VOLUMES[0], "docker.volume." + VOLUMES[1],
                 "docker.network." + NETWORK, "host.tailscale.80", "host.tailscale.443",
                 "host.secondary.443", "host.health.8082"})
-            result = self.run_cli("init", "server", "--check", code=2)
-            for name in [*VOLUMES, NETWORK, "127.0.0.2:8082", IP + ":443", IP + ":80"]:
-                self.assertIn(name, result.stdout)
+            helpers = runpy.run_path("/fixture/terminal.py")
+            terminal = helpers["Terminal"]
+            env = {"TERM": "dumb", "PATH": "/usr/local/bin:/usr/bin:/bin"}
+            for flags in ((), ("--verbose",)):
+                label = " --verbose" if flags else ""
+                result = self.run_cli("init", "server", "--check", *flags, code=2)
+                self.assertEqual("Docker container inventory" in result.stdout, bool(flags))
+                self.assertNotIn("stacksmith setup", result.stdout)
+                helpers["record_session"]("init server --check, conflicts" + label, "pipe", 2,
+                                          result.stdout, result.stderr, PRIVATE)
+                with terminal([CLI, "init", *flags], env, 44) as term:
+                    first = term.question()
+                    self.assertEqual("Type details" in first, not flags)
+                    self.assertNotIn("Combined", first)
+                    (MOCK / "inventory-called").unlink()
+                    if flags:
+                        all_findings = first
+                    else:
+                        term.send("details\n")
+                        all_findings = term.question()
+                    for text in (all_findings, " ".join(result.stdout.split())):
+                        for name in [*VOLUMES, NETWORK, "127.0.0.2:8082", IP + ":443", IP + ":80",
+                                     "Identify the owner", "Preserve it and confirm its owner"]:
+                            self.assertEqual(text.count(name), 1, text)
+                    self.assertNotIn("Combined", all_findings)
+                    self.assertFalse((MOCK / "inventory-called").exists())
+                    term.send("\n")
+                    term.finish()
+                    term.record("init, only the filter available" + label, PRIVATE)
             # Doctor remains a health check, without readiness conflicts.
             self.assertIn("init server --check", self.run_cli("doctor").stdout)
             self.assertFalse(ROOT.exists() or STATE.exists())

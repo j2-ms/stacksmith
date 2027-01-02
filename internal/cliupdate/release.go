@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -49,12 +50,15 @@ func WithSelection(ctx context.Context, digest string) context.Context {
 
 func (c Change) checkSelection(ctx context.Context) error {
 	if expected, _ := ctx.Value(selectionKey{}).(string); expected != "" && expected != plan.Digest(c) {
-		return errors.New("The installed copy or the published release changed. Check the version again before updating.")
+		return errors.New("The installed copy or the published release changed. Review the new selection before updating.")
 	}
 	return nil
 }
 
 var (
+	// Even an interrupted recovery setup can leave a new helper installed.
+	ErrRecoverySetup = errors.New("The CLI was not replaced. The recovery tool or its records may have changed.")
+
 	// ErrInstallation names only the expected path, never the path of an
 	// unexpected executable or a private filesystem diagnostic.
 	ErrInstallation = errors.New("Cannot confirm the protected installation at " + binary + ". Check which copy runs. The file and its parent directories must be owned by root and writable only by root.")
@@ -128,19 +132,40 @@ type Change struct {
 	Trial                   *Trial `json:",omitempty"`
 	payload                 []byte
 	reviewID                string
+	helperVerified          bool
 	needsRecoveryTool       bool
 	previousTool            string
 }
 
-// The original first-update instructions pin the helper from 08ab1d0d.
-// Trust only the bytes reviewed with that guide and the running updater's
-// own embedded copy. Never accept a name, version or proposed release alone.
-const originalTool = "4e9b766893f7e73aa8f0e04e9d0124f636c4eb03b85f7fc6015d57971c75a520"
+// Routine reports whether the installed updater verified exactly the newer
+// stable release selected before sudo, with no additional installation. A
+// saved plan, a digest from the command line or a short review cannot confer
+// this property. Only Plan populates the verified payload and helper state.
+func (c Change) Routine(ctx context.Context) bool {
+	selected, _ := ctx.Value(selectionKey{}).(string)
+	if !c.helperVerified || selected == "" || c.Trial != nil || c.PinnedReleaseID != "" || c.needsRecoveryTool || c.previousTool != "" ||
+		c.ReleaseID == "" || !reviewed.MatchString(c.TagObject) ||
+		Validate(c.Tag, c.Commit) != nil || ValidateTag(c.Current) != nil || compareVersions(c.Tag, c.Current) <= 0 ||
+		!plan.ValidID.MatchString(c.Before) || !plan.ValidID.MatchString(c.After) || c.After == c.Before ||
+		!plan.ValidID.MatchString(c.Manifest) || len(c.payload) == 0 {
+		return false
+	}
+	// Compare the same fields available to the initial unprivileged check.
+	c.After, c.Manifest = "", ""
+	return c.checkSelection(ctx) == nil
+}
+
+// Trust the original bridge from 08ab1d0d, the exact helper shipped in
+// v0.7.0 and the running updater's own copy. A name or version is not enough.
+const (
+	originalTool = "4e9b766893f7e73aa8f0e04e9d0124f636c4eb03b85f7fc6015d57971c75a520"
+	v070Tool     = "417041d7dc90a57e5301e9e178744a82628e6caabfd3209c74df205d4d7fd8ca"
+)
 
 func embeddedTool() string { return fmt.Sprintf("%x", sha256.Sum256(scripts.Recovery)) }
 
 func KnownRecoveryTool(digest string) bool {
-	return digest == originalTool || digest == embeddedTool()
+	return digest == originalTool || digest == v070Tool || digest == embeddedTool()
 }
 
 // Bind a trial to one installation, even across a byte-identical reinstall.
@@ -173,6 +198,20 @@ func (c *Change) selectStable(result []byte) error {
 	return nil
 }
 
+// InstallsRecoveryTool includes a verified replacement of an older tool.
+func (c Change) InstallsRecoveryTool() bool { return c.needsRecoveryTool }
+
+// AddsRecoveryTool reports a newly required installation, only when
+// everything else in the list of proposed changes still matches.
+func (c Change) AddsRecoveryTool(earlier plan.Impact) bool {
+	if !c.needsRecoveryTool {
+		return false
+	}
+	c.needsRecoveryTool = false
+	c.previousTool = ""
+	return slices.Equal(c.Impact().Changes, earlier.Changes)
+}
+
 func (c Change) Previous() string { return binary + ".previous-" + c.Before }
 
 func (c Change) Impact() plan.Impact {
@@ -186,20 +225,25 @@ func (c Change) Impact() plan.Impact {
 	}
 	changes := []string{fmt.Sprintf("Replace %s with %s for Linux %s", c.Current, c.Tag, runtime.GOARCH),
 		binary, policy}
+	var callers []string
 	if c.Trial != nil || c.ReleaseID == "" {
 		release := "this version"
 		if c.Trial != nil {
 			release = "the candidate"
 		}
-		changes = append(changes, "The Docker filter, observer and other jobs use "+release+" on their next CLI call.")
+		callers = append(callers, "The Docker filter, observer and other jobs use "+release+" on their next CLI call.")
 		if c.Trial == nil && ValidateTag(c.Tag) == nil && compareVersions(c.Tag, "v0.6.0") <= 0 {
 			// This preview alone writes v2, even on an otherwise empty host.
-			changes = append(changes, c.Tag+" cannot read the v2 review saved for this change.")
+			callers = append(callers, c.Tag+" cannot read the v2 review saved for this change.")
 			if c.Tag == "v0.5.0" || c.Tag == "v0.6.0" {
-				changes = append(changes, "Saved work will report uncertainty and block first-update preparation.")
+				callers = append(callers, "Saved work will report uncertainty and block first-update preparation.")
 			}
-			changes = append(changes, "Keep the records. Use a compatible CLI to manage saved work.")
+			callers = append(callers, "Keep the records. Use a compatible CLI to manage saved work.")
 		}
+		if c.Trial == nil && (c.Tag == "v0.7.0" || c.Tag == "v0.7.1") {
+			callers = append(callers, c.Tag+" does not recognize this recovery tool. It will block future CLI updates and erasure. Keep the tool for offline restore.")
+		}
+		changes = append(changes, callers...)
 		changes = append(changes,
 			"Confirm that the previous CLI can still read your settings and data. A rollback only restores the executable.",
 			"After a disconnect, check this host offline", "sudo stacksmith-recover")
@@ -225,7 +269,7 @@ func (c Change) Impact() plan.Impact {
 		Restarts:     []string{},
 		Downtime:     "None. Running processes keep their original executable.",
 		Recovery:     "Check offline after a disconnect\nsudo stacksmith-recover\nA separate decision can restore " + c.Current + " from " + c.Previous(),
-		Verification: []string{"Re-verify both binaries and the exact signed checksum list", "Check offline recovery and the previous CLI before replacement", "Confirm " + c.Tag + " at the installed path and review fresh plans for pending work"},
+		Verification: []string{"Re-verify both binaries and the exact signed checksum list", "Check offline recovery and the previous CLI before replacement", "Check the installed file and version " + c.Tag + ". Starting this update retires earlier CLI previews."},
 	}
 	if c.Trial != nil {
 		impact.Downtime = "Running processes keep their version. If the candidate cannot start, new CLI calls fail."
@@ -240,21 +284,36 @@ func (c Change) Impact() plan.Impact {
 		}
 	}
 	if c.needsRecoveryTool {
-		impact.Recovery = "Keep this full review privately off-host. The recovery tool can check this update after approval.\n" + impact.Recovery
+		impact.Recovery = "A private copy of this review is saved separately. The recovery tool can check this update after installation.\n" + impact.Recovery
+	} else {
+		impact.Recovery = "For a private copy before updating\nsudo stacksmith-recover export\n" + impact.Recovery
+	}
+	if !plan.ValidID.MatchString(c.Before) || !plan.ValidID.MatchString(c.After) {
 		return impact
 	}
-	impact.Recovery = "For a private off-host copy before approval\nsudo stacksmith-recover export\n" + impact.Recovery
-	if c.Trial == nil && c.ReleaseID != "" && plan.ValidID.MatchString(c.Before) && plan.ValidID.MatchString(c.After) {
-		// The full, exportable review is saved before this decision. It
-		// stays available without a running CLI, network or terminal history.
-		impact = impact.WithReview(
-			"Signed stable release verified.",
-			"Only the CLI changes. Services stay up.",
-			"Finish pending work first. Other saved changes will need a new review.",
-			"I'll keep "+c.Current+" for offline recovery.",
-			"For a private copy before approval", "sudo stacksmith-recover export",
-			"After a disconnect", "sudo stacksmith-recover",
-		)
+	// Give the operator the actual choice first. The complete bound evidence
+	// is kept in both review files, including when the helper is absent.
+	var lines []string
+	if c.Trial != nil || c.ReleaseID == "" {
+		lines = append(lines, policy, "Source commit", c.Commit)
+		if c.Trial != nil {
+			lines = append(lines, "New CLI calls, including the Docker filter and observer, will use the candidate. If it fails to start, those calls fail too.",
+				"The publisher declares compatibility with "+c.Current+". Confirm the older CLI can still read your settings and data.")
+		} else {
+			lines = append(lines, callers...)
+			lines = append(lines, "Check that both versions can read your settings and data.")
+		}
+		lines = append(lines, "Rollback restores only the executable.")
 	}
+	switch {
+	case !c.needsRecoveryTool:
+		lines = append(lines, "Keeps the previous CLI for offline recovery.")
+	case c.previousTool == "":
+		lines = append(lines, "Also install stacksmith-recover for offline checks and rollback. Keeps the previous CLI.")
+	default:
+		lines = append(lines, "Also replace stacksmith-recover. Keeps both previous versions and can still check earlier updates.")
+	}
+	lines = append(lines, "Services stay up. Settings and data stay in place.", "After a disconnect", "sudo stacksmith-recover")
+	impact = impact.WithReview(lines...)
 	return impact
 }

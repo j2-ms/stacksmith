@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"errors"
-	"fmt"
 	"os"
 	"slices"
 	"strings"
@@ -12,54 +11,207 @@ import (
 	"github.com/j2-ms/stacksmith/internal/discovery"
 )
 
+const (
+	dockerAccessAdvice    = "Check that Docker is running and its local socket is accessible."
+	tailscaleAccessAdvice = "Check Tailscale access and its IPv4 address."
+	serveAdvice           = "Check Tailscale Serve on this host."
+	healthListenerCheck   = "ss -ltnp 'sport = :8082'"
+)
+
+func readinessAdvice(check base.ReadinessCheck) string {
+	if check.Status == "unchecked" {
+		switch check.ID {
+		case "docker.inventory":
+			return dockerAccessAdvice
+		case "tailscale":
+			return tailscaleAccessAdvice
+		case "tailscale.serve":
+			if check.Message == "Confirm Serve status on this host" {
+				return serveAdvice
+			}
+		}
+	}
+	return check.Message
+}
+
+func healthPortBlocked(check base.ReadinessCheck) bool {
+	return check.ID == "host.health.8082" && check.Status == "blocked" && check.Resource == "Host TCP 127.0.0.2:8082"
+}
+
+func readinessResource(check base.ReadinessCheck) string {
+	if healthPortBlocked(check) {
+		return strings.TrimPrefix(check.Resource, "Host ") + " for Traefik health checks"
+	}
+	return check.Resource
+}
+
 func (p printer) readinessSummary(r base.Readiness) (blocked, unchecked int) {
 	counts := map[string]int{}
 	for _, check := range r.Checks {
 		counts[check.Status]++
 	}
 	p.title(r.Host + p.sep() + "Server readiness")
-	p.text(fmt.Sprintf("%d blocked, %d unchecked, %d clear", counts["blocked"], counts["unchecked"], counts["clear"]))
+	if len(r.Checks) > 0 && counts["clear"] == len(r.Checks) {
+		p.text("Local checks passed.")
+	} else {
+		p.counts(counts, []string{"blocked", "unchecked", "clear"})
+	}
 	return counts["blocked"], counts["unchecked"]
 }
 
 func (p printer) readinessChecks(r base.Readiness, verbose bool) {
-	for _, status := range []string{"blocked", "unchecked", "clear"} {
-		if status == "clear" && !verbose {
-			continue
-		}
-		for _, check := range r.Checks {
-			if check.Status != status {
-				continue
+	p.readinessFindings(r, !verbose, "")
+	if !verbose {
+		return
+	}
+	started := false
+	for _, check := range r.Checks {
+		if check.Status == "clear" {
+			if !started {
+				p.heading("Clear")
+				started = true
 			}
-			if status == "clear" {
-				p.text("Clear" + p.sep() + check.Resource)
-				continue
-			}
-			p.raw("")
-			p.warn(status + p.sep() + check.Resource)
-			p.text(strings.TrimSuffix(check.Message, ".") + ".")
+			p.text(check.Resource)
 		}
 	}
-	p.raw("")
+}
+
+func (p printer) readinessFindings(r base.Readiness, compact bool, role string) {
+	for _, group := range []struct{ status, title string }{
+		{"blocked", "Blocked"}, {"unchecked", "Could not verify"},
+	} {
+		var checks []base.ReadinessCheck
+		for _, check := range r.Checks {
+			if check.Status == group.status {
+				check.Message = readinessAdvice(check)
+				checks = append(checks, check)
+			}
+		}
+		if len(checks) == 0 {
+			continue
+		}
+		p.heading(group.title)
+		all := len(checks)
+		if group.status == "unchecked" {
+			checks = uncheckedPrerequisites(checks, r.Address, compact)
+		}
+		p.readinessGroup(checks, len(checks) < all)
+		// Beside a single conflict the command is unambiguous. With
+		// several ports, keep it under its own heading in the details.
+		if compact && !p.guided && len(checks) == 1 && healthPortBlocked(checks[0]) {
+			p.raw(healthListenerCheck)
+		}
+		if len(checks) < all {
+			p.raw("")
+			// Only the Server has a separate read-only check. Combined
+			// and Agent setup also check the local Agent requirements.
+			if role == "server" {
+				p.text("Review local Server checks without setup")
+				p.shell("stacksmith init server --check --verbose")
+			} else {
+				p.text("--verbose lists each unchecked resource.")
+			}
+		}
+	}
+	if !compact && !p.guided && slices.ContainsFunc(r.Checks, healthPortBlocked) {
+		// A wildcard or dual-stack listener can block this bind too.
+		p.heading("Find what blocks the Traefik health check")
+		p.raw(healthListenerCheck)
+		p.text("Look for 127.0.0.2 or a wildcard address. If the owner is unclear, ask the host administrator.")
+	}
+}
+
+// Give each remedy once, in discovery order, even when two affected
+// ports have an unrelated check between them.
+func (p printer) readinessGroup(checks []base.ReadinessCheck, brief bool) {
+	var actions []string
+	resources := map[string][]string{}
+	for _, check := range checks {
+		if brief {
+			// These instructions already name the prerequisite.
+			switch check.ID {
+			case "docker.inventory", "tailscale", "tailscale.serve", "docker.compose":
+				p.text(explanation(check.Message))
+				continue
+			}
+		}
+		if _, seen := resources[check.Message]; !seen {
+			actions = append(actions, check.Message)
+		}
+		resources[check.Message] = append(resources[check.Message], readinessResource(check))
+	}
+	for i, action := range actions {
+		if i > 0 || brief {
+			p.raw("")
+		}
+		if action == serveAdvice {
+			p.text(serveAdvice)
+			p.raw("tailscale serve status")
+			continue
+		}
+		for _, resource := range resources[action] {
+			p.text(resource)
+		}
+		if action == "" {
+			continue
+		}
+		if len(resources[action]) > 1 && action != dockerAccessAdvice && action != tailscaleAccessAdvice {
+			p.field("For each", explanation(action))
+		} else {
+			p.text(explanation(action))
+		}
+	}
+}
+
+// The caller supplies only unchecked resources, never an occupied port
+// or name collision. Keep each dependent resource with its first remedy
+// in the full report, and give only the remedy in the compact report.
+func uncheckedPrerequisites(checks []base.ReadinessCheck, address string, compact bool) []base.ReadinessCheck {
+	needDocker := slices.ContainsFunc(checks, func(c base.ReadinessCheck) bool { return c.ID == "docker.inventory" })
+	needAddress := address == "" && slices.ContainsFunc(checks, func(c base.ReadinessCheck) bool { return c.ID == "tailscale" })
+	out := checks[:0]
+	for _, c := range checks {
+		switch {
+		case needDocker && (c.ID == "docker.labels" || strings.HasPrefix(c.ID, "docker.volume.") || strings.HasPrefix(c.ID, "docker.network.")):
+			if compact {
+				continue
+			}
+			if c.ID == "docker.labels" {
+				c.Resource += " (container labels)"
+			}
+			c.Message = dockerAccessAdvice
+		case needAddress && strings.HasPrefix(c.ID, "host.tailscale."):
+			if compact {
+				continue
+			}
+			c.Message = tailscaleAccessAdvice
+		}
+		out = append(out, c)
+	}
+	return out
 }
 
 func (p printer) readiness(r base.Readiness, verbose bool) {
 	p.readinessSummary(r)
-	p.readinessChecks(r, verbose)
-	clear := r.Err() == nil
-	if clear {
-		p.text("Local checks passed. Reserved Docker names are available. Traefik can bind TCP 80, 443 and 8082 on the required addresses.")
-		p.text("No resources reserved. Point the Portainer hostname at " + r.Address + ".")
-	} else if canSetUpServer(r) {
-		p.text("Some resources are unchecked. Setup can check again with sudo before asking for private settings.")
+	if verbose {
+		p.readinessChecks(r, true)
 	} else {
-		p.text("Preserve existing resources. Resolve the findings before setup.")
+		p.readinessFindings(r, true, "server")
 	}
+	if r.Err() == nil {
+		if !verbose {
+			p.text("The required Docker names and TCP ports 80, 443 and 8082 are available.")
+		}
+		p.text("Nothing reserved. No plan saved.")
+		p.next("When the Portainer hostname resolves to "+r.Address+", start setup", installedCLI, "init", "server", "--setup")
+		return
+	}
+	p.raw("")
 	p.text("No plan saved. No services started.")
-	if clear {
-		p.next("Once DNS resolves here, choose to run Portainer on this host", installedCLI, "setup")
-	} else if canSetUpServer(r) {
-		p.next("To recheck, choose to run Portainer on this host", installedCLI, "setup")
+	if canSetUpServer(r) {
+		p.next("Recheck with sudo during Server setup", installedCLI, "init", "server", "--setup")
+	} else {
+		p.text("Preserve existing resources. Resolve these issues before setup.")
 	}
 }
 
@@ -87,20 +239,27 @@ func canSetUpServer(r base.Readiness) bool {
 	return len(r.Checks) > 0
 }
 
-func (g *guide) stopSetup(r base.Readiness) error {
+func (g *guide) stopSetup(r base.Readiness, serverSelected bool) error {
+	if !g.defaults.verbose && os.Geteuid() != 0 {
+		r.Checks = slices.DeleteFunc(slices.Clone(r.Checks), func(c base.ReadinessCheck) bool { return c.Status == "unchecked" })
+	}
+	if serverSelected {
+		// The operator chose the local Server. Keep that choice on retry.
+		// The protected setup still rechecks the host and all private inputs.
+		g.setupFindings(r, "server")
+		g.retrySetup("server")
+		return applyFailed
+	}
 	diag := g.diag
 	diag.guided = false
-	if g.defaults.verbose {
-		diag.readiness(r, true)
-	} else {
-		diag.title(r.Host + diag.sep() + "Before setup")
-		if os.Geteuid() != 0 {
-			r.Checks = slices.DeleteFunc(slices.Clone(r.Checks), func(c base.ReadinessCheck) bool { return c.Status == "unchecked" })
-		}
-		diag.readinessChecks(r, false)
-		diag.next("After resolving these findings, continue with", installedCLI, "setup")
+	diag.title(r.Host + diag.sep() + "Before setup")
+	diag.readinessFindings(r, !g.defaults.verbose, "server")
+	retry := []string{installedCLI, "init"}
+	if g.defaults.config != "" {
+		retry = append(retry, "--config", g.defaults.config)
 	}
-	diag.next("If you already run Portainer, inspect this host", installedCLI, "status")
+	diag.next("After resolving the blockers, continue with", retry...)
+	diag.next("Already running Portainer? Check this host", installedCLI, "status")
 	return applyFailed
 }
 
@@ -114,41 +273,51 @@ func (g *guide) firstUse(o options) error {
 		return err
 	}
 	for {
-		var view bytes.Buffer
-		p := g.p
-		p.out = &view
-		p.title("How do you want to manage Docker on " + host + "?")
-		p.raw("")
-		p.text("1. Run Portainer here. Open it over HTTPS.")
-		p.text("2. Connect to Portainer elsewhere. Install only the Agent here.")
-		p.raw("")
-		p.title("Choose 1 or 2. Enter quits.")
-		choice, err := g.readDecision(&view)
+		agent, err := g.chooseAgent(host)
 		if err != nil {
 			return err
 		}
 		task := o
-		switch strings.ToLower(choice) {
-		case "":
-			return quit
-		case "1", "server":
-			g.p.text("Checking this host for Portainer and Traefik.")
+		if agent {
+			task.args, task.setup = []string{"join"}, false
+		} else {
 			// A privileged ReadSetup already performs the full check.
 			if !g.local || os.Geteuid() != 0 || o.verbose {
 				if err := g.firstHostCheck(); err != nil {
 					return g.taskError(o, err)
 				}
 			}
-		case "2", "agent":
-			task.args, task.setup = []string{"join"}, false
-		default:
-			g.diag.warn("Choose 1 to run Portainer or 2 to connect this host.")
-			continue
 		}
 		if err := g.perform(task); !errors.Is(err, changeGoal) {
 			return err
 		}
 		g.p.text("Nothing saved. No services started.")
+	}
+}
+
+func (g *guide) chooseAgent(host string) (bool, error) {
+	var view bytes.Buffer
+	p := g.p
+	p.out = &view
+	p.title("How do you want to manage Docker on " + host + "?")
+	p.raw("")
+	p.text("1. Run Portainer here. Open it over HTTPS.")
+	p.text("2. Connect to Portainer elsewhere. Install only the Agent here.")
+	p.heading("Choose 1 or 2. Enter quits.")
+	for {
+		choice, err := g.readDecision(&view)
+		if err != nil {
+			return false, err
+		}
+		switch strings.ToLower(choice) {
+		case "":
+			return false, quit
+		case "1", "server":
+			return false, nil
+		case "2", "agent":
+			return true, nil
+		}
+		p.title("Choose 1 to run Portainer or 2 to connect this host. Enter quits.")
 	}
 }
 
@@ -158,7 +327,7 @@ func (g *guide) firstHostCheck() error {
 		return err
 	}
 	if !canSetUpServer(r) {
-		return g.stopSetup(r)
+		return g.stopSetup(r, true)
 	}
 	if g.defaults.verbose {
 		g.p.readinessSummary(r)
@@ -170,13 +339,13 @@ func (g *guide) firstHostCheck() error {
 // Always check with the current account first. Viewing findings, reading
 // help and backing out of this screen never require private settings.
 func (g *guide) chooseSetup() ([]string, error) {
-	r, err := g.checkServer()
-	if err != nil {
-		return nil, err
-	}
 	path := g.defaults.config
 	if path != "" && !safeAbsolutePath(path) {
 		return nil, errors.New("Choose a clean absolute path to the private settings file.")
+	}
+	r, err := g.checkServer()
+	if err != nil {
+		return nil, err
 	}
 	clear := r.Err() == nil
 	// The independent filter can coexist with an existing Server, but it
@@ -186,7 +355,7 @@ func (g *guide) chooseSetup() ([]string, error) {
 	})
 	canSetup := canSetUpServer(r)
 	if !canSetup && !filter {
-		return nil, g.stopSetup(r)
+		return nil, g.stopSetup(r, false)
 	}
 	narrow := g.p.width < 44
 	blocked, unchecked := g.p.readinessSummary(r)
@@ -199,44 +368,51 @@ func (g *guide) chooseSetup() ([]string, error) {
 		}
 		for _, finding := range r.Checks {
 			if finding.Status == status {
-				g.p.warn(finding.Resource)
+				g.p.warn(readinessResource(finding))
 				if !narrow {
-					g.p.text(finding.Message)
+					g.p.text(explanation(readinessAdvice(finding)))
 				}
 				break
 			}
 		}
 	}
-	if clear {
-		g.p.text("Local checks passed.")
+	if clear && !g.defaults.verbose {
 		g.p.text("Tailscale IPv4 " + r.Address)
 	}
-	g.p.text("No plan saved.")
-	for {
+	if canSetup {
+		if unchecked > 0 {
+			g.p.text("Setup uses sudo.")
+		}
+		if path != "" {
+			g.p.text("Selected settings")
+			g.p.raw(path)
+		}
+	} else {
+		g.p.warn("Resolve the findings before Server setup.")
+	}
+	details := !g.defaults.verbose && (blocked+unchecked > 1 || narrow && !clear)
+	showRoles := func() {
+		g.p.raw("")
 		if canSetup {
-			if unchecked > 0 {
-				g.p.text("Setup repeats checks as administrator.")
-			}
-			if path == "" {
-				g.p.text("Review settings first. Decide on services separately.")
-			} else {
-				g.p.text("Selected settings")
-				g.p.raw(path)
-			}
 			if narrow {
-				g.p.text("Server manages Docker")
-				g.p.text("Combined uses a local Agent for Docker")
+				g.p.text("Server (s) gives Portainer direct Docker access.")
+				g.p.text("Combined (c) uses a local Agent for Docker access.")
 			} else {
 				g.p.text("Server (s) runs Portainer and Traefik. Portainer manages Docker directly.")
 				g.p.text("Combined (c) adds a local Agent for Docker access.")
 			}
-		} else {
-			g.p.warn("Resolve the findings before Server setup.")
 		}
 		if filter {
 			g.p.text("Filter (f) installs only the Traefik socket filter.")
 		}
-		answer, err := g.read("Type a role name. Enter cancels.")
+		if details {
+			g.p.text("Type details for all findings.")
+		}
+		g.p.raw("")
+	}
+	showRoles()
+	for {
+		answer, err := g.read("Role name or letter. Enter cancels.")
 		if err != nil {
 			return nil, err
 		}
@@ -244,6 +420,13 @@ func (g *guide) chooseSetup() ([]string, error) {
 		switch answer {
 		case "":
 			return nil, back
+		case "details":
+			if details {
+				g.p.readinessFindings(r, false, "")
+				details = false
+				showRoles()
+				continue
+			}
 		case "f", "filter":
 			if filter {
 				return []string{"init", "filter"}, nil

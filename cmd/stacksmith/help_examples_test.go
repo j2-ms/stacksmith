@@ -27,7 +27,7 @@ func TestPreviewHelpExamplesParse(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				prefix, notice := sudoCLI, "This saves a private preview and stops."
+				prefix, notice := sudoCLI, "This saves a private review and stops."
 				if scope != "" {
 					prefix = shellExecutable(client, runtime.GOOS == "windows") + " "
 					notice = "No change starts."
@@ -39,7 +39,7 @@ func TestPreviewHelpExamplesParse(t *testing.T) {
 						t.Fatal(err)
 					}
 					got := out.String()
-					_, example, found := strings.Cut(got, "\nExample\n"+prefix)
+					_, example, found := strings.Cut(got, "\n"+prefix)
 					line, _, complete := strings.Cut(example, "\n")
 					if !found || !complete || !strings.Contains(strings.Join(strings.Fields(got), " "), notice) {
 						t.Fatalf("%d columns: missing preview or example in %s", width, got)

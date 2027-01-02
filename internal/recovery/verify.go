@@ -91,6 +91,7 @@ const (
 	AfterApproval
 	AfterDownloads
 	BeforeRestart
+	BeforeUpdater
 )
 
 func (check BackupCheck) message() string {
@@ -101,6 +102,8 @@ func (check BackupCheck) message() string {
 		return "Checking the Portainer backup again after image downloads, before restarting the Server"
 	case BeforeRestart:
 		return "Checking the Portainer backup again before restarting the Server with the new settings"
+	case BeforeUpdater:
+		return "Final backup check before starting the Portainer Server updater"
 	default:
 		return "Reading the encrypted Portainer backup to check it matches the running Server for this review"
 	}
@@ -108,7 +111,7 @@ func (check BackupCheck) message() string {
 
 // VerifyServerBackup keeps the narrow update-server action on its original
 // service-only path. It uses the same gate as a one-time local upgrade.
-func VerifyServerBackup(ctx context.Context, imageID string) (VerifiedBackup, error) {
+func (check BackupCheck) VerifyServerBackup(ctx context.Context, imageID string) (VerifiedBackup, error) {
 	s, err := discovery.Collect(ctx)
 	if err != nil {
 		return VerifiedBackup{}, err
@@ -117,7 +120,7 @@ func VerifyServerBackup(ctx context.Context, imageID string) (VerifiedBackup, er
 	if err != nil {
 		return VerifiedBackup{}, err
 	}
-	return ForReview.VerifyForUpgrade(ctx, s, endpoint, imageID)
+	return check.VerifyForUpgrade(ctx, s, endpoint, imageID)
 }
 
 // VerifyForUpgrade never writes the repository, replaces a receipt or sends
@@ -144,7 +147,8 @@ func (check BackupCheck) VerifyForUpgrade(ctx context.Context, s discovery.Snaps
 		return VerifiedBackup{}, err
 	}
 	proof, err := checkBackup(r, s, admin, imageID, time.Now, func() (string, error) {
-		progress.Step(ctx, check.message())
+		progress.Report(ctx, check.message())
+		defer progress.Wait(ctx, check.message())()
 		return (repository{root: cfg.Repository, target: server}).verify(ctx, r.Snapshot, io.Discard)
 	})
 	if ctx.Err() != nil {
@@ -157,7 +161,6 @@ func (check BackupCheck) VerifyForUpgrade(ctx context.Context, s discovery.Snaps
 		return VerifiedBackup{}, err
 	}
 	proof.Digest = plan.Digest([]any{r, cfg, admin})
-	progress.Report(ctx, "Verified the Portainer backup for this host, Server, container and image")
 	return proof, nil
 }
 

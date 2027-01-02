@@ -54,10 +54,12 @@ func inspectRemoval(ctx context.Context) (Removal, RemovalChecks, func()) {
 	checks := dependencies(ctx)
 	unlock, err := lockForRemoval()
 	if err != nil {
+		checks.ServicesBlocked = true
 		checks.Unavailable = append(checks.Unavailable, "maintenance lock busy or unavailable. Check the updater before removal")
 		unlock = func() {}
 	} else {
 		pending, unreadable := discovery.MaintenanceJournals()
+		checks.ServicesBlocked = checks.ServicesBlocked || len(pending)+len(unreadable) > 0
 		for _, name := range pending {
 			checks.Blockers = append(checks.Blockers, "pending "+name+" maintenance journal. Resolve recovery before removal")
 		}
@@ -67,6 +69,7 @@ func inspectRemoval(ctx context.Context) (Removal, RemovalChecks, func()) {
 	}
 	id, err := InstalledIdentity()
 	if err != nil {
+		checks.ServicesBlocked = true
 		checks.Unavailable = append(checks.Unavailable, strings.TrimSuffix(ErrInstallation.Error(), "."))
 	}
 	return Removal(id), checks, unlock
@@ -75,6 +78,7 @@ func inspectRemoval(ctx context.Context) (Removal, RemovalChecks, func()) {
 func dependencies(ctx context.Context) RemovalChecks {
 	checks := RemovalChecks{Blockers: []string{}, Unavailable: []string{}}
 	jobs := CheckJobs(true, false)
+	checks.ServicesBlocked = len(jobs.Unavailable) > 0
 	checks.Blockers = append(checks.Blockers, jobs.Blockers...)
 	checks.Unavailable = append(checks.Unavailable, jobs.Unavailable...)
 	// A stopped service may still be activated tomorrow. Also check the unit

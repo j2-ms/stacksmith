@@ -43,17 +43,36 @@ func inventoryCount(s discovery.Snapshot) string {
 	return count
 }
 
-func (p printer) owners(s discovery.Snapshot) {
+func (p printer) containers(s discovery.Snapshot, verbose bool) {
 	for _, c := range s.Containers {
 		owner := c.Owner
 		if owner == "" {
 			owner = "unknown"
 		}
-		line := c.Name + p.sep() + strings.TrimSpace(c.State+" "+c.Health) + p.sep() + "owner " + owner
+		state := strings.TrimSpace(c.State + " " + c.Health)
+		if state == "" {
+			state = "state unknown"
+		}
+		line := c.Name + p.sep() + state + p.sep() + "owner " + owner
 		if c.Project != "" {
 			line += p.sep() + "project " + c.Project
 		}
+		if verbose && c.Service != "" {
+			line += p.sep() + "service " + c.Service
+		}
 		p.text(line)
+		if !verbose {
+			continue
+		}
+		if c.Image != "" {
+			p.raw("Image: " + c.Image)
+		}
+		if c.ID != "" {
+			p.raw("Container ID: " + c.ID)
+		}
+		if c.ImageID != "" {
+			p.raw("Image ID: " + c.ImageID)
+		}
 	}
 }
 
@@ -69,9 +88,7 @@ func (p printer) inventory(complete bool, count int) {
 	}
 }
 
-func pendingMaintenance(name string) string {
-	return "Pending maintenance on " + name + ". Preserve the journal and resolve recovery first."
-}
+const pendingMaintenanceAdvice = "Preserve the journal and rollback containers. Resolve recovery first."
 
 func failedMaintenance(result string) string {
 	return "Last maintenance service result: " + result + ". Review the service journal."
@@ -104,16 +121,13 @@ func recoveryWarnings(s discovery.Snapshot) []string {
 	return warnings
 }
 
-// Show risks before scheduling choices, in the same order on one host and
-// in the fleet list. Health checks carry additional detail on request.
-func hostWarnings(s discovery.Snapshot) []string {
+// An active timer may still need a pause during recovery. Keep these
+// warnings together in status, the fleet list and the schedule view.
+func maintenanceWarnings(s discovery.Snapshot) []string {
 	var warnings []string
 	m := s.Maintenance
-	if s.Tailscale.AgentFunnel {
-		warnings = append(warnings, "Funnel is enabled for Agent port 9001. Check public access now.")
-	}
 	if len(m.Pending) > 0 {
-		warnings = append(warnings, pendingMaintenance(strings.Join(m.Pending, ", ")))
+		warnings = append(warnings, "Pending maintenance on "+strings.Join(m.Pending, ", ")+". "+pendingMaintenanceAdvice)
 	}
 	for _, id := range []string{"maintenance.journal-unreadable", "maintenance.lock-unavailable"} {
 		if slices.Contains(s.Issues, id) {
@@ -124,14 +138,35 @@ func hostWarnings(s discovery.Snapshot) []string {
 	if m.ServiceResult != "" && m.ServiceResult != "success" {
 		warnings = append(warnings, failedMaintenance(m.ServiceResult))
 	}
+	return warnings
+}
+
+// Show risks before scheduling choices, in the same order on one host and
+// in the fleet list. Health checks carry additional detail on request.
+func hostWarnings(s discovery.Snapshot) []string {
+	var warnings []string
+	if s.Tailscale.AgentFunnel {
+		warnings = append(warnings, "Funnel is enabled for Agent port 9001. Check public access now.")
+	}
+	warnings = append(warnings, maintenanceWarnings(s)...)
+	problems := map[string][]string{}
 	for _, c := range s.Containers {
 		if problem := workloadState(c); problem != "" {
-			warnings = append(warnings, c.Name+": "+problem+". Check its logs.")
+			problems[problem] = append(problems[problem], c.Name)
+		}
+	}
+	for _, state := range []string{"dead", "restarting", "unhealthy"} {
+		if names := problems[state]; len(names) > 0 {
+			warnings = append(warnings, strings.Join(names, ", ")+": "+state+". Check container logs.")
 		}
 	}
 	// Use the same diagnosis as doctor for failures without a dedicated
 	// inventory warning, such as privileged containers and exposed listeners.
-	for _, f := range discovery.Diagnose(s) {
+	// Diagnose sorts by check and resource. List the affected containers
+	// together only while the failure and its advice stay the same.
+	for findings := discovery.Diagnose(s); len(findings) != 0; {
+		f := findings[0]
+		findings = findings[1:]
 		if f.Status != "failed" {
 			continue
 		}
@@ -139,7 +174,12 @@ func hostWarnings(s discovery.Snapshot) []string {
 		case "network.agent.funnel", "maintenance.pending", "maintenance.service-result", "container.health", "tailscale.connected":
 			continue
 		}
-		warnings = append(warnings, f.Resource+": "+f.Message)
+		names := []string{f.Resource}
+		for len(findings) != 0 && findings[0].ID == f.ID && findings[0].Status == f.Status && findings[0].Message == f.Message {
+			names = append(names, findings[0].Resource)
+			findings = findings[1:]
+		}
+		warnings = append(warnings, strings.Join(names, ", ")+": "+f.Message)
 	}
 	return warnings
 }
@@ -153,7 +193,7 @@ func coverageGap(id string) string {
 	case "maintenance.lock-unavailable":
 		return "Maintenance lock busy or unavailable. Check for a running updater."
 	case "maintenance.partial":
-		return "Maintenance is only partly installed. Check the remaining files with their owner."
+		return "Cannot confirm a complete maintenance installation. Check the files with their owner."
 	case "maintenance.config-invalid":
 		return "Check the format of the maintenance settings."
 	case "maintenance.config-unreadable":
@@ -183,7 +223,7 @@ func coverageGap(id string) string {
 	case "remote.journals-unverified":
 		return "Journals were not checked."
 	case "host.unsupported":
-		return "Local host checks require Linux."
+		return "Host checks require Linux."
 	}
 	return ""
 }
@@ -214,8 +254,7 @@ func (p printer) observationHeading(o options, reported, label string) string {
 
 func (p printer) snapshot(s discovery.Snapshot, o options, code int) {
 	if s.OS != "" && s.OS != "linux" {
-		p.observationHeading(o, s.Host, "Operator workstation")
-		p.warn("Local host checks require Linux.")
+		p.observationHeading(o, s.Host, coverageGap("host.unsupported"))
 		return
 	}
 	warnings := hostWarnings(s)
@@ -230,7 +269,6 @@ func (p printer) snapshot(s discovery.Snapshot, o options, code int) {
 		label = "Needs attention"
 	}
 	p.observationHeading(o, s.Host, label)
-	m := s.Maintenance
 	for _, warning := range warnings {
 		p.warn(warning)
 	}
@@ -241,59 +279,41 @@ func (p printer) snapshot(s discovery.Snapshot, o options, code int) {
 		p.dockerAdvice(o)
 	}
 	if !o.verbose && len(o.args) > 0 && o.args[0] == "discover" {
-		p.owners(s)
+		p.containers(s, false)
 	}
 	p.tailscaleStatus(tailscaleGap(s.Tailscale))
-	narrow := !o.verbose && p.width < 44
-	for _, msg := range p.coverageGaps(s, narrow) {
+	for _, msg := range p.coverageGaps(s) {
 		p.warn(msg)
 	}
 	if s.Role != "" && s.Role != "unknown" {
-		label := "Observed role"
-		if narrow {
-			label = "Role"
-		}
-		p.text(label + p.sep() + s.Role)
+		p.field("Observed role", s.Role)
+	} else if s.Docker && len(s.Containers) > 0 {
+		p.text("No Portainer role detected.")
 	}
 	p.maintenance(s, o)
 	if o.verbose {
-		p.raw("")
-		p.title("Inventory details")
-		p.text(s.OS + "/" + s.Arch + p.sep() + "role " + s.Role)
-		if m.Installed {
-			p.text("Maintenance artifacts found")
-			if m.ConfigKnown {
-				if m.PortainerAutoUpdate {
-					p.warn("Automatic Server updates are allowed. Confirm a recoverable backup.")
-				} else {
-					p.text("Automatic Server updates are off.")
-				}
-			}
-		}
+		p.heading("Inventory details")
+		p.text(strings.Trim(s.OS+"/"+s.Arch, "/"))
+		// Unknown IDs were shown verbatim with their warnings above.
+		var ids []string
 		for _, issue := range s.Issues {
+			if coverageGap(issue) != "" && !slices.Contains(ids, issue) {
+				ids = append(ids, issue)
+			}
+		}
+		if len(ids) > 0 {
 			p.text("Unchecked")
-			p.raw(issue)
-		}
-		for _, c := range s.Containers {
-			p.text(c.Name + p.sep() + c.State + " " + c.Health)
-			p.text("Owner" + p.sep() + c.Owner)
-			if c.Project != "" {
-				p.text("Project" + p.sep() + c.Project)
-			}
-			if c.Service != "" {
-				p.text("Service" + p.sep() + c.Service)
-			}
-			p.text("Image" + p.sep() + c.Image)
-			if c.ID != "" {
-				p.text("Container ID")
-				p.raw(c.ID)
-			}
-			if c.ImageID != "" {
-				p.text("Image ID")
-				p.raw(c.ImageID)
+			for _, issue := range ids {
+				p.raw(issue)
 			}
 		}
-
+		if !s.Docker && s.Role == "unknown" && o.host == "" {
+			p.text("Portainer role unknown.")
+		}
+		p.containers(s, true)
+	}
+	if len(o.args) != 0 && o.args[0] == "status" && o.host == "" && !o.all {
+		p.scheduleAdvice(s)
 	}
 }
 
@@ -319,16 +339,16 @@ func (p printer) tailscaleStatus(gap string) {
 
 // Combine only equivalent gaps. An installed timer or service has
 // separate evidence below, and verbose output keeps both check IDs.
-func (p printer) coverageGaps(s discovery.Snapshot, narrow bool) []string {
+func (p printer) coverageGaps(s discovery.Snapshot) []string {
 	m := s.Maintenance
-	unknownUnits := narrow && !m.Installed && slices.Contains(s.Issues, "maintenance.service-unknown") &&
+	unknownUnits := !m.Installed && slices.Contains(s.Issues, "maintenance.service-unknown") &&
 		slices.Contains(s.Issues, "maintenance.timer-unknown")
 	seen := map[string]bool{}
 	var gaps []string
 	for _, issue := range s.Issues {
 		switch issue {
-		case "remote.journals-unverified", "remote.credentials-unverified", "tailscale.status-unknown",
-			"docker.list-incomplete", "docker.unavailable", "maintenance.journal-unreadable", "maintenance.lock-unavailable":
+		case "tailscale.status-unknown", "docker.list-incomplete", "docker.unavailable",
+			"maintenance.journal-unreadable", "maintenance.lock-unavailable":
 			continue
 		case "maintenance.timer-unknown":
 			if m.Installed && (!m.TimerKnown || !m.NextRunKnown) {
@@ -336,6 +356,16 @@ func (p printer) coverageGaps(s discovery.Snapshot, narrow bool) []string {
 			}
 		case "maintenance.service-unknown":
 			if m.Installed && m.ServiceState == "" {
+				continue
+			}
+		case "maintenance.partial":
+			// If both units are present, an unreadable file can account
+			// for the whole gap. Don't also imply something was removed.
+			config := slices.Contains(s.Issues, "maintenance.config-unreadable") || slices.Contains(s.Issues, "maintenance.config-invalid")
+			script := slices.Contains(s.Issues, "maintenance.script-unreadable")
+			if m.Installed && m.TimerKnown && m.TimerState != "" && m.TimerState != "absent" &&
+				m.ServiceState != "" && m.ServiceState != "absent" && (config || script) &&
+				(m.ConfigKnown || config) && (m.ScriptSHA256 != "" || script) {
 				continue
 			}
 		}
@@ -355,9 +385,6 @@ func (p printer) coverageGaps(s discovery.Snapshot, narrow bool) []string {
 }
 
 func (p printer) maintenance(s discovery.Snapshot, o options) {
-	if len(o.args) != 0 && o.args[0] == "status" && o.host == "" && !o.all {
-		defer p.scheduleAdvice(s)
-	}
 	m := s.Maintenance
 	if !m.Installed && len(m.History) > 0 && s.MaintenanceBlocker() == nil {
 		p.text("Maintenance history only" + p.sep() + strings.Join(m.History, ", "))
@@ -366,6 +393,9 @@ func (p printer) maintenance(s discovery.Snapshot, o options) {
 	}
 	if !m.Installed {
 		return
+	}
+	if m.PortainerAutoUpdate {
+		p.warn("Automatic Server updates can run without a backup. Verify an independent backup first.")
 	}
 	value := func(state string) string {
 		if state == "" {
@@ -394,38 +424,66 @@ func (p printer) maintenance(s discovery.Snapshot, o options) {
 			p.warn("Next run" + p.sep() + "unknown")
 		}
 	}
-	if m.Schedule != "" {
-		p.text("Configured schedule" + p.sep() + m.Schedule)
-		if m.RandomDelay != "" && m.RandomDelay != "0" {
-			p.text("Random delay up to " + m.RandomDelay)
+	if calendar := m.Schedule; calendar != "" {
+		// Translate only an exact daily UTC rule. A custom calendar can have
+		// several rules, and none of them establishes an actual next run.
+		const daily = "*-*-* 15:04:05 UTC"
+		if t, err := time.Parse(daily, calendar); err == nil && t.Format(daily) == calendar {
+			calendar = "daily at " + strings.TrimSuffix(t.Format("15:04:05"), ":00") + " UTC"
+		}
+		p.text("Configured schedule" + p.sep() + calendar)
+		if delay := m.RandomDelay; delay != "" && delay != "0" {
+			if minutes, ok := strings.CutSuffix(delay, "min"); ok && minutes != "" && strings.Trim(minutes, "0123456789") == "" {
+				delay = minutes + " minute"
+				if minutes != "1" {
+					delay += "s"
+				}
+			}
+			p.text("Random delay up to " + delay)
 		}
 	}
 	p.text("Maintenance service now" + p.sep() + value(m.ServiceState))
 	if m.ServiceRunning() {
-		p.warn("The service can continue even if scheduling is disabled.")
+		p.warn("A running update can continue after a pause.")
 	}
 	if m.ServiceResult == "" || m.ServiceResult == "success" {
 		p.text("Last maintenance service result" + p.sep() + value(m.ServiceResult))
 	}
-	if m.Disabled() && !slices.Contains(s.Issues, "maintenance.partial") {
-		p.text("The updater stays installed. Retire it separately before a fresh bootstrap.")
+	if o.verbose && m.ConfigKnown && !m.PortainerAutoUpdate {
+		p.text("Automatic Server updates are off.")
 	}
-
+	if m.Disabled() && !slices.Contains(s.Issues, "maintenance.partial") {
+		p.text("The updater stays installed.")
+		if s.Role == "unknown" {
+			p.text("Retire it separately before a fresh setup.")
+		}
+	}
 }
 
 var checkOrder = []string{"failed", "unverified", "recommendation", "passed"}
 
-func (p printer) counts(counts map[string]int) {
-	p.text(fmt.Sprintf("%d failed, %d unverified", counts["failed"], counts["unverified"]))
-	noun := "recommendations"
-	if counts["recommendation"] == 1 {
-		noun = "recommendation"
+func (p printer) counts(counts map[string]int, order []string) {
+	var parts []string
+	for _, status := range order {
+		if n := counts[status]; n > 0 {
+			parts = append(parts, checkCount(status, n))
+		}
 	}
-	p.text(fmt.Sprintf("%d %s, %d passed", counts["recommendation"], noun, counts["passed"]))
+	if len(parts) == 0 {
+		p.warn("No checks reported.")
+		return
+	}
+	p.text(strings.Join(parts, ", "))
 }
 
 func (r report) workstation() bool {
-	return r.snapshot != nil && r.snapshot.OS != "" && r.snapshot.OS != "linux"
+	if r.snapshot != nil {
+		return r.snapshot.OS != "" && r.snapshot.OS != "linux"
+	}
+	// Installed CLIs return findings without a snapshot.
+	return slices.ContainsFunc(r.Findings, func(f discovery.Finding) bool {
+		return f.ID == "host.unsupported" && f.Status == "unverified"
+	})
 }
 
 // An unknown role alone says nothing about whether it is safe to set up a
@@ -445,11 +503,14 @@ func (r report) possibleNewServer() bool {
 func (p printer) health(r report, o options) {
 	more := p.findings(r, o)
 	if r.workstation() {
-		p.workstationAdvice()
+		p.workstationAdvice(o)
 		return
 	}
 	if len(o.args) == 1 && o.args[0] == "verify" {
 		p.text("Host checks only. Name an app to check its prepared files.")
+	}
+	if s := r.snapshot; s != nil && (s.Role == "server" || s.Role == "combined") {
+		p.text("Check Portainer browser sign-in separately.")
 	}
 	if len(o.args) == 1 && o.args[0] == "doctor" && o.host == "" && !o.all && r.possibleNewServer() {
 		p.next("Planning a new Server here? Check readiness first", "stacksmith", "init", "server", "--check")
@@ -487,9 +548,11 @@ func (r report) problem(f discovery.Finding) string {
 	}
 	switch f.ID {
 	case "maintenance.pending":
-		return pendingMaintenance(f.Resource)
+		return pendingMaintenanceAdvice
 	case "maintenance.service-result":
-		return failedMaintenance(r.snapshot.Maintenance.ServiceResult)
+		if result := r.snapshot.Maintenance.ServiceResult; result != "" {
+			return result + ". Review the service journal."
+		}
 	case "tailscale.connected":
 		if gap := tailscaleGap(r.snapshot.Tailscale); gap != "" {
 			return gap + ". Check the Tailscale service and address on this host."
@@ -501,7 +564,6 @@ func (r report) problem(f discovery.Finding) string {
 // A remote doctor report can establish a gap without supplying counts.
 func (p printer) reportInventory(r report, o options) {
 	if r.workstation() {
-		p.text("Linux container checks did not run here.")
 		return
 	}
 	if s := r.snapshot; s != nil {
@@ -522,16 +584,33 @@ func (p printer) reportInventory(r report, o options) {
 }
 
 func (p printer) brief(b brief, verbose bool) {
-	if b.Checks["unverified"]["host.unsupported"] > 0 {
-		p.warn("Local health checks require Linux. Use --host NAME or --fleet with an inventory of installed Linux hosts.")
-		if !verbose {
-			return
-		}
+	p.hostBrief("", b, verbose, false)
+}
+
+func (p printer) hostBrief(host string, b brief, verbose, partial bool) {
+	if host == "" && b.Checks["unverified"]["host.unsupported"] > 0 {
+		p.warn("Local health checks require Linux.")
+		return
 	}
-	p.title("Health summary" + p.sep() + b.Role)
-	p.counts(briefCounts(b))
+	title := "Health summary"
+	if host != "" {
+		title = host + p.sep() + title
+	}
+	if b.Role == "unknown" {
+		title += p.sep() + "Portainer role unknown"
+	} else if b.Role != "" {
+		title += p.sep() + b.Role
+	}
+	if partial {
+		title += p.sep() + "partial"
+	}
+	p.title(title)
+	p.counts(briefCounts(b), checkOrder)
+	p.briefWarnings(b)
 	p.inventory(b.CompleteDockerInventory, b.Containers)
-	p.text("Observed " + b.ObservedAt.UTC().Format("2 Jan 2006, 15:04:05 UTC"))
+	if !b.ObservedAt.IsZero() {
+		p.text("Observed " + b.ObservedAt.UTC().Format("2 Jan 2006, 15:04:05 UTC"))
+	}
 	if verbose {
 		for _, status := range checkOrder {
 			var ids []string
@@ -546,6 +625,19 @@ func (p printer) brief(b brief, verbose bool) {
 	}
 }
 
+// Keep urgent failures visible even when the brief omits resource names.
+func (p printer) briefWarnings(b brief) {
+	if b.Checks["unverified"]["host.unsupported"] > 0 {
+		p.warn(coverageGap("host.unsupported"))
+	}
+	if b.Checks["failed"]["network.agent.funnel"] > 0 {
+		p.warn("Funnel is enabled for port 9001. Check public access now.")
+	}
+	if b.Checks["failed"]["maintenance.pending"] > 0 {
+		p.warn("Maintenance interrupted. Preserve the journal before further updates.")
+	}
+}
+
 func briefCounts(b brief) map[string]int {
 	counts := make(map[string]int)
 	for status, checks := range b.Checks {
@@ -554,6 +646,23 @@ func briefCounts(b brief) map[string]int {
 		}
 	}
 	return counts
+}
+
+func needsHealthCheck(s discovery.Snapshot, code int) bool {
+	return code == 2 || !s.Docker || len(s.Issues) != 0 || tailscaleGap(s.Tailscale) != "" ||
+		slices.ContainsFunc(discovery.Diagnose(s), func(f discovery.Finding) bool { return f.Status != "passed" })
+}
+
+func (p printer) snapshotAdvice(s discovery.Snapshot, o options, code int) {
+	if needsHealthCheck(s, code) {
+		p.followUp(o)
+	}
+}
+
+func (p printer) briefAdvice(b brief, o options) {
+	if !b.CompleteDockerInventory || len(b.Checks["failed"])+len(b.Checks["unverified"])+len(b.Checks["recommendation"]) != 0 {
+		p.followUp(o)
+	}
 }
 
 func (p printer) followUp(o options) {
@@ -565,7 +674,7 @@ func (p printer) followUp(o options) {
 	if remote {
 		usingSSH = " over a new SSH connection"
 		if o.all {
-			usingSSH = " with new SSH connections to the fleet"
+			usingSSH = " with a new SSH connection per host"
 		}
 	}
 	switch o.args[0] {
@@ -574,7 +683,7 @@ func (p printer) followUp(o options) {
 	case "doctor", "verify":
 		if !o.verbose && (o.args[0] == "doctor" || len(o.args) == 1) {
 			args := o.command(slices.Concat(o.args, []string{"--verbose"})...)
-			p.next("Run all checks again with details"+usingSSH, withRoots(args, o.roots)...)
+			p.next("Show severity and check IDs"+usingSSH, withRoots(args, o.roots)...)
 		}
 	case "brief":
 		p.investigateBrief(o, usingSSH)
@@ -593,6 +702,15 @@ func (p printer) interruptedFleet(rows []fleet.Result, o options) {
 			attempted = append(attempted, row)
 		}
 	}
+	if o.args[0] == "brief" {
+		p.text(briefPrivacy)
+	}
+	if len(attempted) == 0 {
+		p.title("Interrupted before any host was checked.")
+		if o.verbose && o.inventory != defaultInventory {
+			p.inventorySource(o)
+		}
+	}
 	if len(unchecked) != 0 {
 		p.warn("Not checked" + p.sep() + strings.Join(unchecked, ", "))
 	}
@@ -600,6 +718,41 @@ func (p printer) interruptedFleet(rows []fleet.Result, o options) {
 		p.title("Results before interruption")
 		p.guided = true
 		p.fleetReport(attempted, o, true)
+	}
+}
+
+// SSH may have saved a review even when its reply was lost. Never offer
+// approval from an interrupted selection or rely on an unverified reply.
+func (p printer) interruptedPreviews(rows []fleet.Result, o options) {
+	p.title("Preview interrupted. No changes requested.")
+	if o.verbose && o.inventory != defaultInventory {
+		p.inventorySource(o)
+	}
+	var saved, unknown, skipped []string
+	for _, r := range rows {
+		switch {
+		case r.Error == fleet.NotStarted || strings.Contains(r.Error, "No remote request sent."):
+			skipped = append(skipped, r.Name)
+		default:
+			if _, ok := o.remotePlan(r); ok {
+				saved = append(saved, r.Name)
+			} else {
+				unknown = append(unknown, r.Name)
+			}
+		}
+	}
+	if len(saved) > 0 {
+		p.field("Review saved", strings.Join(saved, ", "))
+	}
+	if len(unknown) > 0 {
+		p.warn("Review unconfirmed" + p.sep() + strings.Join(unknown, ", "))
+	}
+	if len(skipped) > 0 {
+		p.field("Not contacted", strings.Join(skipped, ", "))
+	}
+	if len(saved)+len(unknown) > 0 {
+		p.text("Check saved work on each contacted host before starting over")
+		p.raw(sudoCLI + "work --verbose")
 	}
 }
 
@@ -629,6 +782,15 @@ func (o options) remotePlan(r fleet.Result) (plan.Plan, bool) {
 	return x, slices.Equal(o.roots, req.Catalogs)
 }
 
+func (p printer) unconfirmedApply(host string, o options) {
+	p.title(host + p.sep() + "Apply outcome uncertain")
+	p.text("Do not replay the plan. Sign in to this host and check saved work and the operation journal.")
+	if plan.ValidID.MatchString(o.id) {
+		p.raw(sudoCLI + "work " + o.id)
+	}
+	p.raw("/var/lib/stacksmith/operations.jsonl")
+}
+
 func (p printer) remoteResult(r fleet.Result, o options) bool {
 	switch o.args[0] {
 	case "export":
@@ -640,7 +802,11 @@ func (p printer) remoteResult(r fleet.Result, o options) bool {
 		if r.Code == 2 {
 			p.warn("Partial report. Check coverage on this host.")
 		}
-		p.text(fmt.Sprintf("%d application projects reported", len(apps)))
+		if len(apps) == 1 {
+			p.text("1 application project reported")
+		} else {
+			p.text(fmt.Sprintf("%d application projects reported", len(apps)))
+		}
 		if o.verbose {
 			for _, app := range apps {
 				p.text(app)
@@ -664,8 +830,7 @@ func (p printer) remoteResult(r fleet.Result, o options) bool {
 		p.review(x, o)
 	case "apply":
 		var x control.Receipt
-		if json.Unmarshal(r.Output, &x) != nil || x.SchemaVersion != 1 || x.Host != r.Name || x.ID != o.id || x.Status != "applied" {
-			p.warn("Apply outcome uncertain. Check the host and operation journal before acting.")
+		if r.Code != 0 || json.Unmarshal(r.Output, &x) != nil || x.SchemaVersion != 1 || x.Host != r.Name || x.ID != o.id || x.Status != "applied" || x.Action == "" {
 			return false
 		}
 		p.receipt(x, o)

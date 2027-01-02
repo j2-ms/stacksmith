@@ -17,6 +17,66 @@ import (
 	"github.com/j2-ms/stacksmith/internal/plan"
 )
 
+func TestPrivatePasswordRefusalEndsWithOneSafeNextStep(t *testing.T) {
+	for _, verbose := range []bool{false, true} {
+		for _, width := range []int{20, 44, 80} {
+			for _, test := range []struct {
+				err  error
+				want string
+				code int
+			}{
+				{errHiddenUnavailable, "private Linux terminal", 1},
+				{errTerminalRestore, "Reconnect before typing again", 1},
+				{errors.New("private-answer"), "", 1},
+				{io.EOF, "", 1}, {context.Canceled, "", 1}, {nil, "", 0}, {back, "", 0}, {quit, "", 0},
+			} {
+				var b bytes.Buffer
+				p := printer{out: &b, width: width, ascii: true}
+				g := guide{p: p, diag: p, local: true, defaults: options{verbose: verbose}}
+				code := directExit(g.stopBeforePassword(plan.Request{Action: "init", Target: "server"}, test.err), p)
+				got := strings.Join(strings.Fields(b.String()), " ")
+				if code != test.code || !strings.Contains(got, test.want) || strings.Contains(got, "private-answer") ||
+					strings.Contains(got, "review was interrupted") || strings.Contains(got, "Settings saved") ||
+					strings.Count(got, "Installation has not started. The review is saved.") != 1 ||
+					!strings.HasSuffix(b.String(), "\nstacksmith setup\n") {
+					t.Fatal(test.err, code, b.String())
+				}
+			}
+		}
+	}
+}
+
+func TestDeferredInstallationKeepsTheReviewWithoutClaimingASettingsWrite(t *testing.T) {
+	for _, request := range []plan.Request{
+		{Action: "init", Target: "server"},
+		{Action: "init", Target: "combined", Config: "/trusted/combined settings.yml"},
+		{Action: "join", Target: "admin.mydomain.test"},
+		{Action: "join", Target: "admin.mydomain.test", Config: "/trusted/agent settings.yml"},
+	} {
+		x := plan.New(time.Now(), request, discovery.Snapshot{Host: "cedar"}, nil, plan.Impact{})
+		for _, verbose := range []bool{false, true} {
+			var out bytes.Buffer
+			g := simulatedTask(t, &out, "yes\n", freshAnswer{"Type details", "details\n"}, freshAnswer{"Single-use plan ID", "\n"})
+			g.local, g.defaults.verbose = true, verbose
+			g.p.width = 44
+			if g.directReview(x) != 0 {
+				t.Fatal(request, out.String())
+			}
+			text := strings.Join(strings.Fields(out.String()), " ")
+			cmd := "stacksmith setup"
+			if request.Config != "" {
+				cmd = "stacksmith resume"
+			}
+			if strings.Count(text, "Enter keeps the review for later.") != 2 ||
+				strings.Count(text, "Kept the review on cedar. No services started.") != 1 ||
+				strings.Contains(text, "Settings saved") || strings.Contains(text, "apply --plan") ||
+				!strings.HasSuffix(out.String(), "\n"+cmd+"\n") {
+				t.Fatal(request, out.String())
+			}
+		}
+	}
+}
+
 func TestDirectConfirmationScope(t *testing.T) {
 	for _, tc := range []struct {
 		command string
@@ -103,7 +163,7 @@ func TestInstalledFilterReviewAsksAboutServiceStartup(t *testing.T) {
 	}
 }
 
-func TestStableReviewKeepsIndependentRecoveryEvidence(t *testing.T) {
+func TestResumedStableReviewStillAsksAndKeepsEvidenceOnRequest(t *testing.T) {
 	c, x := stableReviewFixture(t)
 	for _, width := range []int{20, 44, 80} {
 		for _, verbose := range []bool{false, true} {
@@ -115,20 +175,20 @@ func TestStableReviewKeepsIndependentRecoveryEvidence(t *testing.T) {
 				t.Fatal(out.String(), diag.String())
 			}
 			plain := strings.Join(strings.Fields(review), " ")
-			for _, want := range []string{"cedar", c.Current, c.Tag, "sudo stacksmith-recover", "sudo stacksmith-recover export",
+			for _, want := range []string{"cedar", c.Current, c.Tag, "sudo stacksmith-recover", "previous CLI", "Services stay up.",
 				"Press Enter to decide later.", "Update Stacksmith to v1.2.4 on cedar? [y/N]"} {
 				if !strings.Contains(plain, want) {
 					t.Fatalf("missing %q at %d columns: %s", want, width, review)
 				}
 			}
-			for _, evidence := range []string{c.Commit, c.Before, c.After, c.Previous(), x.ID} {
-				if strings.Contains(review, evidence) != verbose {
+			for _, evidence := range []string{c.Before, c.After, c.Previous(), x.ID, "sudo stacksmith-recover export", "SHA-256"} {
+				if strings.Contains(review, evidence) {
 					t.Fatalf("unexpected evidence at %d columns, verbose=%v: %s", width, verbose, review)
 				}
 			}
-			if !strings.Contains(review, "\nsudo stacksmith-recover export\n") ||
+			if strings.Contains(review, c.Commit) != verbose ||
 				!strings.Contains(review, "\nsudo stacksmith-recover\n") ||
-				strings.Contains(plain, "Verification") != verbose || strings.Contains(plain, "Type details") == verbose ||
+				strings.Contains(plain, "Signed release verified") != verbose || !strings.Contains(plain, "Type details") ||
 				strings.Contains(plain, "apply --plan") || strings.ContainsAny(review, "\x1b·") {
 				t.Fatal(review)
 			}
@@ -154,11 +214,11 @@ func TestDetailsKeepOnePlanAndRequireFreshInput(t *testing.T) {
 		g := simulatedTask(t, &out, "remove\n",
 			freshAnswer{"Type details for the full review.", "details\nremove\n"},
 			freshAnswer{"Single-use plan ID", "typo\nremove\n"},
-			freshAnswer{"Type details for the full review.", "details\nremove\n"},
+			freshAnswer{"Type remove to continue.", "details\nremove\n"},
 			freshAnswer{"Single-use plan ID", "remove\n"})
 		fresh, prompts, calls := g.fresh, 0, 0
 		g.fresh = func() error {
-			if prompts == 0 && (!strings.Contains(out.String(), hash) || !strings.Contains(out.String(), x.ID) ||
+			if prompts == 0 && (strings.Contains(out.String(), hash) || strings.Contains(out.String(), x.ID) ||
 				!strings.Contains(out.String(), cliupdate.InstalledPath) || strings.Contains(out.String(), "to decide as of")) {
 				t.Fatal(out.String())
 			}
@@ -173,8 +233,8 @@ func TestDetailsKeepOnePlanAndRequireFreshInput(t *testing.T) {
 			}
 			return appliedReceipt(x), 0, nil
 		}
-		if g.directReview(x) != 0 || calls != 1 || strings.Count(out.String(), "\n"+x.ID+"\n") != 4 ||
-			strings.Count(out.String(), hash) != 3 || strings.Count(out.String(), "Type remove to continue.") != 4 ||
+		if g.directReview(x) != 0 || calls != 1 || strings.Count(out.String(), "\n"+x.ID+"\n") != 2 ||
+			strings.Count(out.String(), hash) != 2 || strings.Count(out.String(), "Type remove to continue.") != 4 ||
 			strings.Contains(out.String(), "Expires") || strings.Contains(out.String(), "to decide as of") ||
 			!strings.Contains(out.String(), "cedar: Removed the CLI only.") {
 			t.Fatal(out.String())
@@ -262,8 +322,9 @@ func TestExplicitPlanHelpKeepsPreviewScope(t *testing.T) {
 		if code := execute(t.Context(), args, &out, &diag); code != 0 || diag.Len() != 0 {
 			t.Fatal(code, diag.String())
 		}
-		if strings.Count(out.String(), "\nsudo stacksmith plan "+action) != 2 ||
+		if strings.Count(out.String(), "\nsudo stacksmith plan "+action) != 1 ||
 			strings.Contains(out.String(), "\nsudo stacksmith "+action) ||
+			strings.Contains(out.String(), "\nstacksmith "+action) ||
 			!strings.Contains(out.String(), "and stops.") {
 			t.Fatal(out.String())
 		}
@@ -321,5 +382,95 @@ func TestTaskNamesIdentifyEffectsAndKeepOldServiceHistoryDistinct(t *testing.T) 
 		if got := taskName(tc.action, tc.target); got != tc.want {
 			t.Errorf("%s %s: %q, want %q", tc.action, tc.target, got, tc.want)
 		}
+	}
+}
+
+func TestExplicitRoutineUpdateHasNoSecondDecision(t *testing.T) {
+	c, x := stableReviewFixture(t)
+	for _, width := range []int{20, 44, 80} {
+		for _, verbose := range []bool{false, true} {
+			var out, diag bytes.Buffer
+			o := options{args: []string{"update", "cli"}, verbose: verbose, interactive: true}
+			g := newGuide(t.Context(), strings.NewReader(""), printer{out: &out, width: width, ascii: true}, printer{out: &diag, width: width}, o)
+			g.local, g.direct, g.binding = true, true, plan.Digest(c)
+			checked, applied := 0, 0
+			g.fresh = func() error {
+				checked++
+				if !strings.Contains(strings.Join(strings.Fields(out.String()), " "), "Services stay up.") {
+					t.Fatal(out.String())
+				}
+				return nil
+			}
+			g.run = func(_ context.Context, got options) (any, int, error) {
+				applied++
+				if checked != 1 || !got.requestedUpdate || got.id != x.ID || !slices.Equal(got.args, []string{"apply"}) || got.verbose != verbose {
+					t.Fatal(checked, got)
+				}
+				return control.Receipt{Host: x.Host, ID: x.ID, Action: "update", Target: "cli", Tag: c.Tag, Status: "applied"}, 0, nil
+			}
+			if err := g.installRequested(o, x); err != nil || applied != 1 || diag.Len() != 0 {
+				t.Fatal(err, applied, diag.String())
+			}
+			plain := strings.Join(strings.Fields(out.String()), " ")
+			want := "Updating Stacksmith from v1.2.3 to v1.2.4. Services stay up. Stacksmith v1.2.4 installed."
+			if !strings.HasPrefix(plain, want) || !verbose && plain != want || strings.Contains(plain, "sudo stacksmith-recover") != verbose {
+				t.Fatal(out.String())
+			}
+			for _, noise := range []string{"> ", "plan", "approval", "export", "SHA-256", c.Commit, c.Before, x.ID, "--version", "stacksmith -v", "?"} {
+				if strings.Contains(plain, noise) {
+					t.Fatal(noise, plain)
+				}
+			}
+		}
+	}
+}
+
+func TestRoutineUpdateCannotCrossScopeOrTerminalBoundaries(t *testing.T) {
+	c, x := stableReviewFixture(t)
+	for _, name := range []string{"saved", "missing selection", "preview", "pinned", "candidate", "remote", "fleet", "json", "not interactive", "different host", "wrong request", "cancelled", "terminal", "display"} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			x := x
+			o := options{args: []string{"update", "cli"}, interactive: true}
+			g := newGuide(ctx, strings.NewReader("yes\n"), printer{out: io.Discard}, printer{out: io.Discard}, o)
+			g.local, g.direct, g.binding = true, true, plan.Digest(c)
+			g.fresh = func() error { return nil }
+			switch name {
+			case "saved":
+				g.direct = false
+			case "missing selection":
+				g.binding = ""
+			case "preview":
+				o.preview = true
+			case "pinned":
+				o.tag, o.commit = c.Tag, c.Commit
+			case "candidate":
+				o.candidate = true
+			case "remote":
+				o.host = "elm"
+			case "fleet":
+				o.all = true
+			case "json":
+				o.asJSON = true
+			case "not interactive":
+				o.interactive = false
+			case "different host":
+				x.Host = "other"
+			case "wrong request":
+				x.Request.PublishedStable = false
+				x = x.After("")
+			case "cancelled":
+				cancel()
+			case "terminal":
+				g.fresh = func() error { return io.EOF }
+			case "display":
+				g.p.out = disconnectedDisplay{}
+			}
+			g.run = func(context.Context, options) (any, int, error) { t.Fatal("unexpected dispatch"); return nil, 1, nil }
+			if !errors.Is(g.installRequested(o, x), applyFailed) {
+				t.Fatal("expected refusal")
+			}
+		})
 	}
 }

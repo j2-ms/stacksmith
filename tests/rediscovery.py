@@ -87,7 +87,7 @@ def update_and_recover(case, live, journal, check_retained):
             live.chmod(0o644)
             case.assertFalse(os.access(live, os.X_OK))
             with case.terminal([recover], width=80) as term:
-                term.expect("Applied receipt")
+                term.expect("The update record confirms the CLI directory was saved to disk.")
                 term.finish()
             case.assertFalse(os.access(live, os.X_OK), "The read-only check changed the CLI")
             check_retained()
@@ -162,12 +162,20 @@ esac
     case.assertFalse(log.exists())
     case.assertEqual(journal.read_bytes(), before)
     (mock / "network").write_text(json.dumps(network))
-    with case.terminal([live, "uninstall", "services"], width=44) as term:
-        review = term.question()
-        for part in ("portainer_agent", "stacksmith_agent", "registration", "remove services"):
-            case.assertIn(part, review)
-        term.send("\n")
-        term.finish()
+    for flags in ((), ("--verbose",)):
+        with case.terminal([live, "uninstall", "services", *flags], width=44) as term:
+            review = term.question()
+            for part in ("Portainer Agent", "private network", "registration", "remove services"):
+                case.assertIn(part, review)
+            for name in ("portainer_agent", "stacksmith_agent"):
+                case.assertNotIn(name, review)
+            term.send("details\n")
+            evidence = term.question()
+            for name in ("portainer_agent", "stacksmith_agent"):
+                case.assertIn(name, evidence)
+            term.send("\n")
+            term.finish()
+            term.record("Agent retirement, inspect details and defer" + (" --verbose" if flags else ""))
     case.assertFalse(log.exists())
     review = case.cli("uninstall", "services", "--plan")
     (mock / "interrupted").touch()
@@ -320,12 +328,15 @@ esac
     unit.parent.mkdir(parents=True, exist_ok=True)
     unit.touch()
     case.addCleanup(unit.unlink, missing_ok=True)
-    with case.terminal([live, "uninstall", "cli"]) as term:
-        term.finish()
-        view = " ".join(term.transcript[term.stdout].decode().split())
-        for part in (unit.name, "Services keep running", "Keep the CLI installed", "sudo stacksmith work removal"):
-            case.assertIn(part, view)
-        case.assertNotIn("> ", view)
+    for flags in ((), ("--verbose",)):
+        with case.terminal([live, "uninstall", "cli", *flags]) as term:
+            term.finish(1)
+            case.assertFalse(term.transcript[term.stdout])
+            view = " ".join(term.transcript[term.stderr].decode().split())
+            for part in (unit.name, "Hand off its consumers", "sudo stacksmith work removal"):
+                case.assertIn(part, view)
+            case.assertNotIn("> ", view)
+            term.record("CLI removal blocked by a live dependency" + (" --verbose" if flags else ""))
     case.cli("uninstall", "cli", ok=False)
     unit.unlink()
     removal = case.cli("uninstall", "cli")["id"]
@@ -340,18 +351,17 @@ esac
             case.assertNotIn(b"> ", term.transcript[term.stdout])
     terminal = runpy.run_path("/fixture/terminal.py")["Terminal"]
     env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "TERM": "dumb"}
-    for answer, code in (("\n", 0), ("y\n", 1)):
-        with terminal([live, "setup"], env, 44, uid=65534) as term:
-            case.assertIn("Check it with sudo? [y/N]", term.question())
-            term.send(answer)
-            term.finish(code)
-            if code:
-                case.assertIn("sudo program is missing", " ".join(term.transcript[term.stderr].decode().split()))
+    # setup already requests the local check. Missing sudo must stop it
+    # before a Server contact decision or any attempt to read private files.
+    with terminal([live, "setup"], env, 44, uid=65534) as term:
+        term.finish(1)
+        case.assertNotIn(b"> ", term.transcript[term.stdout])
+        case.assertIn("sudo program is missing", " ".join(term.transcript[term.stderr].decode().split()))
     case.assertEqual(calls, [])
-    for width in (20, 44, 80):
-        with case.terminal([live, "setup"], width=width) as term:
+    for width, flags in ((20, ()), (44, ()), (80, ()), (44, ("--verbose",))):
+        with case.terminal([live, "setup", *flags], width=width) as term:
             prompt = term.question()
-            for part in (host, name, "Agent is already running", "Resume managing it here? [y/N]"):
+            for part in (host, "Agent is already running", "once over HTTPS", f"Check {name}? [y/N]"):
                 case.assertIn(part, prompt)
             case.assertIn("without credentials", prompt)
             case.assertNotIn("Environment Wizard", prompt)
@@ -361,6 +371,11 @@ esac
             text = " ".join(term.transcript[term.stdout].decode().split())
             case.assertIn("No Server contacted. Nothing changed.", text)
             case.assertNotIn(secret, text)
+            detail = " ".join(term.transcript[term.stderr].decode().split())
+            case.assertEqual("Checking protected service settings" in detail, bool(flags))
+            case.assertNotIn(secret, detail)
+            if width == 44 and not with_portainer:
+                term.record("setup, decline Server contact after Agent reinstall" + (" --verbose" if flags else ""), secret)
     case.assertTrue(calls)
     case.assertEqual(snapshot(), before)
     check_workload()

@@ -15,6 +15,7 @@ import (
 // can refuse a request, never authorize it or replace the saved plan checks.
 type selectedInputs struct {
 	role, path, settings, credential, host, address string
+	routingDigest                                   string
 }
 type selectionKey struct{}
 
@@ -50,6 +51,7 @@ func (s *Setup) selection() selectedInputs {
 	return selectedInputs{
 		role: s.role, path: SetupFile, host: s.Host, address: s.Address,
 		settings: plan.Digest([]byte(s.saved.config)), credential: plan.Digest(s.saved.token),
+		routingDigest: s.saved.routingDigest,
 	}
 }
 
@@ -108,14 +110,20 @@ func (c *Change) checkServer(ctx context.Context, host, requested string, lookup
 		if reviewed && (sel.address != "" && sel.address != c.Address || sel.credential != "" && sel.credential != c.Credential) {
 			return errors.New("The Agent address or secret changed after review. No Server contacted. Check this host and review the settings again.")
 		}
+		if reviewed && sel.routingDigest != "" && sel.routingDigest != c.RoutingToken {
+			return errors.New("The routing token changed after review. No Server contacted. Check the private Cloudflare token and review the settings again.")
+		}
 	} else if reviewed &&
 		(sel.role != c.Target || sel.path != c.path || sel.settings != c.Settings ||
 			sel.credential != c.Credential || sel.host != host || sel.address != c.Address) {
 		return errors.New("The Server or its private inputs changed after review. Check the files and start setup again.")
 	}
 	name := c.ServerConfig.Server
-	progress.Report(ctx, "Checking DNS for "+name)
+	phase := "Checking DNS for " + name
+	progress.Report(ctx, phase)
+	done := progress.Wait(ctx, phase)
 	address, err := resolveServer(ctx, name, c.Address, join, lookup)
+	done()
 	if err != nil {
 		return err
 	}
@@ -124,6 +132,7 @@ func (c *Change) checkServer(ctx context.Context, host, requested string, lookup
 		return nil
 	}
 	progress.Report(ctx, "Checking Portainer status on "+name+" without credentials")
+	defer progress.Wait(ctx, "Checking the connection to Portainer")()
 	c.Version, err = readVersion(ctx, name, transport(net.JoinHostPort(address, "443")))
 	return err
 }

@@ -2,7 +2,10 @@
 // Callers must use fixed messages and validated names, never tool output.
 package progress
 
-import "context"
+import (
+	"context"
+	"time"
+)
 
 type key struct{}
 type stepsOnly struct{}
@@ -16,6 +19,36 @@ func (f Failure) Error() string { return string(f) }
 
 func With(ctx context.Context, report func(string)) context.Context {
 	return context.WithValue(ctx, key{}, report)
+}
+
+// Wait names a slow phase without printing a line for every quick probe.
+// The returned function joins the callback before the next phase or prompt.
+// Verbose mode already identifies these checks as they begin.
+func Wait(ctx context.Context, phase string) func() {
+	if ctx.Value(stepsOnly{}) == nil {
+		return func() {}
+	}
+	return IfSlow(ctx, phase)
+}
+
+// IfSlow also waits in verbose mode. Use it for local checks with no
+// other progress messages, and finish before writing anything else.
+func IfSlow(ctx context.Context, phase string) func() {
+	if ctx.Value(key{}) == nil {
+		return func() {}
+	}
+	done := make(chan struct{})
+	timer := time.AfterFunc(2*time.Second, func() {
+		defer close(done)
+		if ctx.Err() == nil {
+			Step(ctx, phase)
+		}
+	})
+	return func() {
+		if !timer.Stop() {
+			<-done
+		}
+	}
 }
 
 func Report(ctx context.Context, message string) {

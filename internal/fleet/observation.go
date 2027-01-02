@@ -2,6 +2,7 @@ package fleet
 
 import (
 	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 
@@ -92,6 +93,26 @@ func (r *Result) validateObservation(args []string) {
 			reject(unexpected)
 		}
 	}
+}
+
+// A well-formed failure distinguishes a refused preview from a lost
+// connection. Keep only local diagnostics, even for an unknown reason.
+var ErrPreview = errors.New("The remote CLI could not complete the preview")
+
+func previewFailure(data []byte, known []error) error {
+	var reply struct {
+		SchemaVersion int
+		Error         struct{ Code, Message string }
+	}
+	if json.Unmarshal(data, &reply) != nil || reply.SchemaVersion != 1 || reply.Error.Code != "operation.failed" || reply.Error.Message == "" {
+		return nil
+	}
+	for _, cause := range known {
+		if cause != nil && cause.Error() == reply.Error.Message {
+			return cause
+		}
+	}
+	return ErrPreview
 }
 
 // Recognize an error from the installed CLI without relaying its message.

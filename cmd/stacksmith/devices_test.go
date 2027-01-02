@@ -29,7 +29,8 @@ func TestBrowserChoicesAndReview(t *testing.T) {
 	if !slices.Equal(s.Config.Devices, peers) || !slices.Equal(s.Config.AdminIPs, []string{"100.64.0.2", "100.64.0.3", "100.64.0.4"}) {
 		t.Fatal("the mixed selection must bind the name and number but keep the explicit IP manual")
 	}
-	if !strings.Contains(out.String(), "1. desk") || !strings.Contains(out.String(), "2. tablet") || !strings.Contains(diag.String(), "Try again") {
+	if !strings.Contains(out.String(), "1. desk") || !strings.Contains(out.String(), "2. tablet") ||
+		!strings.Contains(diag.String(), "Choose a listed device") || strings.Contains(diag.String(), "Try again") {
 		t.Fatal("the plain-text list and a correction must be visible before review")
 	}
 	if strings.Contains(out.String(), "private-") {
@@ -147,7 +148,7 @@ func TestCorrectOnlyOneDeviceAtATime(t *testing.T) {
 		g := newGuide(t.Context(), strings.NewReader(tc.answer), p, p, options{})
 		s := &base.Setup{Address: "100.64.0.1"}
 		if err := g.browserAccess(s, peers); err != nil || deviceAnswer(s, peers) != tc.want ||
-			!strings.Contains(out.String(), "Choice 2 of ") || !strings.Contains(out.String(), "Replacement device") ||
+			strings.Count(out.String(), "Choice 2 of ") != 1 || !strings.Contains(out.String(), "Replacement device") ||
 			strings.Contains(out.String(), "private-") {
 			t.Fatalf("unexpected correction: %v %s", err, out.String())
 		}
@@ -188,6 +189,7 @@ func TestBrowserAccessWithoutAnInventory(t *testing.T) {
 	p := printer{out: &out, width: 44}
 	g := newGuide(t.Context(), strings.NewReader("desk\n100.64.0.2\n"), p, p, options{})
 	if err := g.browserAccess(s, nil); err != nil || !strings.Contains(out.String(), "IPv4") ||
+		strings.Contains(out.String(), "listed device") ||
 		len(s.Config.Devices) != 0 || deviceAnswer(s, nil) != "100.64.0.2" {
 		t.Fatal("when peer data is unavailable, require an explicit address and leave it unbound")
 	}
@@ -200,5 +202,32 @@ func TestBrowserAccessWithoutAnInventory(t *testing.T) {
 	s.Config = base.Config{AdminAccess: base.Loopback}
 	if deviceAnswer(s, nil) != base.Loopback {
 		t.Fatal("an isolated listener must remain an explicit choice")
+	}
+}
+
+func TestCorrectAnAddressWithoutPromotingAStatusPeer(t *testing.T) {
+	for _, width := range []int{20, 44, 80} {
+		for _, verbose := range []bool{false, true} {
+			s := &base.Setup{Address: "100.64.0.1", Config: base.Config{AgentIPs: []string{"100.64.0.4"}}}
+			var out, diag bytes.Buffer
+			p := printer{out: &out, width: width, ascii: true}
+			input := "100.64.0.2,100.64.0.0/10\n100.64.0.4\n100.64.0.2\n100.64.0.3\n"
+			g := newGuide(t.Context(), strings.NewReader(input), p, printer{out: &diag, width: width}, options{verbose: verbose})
+			if err := g.browserAccess(s, nil); err != nil {
+				t.Fatal(err)
+			}
+			corrections := strings.Join(strings.Fields(diag.String()), " ")
+			for _, text := range []string{"without a network prefix", "status access only", "already selected this device"} {
+				if !strings.Contains(corrections, text) {
+					t.Fatal(width, verbose, diag.String())
+				}
+			}
+			if !strings.Contains(strings.Join(strings.Fields(out.String()), " "), "Verify manual IPs") ||
+				strings.Count(corrections, "Choice 2 of 2") != 3 ||
+				!slices.Equal(s.Config.AdminIPs, []string{"100.64.0.2", "100.64.0.3"}) ||
+				!slices.Equal(s.Config.AgentIPs, []string{"100.64.0.4"}) || len(s.Config.Devices) != 0 {
+				t.Fatal(s.Config, out.String(), diag.String())
+			}
+		}
 	}
 }

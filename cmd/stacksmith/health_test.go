@@ -32,6 +32,39 @@ func emptyHealthHost() discovery.Snapshot {
 	}
 }
 
+func TestHealthSeparatesUnknownRoleFromCheckResults(t *testing.T) {
+	s := emptyHealthHost()
+	r := observedReport(s, false)
+	for _, width := range []int{20, 44, 80} {
+		for _, verbose := range []bool{false, true} {
+			got := healthText(t, width, options{args: []string{"brief"}, verbose: verbose}, summarize(s, r.Findings))
+			if !strings.Contains(got, "Portainer role unknown") || !strings.Contains(got, "2 passed") {
+				t.Fatal(got)
+			}
+			for _, message := range []string{"", "Connected.", "Assigned an address."} {
+				checks := report{Host: "cedar", Findings: []discovery.Finding{
+					{ID: "inventory.docker", Status: "passed"},
+					{ID: "tailscale.connected", Status: "passed", Message: message},
+				}}
+				got = healthText(t, width, options{args: []string{"doctor"}, verbose: verbose}, checks)
+				if !strings.Contains(got, "Tailscale connection") || strings.Contains(got, "Connected.") ||
+					strings.Contains(got, "Check this resource") || strings.Contains(got, "Assigned an address.") != (verbose && message == "Assigned an address.") {
+					t.Fatal(got)
+				}
+			}
+			partial := s
+			partial.Issues = []string{"new.check", "maintenance.partial", "maintenance.partial"}
+			for _, task := range []string{"status", "discover"} {
+				got = healthText(t, width, options{args: []string{task}, verbose: verbose}, partial)
+				if strings.Count(got, "new.check") != 1 || strings.Count(got, "maintenance.partial") > 1 ||
+					strings.Contains(got, "maintenance.partial") != verbose {
+					t.Fatal(got)
+				}
+			}
+		}
+	}
+}
+
 func TestNamedHealthChecks(t *testing.T) {
 	for _, issue := range []bool{false, true} {
 		s := emptyHealthHost()
@@ -47,10 +80,20 @@ func TestNamedHealthChecks(t *testing.T) {
 					t.Fatal(err)
 				}
 				got := healthText(t, width, o, r)
-				for _, part := range []string{"cedar: Health and access", "2 passed", "Passed Docker inventory", "Passed Tailscale connection", "0 containers seen", "browser sign-in", "authenticated Agent connection"} {
+				for _, part := range []string{"cedar: Health and access", "Docker inventory", "Tailscale connection", "0 containers seen"} {
 					if !strings.Contains(got, part) {
 						t.Fatalf("%d columns, %s missing %q: %s", width, request, part, got)
 					}
+				}
+				if strings.Contains(got, "2 passed") != issue ||
+					strings.Contains(got, "2 checks passed: Docker inventory and Tailscale connection") != (!issue && !o.verbose) ||
+					strings.Contains(got, "Passed Docker inventory") != (issue || o.verbose) ||
+					strings.Contains(got, "Passed Tailscale connection") != (issue || o.verbose) {
+					t.Fatal(got)
+				}
+				if strings.Contains(got, "browser sign-in") || strings.Contains(got, "authenticated Agent connection") ||
+					strings.Contains(got, "Evidence on") || strings.Contains(got, "Scope: cedar") || strings.Count(got, "cedar") != 1 {
+					t.Fatalf("irrelevant or repeated context on an empty host: %s", got)
 				}
 				for _, part := range []string{"1 unverified", "Unverified Maintenance journal", "unfinished", "before upgrading"} {
 					if strings.Contains(got, part) != issue {
@@ -58,7 +101,11 @@ func TestNamedHealthChecks(t *testing.T) {
 					}
 				}
 				for _, f := range r.Findings {
-					if strings.Contains(got, f.ID+" Scope: cedar Result: "+f.Status+" "+f.Severity) != o.verbose {
+					want := 0
+					if o.verbose {
+						want = 1
+					}
+					if strings.Count(got, "Check ID: "+f.ID+" ("+f.Severity+")") != want {
 						t.Fatalf("missing or unexpected evidence for %s: %s", f.ID, got)
 					}
 				}
@@ -126,13 +173,18 @@ func TestRepeatedHealthEvidence(t *testing.T) {
 					}
 				}
 			}
-			n := 1
-			if verbose {
-				n = 3
-			}
-			if strings.Contains(got, "Same advice") || strings.Count(got, "Docker socket access detected") != n ||
-				strings.Count(got, "Privileged mode is configured") != n {
+			if strings.Contains(got, "Same advice") || strings.Count(got, "Docker socket access detected") != 1 ||
+				strings.Count(got, "Privileged mode is configured") != 1 || strings.Count(got, "Check its logs.") != 1 {
 				t.Fatal(got)
+			}
+			for _, id := range []string{"container.privileged", "container.docker-socket", "container.health"} {
+				n := 0
+				if verbose {
+					n = len(s.Containers)
+				}
+				if strings.Count(got, "Check ID: "+id+" (high)") != n {
+					t.Fatalf("lost per-container severity or ID at %d columns: %s", width, got)
+				}
 			}
 			// Installed v1 CLIs send findings alone. The second unhealthy
 			// container must not inherit the intervening dead state.
@@ -143,6 +195,22 @@ func TestRepeatedHealthEvidence(t *testing.T) {
 			if strings.Count(got, "Container is unhealthy") != 2 || strings.Count(got, "Container is dead") != 1 ||
 				strings.Contains(got, "0 containers") || !strings.Contains(got, "Docker inventory incomplete. The number of containers is unknown") {
 				t.Fatal(got)
+			}
+		}
+	}
+}
+
+func TestRepeatedHealthRecoveryNamesEachComponent(t *testing.T) {
+	s := emptyHealthHost()
+	// One of the interrupted components happens to share the host name.
+	s.Host = "agent"
+	s.Maintenance.Pending = []string{"agent", "traefik"}
+	for _, verbose := range []bool{false, true} {
+		got := healthText(t, 20, options{args: []string{"doctor"}, verbose: verbose}, observedReport(s, false))
+		for _, part := range []string{"Interrupted maintenance: agent", "Interrupted maintenance: traefik",
+			"Preserve the journal and rollback containers", "Resolve recovery first."} {
+			if strings.Count(got, part) != 1 {
+				t.Fatal(part, got)
 			}
 		}
 	}
@@ -176,11 +244,84 @@ func TestFleetHealthRanksObservedFailuresAheadOfGaps(t *testing.T) {
 	for _, cmd := range []string{"doctor", "verify"} {
 		o := options{args: []string{cmd}, all: true, inventory: defaultInventory}
 		got := healthText(t, 44, o, rows)
+		for _, part := range []string{"browser sign-in", "authenticated Agent connection"} {
+			if strings.Count(got, part) != 1 {
+				t.Fatalf("expected one coverage reminder for the fleet: %s", got)
+			}
+		}
 		rest := got
 		for _, part := range []string{"1 failed, 4 partial, 2 succeeded", "Needs attention: interrupted, exposed", "offline: Failed", "interrupted: Health", "exposed: Health", "Public Agent access", "Container health: api", "omitted: Health", "No Docker inventory evidence", "unknown: Health", "busy: Health", "healthy: Health"} {
 			var ok bool
 			if _, rest, ok = strings.Cut(rest, part); !ok {
 				t.Fatalf("%s missing or misplaced %q: %s", cmd, part, got)
+			}
+		}
+	}
+}
+
+func TestFleetHealthKeepsAccessGapsWithoutRepeatingAgentAdvice(t *testing.T) {
+	s := emptyHealthHost()
+	s.Role = "agent"
+	s.Containers = []discovery.Container{{Name: "worker", Kind: "agent", State: "running", AgentSecret: true}}
+	data, err := json.Marshal(observedReport(s, false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	only := fleet.Result{Name: s.Host, Role: "agent", Code: 2, Output: data}
+	combined := fleet.Result{Name: s.Host, Role: "combined", Code: 2, Output: data}
+	older := fleet.Result{Name: "elm", Role: "agent", Output: json.RawMessage(`{"schemaVersion":1,"host":"elm","findings":[{"id":"inventory.docker","resource":"elm","status":"passed"}]}`)}
+	failed := fleet.Result{Name: "lost", Role: "server", Code: 1, Error: "Unable to connect.", Output: data}
+	for _, tc := range []struct {
+		host             string
+		rows             []fleet.Result
+		browser, generic bool
+	}{
+		{s.Host, []fleet.Result{only}, false, false},
+		{"", []fleet.Result{only}, false, false},
+		{s.Host, []fleet.Result{combined}, true, false},
+		{"", []fleet.Result{only, older}, true, true},
+		{"", []fleet.Result{only, failed}, false, false},
+	} {
+		before, _ := json.Marshal(tc.rows)
+		for _, task := range []string{"doctor", "verify"} {
+			for _, width := range []int{20, 44, 80} {
+				for _, verbose := range []bool{false, true} {
+					o := options{args: []string{task}, verbose: verbose, host: tc.host, all: tc.host == "", inventory: defaultInventory}
+					got := healthText(t, width, o, tc.rows)
+					if strings.Contains(got, "browser sign-in") != tc.browser ||
+						strings.Contains(got, "any authenticated Agent connection") != tc.generic ||
+						strings.Contains(got, "Host checks only") != (task == "verify") ||
+						strings.Contains(got, "Check ID: agent.management-connectivity (high)") != verbose ||
+						strings.Count(got, "Verify the authenticated Portainer connection and confirm ordinary clients are denied.") != 1 {
+						t.Fatal(task, width, got)
+					}
+				}
+			}
+		}
+		if after, _ := json.Marshal(tc.rows); !bytes.Equal(before, after) {
+			t.Fatal("health rendering changed the fleet rows")
+		}
+	}
+}
+
+func TestFleetHealthDoesNotRelyOnTheExpectedRole(t *testing.T) {
+	inventory := discovery.Finding{ID: "inventory.docker", Status: "passed", Resource: "cedar"}
+	check := discovery.Finding{ID: "agent.management-connectivity", Status: "unverified", Resource: "worker", Message: "Check in Portainer."}
+	for _, findings := range [][]discovery.Finding{
+		{inventory}, {check},
+		{{ID: inventory.ID, Status: "unverified", Resource: "cedar"}, check},
+		{{ID: inventory.ID, Status: "passed", Resource: "elm"}, check},
+		{inventory, check, {ID: "docker.metadata-incomplete", Status: "unverified"}},
+		{inventory, {ID: check.ID, Status: "passed", Resource: "worker", Message: "OK"}},
+		{inventory, {ID: check.ID, Status: "unverified", Resource: "worker"}},
+		{inventory, {ID: check.ID, Status: "unverified", Resource: "worker", Message: "PRIVATE\x1b[0m"}},
+	} {
+		data, _ := json.Marshal(report{SchemaVersion: 1, Host: "cedar", Findings: findings})
+		rows := []fleet.Result{{Name: "cedar", Role: "agent", Code: 2, Output: data}}
+		for _, verbose := range []bool{false, true} {
+			got := healthText(t, 44, options{args: []string{"doctor"}, host: "cedar", verbose: verbose}, rows)
+			if !strings.Contains(got, "Also check browser sign-in and any authenticated Agent connection in Portainer.") || strings.Contains(got, "PRIVATE") {
+				t.Fatal(findings, got)
 			}
 		}
 	}

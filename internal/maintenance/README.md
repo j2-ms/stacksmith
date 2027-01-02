@@ -11,19 +11,34 @@ The script and unit files on existing hosts are never rewritten.
 
 ## Upgrade this host
 
-Run `stacksmith upgrade` on the installed Linux host after updating the CLI.
-It checks both the managed images and the Compose settings shipped with
-the CLI. When both match, the terminal shows the running versions and exits. Nothing
-needs approval and no saved work is added. A matching version label alone
-cannot establish that the image is current.
+To see which services would restart, run this in a terminal on the
+installed Linux host.
 
-If services need changes, review the host, versions, settings, restarts and
-recovery. Use `--verbose` for image identities, saved file paths and backup
-evidence. For a saved preview without file replacements, image pulls or restarts, run
-`sudo stacksmith upgrade --plan`. This always stops before approval.
-If a Server backup check blocks the preview, you can still see which
-services would restart and why. No upgrade plan is saved in that case.
-`--host` and `--fleet` cannot select this task. `stacksmith update` checks the CLI.
+```sh
+stacksmith upgrade --plan
+```
+
+This saves a preview and stops before approval. No images are downloaded,
+files replaced or services restarted. Stacksmith may ask for sudo.
+For scripts, run `sudo stacksmith upgrade --plan --json`.
+
+To decide in the same session, run `stacksmith upgrade`. Stacksmith
+checks managed images and the Compose settings shipped with the CLI.
+When both match, it shows the running versions and exits without asking
+for approval or saving work. A matching version label alone cannot
+establish that the image is current.
+
+If services need changes, review the host, versions, settings, restarts
+and recovery. Use `--verbose` for the checks. At the decision, type
+`details` for the full plan, including any image identities, saved file
+paths and backup evidence. Press Enter to decide later. On the same
+host, run `stacksmith resume` to recheck saved work.
+
+A blocked backup check still shows which services would restart and why.
+No upgrade plan is saved. A missing or expired backup needs a separate
+review and approval. If verification fails, preserve the original receipt
+and snapshot for investigation. `--host` and `--fleet` cannot select this
+task. Use `stacksmith update` to update the CLI itself.
 
 | Installation | Services checked in order |
 | --- | --- |
@@ -127,10 +142,12 @@ original image was observed again. Check the restart information even on
 failure. **Unconfirmed** means the available evidence cannot establish
 the outcome. Do not infer a restart from a successful process exit.
 
-After disconnecting, use `sudo stacksmith work` on the same host and open
-the operation by its full ID. Compare the result with `sudo stacksmith status`
-and preserve the private service journals. A missing final receipt cannot
-confirm a change. Never replay an interrupted operation.
+After disconnecting, run `stacksmith resume` on the same host and open
+the operation. To read the history directly, use `sudo stacksmith work`
+and then `sudo stacksmith work ID` with the full ID. Compare the result
+with `sudo stacksmith status` and preserve the private service journals.
+A missing final receipt cannot confirm a change. Never replay an
+interrupted operation.
 
 In JSON the receipt's `components` array gives `component` and `status`,
 with `previousVersion` and `version` when known. The `restart` field can
@@ -187,7 +204,12 @@ proof of an authenticated Portainer connection.
 
 ## Pause and resume
 
-Check `stacksmith status` or open `stacksmith maintenance` on the host.
+Open `stacksmith maintenance` on the host. Check the timer, next run and
+last service result. If available, type `pause` or `resume` to review
+that change. Enter leaves the schedule as it is. If no timer is installed,
+the command may suggest an installation preview. Installation leaves the
+schedule off.
+
 A failed timer or runtime-only enablement needs inspection in systemd.
 A running or failed **service** can still have an active timer. You can
 review pausing that timer while work or recovery is pending. A paused

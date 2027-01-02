@@ -181,6 +181,12 @@ func TestOneReviewCoversOnlyLocalManagedServices(t *testing.T) {
 				if wantBackup && !strings.Contains(strings.Join(u.Impact.Verification, " "), u.Backup.Snapshot) {
 					t.Fatal("missing backup proof")
 				}
+				if wantBackup {
+					checks := strings.Join(u.Impact.ReviewChecks(), " ")
+					if !strings.Contains(checks, "HTTPS") || strings.Contains(checks, u.Backup.Snapshot) || strings.Contains(checks, "Valid until") {
+						t.Fatal("verbose duplicated the backup or lost the service checks", checks)
+					}
+				}
 				if strings.Contains(u.Impact.Downtime, "migration") != wantBackup ||
 					strings.Contains(u.Impact.Downtime, "Traefik") != tc.routing ||
 					strings.Contains(u.Impact.Downtime, "Agent") != (tc.role != "server") {
@@ -297,6 +303,21 @@ func TestDifferentImageAtSameVersionStillNeedsAServiceReview(t *testing.T) {
 	}
 }
 
+func TestReviewAndExecutionIdentifyDifferentChecks(t *testing.T) {
+	ctx := t.Context()
+	if backupPhase(ctx) != recovery.ForReview || backupPhase(WithResults(ctx, func([]Result) {})) != recovery.AfterApproval {
+		t.Fatal("lost the distinction between review and approval")
+	}
+	for target, want := range map[string]string{
+		"update-server": "Server updater", "agent-v2.33.3": "Portainer Agent",
+		"update": "service maintenance", "install": "Checking", "enable": "Checking",
+	} {
+		if phase := updaterPhase(target); !strings.Contains(phase, want) {
+			t.Fatal(target, phase)
+		}
+	}
+}
+
 func TestCurrentServerNeedsNoBackup(t *testing.T) {
 	s, u := upgradeFixture(t, "combined", true, false)
 	fail := func(context.Context, discovery.Snapshot, recovery.Server, string) (recovery.VerifiedBackup, error) {
@@ -309,6 +330,11 @@ func TestCurrentServerNeedsNoBackup(t *testing.T) {
 	brief := strings.Join(u.Impact.Review(), " ")
 	if len(u.Impact.Result()) != len(u.Services) {
 		t.Fatal(brief)
+	}
+	checks := strings.Join(u.Impact.ReviewChecks(), " ")
+	if !strings.Contains(checks, "HTTPS") || !strings.Contains(checks, "Agent access separately") ||
+		strings.Contains(checks, "Match the local Agent") || strings.Contains(checks, "restart") {
+		t.Fatal("current services should not get replacement instructions", checks)
 	}
 	for _, c := range u.Services {
 		if !strings.Contains(brief, c.label()+" "+c.Current) {

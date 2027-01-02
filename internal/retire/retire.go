@@ -91,6 +91,34 @@ type Change struct {
 	evidence     Evidence
 }
 
+// Paths lists only names in the erasure set. Keep file identities and
+// individual hashes of credentials private to the running checks.
+func (c Change) Paths() []string {
+	var paths []string
+	for _, f := range c.Files {
+		paths = append(paths, f.Path)
+	}
+	for _, f := range c.Maintenance {
+		paths = append(paths, f.Path)
+	}
+	addUnit := func(u unit) {
+		if u.Enabled {
+			paths = append(paths, bootLink(u.Name))
+		}
+		for _, f := range u.Files {
+			paths = append(paths, f.Path)
+		}
+	}
+	for _, u := range c.Services.Schedules {
+		addUnit(u)
+	}
+	if u := c.Services.Filter; u != nil {
+		addUnit(*u)
+		paths = append(paths, "/run/stacksmith/docker.sock")
+	}
+	return paths
+}
+
 func ValidTarget(target string) bool {
 	return target == "services" || target == "all" || target == "purge"
 }
@@ -108,7 +136,7 @@ func (c Change) Impact() plan.Impact {
 		},
 	}
 	if c.Target == "purge" {
-		i.Changes = append(i.Changes, "Permanent loss. First save a private off-host copy of this review, the operation journal, recovery receipts and repository passwords.")
+		i.Changes = append(i.Changes, "Permanent loss. Before erasure, secure independent backups, the removal record, journal and recovery receipts off-host. Keep passwords separately.")
 	}
 	for _, u := range c.Services.Schedules {
 		i.Changes = append(i.Changes, "Retire "+u.Name+" and its service. New scheduled runs will stop.")
@@ -163,7 +191,7 @@ func (c Change) Impact() plan.Impact {
 			i.Changes = append(i.Changes, fmt.Sprintf("Erase %d files under /var/lib/stacksmith/plans, including earlier reviews and their markers.", reviewCount))
 		}
 		i.Changes = append(i.Changes, "Erase this decision and /var/lib/stacksmith/operations.jsonl last. Local history and recovery evidence will be lost.")
-		i.Preserves = append(i.Preserves, "The empty host lock, unrelated application files, external registrations, DNS, remote copies and system logs")
+		i.Preserves = append(i.Preserves, "The private removal record under /root, empty host lock, unrelated application files, external registrations, DNS, remote copies and system logs")
 		if len(c.Coordinator) > 0 {
 			i.Preserves = append(i.Preserves, "Hand these files to the fleet owner. Confirm a replacement coordinator and revoke unused Portainer tokens separately.")
 			for _, f := range c.Coordinator {
@@ -189,7 +217,138 @@ func (c Change) Impact() plan.Impact {
 			return i.WithResult("No managed services need removal. The CLI and retained data stay here.")
 		}
 	}
-	return i
+	return i.WithReview(c.summary()...)
+}
+
+// Describe consequences from the same checked resources that drive removal.
+// The full review retains individual paths, ownership proof and digests.
+func (c Change) summary() []string {
+	var removed, lost, kept, handoffTasks []string
+	for _, u := range c.Services.Schedules {
+		if u.Name == timer {
+			removed = append(removed, "scheduled maintenance")
+		} else {
+			removed = append(removed, "health reports")
+			handoffTasks = append(handoffTasks, "health report readers")
+		}
+	}
+	for _, r := range c.Services.Containers {
+		switch r.Name {
+		case server:
+			removed = append(removed, "Portainer Server")
+		case agent:
+			removed = append(removed, "Portainer Agent")
+		case router:
+			removed = append(removed, "Traefik routing")
+			handoffTasks = append(handoffTasks, "shared routes")
+		default:
+			removed = append(removed, r.Name)
+		}
+	}
+	if c.Services.Forward {
+		removed = append(removed, "Tailscale forwarding on TCP 9001")
+	}
+	if c.Services.Network.Name != "" {
+		removed = append(removed, "private network")
+	}
+	if c.Services.Filter != nil {
+		removed = append(removed, "Stacksmith Docker filter and its socket")
+	}
+	if c.Target != "services" {
+		removed = append(removed, "Stacksmith CLI")
+		handoffTasks = append(handoffTasks, "SSH and fleet callers, external jobs")
+	} else {
+		kept = append(kept, "Stacksmith CLI")
+	}
+	if c.Record.Role == "agent" || c.Record.Role == "combined" {
+		handoffTasks = append(handoffTasks, "Agent registration and shared access with the Portainer administrator")
+	}
+	if c.Target == "purge" {
+		for _, v := range c.Record.Volumes {
+			switch v.Name {
+			case certVolume:
+				lost = append(lost, "TLS certificates and private keys")
+			case dataVolume:
+				lost = append(lost, "Portainer accounts, settings and database")
+			default:
+				lost = append(lost, v.Name)
+			}
+		}
+		labels := map[string]string{
+			private: "setup settings", project: "Compose files",
+			handoff: "app secrets", scheduler: "updater settings and history",
+			archive: "backup receipts and staged copies", backup: "backup credentials and settings",
+			reviews: "rollback records", executable: "recovery tools and saved CLIs",
+			"observer": "local health report",
+		}
+		if slices.ContainsFunc(c.Services.Schedules, func(u unit) bool { return u.Name == timer }) {
+			lost = append(lost, labels[scheduler])
+		}
+		var setupFiles []string
+		for _, f := range c.Files {
+			if f.Directory || f.Class == history {
+				continue
+			}
+			name := labels[f.Class]
+			if f.Class == private || f.Class == project {
+				if !slices.Contains(setupFiles, name) {
+					setupFiles = append(setupFiles, name)
+				}
+				continue
+			}
+			if name == "" {
+				name = f.Class
+			}
+			if !slices.Contains(lost, name) {
+				lost = append(lost, name)
+			}
+		}
+		if len(setupFiles) != 0 {
+			lost = append(lost, strings.Join(setupFiles, ", ")+" and credentials")
+		}
+		lost = append(lost, "local work history")
+		if len(c.Coordinator) > 0 {
+			kept = append(kept, "fleet settings and token")
+			handoffTasks = append(handoffTasks, "fleet coordination")
+		}
+	} else {
+		kept = append(kept, "settings, credentials, volumes and history")
+	}
+	kept = append(kept, "other apps, Docker images, independent backups", "DNS and external registrations")
+	var lines []string
+	for _, group := range []struct {
+		title string
+		items []string
+	}{
+		{"Stops and removes", removed}, {"Permanent loss", lost}, {"Keeps", kept}, {"Hand off first", handoffTasks},
+	} {
+		if len(group.items) != 0 {
+			lines = append(lines, group.title+": "+strings.Join(group.items, ", ")+".")
+		}
+	}
+	lines = append(lines, c.Retained...)
+	return lines
+}
+
+// Use only after the service and data steps have all been verified. A
+// failure at this point must never imply that the deleted data survived.
+func (c Change) afterDataErasure(reason string) error {
+	var result []string
+	if len(c.Record.Reviewed) != 0 {
+		result = append(result, "Removed the reviewed services.")
+	}
+	var erased []string
+	if len(c.Record.Volumes) != 0 {
+		erased = append(erased, "volumes")
+	}
+	if slices.ContainsFunc(c.Files, func(f file) bool { return !f.Directory && f.eraseBeforeCLI() }) {
+		erased = append(erased, "private files")
+	}
+	if len(erased) != 0 {
+		result = append(result, "Erased the reviewed "+strings.Join(erased, " and ")+".")
+	}
+	result = append(result, strings.TrimSuffix(reason, ".")+".", "Stopped before clearing local history")
+	return progress.Failure(strings.Join(result, " "))
 }
 
 // Each step runs once and verifies its effect. An interrupted process can
@@ -201,20 +360,19 @@ type step struct {
 }
 
 func execute(ctx context.Context, steps []step) error {
-	last := "No removal step confirmed."
+	var last string
 	for _, s := range steps {
 		if err := ctx.Err(); err != nil {
-			return progress.Failure(last + " Stopped before " + s.label)
+			return progress.Failure(last + "Stopped before " + s.label)
 		}
-		progress.Step(ctx, s.label)
 		if err := s.run(); err != nil {
-			message := last + " Could not confirm " + s.label + "."
+			message := last + "Could not confirm " + s.label + "."
 			if reason, ok := errors.AsType[progress.Failure](err); ok {
 				message += " " + strings.TrimSpace(reason.Error())
 			}
-			return progress.Failure(message + " Inspect this host and the removal record. Do not replay.")
+			return progress.Failure(message + " Do not replay.")
 		}
-		last = fmt.Sprintf("Confirmed %s.", s.label)
+		last = fmt.Sprintf("Confirmed %s. ", s.label)
 	}
 	return nil
 }

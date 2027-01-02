@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"path/filepath"
@@ -60,7 +61,11 @@ func TestUpdateDiagnosticsUseAnExplicitTarget(t *testing.T) {
 	for _, cmd := range []string{"update cli v0.5.0", "update v0.5.0", "update cli --tag", "update cli --commit " + strings.Repeat("a", 40), "update cli --tag v0.5.0"} {
 		var out, diag bytes.Buffer
 		args := strings.Fields(cmd)
-		if code := execute(t.Context(), args, &out, &diag); code != 1 || out.Len() != 0 || !strings.Contains(diag.String(), "\nstacksmith update cli --tag vX.Y.Z --commit SHA --plan\n") || !strings.Contains(strings.Join(strings.Fields(diag.String()), " "), "independently approved 40-character commit") {
+		tag := "vX.Y.Z"
+		if cmd == "update cli --tag v0.5.0" {
+			tag = "v0.5.0"
+		}
+		if code := execute(t.Context(), args, &out, &diag); code != 1 || out.Len() != 0 || !strings.Contains(diag.String(), "\nstacksmith update cli --tag "+tag+" --commit SHA --plan\n") || !strings.Contains(strings.Join(strings.Fields(diag.String()), " "), "independently approved 40-character commit") {
 			t.Fatalf("%s: %d %s %s", cmd, code, out.String(), diag.String())
 		}
 	}
@@ -70,10 +75,16 @@ func TestUpdateDiagnosticsUseAnExplicitTarget(t *testing.T) {
 			t.Fatalf("%s: %d %s %s", cmd, code, out.String(), diag.String())
 		}
 	}
-	var out, diag bytes.Buffer
-	args := []string{"update", "--host", "compute", "--inventory", "my hosts.yml"}
-	if code := execute(t.Context(), args, &out, &diag); code != 1 || out.Len() != 0 || !strings.Contains(diag.String(), "\nstacksmith plan update --host compute --inventory 'my hosts.yml'\n") || strings.Contains(diag.String(), "sudo stacksmith") {
-		t.Fatalf("lost the selected destination: %s", diag.String())
+	for _, scope := range []string{"--host compute", "--fleet"} {
+		for _, mode := range []string{"", "--verbose"} {
+			var out, diag bytes.Buffer
+			args := append(strings.Fields("update "+scope+" "+mode), "--inventory", "my hosts.yml")
+			if code := execute(t.Context(), args, &out, &diag); code != 1 || out.Len() != 0 ||
+				!strings.Contains(diag.String(), "\nstacksmith plan update "+scope+" --inventory 'my hosts.yml'\n") ||
+				strings.Contains(diag.String(), "sudo stacksmith") || strings.Contains(diag.String(), "Choose one inventory host") {
+				t.Fatalf("lost the selected destination: %s", diag.String())
+			}
+		}
 	}
 }
 
@@ -89,7 +100,7 @@ func TestOperatorHandoffForwardsOnlyOneCanonicalTask(t *testing.T) {
 		{"join", "admin.mydomain.test", "--config", config},
 		{"prepare", "demo", "--catalog", roots[0]},
 		{"init", "combined", "--setup"},
-		{"work", "removal"},
+		{"work"}, {"uninstall"}, {"uninstall", "cli"},
 	} {
 		o, err := parse(input)
 		if err != nil {
@@ -156,6 +167,60 @@ func TestUnconfirmedReceiptNeverClaimsSuccess(t *testing.T) {
 		s := strings.Join(strings.Fields(out.String()), " ")
 		if !strings.Contains(s, "compute") || !strings.Contains(s, "Do not replay") || strings.Contains(s, "Backup verified") || strings.Contains(s, "Removed the CLI") || strings.Contains(s, "Preparation complete") {
 			t.Error(task, s)
+		}
+	}
+}
+
+func TestExplicitPreviewsCannotStartAChangeEvenWhenInterrupted(t *testing.T) {
+	for _, task := range []string{"update cli", "uninstall cli", "uninstall all --purge", "backup notes", "adopt agent"} {
+		for _, request := range []string{"plan " + task, task + " --plan"} {
+			for _, verbose := range []bool{false, true} {
+				o, err := parse(strings.Fields(request))
+				if err != nil || !o.localPreview() || o.offerDecision() {
+					t.Fatal(request, err)
+				}
+				o.verbose = verbose
+				for _, width := range []int{20, 44, 80} {
+					var out bytes.Buffer
+					p := printer{out: &out, width: width, ascii: true}
+					for _, report := range []func(){
+						func() { p.interruptedSession("cedar", o) },
+						func() { p.failure(o, context.Canceled) },
+						func() { p.accessUnconfirmed(o) },
+					} {
+						out.Reset()
+						report()
+						got := strings.Join(strings.Fields(out.String()), " ")
+						if !strings.Contains(got, "No change started.") || strings.Contains(got, "recover") ||
+							strings.Contains(got, "Do not replay") || strings.Contains(got, removalCheckGuide) ||
+							strings.Contains(got, "interrupted") != strings.Contains(out.String(), "\nsudo stacksmith work\n") {
+							t.Fatal(request, out.String())
+						}
+					}
+				}
+			}
+		}
+	}
+	for _, request := range []string{"update cli", "uninstall all --purge", "apply --plan " + strings.Repeat("a", 64), "plan adopt agent"} {
+		o, err := parse(strings.Fields(request))
+		o.interactive = request == "plan adopt agent" // Guided selection can reach approval.
+		if err != nil || o.localPreview() {
+			t.Fatal(request, err)
+		}
+	}
+}
+
+func TestInterruptedResumeDoesNotAssumeCLIStillUsable(t *testing.T) {
+	for _, width := range []int{20, 44, 80} {
+		var out bytes.Buffer
+		p := printer{out: &out, width: width, ascii: true}
+		p.interruptedSession("cedar", options{args: []string{"work"}})
+		text := strings.Join(strings.Fields(out.String()), " ")
+		for _, step := range []string{"cedar", "Do not replay", "CLI update", "sudo stacksmith-recover", "removal", removalCheckGuide, "other work", "sudo stacksmith work"} {
+			var found bool
+			if _, text, found = strings.Cut(text, step); !found {
+				t.Fatal(step, out.String())
+			}
 		}
 	}
 }

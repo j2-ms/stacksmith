@@ -37,6 +37,8 @@ var (
 	version = regexp.MustCompile(`^[A-Za-z0-9][0-9A-Za-z._+-]{0,79}$`)
 )
 
+var ErrNoReceipt = errors.New("No local backup receipt found. Check the app and host. On a replacement host use recover APP@SNAPSHOT with the full Snapshot field from the independent receipt.")
+
 type settings struct {
 	Repository string `json:"repository"`
 	Server     string `json:"server,omitempty"`
@@ -119,7 +121,7 @@ func readSettings(target string) (settings, error) {
 	path := configDir + "/" + target + ".json"
 	if err := readJSON(path, &s); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return s, missingSettings(path)
+			return s, MissingSettings(path)
 		}
 		return s, err
 	}
@@ -132,16 +134,37 @@ func readSettings(target string) (settings, error) {
 	if err := state.CheckPath(filepath.Join(s.Repository, "config"), true); err != nil {
 		return s, errors.New("Check that the intended restic repository is mounted and its config is private. Do not initialize over a missing or existing backup.")
 	}
-	pass, err := state.Read(configDir + "/" + target + ".password")
+	password := configDir + "/" + target + ".password"
+	pass, err := state.Read(password)
 	if err != nil || len(bytes.TrimSpace(pass)) < 16 || bytes.ContainsAny(bytes.TrimSpace(pass), "\n\r") {
-		return s, errors.New("Check " + configDir + "/" + target + ".password for a private, single-line restic password of at least 16 bytes.")
+		return s, PasswordFileError(password)
 	}
 	return s, nil
 }
 
-func missingSettings(path string) error {
-	return errors.New("No recovery settings found. Check the app ID and " + path +
-		". If backups should exist, check the mount and restore the original settings and password. Do not initialize a repository there. For a new repository only, see " + ProvisionGuide)
+// MissingSettingsFor constructs the same diagnostic from a validated local
+// selection without trusting a file name from a remote error.
+func MissingSettingsFor(target string) error {
+	app, _, _ := strings.Cut(target, "@")
+	if !slug.MatchString(app) {
+		return nil
+	}
+	return MissingSettings(configDir + "/" + app + ".json")
+}
+
+// Both errors carry only a locally constructed path. Keep their v1 messages
+// stable for scripts and exact matching by earlier fleet clients.
+type MissingSettings string
+
+func (path MissingSettings) Error() string {
+	return "No recovery settings found. Check the app ID and " + string(path) +
+		". If backups should exist, check the mount and restore the original settings and password. Do not initialize a repository there. For a new repository only, see " + ProvisionGuide
+}
+
+type PasswordFileError string
+
+func (path PasswordFileError) Error() string {
+	return "Check " + string(path) + " for a private, single-line restic password of at least 16 bytes."
 }
 
 func (s settings) source(target string) (string, error) {
@@ -286,7 +309,7 @@ func describe(ctx context.Context, s discovery.Snapshot, action, target string, 
 		if !explicit {
 			r, err := pendingReceipt(name)
 			if errors.Is(err, os.ErrNotExist) {
-				return Change{}, errors.New("No local backup receipt found. Check the app and host. On a replacement host use recover APP@SNAPSHOT with the full Snapshot field from the independent receipt.")
+				return Change{}, ErrNoReceipt
 			}
 			if err != nil {
 				return Change{}, err
@@ -310,13 +333,15 @@ func reviewPath(path string) string {
 
 func (c *Change) describeBackup(repository string) {
 	scope := "Only the prepared export is included. Check that it contains everything needed to restore this app."
+	version := "configured app version"
 	if c.Target == server {
 		scope = "This covers Portainer's own data. Back up deployed apps separately."
+		version = "running Portainer version"
 	}
 	c.Impact.Changes = []string{scope, "Source", reviewPath(c.Source), "Encrypt and verify a new restic snapshot in", reviewPath(repository),
 		"Mark the verified backup as latest. Keep earlier backups."}
 	c.Impact.Verification = []string{"Read back the exact encrypted snapshot and verify archive structure and checksum",
-		"Record snapshot, running version, image and archive digest"}
+		"Record the snapshot, " + version + ", image and archive checksum."}
 	c.Impact = c.Impact.WithReview(append(c.Impact.Changes, c.Impact.Downtime, "Keep a separate copy of the repository password.")...)
 }
 
@@ -328,8 +353,13 @@ func (c *Change) describeStaging() {
 	c.Impact.Changes = []string{selected, c.Snapshot, "Read the encrypted backup from", reviewPath(c.Source),
 		"Write a private plaintext archive in a new directory under", private + "/" + c.Target}
 	c.Impact.Verification = []string{"Check archive integrity. Compare the snapshot and checksum with the independent receipt before an isolated import."}
-	c.Impact = c.Impact.WithReview(append(c.Impact.Changes, "Live services and data stay in place. Import separately in isolation.",
-		"Compare the snapshot with your independent receipt before proceeding.")...)
+	lines := append(c.Impact.Changes, "Live services and data stay in place. Import separately in isolation.",
+		"Compare the snapshot with your independent receipt before proceeding.")
+	check := "Stacksmith checks the archive and compares its checksum if a local receipt matches this snapshot."
+	if c.latest {
+		check = "Check archive integrity and compare its checksum with the latest local receipt."
+	}
+	c.Impact = c.Impact.WithReviewChecks(lines, []string{check})
 }
 
 func recent(when, now time.Time) bool { return !when.After(now) && now.Sub(when) < 24*time.Hour }
@@ -383,7 +413,7 @@ func (c *Change) Apply(ctx context.Context, operation string) error {
 		if syncDirectory(dir) != nil || record.save() != nil {
 			return progress.Failure("Cannot confirm the staging directory for this attempt. Check private recovery records. No archive was written")
 		}
-		progress.Step(ctx, "Staging a private plaintext archive in "+stage)
+		progress.Step(ctx, "Staging a private plaintext archive\n"+stage)
 		archive := filepath.Join(stage, c.Target+".tar.gz")
 		f, err := os.OpenFile(archive, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 		if err != nil {
@@ -437,7 +467,7 @@ func (c *Change) Apply(ctx context.Context, operation string) error {
 	if err = publish(dir, r); err != nil {
 		return progress.Failure("Could not confirm the latest backup receipt. Preserve the snapshot and compare the private receipts before proceeding")
 	}
-	c.FollowUp = FollowUp{Snapshot: r.Snapshot, Receipt: path}
+	c.FollowUp = FollowUp{Snapshot: r.Snapshot, Checksum: r.Checksum, Receipt: path}
 	return nil
 }
 

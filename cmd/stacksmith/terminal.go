@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/j2-ms/cli"
+	"github.com/j2-ms/stacksmith/internal/progress"
 )
 
 // Display names only. SSH, services and changes to the installed file use
@@ -87,6 +89,30 @@ func (p printer) renderer() cli.Renderer {
 	return cli.Renderer{Width: p.width, Terminal: p.terminal || p.color, ASCII: p.ascii}
 }
 
+// All terminal paths share the same progress policy, including apply,
+// which does not pass through the interactive guide. Pipes have no listener.
+func (p printer) progress(ctx context.Context, verbose bool) context.Context {
+	ctx = progress.With(ctx, func(phase string) {
+		// Keep a supplied file or directory copyable if a long step is
+		// interrupted. Never append the activity cue to the path itself.
+		title, path, hasPath := strings.Cut(phase, "\n")
+		// A long hostname may just fit a narrow screen. Don't turn its
+		// final characters into a different name or wrap dots alone.
+		last := title[strings.LastIndexByte(title, ' ')+1:]
+		if p.width == 0 || len(last)+3 <= p.width {
+			title += "..."
+		}
+		p.text(title)
+		if hasPath {
+			p.raw(path)
+		}
+	})
+	if !verbose {
+		return progress.StepsOnly(ctx)
+	}
+	return ctx
+}
+
 func (p printer) sections(sections ...cli.Section) {
 	io.WriteString(p.out, p.renderer().Render(sections...))
 }
@@ -95,7 +121,13 @@ func (p printer) sep() string { return ": " }
 
 func (p printer) text(s string)  { p.sections(cli.Section{Text: []string{s}}) }
 func (p printer) title(s string) { p.sections(cli.Section{Title: s}) }
-func (p printer) warn(s string)  { p.field("Warning", s) }
+
+// heading starts a new section after earlier output. Use title for the first line.
+func (p printer) heading(s string) {
+	p.raw("")
+	p.title(s)
+}
+func (p printer) warn(s string) { p.field("Warning", s) }
 func (p printer) field(label, value string) {
 	p.sections(cli.Section{Fields: []cli.Field{{Label: label, Value: value}}})
 }
@@ -144,11 +176,13 @@ func selectedExecutable() string {
 			return installedCLI
 		}
 	}
-	// PowerShell expands .\stacksmith.exe before starting the process.
-	// Keep a build in the current directory easy to run without a PATH entry.
+	// PowerShell expands relative launches. Recover a short path to a
+	// local build, including a build in a subdirectory of this checkout.
 	if runtime.GOOS == "windows" && filepath.Base(path) == "stacksmith.exe" {
-		if local, err := filepath.Abs("stacksmith.exe"); err == nil && local == path {
-			return `.\stacksmith.exe`
+		if cwd, err := os.Getwd(); err == nil {
+			if rel, err := filepath.Rel(cwd, path); err == nil && filepath.IsLocal(rel) && filepath.Join(cwd, rel) == path {
+				return `.\` + rel
+			}
 		}
 	}
 	name := os.Args[0]

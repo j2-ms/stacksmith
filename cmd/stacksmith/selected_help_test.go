@@ -14,6 +14,8 @@ func TestSelectedHelpKeepsTheTaskAndInventory(t *testing.T) {
 	windows := runtime.GOOS == "windows"
 	for _, tc := range []struct{ request, example string }{
 		{"--host cedar --help", "status --host cedar"},
+		{"--plan --host cedar --help", "plan adopt --component maintenance --host cedar"},
+		{"help --fleet --plan", "plan adopt --component maintenance --fleet"},
 		{"help inspect --host cedar", "status --host cedar"},
 		{"inspect --fleet --help", "status --fleet"},
 		{"help export --coverage --host cedar", "export --coverage --host cedar"},
@@ -25,7 +27,7 @@ func TestSelectedHelpKeepsTheTaskAndInventory(t *testing.T) {
 		{"help plan adopt --host cedar", "plan adopt --host cedar"},
 		{"help plan adopt --component applications --host cedar", "plan adopt --component applications --host cedar"},
 		{"adopt --component traefik --plan --fleet --help", "plan adopt --component traefik --fleet"},
-		{"help plan restore paperless@SNAPSHOT --host cedar", "plan restore APP@SNAPSHOT --host cedar"},
+		{"help plan restore paperless@SNAPSHOT --host cedar", "plan restore paperless@SNAPSHOT --host cedar"},
 	} {
 		o, err := parse(append(strings.Fields(tc.request), "--inventory", file))
 		if err != nil {
@@ -66,12 +68,14 @@ func TestSelectedHelpDoesNotOfferRejectedRemotePaths(t *testing.T) {
 
 func TestInventoryHelpDoesNotChooseAnotherFileOrHost(t *testing.T) {
 	const file = "my hosts.yml"
-	for _, command := range []string{"--help", "help status", "help export", "inventory check --help", "help update --plan"} {
+	for _, command := range []string{"--help", "help status", "help doctor", "help brief", "help export", "inventory check --help", "help update --plan", "help apply", "help secrets list notes"} {
 		var out, diag bytes.Buffer
 		args := append(strings.Fields(command), "--inventory", file)
+		fleet := command != "inventory check --help" && command != "help apply" && command != "help secrets list notes"
 		if code := execute(t.Context(), args, &out, &diag); code != 0 || diag.Len() != 0 ||
 			!strings.Contains(out.String(), "\nstacksmith inventory check --inventory 'my hosts.yml'\n") ||
-			strings.Contains(out.String(), "--inventory fleet.yml") || strings.Contains(out.String(), "--fleet") {
+			strings.Contains(out.String(), "--inventory fleet.yml") || strings.Contains(out.String(), "--fleet") != fleet ||
+			strings.Contains(out.String(), "--fleet --inventory") {
 			t.Fatal(args, code, out.String(), diag.String())
 		}
 	}
@@ -80,7 +84,7 @@ func TestInventoryHelpDoesNotChooseAnotherFileOrHost(t *testing.T) {
 func TestHealthHelpConnectsCountsAndPrivateDetails(t *testing.T) {
 	for cmd, advice := range map[string]string{
 		"doctor": "For counts without resource names, use brief.",
-		"brief":  "Use doctor privately to identify the affected resources.",
+		"brief":  "Use doctor privately for names.",
 	} {
 		for _, scope := range []string{"", "--host cedar", "--fleet"} {
 			var out, diag bytes.Buffer

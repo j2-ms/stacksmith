@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -217,9 +218,59 @@ func TestRolloutsGuardUpdatesAndRetirement(t *testing.T) {
 				{Action: "maintenance", Target: "update-server"},
 				{Action: "maintenance", Target: "enable"},
 			} {
-				check(h.checkUpdate(r, read))
+				got := h.checkUpdate(r, read)
+				check(got)
+				if got != nil {
+					blocked, ok := errors.AsType[*cliupdate.WorkBlockers](got)
+					if !ok || !slices.Equal(blocked.Reasons, slices.Concat(removal.Blockers, removal.Unavailable)) || got.Error() != removal.Err().Error() {
+						t.Fatalf("lost rollout findings for %v: %v", r, got)
+					}
+				}
 			}
 		})
+	}
+}
+
+func TestRolloutBlockersPreserveJoinedDiagnostics(t *testing.T) {
+	h := history{WorkReport: WorkReport{Items: []WorkItem{{Action: "maintenance", Target: "agent-v2.99.2", Status: "unused"}}}}
+	checks := h.blockers(nil)
+	checkRollout(&checks, func(string) ([]byte, error) { return nil, errors.New("private coordinator record") })
+	if !slices.Equal(checks.Blockers, []string{OpenAgentReview}) || !slices.Equal(checks.Unavailable, []string{UnreadableRollout}) {
+		t.Fatal(checks)
+	}
+	historyErr := checks.Err()
+	filter := progress.Failure("filter socket present")
+	jobs := cliupdate.RemovalChecks{Blockers: []string{"cron caller", "systemd caller"}}.Err()
+	for _, installation := range []error{nil, filter, jobs, errors.New("private installation record")} {
+		err := removalErrors(historyErr, installation)
+		want := []string{OpenAgentReview, UnreadableRollout}
+		if installation == filter {
+			want = append(want, filter.Error())
+		} else if installation == jobs {
+			want = append(want, "cron caller", "systemd caller")
+		}
+		blocked, ok := errors.AsType[*cliupdate.WorkBlockers](err)
+		if !ok || !slices.Equal(blocked.Reasons, want) {
+			t.Fatalf("human findings: %v, want %q", blocked, want)
+		}
+		if err.Error() != errors.Join(historyErr, installation).Error() || !errors.Is(err, historyErr) ||
+			!errors.Is(err, progress.Failure(strings.Join([]string{OpenAgentReview, UnreadableRollout}, ". "))) ||
+			installation != nil && !errors.Is(err, installation) {
+			t.Fatalf("changed error or lost cause: %v", err)
+		}
+	}
+	if removalErrors(nil, nil) != nil || !errors.Is(removalErrors(nil, filter), filter) {
+		t.Fatal("changed installation-only result")
+	}
+}
+
+func TestRepeatedCallersAtFinalRemovalCheck(t *testing.T) {
+	checks := cliupdate.RemovalChecks{Blockers: []string{"cron caller", "systemd caller", "cron caller"}}
+	failure := applyFailure(Receipt{Action: "uninstall", Target: "all", StoppedBefore: "unlink"}, checks.Err())
+	if strings.Count(failure.Error(), "cron caller") != 2 || strings.Count(failure.Detail(), "cron caller") != 1 ||
+		!strings.Contains(failure.Detail(), "systemd caller") || !strings.Contains(failure.Detail(), retainedAfterRetirement) ||
+		!strings.Contains(failure.Detail(), stopExplanation("unlink")) {
+		t.Fatal(failure.Error(), failure.Detail())
 	}
 }
 
@@ -400,5 +451,144 @@ func TestJournalKeepsConflictsLocalAndChecksCancellation(t *testing.T) {
 	cancel()
 	if _, err = scanJournal(ctx, strings.NewReader(start), ""); !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
+	}
+}
+
+func TestInterruptedRemovalReviewAccountsForEveryReconciliation(t *testing.T) {
+	p, marker := savedWork()
+	h := removalHistory{Reviewed: map[string]Receipt{p.ID: marker}}
+	impact := (cliupdate.Removal{Digest: strings.Repeat("b", 64)}).Impact()
+	reviewed := h.reconciliation(impact, []string{p.ID})
+	lines := strings.Join(reviewed.Review(), "\n")
+	if strings.Count(lines, p.ID) != 1 || strings.Contains(lines, strings.Repeat("b", 64)) || !strings.Contains(lines, "independently") ||
+		!strings.Contains(lines, "Interrupted uninstall cli on compute") || !strings.Contains(lines, "Hand off") {
+		t.Fatal(lines)
+	}
+	if !strings.Contains(strings.Join(reviewed.Verification, " "), p.ID) || reviewed.Review() == nil {
+		t.Fatal(reviewed)
+	}
+	reviewed.Verification = append(reviewed.Verification, "new risk")
+	if reviewed.Review() != nil {
+		t.Fatal("summary survived an unreviewed change")
+	}
+}
+
+func TestMissingErasureReceiptKeepsOriginalFailure(t *testing.T) {
+	err := applyFailure(Receipt{Action: "uninstall", Target: "purge"}, progress.Failure("Could not confirm container removal"))
+	err.withRecordError(errors.New("private path"))
+	for _, text := range []string{err.Error(), err.Detail()} {
+		if strings.Contains(text, "private path") || !strings.Contains(text, "Could not confirm container removal") ||
+			!strings.Contains(text, "independent removal receipt is unconfirmed") {
+			t.Fatal(text)
+		}
+	}
+}
+
+func TestMissingErasureReceiptBeforeDispatch(t *testing.T) {
+	err := applyFailure(Receipt{Action: "uninstall", Target: "purge", StoppedBefore: "dispatch"}, context.Canceled)
+	if err.Detail() != "No host action started." {
+		t.Fatal(err.Detail())
+	}
+	err.withRecordError(errors.New("private path"))
+	for _, text := range []string{err.Error(), err.Detail()} {
+		if strings.Contains(text, "private path") || !strings.Contains(text, "No host action started.") ||
+			strings.Count(text, "independent removal receipt is unconfirmed") != 1 {
+			t.Fatal(text)
+		}
+	}
+}
+
+func TestAfterRecoverySetupNeverPromisesAnUntouchedHost(t *testing.T) {
+	cause := errors.New("sensitive path")
+	for _, failure := range []*ApplyError{
+		{Host: "cedar", step: "Could not confirm the journal start", preparedCLI: true, cause: cause},
+		applyFailure(Receipt{Host: "cedar", Action: "update", Target: "cli", StoppedBefore: "dispatch"}, context.Canceled),
+	} {
+		for _, text := range []string{failure.Error(), failure.Detail()} {
+			if !strings.Contains(text, "CLI replacement did not start") || !strings.Contains(text, "recovery tool or its records may have changed") ||
+				strings.Contains(text, "No host action") || strings.Contains(text, "sensitive path") {
+				t.Fatal(text)
+			}
+		}
+	}
+}
+
+func TestReturningToInterruptedCLIPreparation(t *testing.T) {
+	previous := "/usr/local/bin/stacksmith.previous-" + strings.Repeat("a", 64)
+	p := plan.New(time.Now(), plan.Request{Action: "update", Target: "cli"}, discovery.Snapshot{Host: "cedar"}, nil,
+		plan.Impact{Recovery: "Restore from " + previous})
+	start := Receipt{SchemaVersion: 1, ID: p.ID, Action: "update", Target: "cli", Host: p.Host, Status: "started", Time: p.Created, Previous: previous}
+	end := start
+	end.Status, end.StoppedBefore = "failed", "dispatch"
+	read := func(path string) ([]byte, error) {
+		switch path {
+		case plans + "/" + p.ID + ".json":
+			return []byte(line(t, p)), nil
+		case plans + "/" + p.ID + ".used":
+			return []byte(line(t, start)), nil
+		}
+		return nil, os.ErrNotExist
+	}
+	item, _ := inspectItem(p.ID, journalRecord{start: &start, final: &end}, true, p.Created, true, read)
+	if item.Status != "failed" || !strings.Contains(item.Explanation, beforeReplacement) || strings.Contains(item.Explanation, "No host action") {
+		t.Fatal(item)
+	}
+}
+
+func TestUpdateBindsOtherWorkWithoutReinterpretingEquivalentPreviews(t *testing.T) {
+	c := cliupdate.Change{Current: "v1.2.3", Tag: "v1.2.4", Commit: strings.Repeat("a", 40), ReleaseID: "42",
+		Before: strings.Repeat("b", 64), After: strings.Repeat("c", 64)}
+	choice := WorkItem{ID: "selected", Status: "unused", Action: "update", Target: "cli", Tag: c.Tag, Source: plan.Request{Commit: c.Commit}}
+	observe := func(items ...WorkItem) operation {
+		h := history{WorkReport: WorkReport{State: "present", Items: append(items, choice)}}
+		return h.replacement(c, choice.ID, t.Context())
+	}
+	fresh := observe()
+	if fresh.inputs.(*replacement).otherWork || plan.Digest(fresh.impact) != plan.Digest(c.Impact()) {
+		t.Fatal("counted the selection itself")
+	}
+	other := choice
+	other.ID = "same-release"
+	equivalent := observe(other)
+	if !equivalent.inputs.(*replacement).otherWork || plan.Digest(equivalent.inputs) != plan.Digest(fresh.inputs) ||
+		plan.Digest(equivalent.impact) != plan.Digest(fresh.impact) {
+		t.Fatal("an equivalent preview needs a decision but cannot repoint or invalidate the selected ID")
+	}
+	p := plan.Plan{Request: plan.Request{Action: "update", Target: "cli", Tag: c.Tag, Commit: c.Commit, PublishedStable: true}, Impact: fresh.impact}
+	// Neither fixture has the verified release payload. Only the second
+	// also has evidence of another review. Never guess why a gate closed.
+	if err := fresh.checkRoutineUpdate(t.Context(), p); err != plan.ErrChanged {
+		t.Fatal("missing verification attributed to another task", err)
+	}
+	if err := equivalent.checkRoutineUpdate(t.Context(), p); !errors.Is(err, plan.ErrChanged) ||
+		!strings.Contains(err.Error(), "other saved work") || !strings.HasSuffix(err.Error(), "\nsudo stacksmith work") {
+		t.Fatal("missing handoff for another review", err)
+	}
+	other.Source.Commit = strings.Repeat("d", 40)
+	app := WorkItem{ID: "unreportedId", Status: "unused", Action: "prepare", Target: "scanner"}
+	uncertain := WorkItem{ID: "interrupted", Status: "uncertain", Action: "backup", Target: "portainer"}
+	failed := WorkItem{ID: "unconfirmed", Status: "failed", Action: "uninstall", Target: "purge", finalOrder: 3}
+	for _, w := range []WorkItem{other, app, uncertain, failed} {
+		op := observe(w)
+		lines := strings.Join(op.impact.Review(), " ")
+		if !op.inputs.(*replacement).otherWork || plan.Digest(op.inputs) == plan.Digest(fresh.inputs) ||
+			plan.Digest(op.impact) == plan.Digest(fresh.impact) || !strings.HasSuffix(op.impact.Recovery, c.Previous()) ||
+			!strings.Contains(lines, "Services stay up") || strings.Contains(lines, w.ID) ||
+			!strings.Contains(op.impact.Recovery, op.impact.Review()[0]) {
+			t.Fatal(w, op.impact)
+		}
+	}
+	both := observe(uncertain, app)
+	if plan.Digest(both.inputs) != plan.Digest(observe(app, uncertain).inputs) || plan.Digest(both.inputs) == plan.Digest(observe(uncertain).inputs) {
+		t.Fatal("bind the exact set of risks, independent of display order")
+	}
+	resolved := failed
+	resolved.ID, resolved.Status, resolved.finalOrder = "resolved", "applied", 4
+	if observe(failed, resolved).inputs.(*replacement).otherWork {
+		t.Fatal("a later success already resolved the failed attempt")
+	}
+	resolved.finalOrder = 2
+	if !observe(failed, resolved).inputs.(*replacement).otherWork {
+		t.Fatal("an older success cannot resolve a later failure")
 	}
 }

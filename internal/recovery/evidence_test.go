@@ -15,7 +15,7 @@ import (
 
 func TestFirstBackupExplainsProvisioningAndMissingMount(t *testing.T) {
 	path := "/etc/stacksmith/recovery/fixture.json"
-	msg := missingSettings(path).Error()
+	msg := MissingSettingsFor("fixture").Error()
 	for _, clue := range []string{path, "check the mount", "original settings and password", "Do not initialize", "new repository only", ProvisionGuide} {
 		if !strings.Contains(msg, clue) {
 			t.Fatalf("missing %q in %s", clue, msg)

@@ -2,10 +2,62 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/j2-ms/stacksmith/internal/progress"
 )
+
+func TestOperationalFailuresPreserveSystemPaths(t *testing.T) {
+	for _, width := range []int{20, 44, 80} {
+		for _, verbose := range []bool{false, true} {
+			var out bytes.Buffer
+			p := printer{out: &out, width: width, ascii: true}
+			for _, path := range []string{
+				"/etc/stacksmith/status-url", "/etc/stacksmith/agent-secret", "/etc/stacksmith/recovery/portainer.json",
+				"/etc/stacksmith/recovery/portainer.api-key", "/etc/stacksmith/recovery/portainer.password",
+				"/usr/local/bin/stacksmith-recover", "/usr/local/bin/stacksmith", "/usr/bin/python3",
+			} {
+				out.Reset()
+				p.failure(options{args: []string{"upgrade"}, verbose: verbose}, errors.New("Check the owner and permissions of "+path+"."))
+				if !strings.HasSuffix(out.String(), "\n"+path+"\n") {
+					t.Fatal(width, verbose, out.String())
+				}
+			}
+		}
+	}
+}
+
+func TestReviewAndProgressKeepCopyableValuesIntact(t *testing.T) {
+	for _, width := range []int{20, 44, 80} {
+		var out bytes.Buffer
+		p := printer{out: &out, width: width, ascii: true}
+		hash := strings.Repeat("a", 64)
+		manifest := "sha256:" + strings.Repeat("b", 64)
+		saved := "/private/settings for cedar."
+		iron := "IRON_PROXY_CONFIG_DIR=/srv/iron-proxy"
+		staging := "/var/lib/stacksmith/recovery/demo/restore-1234567890ab-example"
+		name := "VENDOR_DATABASE_CREDENTIALS_PASSWORD"
+		p.detail("Verified Portainer snapshot " + hash + ". Recheck before replacement.")
+		p.detail("Replace image sha256:" + hash + " with platform manifest " + manifest + ".")
+		p.detail("Check recovery records in /var/lib/stacksmith-maintenance.")
+		p.detail("Portainer deployment stays manual. " + iron + " IRON_PROXY_UID=1000")
+		p.detail("Supply privately in Portainer " + name + ", API_KEY")
+		p.detail(saved)
+		progress.Step(p.progress(t.Context(), false), "Staging a private plaintext archive\n"+staging)
+		got := out.String()
+		for _, value := range []string{hash, "sha256:" + hash, manifest, "/var/lib/stacksmith-maintenance", iron, saved, staging} {
+			if !strings.Contains(got, "\n"+value+"\n") {
+				t.Fatalf("%d columns lost %q in %s", width, value, got)
+			}
+		}
+		if !strings.Contains(got, name) {
+			t.Fatal("variable split across lines", got)
+		}
+	}
+}
 
 func TestSharedRenderingKeepsLiteralsAndWithholdsUnsafeValues(t *testing.T) {
 	t.Setenv("TERM", "xterm-256color")
@@ -48,8 +100,21 @@ func TestEveryHelpTopicStaysOfflineAtAllWidths(t *testing.T) {
 					t.Fatalf("%q: %v", name, err)
 				}
 				got := out.String()
-				if !strings.Contains(got, "Example\n") || strings.ContainsAny(got, "\x1b·") || strings.Contains(got, "[unsafe value omitted]") {
+				if !strings.Contains(got, "stacksmith ") || strings.ContainsAny(got, "\x1b·") || strings.Contains(got, "[unsafe value omitted]") {
 					t.Fatalf("%q at %d columns: %s", name, width, got)
+				}
+				commands := map[string]bool{}
+				for line := range strings.SplitSeq(got, "\n") {
+					if !strings.HasPrefix(line, "stacksmith ") && !strings.HasPrefix(line, "sudo stacksmith ") {
+						continue
+					}
+					if commands[line] {
+						t.Fatalf("%q repeated %q at %d columns: %s", name, line, width, got)
+					}
+					commands[line] = true
+				}
+				if len(commands) == 0 {
+					t.Fatalf("%q has no example at %d columns: %s", name, width, got)
 				}
 			}
 		}
@@ -126,6 +191,11 @@ func TestHelpCorrectionsGiveUsableOfflineCommands(t *testing.T) {
 		{"help rollout statu --inventory selected.yml", "stacksmith rollout status --help --inventory selected.yml"},
 		{"help maintenance updat --host cedar --inventory selected.yml", "stacksmith plan maintenance update --help --host cedar --inventory selected.yml"},
 		{"help plan uninstal --host cedar", "stacksmith plan uninstall --help"},
+		{"help plan adpot --component agent --host cedar --inventory selected.yml", "stacksmith plan adopt --component agent --help --host cedar --inventory selected.yml"},
+		{"rollout strat:oak --inventory selected.yml --help", "stacksmith rollout start:oak --help --inventory selected.yml"},
+		{"rollout strat:" + strings.Repeat("a", 64) + " --help", "stacksmith rollout start --help"},
+		{"status --host cedar --bad --inventory selected.yml", "stacksmith status --help --host cedar --inventory selected.yml"},
+		{"status --bad --fleet --inventory selected.yml", "stacksmith status --help --fleet --inventory selected.yml"},
 	} {
 		var out, diag bytes.Buffer
 		if code := execute(t.Context(), strings.Fields(tc.request), &out, &diag); code != 1 || out.Len() != 0 ||
@@ -195,7 +265,7 @@ func TestFirstUpdateHelpFollowsTheInstalledVersion(t *testing.T) {
 			got := strings.Join(strings.Fields(out.String()), " ")
 			for _, want := range []string{
 				"v0.5.0 or v0.6.0", "docs/release.md#prepare-the-first-update",
-				"save the full preview privately", "original tool cannot export a newer review",
+				"saves a private review on the host", "even if the recovery tool is missing or outdated",
 				"current tool installed", "sudo stacksmith-recover export",
 			} {
 				if !strings.Contains(got, want) {

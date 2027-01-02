@@ -12,18 +12,36 @@ descriptor is `paperless/stacksmith.yml`, start in the folder containing
 stacksmith catalog
 ```
 
-Press Enter to use this folder. Type a name, ID or requirement to search.
+The current folder opens automatically. Type a name, ID or requirement to search.
 Enter a displayed number to read the inputs. Another number selects an app
-from the same list. Enter finishes. If the files change, search again or
+from the same list. Enter finishes. On a workstation, type `?` when offered
+to compare the selected app files and see Linux checks. If the files change, search again or
 type `*` to reload all apps. Review the new list before choosing a number.
-Stacksmith never switches sources for a selection.
+Stacksmith never switches sources for a selection. If a single folder is
+empty, enter the absolute path of another checkout at the prompt. To
+change several paths, finish and run again with one `--catalog` per path.
 
 For a search without prompts, run `stacksmith catalog search paper`.
 The suggested `secrets list` command includes the checkout path. To compare
 sources, repeat `--catalog` with each absolute path. If the same ID appears
 twice, select one source when reviewing the inputs.
 
-Workstations can browse local catalogues. For a new app, use the same
+On the Linux Docker host, check out the same reviewed catalogue revision
+you used on the workstation. In both catalogue folders run
+`stacksmith secrets list APP --verbose`. Compare the app file fingerprint
+for `stacksmith.yml`, `docker-compose.yml` and `.env.example`.
+This checks those three files only. A mismatch can mean a checkout
+changed the line endings. Compare the requirements, inputs, secret names
+and directories too. This compares the two current checkouts. For an
+existing app, confirm the deployed revision separately with its owner.
+Saved work may identify the source without showing the file fingerprint.
+Earlier clients may omit the fingerprint. If the
+installed CLI cannot read the descriptor or gives a different result,
+stop and check the versions. This reads the catalogue without creating
+files or saving a preview. Use `sudo stacksmith verify APP` for files
+already prepared on the host. Preserve existing credentials and volumes.
+
+For a new app, use the same
 reviewed revision on the Linux Docker host. In its catalogue menu, answer
 **y** to review file preparation. Check the paths, credentials policy,
 volumes and owners. Type `details` for the full plan. Enter defers the
@@ -31,9 +49,9 @@ decision. Use `stacksmith resume` on that host when ready. Stacksmith rechecks t
 
 If the files already pass their checks or the app needs no managed files,
 an interactive `prepare` reports that result without creating a new plan
-or asking you to approve a change. Explicit previews and scripts still
-return the full plan. After creating files, Stacksmith checks them and
-shows a command to check them again. Supply any remaining inputs privately
+or asking you to approve a change. Explicit previews still save a review.
+After creating files, Stacksmith checks them and reports the private
+handoff path when present. Supply any remaining inputs privately
 and deploy through Portainer. Check the running app separately.
 
 ## Example descriptor

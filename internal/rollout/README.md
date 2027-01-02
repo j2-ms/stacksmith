@@ -57,8 +57,8 @@ can read the correct environment. It does not validate application health.
 ## Run
 
 On the trusted Linux coordinator, use the same protected inventory for
-every step. Add `--json` for scripts. The first batch contains only the
-named canary. Choose an Agent running an older release. Stacksmith refuses
+every step. Add `--json` for scripts. Choose one Agent running an older
+release for the first batch. This Agent is the canary. Stacksmith refuses
 an already-current canary and all downgrades.
 
 ```sh
@@ -66,7 +66,9 @@ sudo stacksmith rollout start:spark --inventory /etc/stacksmith/fleet.yml
 ```
 
 Check [saved progress](#read-saved-progress) before approving. Compare
-the inventory, previous and target versions, endpoints and restart impact.
+each hostname and previous image with the intended Portainer environment,
+Server version and restart impact. The approval command starts the
+replacements immediately. Closing the terminal leaves the decision open.
 
 ```sh
 sudo stacksmith rollout status --inventory /etc/stacksmith/fleet.yml
@@ -103,6 +105,15 @@ time-limited v1 review. An expired unstarted batch can be restaged with `rollout
 API key, contacts no hosts and leaves approvals, progress and journals
 untouched. This is saved evidence. Check the actual hosts separately.
 
+The report names the verified Agents. Add `--verbose` to compare container
+IDs, individual host plan IDs and verification times with your records.
+The coordinator only offers approval for the current batch. If a host
+change is unconfirmed, [check that host first](#recovery).
+
+Replacing a batch or stopping the rollout removes the old batch from
+current progress. Unused reviews stay on the Agent hosts.
+[Check them against the coordinator journal](#check-unused-reviews).
+
 With `--json`, read `scope` and `next` together. The saved `status` describes
 the last recorded step. Only a `matched` scope can offer an action. An
 expired unstarted batch has `expired: true` and `next: "rollout next"`.
@@ -117,11 +128,10 @@ stop here. A pending host always needs [verification](#recovery) first.
 
 ## Stop a rollout
 
-On the trusted coordinator, check the same inventory and record the host
-plan IDs privately before stopping.
+On the trusted coordinator, check the saved rollout with the same inventory.
 
 ```sh
-sudo stacksmith rollout status --verbose --inventory /etc/stacksmith/fleet.yml
+sudo stacksmith rollout status --inventory /etc/stacksmith/fleet.yml
 ```
 
 Use the full ID in the displayed `rollout discard` command. For an unused
@@ -139,21 +149,39 @@ Stopping works even if the Server or an Agent is offline. It closes the
 rollout on the coordinator and keeps verified progress. Agents already
 updated stay in place. No host is contacted.
 
-Unused host reviews can remain, including after an interrupted batch.
-Before replacing or removing the CLI on those hosts, have each owner check
-`sudo stacksmith work --verbose` locally and compare the full IDs. Inspect
-each review with `sudo stacksmith work ID`. Withdraw only an unused review
-from this rollout with `sudo stacksmith work discard ID` on that host.
-Never discard or repeat an unconfirmed attempt.
+## Check unused reviews
+
+Before replacing or removing the CLI on an Agent host, finish or stop
+the rollout on the coordinator. Have the host owner run
+`sudo stacksmith work --verbose` locally and inspect each candidate with
+`sudo stacksmith work ID`.
+
+Each successful save appends a `rollout` entry to the coordinator's
+private journal at `/var/lib/stacksmith/operations.jsonl`. Find this
+rollout's earlier batch, since the stop entry clears it. Match the
+hostname and full host plan ID to the same `host` and `planId` pair in
+`progress.batch`. An interrupted review or failed save can leave a host
+review without a matching journal entry.
+
+Withdraw only a confirmed unused review from this rollout with
+`sudo stacksmith work discard ID` on the original Agent host. Leave
+unmatched reviews alone. Never discard or repeat an unconfirmed attempt.
 
 ## Recovery
 
-Inspect `rollout status` after an error. Check the individual host's local
-journal before taking action. The coordinator writes the pending host
-before remote apply. If the connection drops, `rollout resume` only checks
-the observed host and records verified convergence. It never retries the
-mutation. After a successful resume, stage any remaining hosts with
-`rollout next` and review a fresh approval.
+After a disconnect, run `rollout status` on the coordinator with the
+original inventory. The coordinator records the pending host before
+requesting a replacement. Sign in to that Agent host. Use the displayed
+`sudo stacksmith work ID` with its full host plan ID, then check its
+private journal and actual container. Never repeat the approval.
+
+Once you have confirmed the outcome, use the displayed `rollout resume`
+on the coordinator. It verifies the Agent through Portainer and records
+the result without requesting another replacement. If saving that result
+failed, check `rollout status` and the journals again. The coordinator
+may already list that Agent as verified. Use `rollout resume` only if
+the host is still pending. Use `rollout next` to review any remaining
+hosts for separate approval.
 
 On unresolved rollback, identity drift or management failure, halt and
 reconcile the host independently. Preserve the root-private

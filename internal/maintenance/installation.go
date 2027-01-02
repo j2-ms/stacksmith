@@ -20,11 +20,14 @@ import (
 	"github.com/j2-ms/stacksmith/internal/state"
 )
 
+var ErrNoManagedRole = errors.New("Check Docker and identify the Stacksmith Server or Agent on this host.")
+var ErrStatusFile = errors.New("Check the protected " + statusPath + " left by host setup.")
+
 // Selection is based on both protected files and the running installation.
 // A discovered image or a managed label alone never grants authority.
 func managedServices(s discovery.Snapshot, routing bool) ([]upgradeService, error) {
 	if s.OS != "linux" || !s.Docker || s.Role != "server" && s.Role != "agent" && s.Role != "combined" {
-		return nil, errors.New("Check Docker and identify the Stacksmith Server or Agent on this host.")
+		return nil, ErrNoManagedRole
 	}
 	m := s.Maintenance
 	switch {
@@ -236,7 +239,7 @@ func readProject(ctx context.Context, s discovery.Snapshot) (localProject, error
 	progress.Report(ctx, "Checking protected service settings and the Portainer status route")
 	status, err := state.Read(statusPath)
 	if err != nil {
-		return u, errors.New("Check the protected /etc/stacksmith/status-url left by host setup.")
+		return u, ErrStatusFile
 	}
 	u.target, err = recovery.ReadStatusTarget(s)
 	if err != nil {

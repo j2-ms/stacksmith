@@ -116,6 +116,8 @@ func CheckStable(ctx context.Context, version string) (Change, error) {
 		return c, errUnknownVersion
 	}
 	c.Before = before
+	progress.Report(ctx, "Checking the latest stable version")
+	defer progress.Wait(ctx, "Checking the latest stable version")()
 	err = c.resolve(ctx)
 	if err == nil || errors.Is(err, ErrLatest) {
 		if current, check := installed(); check != nil || current != before {
@@ -126,7 +128,6 @@ func CheckStable(ctx context.Context, version string) (Change, error) {
 }
 
 func (c *Change) resolve(ctx context.Context) error {
-	progress.Report(ctx, "Checking the published stable release and exact Git tag")
 	result, err := verifier(ctx, "/", "--resolve").Output()
 	if err != nil {
 		if ctx.Err() != nil {
@@ -180,6 +181,14 @@ func Plan(ctx context.Context, r plan.Request, version string) (Change, error) {
 	dir := filepath.Join(work, "assets")
 	ctx, cancel := context.WithTimeout(ctx, verificationLimit(r.Candidate))
 	defer cancel()
+	if !r.Candidate {
+		if r.PublishedStable && r.Tag != "" {
+			progress.Report(ctx, "Rechecking the selected release before installation")
+			defer progress.Wait(ctx, "Rechecking the signed release before installation")()
+		} else {
+			defer progress.Wait(ctx, "Verifying the signed Stacksmith release")()
+		}
+	}
 	if r.PublishedStable {
 		c.Before = before
 		if err := c.resolve(ctx); err != nil {
@@ -192,6 +201,9 @@ func Plan(ctx context.Context, r plan.Request, version string) (Change, error) {
 	if r.Candidate {
 		err = c.verifyTrial(ctx, work, dir, installation)
 	} else {
+		if !r.PublishedStable || r.Tag == "" {
+			progress.Report(ctx, "Checking the signature and downloads for "+c.Tag)
+		}
 		err = download(ctx, work, "--download", c.Tag, c.Commit, dir)
 	}
 	if err != nil {
@@ -238,6 +250,8 @@ func Plan(ctx context.Context, r plan.Request, version string) (Change, error) {
 	}
 	if tool != embeddedTool() {
 		c.needsRecoveryTool, c.previousTool = true, tool
+	} else {
+		c.helperVerified = true
 	}
 	c.Before, c.After, c.Manifest, c.payload = before, after, fmt.Sprintf("%x", sha256.Sum256(manifest)), data
 	return c, nil
@@ -245,7 +259,9 @@ func Plan(ctx context.Context, r plan.Request, version string) (Change, error) {
 
 func download(ctx context.Context, work, mode, tag, commit, dir string) error {
 	cmd := verifier(ctx, work, mode, tag, commit, dir)
-	progress.Report(ctx, "Downloading and verifying "+tag+" and signed checksums with system or pinned temporary Cosign")
+	if mode == "--download-all" {
+		defer progress.Wait(ctx, "Verifying the candidate and its release files")()
+	}
 	if _, err := cmd.Output(); err != nil {
 		if ctx.Err() == context.DeadlineExceeded {
 			return fmt.Errorf("%w %s: release verification timed out. Check network and Sigstore access", ErrVerification, tag)
@@ -324,7 +340,7 @@ func (c Change) Apply(ctx context.Context) error {
 		return beforeChange(err)
 	}
 	// Probe only the verified candidate, before touching the live name.
-	progress.Report(ctx, "Checking the staged CLI version")
+	progress.Report(ctx, "Checking that Stacksmith "+c.Tag+" starts")
 	if !starts(ctx, stage.Name(), c.Tag) {
 		return beforeChange(progress.Failure("Verified CLI failed the version check before replacement"))
 	}
@@ -332,16 +348,16 @@ func (c Change) Apply(ctx context.Context) error {
 	if err != nil || before.Digest != c.Before || c.Trial != nil && before != c.Trial.Installation {
 		return beforeChange(progress.Failure("Installed CLI changed since verification"))
 	}
-	progress.Step(ctx, "Saving the recovery copy before replacement")
+
 	if err = preserve(binary, c.Previous(), c.Before); err != nil {
 		return beforeChange(progress.Failure("Cannot preserve the previous CLI. Check the recovery copy before replacement"))
 	}
 	if err = dir.Sync(); err != nil {
 		return beforeChange(progress.Failure("Cannot confirm the recovery copy is durable. Replacement stopped"))
 	}
-	progress.Report(ctx, "Checking the saved CLI and offline recovery record")
+	progress.Report(ctx, "Verifying the previous version for offline recovery")
 	if !c.recoveryReady(ctx, true) || !c.checkRecovery(ctx, "--probe") {
-		return beforeChange(progress.Failure("Cannot confirm the previous CLI and offline recovery. Run sudo stacksmith-recover before another review"))
+		return beforeChange(progress.Failure("Cannot confirm the previous CLI and offline recovery"))
 	}
 	// Taking the backup link can change ctime. The live name must
 	// still refer to this running process and the verified bytes.
@@ -367,7 +383,6 @@ func (c Change) Apply(ctx context.Context) error {
 	}
 	// The staged probe established the version. Confirm the active path
 	// points at those exact bytes, without executing a possibly different file.
-	progress.Report(ctx, "Checking the active Stacksmith executable")
 	active, err := os.Lstat(binary)
 	if err != nil || !trustedExecutable(active) || !os.SameFile(fi, active) {
 		return progress.Failure("Could not confirm the active CLI after replacement. Check the installed file and the recovery copy")

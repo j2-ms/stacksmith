@@ -14,6 +14,7 @@ import (
 	"github.com/j2-ms/stacksmith/internal/cliupdate"
 	"github.com/j2-ms/stacksmith/internal/control"
 	"github.com/j2-ms/stacksmith/internal/discovery"
+	"github.com/j2-ms/stacksmith/internal/filter"
 	"github.com/j2-ms/stacksmith/internal/fleet"
 	"github.com/j2-ms/stacksmith/internal/maintenance"
 	"github.com/j2-ms/stacksmith/internal/plan"
@@ -36,10 +37,10 @@ func (p printer) render(result any, o options, code int) {
 	case discovery.Snapshot:
 		p.snapshot(x, o, code)
 		if x.OS != "" && x.OS != "linux" {
-			p.workstationAdvice()
+			p.workstationAdvice(o)
 			return
 		}
-		p.followUp(o)
+		p.snapshotAdvice(x, o, code)
 	case report:
 		p.health(x, o)
 	case base.Readiness:
@@ -47,9 +48,9 @@ func (p printer) render(result any, o options, code int) {
 	case brief:
 		p.brief(x, o.verbose)
 		if x.Checks["unverified"]["host.unsupported"] != 0 {
-			p.workstationAdvice()
+			p.workstationAdvice(o)
 		} else {
-			p.followUp(o)
+			p.briefAdvice(x, o)
 		}
 	case []catalog.Entry:
 		p.catalogue(x, o, "")
@@ -61,12 +62,22 @@ func (p printer) render(result any, o options, code int) {
 		p.receipt(x, o)
 	case control.WorkReport:
 		if len(o.args) == 3 && o.args[1] == "discard" && len(x.Items) == 1 && x.Items[0].Status == "discarded" {
+			item := x.Items[0]
 			p.title(x.Host + p.sep() + "Review discarded")
-			p.text("Kept your settings for " + savedTaskName(x.Items[0]) + ". Nothing started.")
+			if item.Action == "uninstall" && item.Target == "purge" {
+				p.text("No data erased.")
+				p.retainedInventory(item.ID)
+			} else {
+				p.text("Kept your settings for " + savedTaskName(item) + ". Nothing started.")
+			}
 			return
 		}
 		detail := len(o.args) > 1
-		p.workReport(x, detail, detail || o.verbose)
+		// An explicit ID can be the operator's only review before approval.
+		// Keep all effects for a live decision. For history, lead with the
+		// actual outcome and leave the original proposal to --verbose.
+		review := detail && len(x.Items) == 1 && x.Items[0].Status == "unused" && !x.Items[0].Checked(x.Host)
+		p.workReport(x, detail, review || o.verbose)
 	case control.RemovalReport:
 		p.removal(x)
 	case rollout.Progress:
@@ -99,24 +110,98 @@ func explanation(s string) string {
 }
 
 func (p printer) applyFailure(o options, r control.Receipt, err error) {
-	p.componentResults(r.Components)
-	// Only a local CLI receipt establishes that the helper was prepared.
-	// The new CLI might not start, even when the final journal write fails.
-	if r.Action == "update" && r.Target == "cli" {
-		o.id = "" // Don't suggest starting the possibly broken CLI first.
+	failure, attempted := errors.AsType[*control.ApplyError](err)
+	if !attempted {
 		p.failure(o, err)
-		p.text("Check this host offline before running Stacksmith again")
-		p.raw("sudo stacksmith-recover")
 		return
 	}
-	p.failure(o, err)
-	if r.Action == "uninstall" {
-		p.offlineRemoval(r.Target, r.ID)
+	task := taskName(r.Action, r.Target)
+	if task == "" {
+		task = "change"
+	}
+	p.title(failure.Host + p.sep() + task + " stopped")
+	p.componentResults(r.Components)
+	detail := explanation(failure.Detail())
+	p.detail(detail)
+	if !strings.Contains(detail, "Do not replay") {
+		p.text("Do not replay this change.")
+	}
+	p.checkOutcome(r, o.id)
+}
+
+// If the CLI itself might be gone or unstartable, leave a way to check
+// without it. Never suggest resubmitting the interrupted request.
+func (p printer) checkOutcome(r control.Receipt, id string) {
+	if id == "" {
+		id = r.ID
+	}
+	switch {
+	case r.Action == "update" && r.Target == "cli":
+		p.raw("sudo stacksmith-recover")
+	case r.Action == "uninstall":
+		p.offlineRemoval(r.Target, id)
+	case plan.ValidID.MatchString(id):
+		p.raw(sudoCLI + "work " + id)
+	default:
+		p.text("Check the host and operation journal before continuing.")
 	}
 }
 
+// Used for a direct request, a guided task and rechecking saved work.
+// After dispatch the operation result and recovery instructions take priority.
+func (p printer) prerequisites(err error, verbose bool) bool {
+	if _, attempted := errors.AsType[*control.ApplyError](err); attempted {
+		return false
+	}
+	if blocked, ok := errors.AsType[*base.ReadinessError](err); ok {
+		p.title("Installation blocked")
+		p.readinessChecks(blocked.Report, verbose)
+		return true
+	}
+	gap, ok := errors.AsType[*control.InventoryError](err)
+	if !ok {
+		return false
+	}
+	if gap.OS != "linux" {
+		p.text("Run this task on the Linux host you want to manage.")
+		return true
+	}
+	p.title(gap.Host + p.sep() + "Docker check incomplete")
+	var causes []string
+	for _, issue := range gap.Issues {
+		if strings.HasPrefix(issue, "docker.") {
+			if message := coverageGap(issue); message != "" && !slices.Contains(causes, message) {
+				p.text(message)
+				causes = append(causes, message)
+			}
+		}
+	}
+	if len(causes) == 0 {
+		p.text("Cannot confirm which containers are present.")
+	}
+	if len(causes) == 1 && slices.Contains(gap.Issues, "docker.inventory-changed") {
+		p.text("Wait for container changes to finish.")
+	} else {
+		p.text(dockerAccessAdvice)
+		if verbose {
+			p.raw("/var/run/docker.sock")
+		}
+	}
+	if verbose && gap.Seen > 0 {
+		p.text(containersSeen(gap.Seen))
+	}
+	if gap.RecoveryPending {
+		p.warn("Maintenance recovery is unresolved. " + pendingMaintenanceAdvice)
+	}
+	p.next("Recheck the host", "sudo", installedCLI, "status")
+	return true
+}
+
 func (p printer) failure(o options, err error) {
-	if p.filterProblem(err) {
+	// A terminal failure ends the guide. The next command belongs in
+	// the shell even if the task started in a menu.
+	p.guided = false
+	if p.filterProblem(err) || p.localBlocker(o, err) || p.prerequisites(err, o.verbose) {
 		return
 	}
 	args := o.args
@@ -128,61 +213,94 @@ func (p printer) failure(o options, err error) {
 		topic = "setup"
 	}
 	usage := topic
+	task := args
 	if len(args) > 1 && args[0] == "plan" {
+		task = args[1:]
 		if args[1] != "plan" && isChange(args[1]) {
 			usage = "plan " + topic
 		} else {
 			usage = "plan"
 		}
 	}
-	title := "Stacksmith"
-	if topics[topic].usage != "" {
-		title += " " + usage
+	_, known := topics[topic]
+	if flag, ok := errors.AsType[duplicateOption](err); ok {
+		// Neither of two conflicting selections can stand in for both.
+		p.text("Use " + string(flag) + " only once.")
+		return
 	}
-	p.title(title + ": Request failed")
-	if topic == "socket-filter" {
+	if topic == "socket-filter" && (errors.Is(err, filter.ErrActivation) || errors.Is(err, errInventorySelection) || errors.Is(err, errPlanOnly)) {
 		p.text("Only systemd starts the Docker socket filter. To review installation on the Linux host")
 		p.raw(sudoCLI + "init filter --plan")
 		return
 	}
 	if suggested := correction(args); suggested != "" {
 		p.text("Check the spelling. No command was run.")
-		if (o.preview || len(args) > 1 && args[0] == "plan") && isChange(strings.Fields(suggested)[0]) {
+		if len(args) > 1 && args[0] == "plan" && suggested != "plan" && isChange(strings.Fields(suggested)[0]) {
 			suggested = "plan " + suggested
 		}
 		p.suggestHelp(o, "Did you mean this task?", suggested)
 		return
 	}
+	releaseOption := errors.Is(err, cliupdate.ErrReleaseSyntax) || errors.Is(err, cliupdate.ErrCandidateSyntax)
 	switch {
-	case topic == "update server" && (errors.Is(err, cliupdate.ErrReleaseSyntax) || errors.Is(err, cliupdate.ErrCandidateSyntax)):
+	case topic == "update" && len(task) > 1 && (releaseOption || o.args[0] == "help") && cliupdate.ValidateTag(task[1]) != nil:
+		p.text("Choose update cli for Stacksmith or update server for Portainer Server.")
+		if task[1] == "services" && o.host == "" && !o.all && !o.customInventory() {
+			p.text("To preview upgrades for all managed services on the Linux host")
+			p.raw("stacksmith upgrade --plan")
+		}
+		return
+	case (topic == "update server" || topic == "maintenance update-server") && releaseOption:
 		p.text("Portainer Server uses the installed service updater. It accepts no CLI release options.")
+		command, target, _ := strings.Cut(topic, " ")
 		if o.validHelpSelection() {
-			p.next("Preview Portainer Server maintenance on the selection", o.command("plan", "update", "server")...)
+			p.next("Preview Portainer Server maintenance on the selection", o.command("plan", command, target)...)
+		} else if o.host == "" && !o.all && o.customInventory() {
+			p.chooseInventoryHost(o, topic)
 		} else if o.host == "" && !o.all {
 			p.title("Preview Portainer Server maintenance on the Linux host")
-			p.raw("stacksmith update server --plan")
+			p.linuxExample(false, command, target, "--plan")
 		}
 		return
-	case topic == "resume" && (o.asJSON || !o.guidedTask() || !p.guided):
-		p.text("Run this in a terminal on the original Linux host")
-		p.raw("stacksmith resume")
-		p.text("For scripts, read the saved work there")
-		p.raw(sudoCLI + "work --json")
+	case p.scopeFailure(o, task, err):
+		return
+	case errors.Is(err, errComponentOrder):
+		p.text("Use --component after adopt.")
+		return
+	case errors.Is(err, errReconciledID):
+		p.text("Use --reconciled once per full plan ID.")
+		return
+	case errors.Is(err, errApplyID), errors.Is(err, errApplyUsage):
+		if errors.Is(err, errApplyID) {
+			p.text("Copy the full 64-character plan ID from the original review.")
+		} else {
+			p.text("Use apply --plan ID on one host.")
+		}
+		p.text("Applying starts the change immediately.")
+		p.suggestHelp(o, "Usage", "apply")
+		return
+	case releaseOption && topic != "update cli" && topic != "update":
+		p.text("Only update cli accepts --tag, --commit or --candidate.")
+		return
+	case errors.Is(err, cliupdate.ErrCandidateSyntax):
+		p.text("Name one published prerelease without --tag or --commit.")
+		p.raw("stacksmith update cli --candidate vX.Y.Z --plan")
 		return
 	case errors.Is(err, cliupdate.ErrReleaseSyntax):
-		p.text("Supply a stable tag and its independently approved 40-character commit SHA together. Replace vX.Y.Z and SHA in this preview.")
-		p.title("Preview the specific CLI release on the Linux host")
-		p.raw("stacksmith update cli --tag vX.Y.Z --commit SHA --plan")
+		tag := "vX.Y.Z"
+		if !o.candidate && o.host == "" && !o.all && !o.customInventory() && len(o.tag) <= 64 && cliupdate.ValidateTag(o.tag) == nil {
+			tag = o.tag
+			p.text("Replace SHA with the independently approved 40-character commit for this tag.")
+		} else {
+			p.text("Supply a stable tag and its independently approved 40-character commit SHA together.")
+		}
+		p.raw("stacksmith update cli --tag " + tag + " --commit SHA --plan")
 		return
 	case errors.Is(err, errAmbiguousUpdate):
-		if o.all {
-			p.text("No fleet-wide update started. Choose one inventory host for a routine service preview. Update the CLI locally on each host.")
-			return
-		}
-		if o.host != "" {
-			p.text("No remote update started. Update Stacksmith locally on the intended host. For routine maintenance, request a named service preview.")
+		if o.all || o.host != "" {
+			p.text("No remote update started. Update the CLI locally on each intended host.")
 			if o.validHelpSelection() {
-				p.next("Preview routine services on the selected host", o.command("plan", "update")...)
+				p.next("Preview routine service maintenance", o.command("plan", "update")...)
 			}
 			return
 		}
@@ -191,14 +309,8 @@ func (p printer) failure(o options, err error) {
 		p.next("Preview routine service maintenance", "sudo", installedCLI, "plan", "update")
 		return
 	}
-	// These errors already explain the last confirmed step. In particular,
-	// a cancelled operation may need a journal check after dispatch.
-	if failure, ok := errors.AsType[*control.ApplyError](err); ok {
-		p.detail(failure.Error())
-		if plan.ValidID.MatchString(o.id) && o.host == "" {
-			p.text("If Stacksmith is still installed, check this operation")
-			p.raw(sudoCLI + "work " + o.id)
-		}
+	if _, ok := errors.AsType[*control.ApplyError](err); ok {
+		p.applyFailure(o, control.Receipt{}, err)
 		return
 	}
 	if errors.Is(err, errRetired) {
@@ -209,9 +321,13 @@ func (p printer) failure(o options, err error) {
 		p.inventoryFailure(failure)
 		return
 	}
+	if errors.Is(err, cliupdate.ErrRecoverySetup) || errors.Is(err, plan.ErrChanged) {
+		p.detail(err.Error())
+		return
+	}
 	if errors.Is(err, cliupdate.ErrInstallation) {
-		p.text(explanation(err.Error()))
-		p.title("Check the installation on this Linux host")
+		p.text(explanation(strings.Replace(err.Error(), " Check which copy runs.", "", 1)))
+		p.heading("Check which copy runs on this Linux host")
 		p.raw("type -a stacksmith")
 		p.raw("ls -ld / /usr /usr/local /usr/local/bin " + cliupdate.InstalledPath)
 		return
@@ -234,7 +350,7 @@ func (p printer) failure(o options, err error) {
 		p.next("Review and save missing inputs on this host", "stacksmith", "init", strings.TrimPrefix(topic, "init "), "--setup")
 		return
 	}
-	if errors.Is(err, errRolloutPending) {
+	if _, review := errors.AsType[rollout.ReviewError](err); review || errors.Is(err, errRolloutPending) {
 		p.text(explanation(err.Error()))
 		if safeInventoryPath(o.inventory) {
 			p.next("Review coordinator progress", o.command("rollout", "status")...)
@@ -242,7 +358,12 @@ func (p printer) failure(o options, err error) {
 		return
 	}
 	if errors.Is(err, context.Canceled) {
-		if topic == "export" {
+		if o.requestedUpdate {
+			p.text("Update interrupted before replacement. Check the original host offline.")
+			p.raw("sudo stacksmith-recover")
+		} else if o.localPreview() {
+			p.interruptedSession("", o)
+		} else if topic == "export" {
 			p.text("Interrupted. No inventory proposal was created. Keep the existing file.")
 		} else {
 			p.text("Interrupted.")
@@ -250,43 +371,117 @@ func (p printer) failure(o options, err error) {
 		return
 	}
 	if message, ok := strings.CutSuffix(err.Error(), " "+recovery.ProvisionGuide); ok {
-		p.text(message)
+		p.detail(message)
 		p.raw(recovery.ProvisionGuide)
 		return
 	}
 	if p.applicationError(o, err) {
 		return
 	}
-	if helpTopic(o.args) == "uninstall" {
-		p.detail(explanation(err.Error()))
+	// Machine errors include inline help for scripts. In a terminal the
+	// copyable command below can keep the selected executable and scope.
+	message := strings.TrimSuffix(err.Error(), "; see --help")
+	message = strings.TrimSuffix(message, " See stacksmith plan --help.")
+	removing := topic == "uninstall" || strings.HasPrefix(topic, "uninstall ")
+	if removing || clean(message) == message && (strings.Contains(message, "/etc/stacksmith") ||
+		strings.Contains(message, "/usr/local/bin") || strings.Contains(message, "/usr/bin/python3") ||
+		strings.Contains(message, "/var/lib/stacksmith") || strings.Contains(message, "/srv/iron-proxy")) {
+		p.detail(explanation(message))
+	} else {
+		p.text(explanation(message))
+	}
+	if removing {
 		if _, blocked := errors.AsType[progress.Failure](err); blocked {
 			p.next("Check removal without saving a plan", "sudo", installedCLI, "work", "removal")
 			return
 		}
-	} else {
-		p.text(explanation(err.Error()))
 	}
+	noTask := len(o.args) == 0 || slices.Equal(o.args, []string{"help"})
 	switch {
-	case len(o.args) > 0 && topics[topic].usage != "":
-		p.suggestHelp(o, "Review usage", usage)
-	default:
+	case noTask && message != "unknown option":
+		// A known flag with a missing value or specific correction
+		// doesn't need a trip through the entire command index.
+		return
+	case !known || noTask:
 		p.next("See all commands", "stacksmith", "--help", "--verbose")
+	case o.args[0] == "help" || usageHint(message):
+		p.suggestHelp(o, "Usage", usage)
 	}
 }
 
-var revision = regexp.MustCompile(`^[a-f0-9]{40}$`)
+// An operational failure already names the blocker. Offer syntax help for
+// incomplete requests without adding a generic footer to every diagnosis.
+func usageHint(message string) bool {
+	switch message {
+	case "unknown option", "unexpected target", "unexpected additional arguments", "Only host changes can be previewed.":
+		return true
+	}
+	for _, prefix := range []string{
+		"expected catalog ", "expected the full ",
+		"use a stable ", "use work ", "use work,", "use rollout ", "use secrets ",
+	} {
+		if strings.HasPrefix(message, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+var evidenceID = regexp.MustCompile(`^([a-f0-9]{40}|(sha256:)?[a-f0-9]{64})$`)
+var inputName = regexp.MustCompile(`^[A-Z_][A-Z_0-9]*$`)
+
+// Only strip sentence punctuation from known values embedded in prose.
+// A selected path or URL can legitimately end with a period.
+func reviewLiteral(word string) (string, bool) {
+	value := strings.TrimRight(word, ".,")
+	if evidenceID.MatchString(value) {
+		return value, true
+	}
+	if strings.HasPrefix(word, "/") {
+		switch value {
+		case "/var/lib/stacksmith-maintenance", "/etc/stacksmith-maintenance.json", "/srv/iron-proxy",
+			"/usr/local/bin", "/usr/local/bin/stacksmith", "/usr/local/bin/stacksmith-recover", "/usr/bin/python3",
+			"/root", "/var/lib/stacksmith/plans", "/etc/stacksmith", "/etc/stacksmith/bootstrap.yml", "/etc/stacksmith/agent-secret", "/etc/stacksmith/cloudflare-token",
+			"/etc/stacksmith/status-url", "/etc/stacksmith/core", "/etc/stacksmith/rollout.json", "/etc/stacksmith/rollout-key":
+			return value, true
+		}
+		if strings.HasPrefix(value, "/etc/stacksmith/recovery/") &&
+			(strings.HasSuffix(value, ".json") || strings.HasSuffix(value, ".api-key") || strings.HasSuffix(value, ".password")) {
+			return value, true
+		}
+		return word, true
+	}
+	return word, strings.HasPrefix(word, "https://") || strings.HasPrefix(word, "IRON_PROXY_") && strings.Contains(word, "=")
+}
+
+const incompleteUpdateWarning = "Earlier work may be incomplete. Check stacksmith work before updating."
 
 // Impact descriptions can contain absolute paths or long digests. Keep
 // these on their own logical lines even in a narrow terminal.
 func (p printer) detail(s string) {
+	if s == incompleteUpdateWarning {
+		p.text("Earlier work may be incomplete. Check before updating")
+		p.raw(sudoCLI + "work")
+		return
+	}
 	if strings.Contains(s, "\n") {
 		for _, line := range strings.Split(s, "\n") {
 			p.detail(line)
 		}
 		return
 	}
+	// Old plans and the public JSON contract use the original wording.
+	if path, ok := strings.CutPrefix(s, "Verified existing private handoff /"); ok {
+		p.text("Existing private settings file verified")
+		p.raw("/" + path)
+		return
+	}
+	if names, ok := strings.CutPrefix(s, "Supply privately in Portainer "); ok {
+		p.operatorInputs(strings.Split(names, ", "))
+		return
+	}
 	// Keep copyable, locally supplied commands on one logical line.
-	if strings.HasPrefix(s, "/") || s == "sudo stacksmith-recover" || s == "sudo stacksmith-recover export" || s == "sudo stacksmith egress verify --plan" {
+	if strings.HasPrefix(s, "/") || strings.HasPrefix(s, "IRON_PROXY_") || s == sudoCLI+"work" || s == "sudo stacksmith-recover" || s == "sudo stacksmith-recover export" || s == "sudo stacksmith egress verify --plan" {
 		p.raw(s)
 		return
 	}
@@ -294,20 +489,20 @@ func (p printer) detail(s string) {
 	start := 0
 	for i, word := range words {
 		if word == "/api/status" && i > start && words[i-1] == "GET" {
-			if i-1 > start {
-				p.text(strings.Join(words[start:i-1], " "))
-			}
-			p.raw("GET /api/status")
-			start = i + 1
+			// The endpoint is part of the sentence, not a file to copy.
 			continue
 		}
-		if !strings.HasPrefix(word, "/") && !strings.HasPrefix(word, "https://") && !revision.MatchString(word) && !plan.ValidID.MatchString(word) {
+		value, literal := reviewLiteral(word)
+		if name := strings.TrimSuffix(word, ","); len(name) > p.width && inputName.MatchString(name) {
+			value, literal = name, true
+		}
+		if !literal {
 			continue
 		}
 		if i > start {
 			p.text(strings.Join(words[start:i], " "))
 		}
-		p.raw(word)
+		p.raw(value)
 		start = i + 1
 	}
 	if start < len(words) {
@@ -320,20 +515,71 @@ func (p printer) planSources(config string, roots []string) {
 		p.text("Private bootstrap settings")
 		p.raw(config)
 	}
-	for _, root := range roots {
+	if len(roots) == 1 {
 		p.text("Catalogue")
+	} else if len(roots) > 1 {
+		p.text("Catalogues checked")
+	}
+	for _, root := range roots {
 		p.raw(root)
 	}
 }
 
-func (p printer) impact(r plan.Request, i plan.Impact) {
+// Older and current CLI reviews can include the same offline command in
+// both Changes and Recovery. Keep one check, with both reasons for using
+// it. Never edit the recorded proposal or guess at unfamiliar wording.
+func cliRecoveryAdvice(i plan.Impact, shown bool) plan.Impact {
+	const callers = "The Docker filter, observer and other jobs use the candidate on their next CLI call."
+	if slices.Contains(i.Verification, callers+" Check those callers again after rollback.") {
+		if n := slices.Index(i.Changes, callers); n >= 0 {
+			i.Changes = slices.Concat(i.Changes[:n], i.Changes[n+1:])
+		}
+	}
+	const check = "\nsudo stacksmith-recover\n"
+	before, restore, ok := strings.Cut(i.Recovery, check)
+	start := strings.LastIndexByte(before, '\n') + 1
+	prefix, label := before[:start], before[start:]
+	if !ok || label != "Check offline after a disconnect" && label != "Check even if the candidate cannot start" {
+		return i
+	}
+	for n, line := range i.Changes {
+		if line == "After a disconnect, check this host offline" && n+1 < len(i.Changes) && i.Changes[n+1] == "sudo stacksmith-recover" {
+			i.Changes = slices.Concat(i.Changes[:n], i.Changes[n+2:])
+			if label == "Check even if the candidate cannot start" {
+				i.Recovery = prefix + "Check after a disconnect or if the candidate cannot start" + check + restore
+			}
+			break
+		}
+	}
+	if shown {
+		i.Recovery = prefix + restore
+	}
+	return i
+}
+
+func (p printer) impact(r plan.Request, i plan.Impact, offlineShown bool) {
+	if r.Action == "update" && r.Target == "cli" {
+		i = cliRecoveryAdvice(i, offlineShown)
+	}
+	// A saved or remote plan names the same file in two sections. Only
+	// combine the known pair. Leave other paths and the record intact.
+	if r.Action == "prepare" && appID.MatchString(r.Target) {
+		path := catalog.ServiceBase + "/" + r.Target + "/secrets.env"
+		save := slices.Index(i.Changes, "Save private Portainer handoff "+path+" (0600)")
+		check := slices.Index(i.Verification, "After apply, verify the private handoff "+path)
+		if save >= 0 && check >= 0 {
+			i.Changes = slices.Clone(i.Changes)
+			i.Changes[save] = "Save private settings (0600)\n" + path
+			i.Verification = slices.Clone(i.Verification)
+			i.Verification[check] = "Check the private settings file after applying."
+		}
+	}
 	p.planSources(r.Config, r.Catalogs)
 	section := func(title string, items []string) {
-		p.raw("")
-		p.title(title)
 		if len(items) == 0 {
-			p.text("None listed")
+			return
 		}
+		p.heading(title)
 		for _, item := range items {
 			p.detail(item)
 		}
@@ -341,13 +587,15 @@ func (p printer) impact(r plan.Request, i plan.Impact) {
 	section("Changes", i.Changes)
 	section("Preserved", i.Preserves)
 	section("Restarts", i.Restarts)
-	p.text("Downtime" + p.sep() + i.Downtime)
+	if i.Downtime != "" {
+		p.field("Downtime", i.Downtime)
+	}
 	if i.BackupRequired {
 		p.warn("Verified backup required")
-	} else if r.ChangesCLI() && r.Action == "update" {
-		p.text("When you install the update, Stacksmith saves a copy of the current version first.")
 	}
-	section("Recovery", []string{i.Recovery})
+	if i.Recovery != "" {
+		section("Recovery", []string{i.Recovery})
+	}
 	section("Verification", i.Verification)
 }
 
@@ -390,6 +638,9 @@ func taskName(action, target string) string {
 		case "disable":
 			return "scheduled maintenance pause"
 		}
+		if v, ok := strings.CutPrefix(target, "agent-v"); ok {
+			return "Portainer Agent update to " + v
+		}
 	case "uninstall":
 		return removalName(target)
 	case "backup":
@@ -420,6 +671,12 @@ func (p printer) unchanged(x plan.Plan, lines []string, verbose bool) {
 		task = "Existing setup"
 	case "prepare":
 		task = "No file changes needed for " + x.Request.Target
+	case "egress":
+		if len(lines) > 0 {
+			task, lines = lines[0], lines[1:]
+		}
+	case "uninstall":
+		task = "Service removal"
 	}
 	p.title(x.Host + p.sep() + task)
 	p.planSources(x.Request.Config, x.Request.Catalogs)
@@ -427,77 +684,135 @@ func (p printer) unchanged(x plan.Plan, lines []string, verbose bool) {
 		p.detail(line)
 	}
 	if verbose {
-		p.impact(x.Request, x.Impact)
+		p.reviewChecks(x)
+	}
+}
+
+// Extras should answer a diagnostic question. The exact record is available
+// through details or work, even for an uninstalled or older recovery tool.
+func (p printer) reviewChecks(x plan.Plan) {
+	r := x.Request
+	switch {
+	case r.Action == "update" && r.Target == "cli":
+		p.text("Signed release verified for the installed platform.")
+		p.raw(cliupdate.InstalledPath)
+		if r.PublishedStable {
+			p.text("Published commit")
+			p.raw(r.Commit)
+		}
+	case r.Action == "prepare":
+		p.text("Checked the app descriptor, Compose file and input template.")
+	case r.Action == "uninstall":
+		if r.Target == "all" || r.Target == "purge" {
+			p.heading("CLI to remove")
+			p.raw(cliupdate.InstalledPath)
+		}
+	default:
+		if checks := x.Impact.ReviewChecks(); len(checks) > 0 {
+			p.heading("Checks")
+			for _, item := range checks {
+				p.detail(item)
+			}
+		}
 	}
 }
 
 func (p printer) shortReview(x plan.Plan, lines []string) {
 	r := x.Request
+	if r.Action == "uninstall" {
+		p.removalReview(x, lines)
+		return
+	}
 	title := "Review " + taskName(r.Action, r.Target)
-	if r.ChangesCLI() {
-		title = "Stacksmith " + version
-		if r.Action == "update" {
-			title += " to " + r.Tag
-		} else {
-			title += " removal"
-		}
+	if r.Action == "update" && r.Target == "cli" {
+		title = "Stacksmith " + version + " to " + r.Tag
 	}
 	p.title(x.Host + p.sep() + title)
 	p.planSources(r.Config, r.Catalogs)
 	for _, line := range lines {
 		p.detail(line)
 	}
-	if r.Action == "uninstall" {
-		p.offlineRemoval(r.Target, x.ID)
-	}
 }
 
-func (p printer) review(x plan.Plan, o options) {
+// Only details asks for the complete evidence. Keep it available even if
+// --verbose was requested. Never turn a detail view into an apply command.
+func (p printer) evidence(x plan.Plan) {
 	p.title(x.Host + p.sep() + "Review " + taskName(x.Request.Action, x.Request.Target))
-	if x.Request.ChangesCLI() && o.host == "" {
-		p.text("Current CLI " + version)
-		if x.Request.Action == "update" {
-			p.text("Finish any work in progress first. After this update, you will need new plans for other changes saved with this version.")
-		}
-	}
 	if x.Request.Action == "init" && (x.Request.Target == "server" || x.Request.Target == "combined") {
-		p.text("Saved a private plan. Services have not started.")
-	} else {
-		p.text("Saved a private plan. No change applied.")
+		p.text("Services have not started.")
 	}
-	p.impact(x.Request, x.Impact)
-	if x.Request.Action == "prepare" {
-		if o.host == "" {
-			p.next("After apply, check any managed files", withRoots([]string{"sudo", installedCLI, "verify", x.Request.Target}, x.Request.Catalogs)...)
-		} else if len(o.args) == 3 && len(o.roots) > 0 {
-			p.next("After apply, check any managed files", withRoots(o.command("verify", o.args[2]), o.roots)...)
-		}
-	}
-	p.raw("")
-	if x.Request.Action == "uninstall" {
-		p.offlineRemoval(x.Request.Target, x.ID)
-	} else {
-		p.title("Single-use plan ID")
+	p.impact(x.Request, x.Impact, false)
+	// For a reconciled removal the earlier IDs belong to interruptions.
+	// Keep the new one only in the action command, if the user defers.
+	if p.guided && len(x.Request.Reconciled) == 0 {
+		p.heading("Single-use plan ID")
 		p.raw(x.ID)
 	}
 	if !x.Expires.IsZero() {
 		p.field("Earlier review expires", x.Expires.UTC().Format("2 Jan 2006 at 15:04:05 UTC"))
 	}
+}
+
+// A preview and a question describe the same consequences. Only a fresh
+// local planner supplies a compact account. Read remote and unrecognized
+// proposals in full, without trusting them to summarize their own scope.
+func (p printer) proposal(x plan.Plan, o options) (full bool) {
+	r := x.Request
+	switch {
+	case o.host == "" && (r.Action == "init" && (r.Target == "server" || r.Target == "combined") || r.Action == "join"):
+		p.installReview(x)
+	case o.host == "" && len(x.Impact.Review()) != 0:
+		p.shortReview(x, x.Impact.Review())
+	default:
+		p.evidence(x)
+		return true
+	}
+	if o.verbose {
+		p.reviewChecks(x)
+	}
+	return false
+}
+
+func (p printer) review(x plan.Plan, o options) {
+	if lines := x.Impact.Result(); len(lines) != 0 && o.host == "" && !o.all && x.Matches(x.ID) && x.Current(time.Now()) {
+		p.unchanged(x, lines, o.verbose)
+		return
+	}
+	// The erasure preview identifies itself beside the permanent warning.
+	erasure := x.Request.Action == "uninstall" && x.Request.Target == "purge"
+	if !p.guided && o.host == "" && !(erasure && len(x.Impact.Review()) != 0) {
+		p.text("Preview only. Nothing started.")
+		if x.Request.Action != "join" && x.Request.Action != "init" {
+			p.raw("")
+		}
+	}
+	p.proposal(x, o)
 	if p.guided {
 		return
 	}
-	if x.Matches(x.ID) && x.Current(time.Now()) {
-		if x.Request.Action == "uninstall" && x.Request.Target == "purge" {
-			p.erasureDecision(x, o)
+	if !x.Matches(x.ID) || !x.Current(time.Now()) {
+		p.warn("This review is invalid or expired. Run the original command again.")
+		return
+	}
+	if erasure {
+		p.erasureDecision(x, o)
+		return
+	}
+	if o.host != "" && len(x.Impact.Changes) == 0 && len(x.Impact.Restarts) == 0 && !x.Impact.BackupRequired {
+		if x.Request.Action == "init" && x.Request.Target == "filter" {
+			p.next("Test the socket on "+x.Host+" without another question. Its service may start", o.command("apply", "--plan", x.ID)...)
 			return
 		}
-		if o.host == "" && len(x.Request.Reconciled) == 0 && !(x.Request.Action == "maintenance" && strings.HasPrefix(x.Request.Target, "agent-v")) {
-			p.next("To recheck this plan and decide later on this host", installedCLI, "resume")
-		}
-		p.next("Review the changes above. If you are authorized and ready, run this command to start the change on "+x.Host+". Stacksmith will not ask again.", o.command("apply", "--plan", x.ID)...)
-	} else {
-		p.warn("Plan invalid or expired. Review a fresh plan.")
+		// A remote plan does not carry local evidence of completion.
+		// Neither assume success nor suggest starting unspecified work.
+		p.text("No changes listed. Check the saved review on " + o.host + " before deciding")
+		p.raw(sudoCLI + "work " + x.ID)
+		return
 	}
+	if o.host == "" && len(x.Request.Reconciled) == 0 && !(x.Request.Action == "maintenance" && strings.HasPrefix(x.Request.Target, "agent-v")) {
+		p.next("Review again or decide later", installedCLI, "resume")
+	}
+	p.next("Start now on "+x.Host+" without another question", o.command("apply", "--plan", x.ID)...)
 }
 
 func (p printer) componentResults(items []maintenance.Result) {
@@ -508,187 +823,139 @@ func (p printer) componentResults(items []maintenance.Result) {
 }
 
 func (p printer) receipt(x control.Receipt, o options) {
-	p.title(x.Host + p.sep() + taskName(x.Action, x.Target) + " " + x.Status)
-	if x.Action == "backup" || x.Action == "recover" || x.Action == "restore" {
-		p.text("Operation ID")
-	}
-	p.raw(x.ID)
-	if x.Status != "applied" {
-		p.componentResults(x.Components)
-		p.warn("The change is unconfirmed. Check the host, saved work and operation journal before continuing. Do not replay it.")
+	if x.Status == "applied" {
+		p.success(x, o)
 		return
 	}
-	p.followReceipt(x, o)
+	p.title(x.Host + p.sep() + taskName(x.Action, x.Target) + " unconfirmed")
+	p.componentResults(x.Components)
+	p.warn("Check the host and operation journal. Do not replay this change.")
+	if plan.ValidID.MatchString(x.ID) {
+		p.raw(x.ID)
+	}
 }
 
-// Only shorten a confirmed interactive result. Explicit apply, failure
-// reports and --verbose keep the complete receipt and audit ID.
+// A successful apply has one outcome, whether started by command, menu or
+// saved review. Only suggest a follow-up if something remains to be done.
 func (p printer) success(x control.Receipt, o options) {
 	switch {
 	case x.Action == "join" || x.Action == "init":
 		p.bootstrapReceipt(x, o)
 	case x.Action == "update" && x.Target == "cli":
-		p.title(x.Host + p.sep() + "Installed Stacksmith " + x.Tag)
-		if x.Previous != "" {
-			p.text("Previous executable")
-			p.raw(x.Previous)
+		result := "Stacksmith " + x.Tag + " installed."
+		if x.RecoveryToolChanged {
+			result += " Offline recovery ready."
 		}
-		p.text("Check which version your shell runs")
-		p.raw("stacksmith --version")
-		p.text("If the CLI cannot start")
-		p.raw("sudo stacksmith-recover")
+		p.title(result)
+		if o.verbose {
+			p.text("Version and file verified on " + x.Host)
+			p.raw(cliupdate.InstalledPath)
+			p.text("Offline recovery")
+			p.raw("sudo stacksmith-recover")
+		}
 	case x.Action == "uninstall":
-		p.removalReceipt(x)
-	case x.Action == "upgrade" && maintenance.ValidResults(x.Components) &&
-		!slices.ContainsFunc(x.Components, func(c maintenance.Result) bool { return c.Status != "current" }):
-		p.title(x.Host + p.sep() + "Managed services are current")
-		p.componentResults(x.Components)
-	case x.Action == "upgrade":
-		p.title(x.Host + p.sep() + "Service upgrade complete")
+		p.removalReceipt(x, o.verbose)
+	case x.Action == "upgrade" || x.Action == "update" || x.Action == "maintenance" && (x.Target == "update" || x.Target == "update-server" || strings.HasPrefix(x.Target, "agent-v")):
+		title := "Service upgrade complete"
+		switch {
+		case x.Action == "upgrade" && maintenance.ValidResults(x.Components) && !slices.ContainsFunc(x.Components, func(c maintenance.Result) bool { return c.Status != "current" }):
+			title = "Managed services are current"
+		case x.Target == "server" || x.Target == "update-server":
+			title = "Portainer Server update check finished"
+		case x.Action != "upgrade":
+			title = "Routine maintenance finished"
+		}
+		p.title(x.Host + p.sep() + title)
 		p.componentResults(x.Components)
 		if slices.ContainsFunc(x.Components, func(c maintenance.Result) bool { return c.Component == "agent" && c.Status != "current" }) {
 			p.text("Confirm the Agent connection in Portainer.")
 		}
 	case x.Action == "maintenance" && x.Target == "disable":
 		p.title(x.Host + p.sep() + "Scheduled maintenance is paused")
-		p.text("No next run. The timer stays off at boot. Active work can still finish.")
+		p.text("Disabled at boot with no next run. Active work can still finish.")
 		p.text("A missed run may start immediately when you resume.")
-		p.next("Check jobs and recovery first", "sudo", installedCLI, "status")
 	case x.Action == "maintenance" && x.Target == "install":
 		p.title(x.Host + p.sep() + "Updater installed. Scheduling is off.")
-		p.next("Review the schedule", "stacksmith", "maintenance")
+		if o.host != "" {
+			p.next("Check the schedule on "+o.host, o.command("status")...)
+		} else {
+			p.next("Review the schedule", "stacksmith", "maintenance")
+		}
 	case x.Action == "maintenance" && x.Target == "enable":
 		p.title(x.Host + p.sep() + "Scheduled maintenance enabled")
-		p.next("Check active work and the next run", "stacksmith", "status")
-	case (x.Action == "update" || x.Action == "maintenance") && (x.Target == "server" || x.Target == "update-server"):
-		p.title(x.Host + p.sep() + "Portainer Server update check finished")
-		p.componentResults(x.Components)
-		p.next("Check management access", "stacksmith", "doctor")
-	case x.Action == "maintenance" && x.Target == "update" || x.Action == "update" && x.Target == "":
-		p.title(x.Host + p.sep() + "Routine maintenance finished")
-		p.componentResults(x.Components)
-		p.next("Check service health", "stacksmith", "doctor")
+		p.next("Check active work and the next run", o.command("status")...)
 	case x.Action == "adopt":
-		p.title(x.Host + p.sep() + "Saved and verified " + taskName(x.Action, x.Target))
-		p.next("Check health and access", "sudo", installedCLI, "doctor")
-	default:
-		p.title(x.Host + p.sep() + taskName(x.Action, x.Target) + " " + x.Status)
-		p.followReceipt(x, o)
-	}
-}
-
-func (p printer) followReceipt(x control.Receipt, o options) {
-	switch {
-	case x.Action == "init" || x.Action == "join":
-		p.bootstrapReceipt(x, o)
-	case x.Action == "upgrade":
-		p.componentResults(x.Components)
-		p.text("Other hosts, apps and maintenance schedules are unchanged.")
-		p.next("Check health and access", o.command("doctor")...)
-	case x.Action == "backup" || x.Action == "restore" || x.Action == "recover" || x.Action == "egress":
-		p.protectionReceipt(x)
-	case x.Action == "uninstall":
-		p.removalReceipt(x)
-	case (x.Action == "maintenance" || x.Action == "update" && x.Target != "cli") && len(x.Components) > 0:
-		p.componentResults(x.Components)
-		p.next("Check health and access", o.command("doctor")...)
-	case x.Action == "update" && x.Target == "cli":
-		p.text("Previous executable")
-		p.raw(x.Previous)
-		p.text("Make new plans for any changes saved with the old version.")
-		// The current process belongs to the replaced executable.
-		p.title("Installed Stacksmith " + x.Tag)
-		p.text("Check that your shell finds the new copy before using it.")
-		if !p.guided {
-			p.raw("stacksmith --version")
-		}
-		p.text("If the CLI cannot start")
-		p.raw("sudo stacksmith-recover")
-	case x.Action == "maintenance" && x.Target == "disable":
-		p.text("Verified stacksmith-maintenance.timer is inactive, disabled at boot and has no next run.")
-		p.text("A service already in progress can still finish. Review recovery before resuming. A missed run may start immediately.")
-		if o.host == "" {
-			p.next("Check the service and private journals", "sudo", installedCLI, "status")
+		if o.host != "" || x.NoChangesNeeded {
+			// The remote receipt does not say which baselines already matched.
+			p.title(x.Host + p.sep() + "Verified " + taskName(x.Action, x.Target))
 		} else {
-			p.next("Check the service and private journals", o.command("status")...)
+			p.title(x.Host + p.sep() + "Saved and verified " + taskName(x.Action, x.Target))
 		}
 	case x.Action == "prepare":
+		if x.Application == nil {
+			p.title(x.Host + p.sep() + "Preparation complete for " + x.Target)
+		} else {
+			p.title(x.Host + p.sep() + x.Target)
+		}
 		p.prepared(x, o)
+	case x.Action == "backup" || x.Action == "recover" || x.Action == "restore" || x.Action == "egress":
+		p.protectionReceipt(x, o.verbose)
+		if o.host != "" && x.Host == o.host && plan.ValidID.MatchString(o.id) && x.ID == o.id && x.Action != "egress" {
+			p.text("Find the private record on " + o.host)
+			p.raw(sudoCLI + "work " + o.id)
+		}
 	default:
-		p.next("Check health and access", o.command("doctor")...)
+		p.title(x.Host + p.sep() + taskName(x.Action, x.Target) + " complete")
 	}
 }
 
 func (p printer) rollout(x rollout.Progress, o options) {
-	action, advice := x.Guidance(time.Now())
-	label := x.Status
-	if x.Status == "approval-required" && action == "next" && !x.ReviewChanged {
-		label = "batch expired"
-	}
-	if x.Scope == "" {
-		p.title("Agent rollout" + p.sep() + label)
-	} else {
-		if x.Scope != "matched" {
-			label = "scope " + x.Scope
-		}
-		p.title("Saved Agent rollout" + p.sep() + label)
-		if safeInventoryPath(o.inventory) {
-			p.text("Selected inventory")
-			p.raw(o.inventory)
-		}
-		if x.Scope == "matched" {
-			p.text("Inventory and protected settings match.")
-		}
-	}
 	if x.Status == "idle" {
-		p.text("No rollout saved. Confirm the server upgrade before choosing a canary.")
+		p.title("No Agent rollout saved")
+		p.text("Confirm the Portainer Server upgrade before choosing the first Agent.")
 		return
 	}
+	// Recompute the decision from the checked record. A saved Next value
+	// may predate an interruption, a different selection or an expiry.
+	action, advice := x.Guidance(time.Now())
+	p.title(rolloutTitle(x, action))
 	if x.Pending != "" {
-		p.warn("Unconfirmed apply on " + x.Pending + ". Check that host and its journal before verifying. Never replay.")
+		p.warn("Change unconfirmed on " + x.Pending + ". Do not repeat it.")
+		p.text("Check saved work and the journal on the original Agent host first.")
+		if len(x.Batch) > 0 && x.Batch[0].Host == x.Pending && plan.ValidID.MatchString(x.Batch[0].PlanID) {
+			p.raw(sudoCLI + "work " + x.Batch[0].PlanID)
+		}
 		p.raw("/var/lib/stacksmith/operations.jsonl")
 	}
-	if action == "" {
+	if x.Scope != "" && safeInventoryPath(o.inventory) {
+		p.text("Selected inventory")
+		p.raw(o.inventory)
+	}
+	switch x.Scope {
+	case "matched":
+		p.text("Inventory and settings match. No hosts contacted.")
+	case "unknown":
+		p.warn("Check the selected inventory and these protected settings before acting.")
+		p.raw("/etc/stacksmith/rollout.json")
+	case "mismatch":
+		p.warn("Select the original inventory and check the Portainer environment settings before acting.")
+		p.raw("/etc/stacksmith/rollout.json")
+	}
+	if action == "" && (x.Scope == "" || x.Scope == "matched") {
 		p.warn(advice)
 	}
-	p.text("Server " + x.Version + p.sep() + "first Agent " + x.Canary)
-	p.text(fmt.Sprintf("%d verified, %d in batch", len(x.Verified), len(x.Batch)))
-	p.text(x.Impact)
-	for _, b := range x.Batch {
-		p.title(fmt.Sprintf("%s, endpoint %d", b.Host, b.Endpoint))
-		p.text(b.PreviousImage + " to " + x.Version)
-		if !b.Expires.IsZero() {
-			p.field("Earlier review expires", b.Expires.UTC().Format("2 Jan, 15:04:05 UTC"))
-		}
-		if o.verbose || action == "" || x.Pending != "" {
-			p.text("Host plan ID for " + b.Host)
-			p.raw(b.PlanID)
+	if x.Version != "" {
+		if strings.HasPrefix(action, "approve:") {
+			p.field("Match Agents to Server version", x.Version)
+		} else {
+			p.field("Portainer Server version", x.Version)
 		}
 	}
-	if o.verbose {
-		for _, v := range x.Verified {
-			p.text("Verified " + v.Host + p.sep() + "container ID")
-			p.raw(v.ContainerID)
-			p.text("Host plan ID")
-			p.raw(v.PlanID)
-		}
-	} else if len(x.Batch)+len(x.Verified) > 0 {
-		p.text("Use --verbose for host IDs and verified Agents.")
+	if strings.HasPrefix(action, "approve:") {
+		p.text(x.Impact)
 	}
-	if action == "status" {
-		p.text(advice)
-	} else if strings.HasPrefix(action, "approve:") {
-		p.warn("This command starts Agent replacements immediately. Use only after reviewing the whole batch.")
-		p.next("Approve with the batch ID", o.command("rollout", action)...)
-		p.next("To withdraw this batch on the coordinator without replacing Agents", o.command("rollout", "discard:"+x.Approval)...)
-	} else if action != "" {
-		p.next(advice, o.command("rollout", action)...)
-		if discard, ok := strings.CutPrefix(x.Discard, "rollout discard:"); ok && action == "next" && plan.ValidID.MatchString(discard) {
-			message := "Or withdraw the unused batch without contacting any Agents"
-			if x.Status == "verified" {
-				message = "Or stop this rollout without contacting any Agents. Verified Agents stay in place"
-			}
-			p.next(message, o.command("rollout", "discard:"+discard)...)
-		}
+	p.rolloutHosts(x, o.verbose, action == "")
+	if action != "" {
+		p.rolloutAction(x, o, action)
 	}
 }

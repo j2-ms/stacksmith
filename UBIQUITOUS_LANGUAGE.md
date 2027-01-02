@@ -31,6 +31,6 @@ CLI, the guides and the implementation.
 | **Resume a plan** | `stacksmith resume` lets the operator select an unused review on its original host, recheck it and make a fresh decision. Investigate interrupted changes before another attempt. |
 | **Resume management** | On a recognized installation, `stacksmith setup` asks before checking the existing Server over HTTPS. This permission lasts for one check. Ownership, credentials and services stay in place. |
 | **Apply** | Carry out the reviewed plan after checking that the host and inputs still match. Signing in with sudo only grants access. |
-| **Update Stacksmith** | Replace the CLI on this host. Services and their schedules stay in place. |
+| **Update Stacksmith** | Request the signed stable CLI on this host. An explicit interactive request authorizes a routine replacement. Changing the recovery tool, affecting saved work or selecting a specific release requires a separate decision. Services and schedules stay in place. |
 | **Upgrade services** | Make a one-time change to eligible services on this host. The CLI, application deployments and schedule stay in place. |
 | **Schedule** | When routine maintenance may run. Changing a schedule and starting a one-time upgrade are separate decisions. |

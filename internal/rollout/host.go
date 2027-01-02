@@ -16,6 +16,7 @@ import (
 
 	"github.com/j2-ms/stacksmith/internal/discovery"
 	"github.com/j2-ms/stacksmith/internal/fleet"
+	"github.com/j2-ms/stacksmith/internal/progress"
 	"github.com/j2-ms/stacksmith/internal/state"
 )
 
@@ -23,6 +24,10 @@ const (
 	progressPath = state.Home + "/rollout.json"
 	settingsPath = "/etc/stacksmith/rollout.json"
 )
+
+var ErrSettings = errors.New("expected a private root-owned /etc/stacksmith/rollout.json")
+
+var ErrToken = errors.New("expected a single private Portainer token in /etc/stacksmith/rollout-key")
 
 type management struct {
 	origin, key string
@@ -69,12 +74,18 @@ func (m management) get(ctx context.Context, path string, auth bool, out any) er
 }
 
 func (m management) status(ctx context.Context) (string, error) {
+	const phase = "Checking the Portainer Server version"
+	progress.Report(ctx, phase)
+	defer progress.Wait(ctx, phase)()
 	var s struct{ Version string }
 	err := m.get(ctx, "/api/status", false, &s)
 	return s.Version, err
 }
 
 func (m management) check(ctx context.Context, id int, a discovery.Container) error {
+	phase := fmt.Sprintf("Checking Agent access in Portainer environment %d", id)
+	progress.Report(ctx, phase)
+	defer progress.Wait(ctx, phase)()
 	var rows []struct {
 		ID, Image, ImageID, State string
 		Names                     []string
@@ -157,7 +168,7 @@ func run(ctx context.Context, inv fleet.Inventory, target string, read func(stri
 	}
 	data, err := read(settingsPath)
 	if err != nil {
-		err = errors.New("expected a private root-owned /etc/stacksmith/rollout.json")
+		err = ErrSettings
 	} else {
 		c.config, err = readSettings(data)
 	}
@@ -177,7 +188,7 @@ func run(ctx context.Context, inv fleet.Inventory, target string, read func(stri
 	key, err := read("/etc/stacksmith/rollout-key")
 	token := strings.TrimSpace(string(key))
 	if err != nil || token == "" || len(token) > 4096 || strings.ContainsAny(token, " \t\r\n") {
-		return p, errors.New("expected a single private Portainer token in /etc/stacksmith/rollout-key")
+		return p, ErrToken
 	}
 	transport := &http.Transport{DisableKeepAlives: true, MaxResponseHeaderBytes: 64 << 10}
 	m := management{origin: c.config.Server, key: token, client: &http.Client{Timeout: 15 * time.Second, Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}

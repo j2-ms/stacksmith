@@ -5,6 +5,41 @@
 set -euo pipefail
 cd -- "$(dirname -- "$0")"
 awk '
+  # The pinned launcher keeps its own progress. Its signed child checks
+  # both binaries, but should not announce each file or a second result.
+  $0 == "verify_assets() {" {
+    if (++phases != 1) exit 1
+    print
+    print "  phase \"Checking the signed release for Linux amd64 and arm64\""
+    next
+  }
+  $0 == "      phase \"Downloading $item\"" ||
+  $0 == "  phase \"Verifying $file\"" ||
+  $0 == "  phase \047Checking Cosign against its pinned SHA-256\047" ||
+  $0 == "  phase \047Comparing both binaries with the signed checksum list\047" ||
+  $0 == "  phase \047Checking the verified native CLI version\047" ||
+  $0 == "  phase \047Installing the CLI without overwriting an existing path\047" {
+    skipped++
+    next
+  }
+  $0 == "  printf \047Verified Stacksmith Core %s, commit %s.\\n\047 \"$tag\" \"$commit\"" ||
+  $0 == "  printf \047Signed files and bundles: %s\\n\047 \"${files[*]}\"" ||
+  $0 == "  printf \047Exact SHA256SUMS match for Linux amd64 and arm64.\\n\047" {
+    summaries++
+    next
+  }
+  # A path can belong to another program or an old CLI that needs a
+  # recovery tool before its first update. Never run it to find out.
+  $0 == "      die \047installation already exists at /usr/local/bin/stacksmith\047 \047Check ownership and the active version. Use update cli for a trusted installation.\047" {
+    if (++existing != 1) exit 1
+    print "      {"
+    print "        printf \047%s\\n\047 \047Installation stopped. Path already exists\047 \"$destination\" \\"
+    print "          \047Check ownership and follow the steps for the installed version\047 \\"
+    print "          \047https://github.com/j2-ms/stacksmith/blob/main/docs/release.md#update-the-cli\047 >&2"
+    print "        exit 1"
+    print "      }"
+    next
+  }
   # Only the signed installer reads new review formats. Preserve the exact
   # expiry and receipt checks for old reviews, including fractional seconds.
   # These edits are anchored to exact lines in the immutable launcher.
@@ -25,7 +60,8 @@ awk '
   $0 == "    if records:" {
     if (++discards != 1) exit 1
     print "    discard = path.with_suffix(\".discarded\")"
-    print "    if protected(discard, optional=True):"
+    print "    discarded = protected(discard, optional=True)"
+    print "    if discarded:"
     print "        check(not version_one(plan) and marker is None and not records and"
     print "              discard.stat().st_size == 65 and discard.read_bytes() == (plan_id + \"\\n\").encode(),"
     print "              \"Invalid discard or conflict with the start marker or journal.\")"
@@ -37,6 +73,59 @@ awk '
     print "              \"Start outside the approval window.\")"
     next
   }
+  # Report a single outcome only after the file and receipt checks. No
+  # recorded start does not tell us whether this review is still usable.
+  $0 == "    print(\"Reviewed plan and host match. Operation:\", action, \"cli\")" {
+    print "    print(\"CLI update.\" if action == \"update\" else \"CLI removal.\", \"Review and host match.\")"
+    reports++
+    next
+  }
+  $0 == "    print(\"Consumed marker:\", \"present\" if marker else \"absent\")" ||
+  $0 == "    print(\"Journal:\", result if records else \"no receipt for this ID\")" ||
+  $0 == "    if result == \"failed\":" ||
+  $0 == "        print(\"A failed operation can still change the path.\")" ||
+  $0 == "        print(\"Durability unconfirmed. No change to the live path was attempted by this operation.\")" {
+    reports++
+    next
+  }
+  $0 == "    print(\"Live file:\", label, \"-\", live)" {
+    print "    print(\"Live file:\", label)"
+    print "    print(live)"
+    reports++
+    next
+  }
+  $0 == "        print(\"Recovery copy:\", \"absent\" if saved is None else \"old\" if saved == old else \"unknown\", \"-\", previous)" {
+    print "        print(\"Recovery copy:\", \"absent\" if saved is None else \"old\" if saved == old else \"unknown\")"
+    print "        if saved is not None or marker is not None:"
+    print "            print(previous)"
+    reports++
+    next
+  }
+  $0 == "    print(\"Outcome:\", result)" {
+    if (++outcomes != 1) exit 1
+    print "    if marker is None:"
+    print "        print(\"Review discarded. No start recorded.\" if discarded else \"No start recorded for this review.\")"
+    print "        raise SystemExit(2)"
+    next
+  }
+  $0 == "    print(\"Durability unconfirmed. Check the filesystem and reconcile privately before further work.\")" {
+    print "    print(\"Journal: \" + result if records else \"Start marker only. No receipt.\")"
+    print "    print(\"Durability unconfirmed. Check storage and the journal privately. Do not replay this plan.\")"
+    reports++
+    next
+  }
+  # Offline mode ends here. Let the reader handle an interrupt at a prompt
+  # or during the check without leaving a child waiting for input.
+  $0 == "  python3 -ISB - 3<&0 <<\047PY\047" {
+    if (++readers != 1) exit 1
+    sub(/^  python3/, "  exec python3")
+  }
+  $0 == "except BlockingIOError:" {
+    if (++interrupts != 1) exit 1
+    print "except KeyboardInterrupt:"
+    print "    print(\"\\nOffline check interrupted. Discard partial results and check again.\", file=sys.stderr)"
+    print "    sys.exit(130)"
+  }
   $0 == "if [[ $mode == install ]]; then" {
     if (++hooks != 1) exit 1
     while ((getline line < "install-recovery.sh") > 0) {
@@ -46,5 +135,9 @@ awk '
     }
   }
   { print }
-  END { if (hooks != 1 || !size || schemas != 1 || windows != 1 || starts != 1 || discards != 1) exit 1 }
+  END {
+    if (phases != 1 || skipped != 6 || summaries != 3 || existing != 1) exit 1
+    if (reports != 9 || outcomes != 1 || readers != 1 || interrupts != 1) exit 1
+    if (hooks != 1 || !size || schemas != 1 || windows != 1 || starts != 1 || discards != 1) exit 1
+  }
 ' start

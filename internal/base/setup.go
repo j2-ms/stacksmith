@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/j2-ms/stacksmith/internal/plan"
 	"github.com/j2-ms/stacksmith/internal/progress"
 	"github.com/j2-ms/stacksmith/internal/state"
 	"go.yaml.in/yaml/v3"
@@ -38,6 +39,7 @@ type Setup struct {
 type existingInputs struct {
 	directory     bool
 	config, token string
+	routingDigest string
 }
 
 func (s *Setup) HasConfig() bool    { return s.saved.config != "" }
@@ -147,7 +149,18 @@ func setupFile(path string) (string, error) {
 	return string(b), nil
 }
 
-func (s *Setup) inspectInputs() (existingInputs, error) {
+func optionalSetupFile(path string) (string, error) {
+	value, err := setupFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", errors.New("Preserve and check " + path + ". Use a nonempty root-owned regular file with mode 0600.")
+	}
+	return value, nil
+}
+
+func inspectSettings() (existingInputs, error) {
 	var files existingInputs
 	if err := state.CheckPath("/etc", false); err != nil {
 		return files, err
@@ -160,20 +173,54 @@ func (s *Setup) inspectInputs() (existingInputs, error) {
 		return files, errors.New("Check /etc/stacksmith. Use a root-owned directory with mode 0700 and no symbolic links.")
 	}
 	files.directory = true
-	for _, file := range []struct {
-		path string
-		data *string
-	}{{SetupFile, &files.config}, {s.CredentialPath(), &files.token}} {
-		value, err := setupFile(file.path)
-		if errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return files, errors.New("Preserve and check " + file.path + ". Use a nonempty root-owned regular file with mode 0600.")
-		}
-		*file.data = value
+	files.config, err = optionalSetupFile(SetupFile)
+	return files, err
+}
+
+func (s *Setup) inspectInputs() (existingInputs, error) {
+	files, err := inspectSettings()
+	if err == nil {
+		err = s.inspectCredentials(&files)
 	}
-	return files, nil
+	return files, err
+}
+
+func (s *Setup) inspectCredentials(files *existingInputs) error {
+	if !files.directory {
+		return nil
+	}
+	if s.role == "join" && s.Config.Routing {
+		token, err := optionalSetupFile(TokenFile)
+		if err != nil {
+			return err
+		}
+		if token == "" {
+			return errRoutingToken
+		}
+		if !validToken(strings.TrimSpace(token)) {
+			return errors.New("Check the private credential in " + TokenFile + ".")
+		}
+		files.routingDigest = plan.Digest(token)
+	}
+	var err error
+	files.token, err = optionalSetupFile(s.CredentialPath())
+	return err
+}
+
+func (s *Setup) checkReadiness(ctx context.Context) error {
+	c := Change{Target: s.role, ServerConfig: s.Config}
+	r, err := checkRoleReadiness(ctx, c)
+	if err != nil {
+		return err
+	}
+	if err := r.Err(); err != nil {
+		return err
+	}
+	s.Host, s.Address = r.Host, r.Address
+	if c.routing() {
+		return planFilter(ctx, &c)
+	}
+	return nil
 }
 
 func ReadSetup(ctx context.Context, role string) (*Setup, error) {
@@ -187,15 +234,15 @@ func ReadSetup(ctx context.Context, role string) (*Setup, error) {
 	if err := checkGuidedCredentials(vacant); err != nil {
 		return nil, err
 	}
-	r, err := checkRoleReadiness(ctx, role)
-	if err != nil {
-		return nil, err
-	}
-	if err = r.Err(); err != nil {
-		return nil, err
-	}
 	s := &Setup{role: role}
-	files, err := s.inspectInputs()
+	// Only an Agent needs its settings to decide whether to check Traefik.
+	// Check the selected role before reading or collecting its credential.
+	if role != "join" {
+		if err := s.checkReadiness(ctx); err != nil {
+			return nil, err
+		}
+	}
+	files, err := inspectSettings()
 	if err != nil {
 		return nil, err
 	}
@@ -208,11 +255,13 @@ func ReadSetup(ctx context.Context, role string) (*Setup, error) {
 			return nil, ErrAgentForwarding
 		}
 	}
-	s.Host, s.Address = r.Host, r.Address
-	if role != "join" {
-		if err = planFilter(ctx, &Change{}); err != nil {
+	if role == "join" {
+		if err := s.checkReadiness(ctx); err != nil {
 			return nil, err
 		}
+	}
+	if err := s.inspectCredentials(&s.saved); err != nil {
+		return nil, err
 	}
 	if s.HasConfig() && role != "join" {
 		if err = s.CheckName(ctx, s.Config.Server); err != nil {
@@ -230,7 +279,7 @@ func ReadSetup(ctx context.Context, role string) (*Setup, error) {
 			s.reselect = true
 		}
 	}
-	if s.HasToken() && !validToken(strings.TrimSpace(files.token)) {
+	if s.HasToken() && !validToken(strings.TrimSpace(s.saved.token)) {
 		return nil, errors.New("Check the private credential in " + s.CredentialPath() + ".")
 	}
 	return s, nil
@@ -358,11 +407,11 @@ func createInput(path string, data []byte) error {
 // Advance the recorded state only after each exclusive write and directory
 // sync. A failed sync can leave a file on disk. Never retry it here.
 func (s *Setup) publish(ctx context.Context, config []byte, create func(string, []byte) error, inspect func() (existingInputs, error)) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	progress.Report(ctx, "Saving and checking private setup files")
 	write := func(path string, data []byte) error {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		progress.Report(ctx, "Saving "+path)
 		if err := ctx.Err(); err != nil {
 			return err
 		}

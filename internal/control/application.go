@@ -9,6 +9,8 @@ import (
 	"github.com/j2-ms/stacksmith/internal/plan"
 )
 
+var ErrExistingApplication = errors.New("existing application detected. Prepare is for new deployments. Preserve credentials and volumes during migration. Adoption records a baseline only")
+
 func prepareApplication(s discovery.Snapshot, p catalog.Preparation) (operation, error) {
 	// Fresh bind paths can strand existing data even without a new secret.
 	if len(p.Changes) > 0 {
@@ -16,7 +18,7 @@ func prepareApplication(s discovery.Snapshot, p catalog.Preparation) (operation,
 		prefix := "stacksmith_" + strings.ReplaceAll(id, "-", "_")
 		for _, item := range s.Containers {
 			if item.Project == id || item.Service == id || strings.HasPrefix(item.Name, prefix) {
-				return operation{}, errors.New("existing application detected. Prepare is for new deployments. Preserve credentials and volumes during migration. Adoption records a baseline only")
+				return operation{}, ErrExistingApplication
 			}
 		}
 	}
@@ -43,11 +45,13 @@ func prepareApplication(s discovery.Snapshot, p catalog.Preparation) (operation,
 	// Explicit previews and scripts still get the same full, reusable impact.
 	switch {
 	case len(p.Changes) == 0 && p.FileStatus == catalog.FilesNone && p.Handoff == "":
-		lines := []string{"No managed files declared. Deploy through Portainer."}
+		lines := []string{"No managed files declared."}
 		if inputs != "" {
 			lines = append(lines, inputs)
+		} else {
+			lines = append(lines, "Deploy through Portainer.")
 		}
-		i = i.WithResult(lines...)
+		i = i.WithResult(append(lines, "Deployment and runtime health unchecked.")...)
 	case len(p.Changes) == 0 && p.FileStatus == catalog.FilesVerified && p.Handoff != "":
 		lines := []string{
 			"Existing files and permissions verified.", p.Handoff,

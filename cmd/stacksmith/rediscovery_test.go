@@ -56,16 +56,19 @@ func TestReinstallNeedsFreshPermissionToContactTheExistingServer(t *testing.T) {
 	for _, role := range []string{"server", "agent", "combined"} {
 		for _, width := range []int{20, 44, 80} {
 			for _, tc := range []struct {
-				input string
-				check bool
-				err   error
+				input   string
+				check   bool
+				err     error
+				verbose bool
 			}{
-				{"\n", false, nil}, {"no\n", false, nil}, {"y", false, io.EOF},
-				{"q\n", false, quit}, {"yes\n", true, nil}, {"Y\n", true, nil},
+				{"\n", false, nil, false}, {"no\n", false, nil, false}, {"y", false, io.EOF, false},
+				{"q\n", false, quit, false}, {"yes\n", true, nil, false}, {"Y\n", true, nil, false},
+				{"\n", false, nil, true}, {"yes\n", true, nil, true},
 			} {
 				var out bytes.Buffer
 				g := simulatedTask(t, &out, "yes\n", freshAnswer{"[y/N]", "typo\ny\n"}, freshAnswer{"[y/N]", tc.input})
 				g.p.width = width
+				g.defaults.verbose = tc.verbose
 				login := "https://" + name
 				if role == "combined" {
 					login += ":9443"
@@ -82,20 +85,32 @@ func TestReinstallNeedsFreshPermissionToContactTheExistingServer(t *testing.T) {
 				})
 				text := strings.Join(strings.Fields(out.String()), " ")
 				if !errors.Is(err, tc.err) || checked != tc.check || !strings.Contains(text, "is already running on cedar.") ||
-					!strings.Contains(text, "Resume managing it here? [y/N]") || strings.Contains(text, "apply --plan") ||
+					!strings.Contains(text, "Check "+name+"? [y/N]") || !strings.Contains(text, "once over HTTPS without credentials") ||
+					strings.Contains(text, "apply --plan") || strings.Contains(text, "stacksmith doctor") ||
 					strings.Contains(text, "answered over HTTPS") != tc.check ||
 					strings.Contains(text, "No Server contacted") == tc.check ||
 					strings.Contains(text, "https://"+name) != (tc.check && role != "agent") ||
 					strings.Contains(text, bootstrapGuide+"complete-sign-in") != (tc.check && role != "agent") ||
-					strings.Contains(text, "the temporary password you set or the one Stacksmith generated") != (tc.check && role != "agent") ||
-					strings.Contains(text, "local Docker environment") != (tc.check && role == "server") ||
+					strings.Contains(text, "Use admin and the temporary password.") != (tc.check && role != "agent") ||
+					strings.Contains(text, "your existing account") != (tc.check && role != "agent") ||
+					strings.Contains(text, "On Home, open local.") != (tc.check && role == "server") ||
 					strings.Contains(text, bootstrapGuide+"register-the-agent") != (tc.check && role != "server") ||
 					strings.Contains(text, "Never add it twice.") != (tc.check && role != "server") ||
-					strings.Contains(text, "Hostname must match cedar.") != tc.check ||
+					strings.Contains(text, "portainer_agent:9001") != (tc.check && role == "combined") ||
+					strings.Contains(text, "private route to the Agent") != (tc.check && role == "agent") ||
+					strings.Contains(text, "Hostname must be cedar.") != tc.check ||
 					tc.check && login != "" && !strings.Contains(out.String(), "\n"+login+"\n") {
 					t.Fatal(role, width, tc, err, out.String())
 				}
-				if tc.check && role != "combined" && width >= 44 {
+				firstLogin := tc.check && role != "agent"
+				if strings.Contains(text, "/etc/stacksmith/core/admin-password") != (firstLogin && tc.verbose) ||
+					strings.Contains(text, "Environment Wizard?") != (tc.check && role == "server" && tc.verbose) ||
+					firstLogin && (strings.Index(text, "First sign-in?") < 0 || strings.Index(text, "My account") > strings.Index(text, "On Home, open")) ||
+					firstLogin && strings.Index(text, "Environment Wizard?") > strings.Index(text, "My account") ||
+					tc.check && !strings.HasSuffix(text, "stop before deploying.") {
+					t.Fatal(role, width, tc, out.String())
+				}
+				if tc.check && width >= 44 && !tc.verbose {
 					_, result, ok := strings.Cut(out.String(), "cedar: Portainer")
 					if !ok {
 						t.Fatal("missing result", out.String())
@@ -176,14 +191,15 @@ func TestReturnPreservesTheOriginalPlanAndAsksBeforeCheckingAnAgent(t *testing.T
 			wantSummary = 1
 		}
 		if err := g.resumeSetup(savedItem(item)); err != nil || rechecks != 1 || strings.Contains(out.String(), "apply --plan") ||
-			strings.Count(out.String(), "Settings saved. Installation hasn't started.") != wantSummary {
+			strings.Contains(out.String(), "Settings saved.") ||
+			strings.Count(out.String(), "Installation hasn't started.") != wantSummary {
 			t.Fatal(err, rechecks, out.String())
 		}
 		got := strings.Join(strings.Fields(out.String()), " ")
-		if !strings.Contains(got, "Review saved on cedar: "+item.Created.UTC().Format("2 Jan 2006 15:04:05 UTC")) ||
+		if !strings.Contains(got, "setup saved on cedar: "+item.Created.UTC().Format("2 Jan 2006 15:04:05 UTC")) ||
 			strings.Contains(got, "Type back for the list") ||
-			request.Target == "combined" && !strings.Contains(got, "local Agent Docker access") ||
-			request.Target == "server" && !strings.Contains(got, "Portainer direct Docker access") {
+			request.Target == "combined" && !strings.Contains(got, "Combined setup saved") ||
+			request.Target == "server" && !strings.Contains(got, "Server setup saved") {
 			t.Fatal(got)
 		}
 	}
@@ -199,5 +215,70 @@ func TestChangedSetupCannotClaimAValidPlan(t *testing.T) {
 	if err := g.resumeSetup(savedItem(item)); !errors.Is(err, applyFailed) || strings.Contains(out.String(), "Settings saved.") ||
 		!strings.Contains(out.String(), "sudo stacksmith work") || !strings.Contains(out.String(), "stacksmith setup") {
 		t.Fatal(err, out.String())
+	}
+}
+
+func TestStaleAgentReviewOffersOnlyAnExplicitNewPreview(t *testing.T) {
+	const server = "admin.mydomain.test"
+	for _, tc := range []struct {
+		name, config string
+		changed      bool
+		err          error
+	}{
+		{"default", "", false, plan.ErrChanged},
+		{"custom forwarding", "/private/agent settings.yml", false, plan.ErrChanged},
+		{"different review", "", true, plan.ErrChanged},
+		{"already consumed", "/private/agent settings.yml", false, errors.New("plan already consumed")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := plan.Request{Action: "join", Target: server, Config: tc.config}
+			impact := plan.Impact{}
+			if tc.config != "" {
+				impact.Changes = []string{"Forward Tailscale TCP 9001."}
+			}
+			x := plan.New(time.Now(), req, discovery.Snapshot{Host: "cedar"}, "previous review", impact)
+			item := savedItem(x)
+			item.Config, item.Source = tc.config, req
+			var out bytes.Buffer
+			g := simulatedTask(t, &out, "yes\n", freshAnswer{"Recheck on cedar?", "y\njoin\ny\n"})
+			reads, checks := 0, 0
+			g.run = func(_ context.Context, o options) (any, int, error) {
+				reads++
+				if tc.config == "" || reads != 1 || len(o.args) != 2 || o.args[0] != "work" || o.args[1] != item.ID {
+					t.Fatal("unexpected dispatch", o)
+				}
+				return savedList(item), 0, nil
+			}
+			g.recheck = func(_ context.Context, id, build string) (plan.Plan, error) {
+				checks++
+				if id != item.ID || build != version || !strings.Contains(out.String(), server+" over HTTPS") {
+					t.Fatal("recheck without the original destination", id, out.String())
+				}
+				if tc.changed {
+					return withChangedInputs(x), tc.err
+				}
+				return x, tc.err
+			}
+			if err := g.resumeSetup(item); !errors.Is(err, applyFailed) || checks != 1 || (reads == 1) != (tc.config != "") {
+				t.Fatal(err, checks, reads, out.String())
+			}
+			got := out.String()
+			if strings.Contains(got, "stacksmith setup") || strings.Contains(got, "apply --plan") {
+				t.Fatal(got)
+			}
+			if tc.changed || !errors.Is(tc.err, plan.ErrChanged) {
+				if strings.Contains(got, "stacksmith join") || !strings.Contains(got, "sudo stacksmith work "+item.ID) {
+					t.Fatal(got)
+				}
+				return
+			}
+			want := "sudo stacksmith join " + server
+			if tc.config != "" {
+				want += " --config '" + tc.config + "'"
+			}
+			if !strings.Contains(got, "\n"+want+" --plan\n") || !strings.Contains(got, "save a new Agent review") {
+				t.Fatal(got)
+			}
+		})
 	}
 }

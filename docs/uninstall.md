@@ -10,18 +10,34 @@ stacksmith uninstall
 Check the hostname first. The initial dependency report does not save a plan
 or change the installation. Enter leaves it there. The report checks whether
 the **CLI** can go now. A filter or observer that still needs the CLI can
-make service removal the right first step.
+make service removal the right first step. The menu omits choices blocked
+by local scheduled jobs. For example, a cron job that runs `stacksmith status`
+needs the CLI even after service removal. Each preview checks its own scope.
 
 | What you want | Review | What stays |
 | --- | --- | --- |
 | Keep running services | `stacksmith uninstall cli` | Everything except the installed CLI. Local dependencies can block this choice. |
 | Stop managing this host | `stacksmith uninstall services` | CLI, private files, volumes, certificates, backups and history |
 | Retire the installation | `stacksmith uninstall all` | The same private data and history. The CLI goes after the services. |
-| Start over and permanently erase the reviewed local data | [`sudo stacksmith uninstall all --purge --plan`](#erase-reviewed-local-data) | Independent backups, other applications and external records |
+| Permanently erase the reviewed data, credentials and local history | [`sudo stacksmith uninstall all --purge --plan`](#erase-reviewed-local-data) | A private removal record under `/root`, independent backups, other applications and external records |
+
+**Lost the result?** [Check the removal without Stacksmith](#check-a-disconnect-without-stacksmith).
+For erasure, use the [independent record](#save-an-independent-record).
+The local journal can be gone even when the result is uncertain.
+
+**Removing an Agent?** [Agree on detachment and shared access](#hand-off-dependencies)
+with the Portainer administrator before stopping it.
 
 If removal stops at **Check who installed the filter**, [check the setup
 record](#check-who-installed-the-filter) before trying another command.
 Erasure requires the same ownership checks.
+
+**Before an erasure preview**, [back up Portainer](../internal/recovery/README.md#operation-and-verification)
+and [rehearse the restore](../internal/recovery/README.md#stage-and-rehearse-a-restore).
+Keep the encrypted repository, receipt and compatible image details
+off-host and the password separately. Complete the rehearsal first.
+Saving new work later changes the inventory. Portainer's archive
+excludes your applications. Check each application's backup too.
 
 You can add `--plan` to a scoped command for a separate preview. A preview
 saves a private review. It never stops a service. In a terminal, review the
@@ -130,7 +146,12 @@ remaining dependencies again.
 
 ## If the CLI stays after service retirement
 
-A new scheduled job can block the final CLI removal. First
+A new scheduled job can block the final CLI removal. **If the review
+included `--purge`, the volumes and private files may already be gone.**
+[Check the independent removal record and surviving resources](#check-a-disconnect-without-stacksmith).
+An installed CLI tells you nothing about what data survived.
+
+For `uninstall all` **without** `--purge`, first
 [check the host and installed path](#check-a-disconnect-without-stacksmith).
 If the protected executable is still there, compare
 `sha256sum /usr/local/bin/stacksmith` with the saved review. Stop on a mismatch.
@@ -155,34 +176,46 @@ operation alone cannot establish what changed.
 
 ## Save an independent record
 
-Before approving a removal, keep the host, full removal ID, reviewed scope,
-installed CLI digest and expected retained data in a secure place away from
-this host. For erasure, also preserve the private journal, relevant plans,
-backup and restore receipts and any offline CLI recovery information you
-need. A review contains sensitive operational details.
+A service retirement or CLI removal leaves the local journal in place.
+Keep a separate record of the host, scope, full removal ID, installed
+digest and expected survivors. Use `sudo stacksmith work ID --json` with
+the ID from the preview to export the original review privately.
 
-If you already have a preview, keep its full ID. Use `sudo stacksmith work ID`
-to read that same review. Adding `--json` exports the record and its impact.
-Creating another preview adds a file to the erasure inventory and can
-invalidate your first decision.
+**Erasure removes that journal.** This build automatically creates a
+private directory outside the removal set before offering the decision,
+including for a JSON preview. It is owned by root (0700) with private
+files (0600). The preview shows its path. The first 16 characters of the
+ID locate the directory. Only the full ID authorizes the reviewed scope.
 
-If you have **no preview yet**, you can save the erasure plan as JSON
-instead of using the terminal preview below. This example creates a
-unique file accessible only to your account outside Stacksmith's directories.
+| File under `/root/stacksmith-removal-<first 16 characters>` | What it establishes |
+| --- | --- |
+| `review.json` | Exact saved review, managed resources, Docker IDs, volumes and local paths. The CLI checks this record again before erasure. |
+| `started.json` | The request was recorded before removal began. It says nothing about completion. |
+| `receipt.json` | The recorded outcome. A successful receipt follows removal of the local history. A failed receipt can identify a partial change. |
 
-```sh
-review=$(mktemp "$HOME/stacksmith-removal.XXXXXXXX") &&
-  sudo stacksmith uninstall all --purge --plan --json >"$review" &&
-  printf 'Review and secure %s\n' "$review"
-```
+Check the host and **full** ID in `review.json` and save the file and
+relevant journal, backup and recovery records to approved encrypted
+off-host storage. Verify those copies. You do not need a terminal
+transcript. The inventory excludes credential contents. It cannot
+restore a database or recover a repository password. Test recovery
+and keep that password separately before removing its local copy.
 
-Copy the review to approved encrypted storage and verify the copy.
-Use `stacksmith resume --verbose` and match the full ID to return to
-that decision. Rechecking the review still leaves you a choice.
+Each preview creates a separate private inventory, including with `--json`.
+Discarding the review, cancelling or completing erasure does not delete it.
+While the CLI and history are available, open the record with
+`sudo stacksmith work ID` on the original host to find where to look.
+Earlier releases may not have written the file. Current previews
+have no deadline. Expiry of a legacy review does not clean up any records.
+For a recurring check, use `sudo stacksmith work removal --json` to inspect
+CLI dependencies without creating a review. That check does not inventory
+what erasure would delete. Keep removal records private under your retention
+policy. Preserve the evidence for any pending or unconfirmed removal.
+Local files cannot establish what an administrator may have changed.
+Never post them or IDs in an issue.
 
-Do not post the file, credentials or private journal in an issue. An
-inventory or a receipt cannot restore a database. Test the independent
-backup and its password before losing the original.
+If you already have a preview, `stacksmith resume --verbose` lets you
+check it again. Creating another preview changes the erasure inventory
+and can invalidate the first one.
 
 ## Erase reviewed local data
 
@@ -196,7 +229,7 @@ retained resources still match. If the CLI is already gone, first
 sudo stacksmith uninstall all --purge --plan
 ```
 
-Review each affected category, including anything you need on another host.
+Check what stops and what survives, then [secure the independent record and backups](#save-an-independent-record). Include anything another host or application still needs.
 
 | Data in the review | What you lose |
 | --- | --- |
@@ -227,8 +260,28 @@ Agent secrets across the remaining hosts.
 
 If the terminal closes, **do not repeat the removal**. From an independent
 shell, inspect the installed path separately from aliases and other copies.
-Use the removal ID saved before approval in the protected journal lookup
-printed during review.
+**For erasure**, inspect the [independent files](#save-an-independent-record)
+first. If you lost the terminal, a Linux administrator can list the private
+directories under `/root` and match the host and full ID in `review.json`.
+Never choose by modification time or the short suffix. Compare the
+matching `receipt.json` with the host. A missing receipt leaves the result
+unconfirmed even if the CLI and the journal are gone.
+
+**For all other removals**, use the private journal. If you have no ID
+after a guided removal or a lost session, list removal entries privately
+on the original host.
+
+```sh
+sudo grep -F '"action":"uninstall"' /var/lib/stacksmith/operations.jsonl
+```
+
+Match the host, target (`cli`, `services` or `all`), start time and
+reviewed resources with the owner. Compare the corresponding review in
+`/var/lib/stacksmith/plans/` before relying on the full ID. If the match
+is ambiguous or no entry was written, stop and inspect the host and
+remaining evidence. Never assume the last line belongs to your request.
+
+With a known ID, check the path and all entries for that review.
 
 ```bash
 ls -ld /usr/local/bin/stacksmith
@@ -242,9 +295,7 @@ fi
 An absent file means the installed path is gone. A different file or a
 shell alias might still run. A `started` record without a final result,
 a missing journal or an unverified step leaves the overall outcome
-unconfirmed. After erasure the local journal itself should be gone.
-Its absence alone cannot prove erasure. Compare against the privately
-saved inventory.
+unconfirmed. Compare against your private record.
 
 If services were included, inspect only the relevant systems on this host.
 Check that the reviewed units and network are gone. Compare the listed
@@ -270,6 +321,14 @@ and journal. Check the container ID, mounts and network members with the
 owner. A stopped container can still hold a volume. If the installation
 no longer matches its setup and removal records, Stacksmith can refuse
 a new review. Have the owner reconcile the remaining resources manually.
+
+If erasure stopped before CLI removal, keep `review.json`, `started.json`,
+any `receipt.json` and any surviving journal private. Compare these with
+your off-host copy. Have the service owner account for deleted data and
+remaining files, including any local history. Hand off any new job with
+its owner. Resolve the remaining work before considering a separate
+CLI-only review. That review cannot finish erasure.
+
 Neither a reinstall nor `--reconciled` resumes service removal or erasure.
 
 For [independently reconciled CLI removal](release.md#reconcile-interrupted-work-before-removal),
