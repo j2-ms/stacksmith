@@ -144,13 +144,18 @@ class Commands(HumanCommands):
             if args and args[0] != "--ascii":
                 self.assertEqual(plain.stdout, extra.stdout)
         for args in (("inspect",), ("doctor", "operator@node"), ("socket-filter",),
-                     ("inventory",), ("plan",), ("work", "discard"), ("apply",),
+                     ("inventory",), ("plan",), ("work", "discard"), ("apply",), ("apply", "--plan", "short"),
+                     ("--host",), ("--check",), ("--config", ROOT / "bootstrap.yml"), ("--catalog", MOCK),
                      ("setup",), ("init", "server", "--setup"), ("init", "combined", "--setup"),
                      ("catalog",), ("resume",), ("join",), ("update",), ("update", "--plan"),
                      ("rollout",), ("egress",), ("secrets",), ("catalog", "search")):
             for run in self.both(*args, codes=(1,)):
                 self.assertEqual(run.stdout, "")
                 self.assertNotIn("apply --plan " + ID, run.stderr)
+                if args[0] == "apply":
+                    self.assertIn("starts the change immediately", run.stderr)
+                if args[0].startswith("--"):
+                    self.assertNotIn("See all commands", run.stderr)
         self.assertFalse(STATE.exists() or (MOCK / "inventory-called").exists())
 
     def test_host_and_fleet(self):

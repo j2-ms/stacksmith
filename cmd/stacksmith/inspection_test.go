@@ -39,7 +39,7 @@ func TestAdviceStopsAtLastConfirmedStep(t *testing.T) {
 		{"status --fleet --inventory bad.yml", "bad.yml", "", false},
 		{"status --host absent", "fleet.yml", "", false},
 		{"apply --plan short", "full 64-character plan ID", "apply", false},
-		{"apply --host probe --inventory missing.yml", "expected apply --plan", "apply", false},
+		{"apply --host probe --inventory missing.yml", "apply --plan", "apply", false},
 		{"apply --plan " + id + " --host probe --inventory missing.yml", "missing.yml", "", false},
 		{"apply --plan " + id + " --host probe", "start local ssh", "", true},
 	} {
@@ -84,7 +84,8 @@ func TestAdviceStopsAtLastConfirmedStep(t *testing.T) {
 					if out.Len() != 0 {
 						t.Fatal(out.String())
 					}
-					if tc.usage != "" && !strings.Contains(message, "\nstacksmith "+tc.usage+" --help") {
+					if tc.usage != "" && (!strings.Contains(message, "\nstacksmith "+tc.usage+" --help") ||
+						!strings.Contains(message, "starts the change immediately")) {
 						t.Fatal(message)
 					}
 				}

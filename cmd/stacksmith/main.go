@@ -149,7 +149,7 @@ func parse(args []string) (options, error) {
 				}
 				i++
 				if i >= len(args) || !plan.ValidID.MatchString(args[i]) {
-					return o, errors.New("apply requires the full 64-character plan ID")
+					return o, errApplyID
 				}
 				o.id = args[i]
 				o.remote = append(o.remote, o.id)
@@ -200,7 +200,7 @@ func parse(args []string) (options, error) {
 		return o, errors.New("Use the inventory name under hosts for --host. Put the SSH login or address in the inventory.")
 	}
 	if len(o.args) == 0 && (o.config != "" || len(o.roots) != 0) {
-		return o, errors.New("Name the task. Use init with --config or catalog with --catalog.")
+		return o, errMissingTask
 	}
 	if len(o.args) > 0 && (o.args[0] == "resume" || o.args[0] == "catalog" && len(o.args) == 1) {
 		if len(o.args) != 1 || o.all || o.host != "" || o.asJSON || o.config != "" || len(o.roots) > 0 && o.args[0] != "catalog" {
@@ -301,7 +301,7 @@ func parse(args []string) (options, error) {
 		switch o.args[0] {
 		case "apply":
 			if len(o.args) != 1 || o.id == "" || o.config != "" || o.all || len(o.roots) > 0 {
-				return o, errors.New("expected apply --plan <id> on one host")
+				return o, errApplyUsage
 			}
 		}
 	}

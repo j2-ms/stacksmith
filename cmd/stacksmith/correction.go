@@ -37,10 +37,21 @@ func (o options) correctionScope(args []string) options {
 // default catalogue. The diagnostics for scripts stay in the parser.
 func (p printer) scopeFailure(o options, task []string, err error) bool {
 	if len(task) == 0 {
-		if !errors.Is(err, errInventorySelection) {
+		switch {
+		case errors.Is(err, errInventorySelection):
+			p.chooseInventoryHost(o, "status")
+		case errors.Is(err, errPlanOnly):
+			p.text("Name the change to preview. Add --plan after the task.")
+		case errors.Is(err, errMissingTask):
+			if o.config != "" {
+				p.text("Use --config with init or join.")
+			}
+			if len(o.roots) != 0 {
+				p.text("Use --catalog with catalog, secrets list, prepare or verify APP.")
+			}
+		default:
 			return false
 		}
-		p.chooseInventoryHost(o, "status")
 		return true
 	}
 	cmd := task[0]

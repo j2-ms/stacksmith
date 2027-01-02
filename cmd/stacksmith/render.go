@@ -264,6 +264,15 @@ func (p printer) failure(o options, err error) {
 		return
 	case p.scopeFailure(o, task, err):
 		return
+	case errors.Is(err, errApplyID), errors.Is(err, errApplyUsage):
+		if errors.Is(err, errApplyID) {
+			p.text("Copy the full 64-character plan ID from the original review.")
+		} else {
+			p.text("Use apply --plan ID on one host.")
+		}
+		p.text("Applying starts the change immediately.")
+		p.suggestHelp(o, "Usage", "apply")
+		return
 	case releaseOption && topic != "update cli" && topic != "update":
 		p.text("Only update cli accepts --tag, --commit or --candidate.")
 		return
@@ -382,6 +391,10 @@ func (p printer) failure(o options, err error) {
 		}
 	}
 	switch {
+	case len(o.args) == 0 && message != "unknown option":
+		// A known flag with a missing value or specific correction
+		// doesn't need a trip through the entire command index.
+		return
 	case !known || len(o.args) == 0:
 		p.next("See all commands", "stacksmith", "--help", "--verbose")
 	case o.args[0] == "help" || usageHint(message):
@@ -397,8 +410,8 @@ func usageHint(message string) bool {
 		return true
 	}
 	for _, prefix := range []string{
-		"expected apply ", "expected catalog ", "expected the full ",
-		"use a stable ", "use work ", "use work,", "use rollout ", "use secrets ", "apply requires ",
+		"expected catalog ", "expected the full ",
+		"use a stable ", "use work ", "use work,", "use rollout ", "use secrets ",
 	} {
 		if strings.HasPrefix(message, prefix) {
 			return true
