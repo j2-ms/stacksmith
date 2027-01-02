@@ -75,7 +75,11 @@ func (p printer) render(result any, o options, code int) {
 			return
 		}
 		detail := len(o.args) > 1
-		p.workReport(x, detail, detail || o.verbose)
+		// An explicit ID can be the operator's only review before approval.
+		// Keep all effects for a live decision. For history, lead with the
+		// actual outcome and leave the original proposal to --verbose.
+		review := detail && len(x.Items) == 1 && x.Items[0].Status == "unused" && !x.Items[0].Checked(x.Host)
+		p.workReport(x, detail, review || o.verbose)
 	case control.RemovalReport:
 		p.removal(x)
 	case rollout.Progress:
@@ -433,6 +437,16 @@ func (p printer) detail(s string) {
 		}
 		return
 	}
+	// Old plans and the public JSON contract use the original wording.
+	if path, ok := strings.CutPrefix(s, "Verified existing private handoff /"); ok {
+		p.text("Existing private settings file verified")
+		p.raw("/" + path)
+		return
+	}
+	if names, ok := strings.CutPrefix(s, "Supply privately in Portainer "); ok {
+		p.operatorInputs(strings.Split(names, ", "))
+		return
+	}
 	// Keep copyable, locally supplied commands on one logical line.
 	if strings.HasPrefix(s, "/") || strings.HasPrefix(s, "IRON_PROXY_") || s == sudoCLI+"work" || s == "sudo stacksmith-recover" || s == "sudo stacksmith-recover export" || s == "sudo stacksmith egress verify --plan" {
 		p.raw(s)
@@ -601,6 +615,9 @@ func (p printer) reviewChecks(x plan.Plan) {
 		}
 	case r.Action == "prepare":
 		p.text("Checked the app descriptor, Compose file and input template.")
+	case r.PausesMaintenance() && len(x.Impact.Result()) != 0:
+		p.heading("Checks")
+		p.text("Verified the timer owner, systemd settings and boot link.")
 	case r.Action == "uninstall":
 		p.text("Checked local dependencies and saved work.")
 		if r.Target == "all" || r.Target == "purge" {

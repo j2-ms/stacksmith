@@ -169,6 +169,8 @@ os.execv(args[0], args)
             self.assertNotIn("apply --plan", run.stdout)
             self.both("verify", app, *one)
             for row in self.both("work", key):
+                self.assertEqual("Original plan" in row.stdout, "--verbose" in row.args)
+                self.assertNotIn("Used marker", row.stdout.split("Operation history")[0])
                 if app == "public":
                     self.assertRegex(row.stdout, "No managed files declared|No files to verify")
                     self.assertIn("CONTACT", row.stdout)
@@ -184,11 +186,20 @@ os.execv(args[0], args)
         self.both("apply", "--plan", ID, "--erase", HOSTNAME, codes=(1,))
         for flags in ((), ("--verbose",)):
             with terminal.Terminal([CLI, "resume", *flags], ENV, 44) as term:
-                term.question()
+                listing = term.expect("> ")
+                if not flags:
+                    self.assertIn("History", term.last_rows(listing + "> ", 44))
+                    self.assertIn("5-10. superseded", listing)
+                else:
+                    self.assertIn("5.", listing)
                 term.send("view 1\n")
-                term.question()
-                term.send("\n")
+                detail = term.question()
+                self.assertIn("Host not rechecked.", detail)
+                self.assertIn("NOTES_USER", detail)
+                self.assertNotRegex(detail, "Used marker|Journal: absent|apply --plan")
+                term.send("1\n")
                 term.finish()
+                self.assertEqual(term.transcript[term.stdout].count(b"Host not rechecked."), 2)
                 term.record(self.label(["resume", *flags]) + " view", *HIDDEN)
 
     def test_direct_and_explicit_previews(self):

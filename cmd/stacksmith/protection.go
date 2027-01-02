@@ -42,7 +42,7 @@ func (p printer) recoveryEvidence(item control.WorkItem) {
 		p.warn("File outcome unknown")
 	}
 	if e.Problem != "" {
-		p.warn(e.Problem)
+		p.text(e.Problem)
 	}
 	if _, explicit, _ := strings.Cut(item.Target, "@"); e.Snapshot != "" && explicit != e.Snapshot {
 		p.text("Snapshot ID")

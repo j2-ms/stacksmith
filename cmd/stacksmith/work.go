@@ -205,6 +205,60 @@ func (p printer) sharedCatalogs(x control.WorkReport, i int, blocked bool) int {
 	return end
 }
 
+// The picker still accepts every number in a range. Combine only retired
+// copies of the same app review in the same catalogue group. Keep separate
+// decisions, attempts, different revisions and older CLI records visible.
+func supersededCopies(items []control.WorkItem) int {
+	first := items[0]
+	if first.Status != "superseded" || first.Action != "prepare" || !first.Expires.IsZero() {
+		return 1
+	}
+	n := 1
+	for _, next := range items[1:] {
+		if next.Target != first.Target || next.Status != first.Status || !next.Expires.IsZero() ||
+			next.Source.CatalogDigest != first.Source.CatalogDigest || next.Explanation != first.Explanation {
+			break
+		}
+		n++
+	}
+	return n
+}
+
+// A missing start and journal are normal for a preview. Report real
+// evidence gaps and attempts, and the exact proposal before any decision.
+func (p printer) originalReview(x control.WorkReport, item control.WorkItem, blocked, checked bool) {
+	if item.Marker != "absent" || item.Journal != "absent" {
+		if item.Status != "applied" || item.Marker != "present" || item.Journal != "applied" {
+			p.heading("Operation history")
+			p.field("Attempt record", item.Marker)
+			p.field("Journal", item.Journal)
+		}
+		if !item.Started.IsZero() {
+			p.text("Attempt recorded " + item.Started.UTC().Format(time.RFC3339))
+		}
+		if !item.Finished.IsZero() {
+			p.text("Final receipt " + item.Finished.UTC().Format(time.RFC3339))
+		}
+	}
+	if item.Impact != nil {
+		p.heading("Original plan")
+		p.impact(plan.Request{Action: item.Action, Target: item.Target, Config: item.Config, Catalogs: item.Catalogs}, *item.Impact)
+	}
+	if !p.guided && item.Status == "unused" && !checked && !blocked && item.Host == x.Host &&
+		item.Marker == "absent" && item.Journal == "absent" && item.Impact != nil && plan.ValidID.MatchString(item.ID) {
+		if item.Action == "maintenance" && strings.HasPrefix(item.Target, "agent-v") {
+			p.warn("Check the Agent rollout on its coordinator first. Finish or withdraw the batch there before discarding a host review.")
+		} else if len(item.Source.Reconciled) > 0 {
+			p.text("Review the interruptions with the owner. Never replay their IDs.")
+		} else if !x.OtherWorkIncomplete {
+			p.heading("To recheck this task")
+			p.shell("stacksmith resume")
+		}
+		p.text("To discard just this review and keep its settings")
+		p.command("sudo", installedCLI, "work", "discard", item.ID)
+	}
+}
+
 func (p printer) workReport(x control.WorkReport, detail, verbose bool) {
 	if detail {
 		p.title(x.Host + p.sep() + "Saved record (read only)")
@@ -240,7 +294,8 @@ func (p printer) workReport(x control.WorkReport, detail, verbose bool) {
 			p.raw(sudoCLI + "work")
 		}
 	}
-	for i, item := range x.Items {
+	for i := 0; i < len(x.Items); i++ {
+		item := x.Items[i]
 		label := item.Status
 		checked := item.Checked(x.Host)
 		if checked {
@@ -274,6 +329,13 @@ func (p printer) workReport(x control.WorkReport, detail, verbose bool) {
 			if i >= sharedUntil {
 				sharedUntil = p.sharedCatalogs(x, i, blocked)
 			}
+			if p.guided && !verbose && i < sharedUntil && item.Host == x.Host {
+				if n := supersededCopies(x.Items[i:sharedUntil]); n > 1 {
+					p.text(fmt.Sprintf("%d-%d. superseded%sprepare %s", i+1, i+n, p.sep(), item.Target))
+					i += n - 1
+					continue
+				}
+			}
 		}
 		if item.Host != "" && item.Host != x.Host {
 			label = strings.TrimSpace(label + " " + item.Host)
@@ -299,7 +361,8 @@ func (p printer) workReport(x control.WorkReport, detail, verbose bool) {
 		if detail && verbose || !p.guided && (verbose || item.Status == "failed" || item.Status == "uncertain" || item.Status == "unused" && !checked) {
 			p.raw(item.ID)
 		}
-		if detail && verbose && item.Impact != nil {
+		checkedApp := detail && checked && item.Action == "prepare" && item.Impact != nil
+		if detail && verbose && item.Impact != nil && !checkedApp {
 			p.workPin(item)
 		} else if i >= sharedUntil {
 			p.workSources(item)
@@ -310,8 +373,17 @@ func (p printer) workReport(x control.WorkReport, detail, verbose bool) {
 				p.raw(snapshot)
 			}
 		}
-		if detail && !item.Created.IsZero() {
+		if detail && !verbose && !item.Finished.IsZero() {
+			p.text("Final receipt " + item.Finished.UTC().Format(time.RFC3339))
+		} else if detail && !item.Created.IsZero() {
 			p.text("Saved " + item.Created.UTC().Format("2006-01-02T15:04:05.999Z"))
+		}
+		if checkedApp {
+			p.text("Host not rechecked.")
+			for _, check := range item.Impact.Verification {
+				p.detail(check)
+			}
+			continue
 		}
 		if verbose && !item.Expires.IsZero() {
 			p.text("Approval expiry " + item.Expires.Format(time.RFC3339))
@@ -338,34 +410,12 @@ func (p printer) workReport(x control.WorkReport, detail, verbose bool) {
 				p.recoveryEvidence(item)
 				uncertaintyShown = item.Status == "uncertain"
 			}
+			if !verbose && !p.guided && item.Impact != nil {
+				p.text("Add --verbose for the original review.")
+			}
 		}
 		if detail && verbose {
-			p.heading("Operation history")
-			p.field("Used marker", item.Marker)
-			p.field("Journal", item.Journal)
-			if !item.Started.IsZero() {
-				p.text("Marker time " + item.Started.Format(time.RFC3339))
-			}
-			if !item.Finished.IsZero() {
-				p.text("Final receipt " + item.Finished.Format(time.RFC3339))
-			}
-			if item.Impact != nil {
-				p.heading("Original plan")
-				p.impact(plan.Request{Action: item.Action, Target: item.Target, Config: item.Config, Catalogs: item.Catalogs}, *item.Impact)
-			}
-			if !p.guided && item.Status == "unused" && !checked && !blocked && item.Host == x.Host &&
-				item.Marker == "absent" && item.Journal == "absent" && item.Impact != nil && plan.ValidID.MatchString(item.ID) {
-				if item.Action == "maintenance" && strings.HasPrefix(item.Target, "agent-v") {
-					p.warn("Check the Agent rollout on its coordinator first. Finish or withdraw the batch there before discarding a host review.")
-				} else if len(item.Source.Reconciled) > 0 {
-					p.text("Review the interruptions with the owner. Never replay their IDs.")
-				} else if !x.OtherWorkIncomplete {
-					p.heading("To recheck this task")
-					p.shell("stacksmith resume")
-				}
-				p.text("To discard just this review and keep its settings")
-				p.command("sudo", installedCLI, "work", "discard", item.ID)
-			}
+			p.originalReview(x, item, blocked, checked)
 		}
 	}
 	if x.Incomplete() {
@@ -565,7 +615,7 @@ func recheckNotice(item control.WorkItem) string {
 			return ""
 		}
 	case "upgrade":
-		return "I'll check the image registry and, if needed, Portainer over HTTPS and its backup."
+		return "I'll check Portainer over HTTPS and the image registry. If the Server needs replacing, I'll also verify its backup."
 	case "join":
 		return "I'll check " + item.Target + " over HTTPS without credentials."
 	case "init":

@@ -371,7 +371,7 @@ func TestResumeRechecksLocalTasksAndAsksBeforeAdditionalAccess(t *testing.T) {
 		{"init", "combined", "DNS"},
 		{"join", "hub.orchard.test", "hub.orchard.test over HTTPS without credentials"},
 		{"prepare", "demo", "selected catalogue"},
-		{"upgrade", "", "image registry"},
+		{"upgrade", "", "Portainer over HTTPS and the image registry. If the Server needs replacing"},
 		{"update", "", ""},
 		{"update", "cli", "download the release and signatures from GitHub"},
 		{"update", "server", "Portainer over HTTPS"},

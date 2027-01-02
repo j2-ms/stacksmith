@@ -178,12 +178,21 @@ func TestWorkEvidenceIsAvailableWithoutInvitingUnsafeActions(t *testing.T) {
 			p.render(record, options{args: []string{"work", item.ID}}, 0)
 			text := strings.Join(strings.Fields(out.String()), " ")
 			outcome, _, original := strings.Cut(text, "Original plan")
-			if !strings.Contains(text, item.ID) || !strings.Contains(text, "Journal") || strings.Contains(text, "apply --plan") ||
-				original != (state != "missing plan") ||
+			review := current.Status == "unused"
+			if strings.Contains(text, item.ID) != (review || state == "failed" || state == "uncertain") ||
+				strings.Contains(text, "Journal: absent") || strings.Contains(text, "apply --plan") ||
+				original != (review && state != "missing plan") ||
 				strings.Contains(text, "work discard "+item.ID) != (state == "ready") ||
 				strings.Contains(text, "stacksmith resume") != (state == "ready") ||
 				strings.Contains(outcome, "sudo stacksmith-recover") != (state == "failed" || state == "uncertain") ||
 				strings.Contains(outcome, "stacksmith -v") != (state == "applied") {
+				t.Fatal(state, out.String())
+			}
+			out.Reset()
+			p.render(record, options{args: []string{"work", item.ID}, verbose: true}, 0)
+			full := strings.Join(strings.Fields(out.String()), " ")
+			if !strings.Contains(full, item.ID) || strings.Contains(full, "Original plan") != (state != "missing plan") ||
+				strings.Contains(full, "Journal: started") != (state == "started") || strings.Contains(full, "apply --plan") {
 				t.Fatal(state, out.String())
 			}
 		}
@@ -276,14 +285,22 @@ func TestSharedCatalogueKeepsEachChoiceAndItsEvidence(t *testing.T) {
 			}
 			summary, detail, ok := strings.Cut(out.String(), "> ")
 			plain := strings.Join(strings.Fields(summary), " ")
+			copies := 10
+			if !verbose {
+				copies = 2
+				if !strings.Contains(plain, "3-10. superseded") || !strings.Contains(plain, "11-12. superseded") ||
+					width >= 44 && rowsUsed(summary, width) > 23 {
+					t.Fatal("retired copies filled the screen", summary)
+				}
+			}
 			if !ok || strings.Count(summary, "\n"+root+"\n") != 3 || strings.Count(summary, "\n/srv/old\n") != 1 ||
 				!strings.Contains(plain, "records 1 to 2") || !strings.Contains(plain, "records 3 to 10") ||
-				!strings.Contains(plain, "records 11 to 12") || strings.Count(plain, "superseded") != 10 ||
+				!strings.Contains(plain, "records 11 to 12") || strings.Count(plain, "superseded") != copies ||
 				strings.Contains(summary, "Another operation") || width >= 44 && rowsUsed(summary, width) > 31 {
 				t.Fatal(summary)
 			}
 			for _, item := range records {
-				if strings.Contains(summary, item.ID) || !strings.Contains(summary, item.Created.Format("15:04:05.999")) {
+				if strings.Contains(summary, item.ID) || (verbose || item.Status != "superseded") && !strings.Contains(summary, item.Created.Format("15:04:05.999")) {
 					t.Fatal("ambiguous or private choice", summary)
 				}
 			}
