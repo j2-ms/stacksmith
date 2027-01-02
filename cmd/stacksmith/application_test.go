@@ -154,6 +154,69 @@ func TestCatalogueFollowUpKeepsTheChosenSource(t *testing.T) {
 	}
 }
 
+func TestCatalogueRepeatedPathKeepsDistinctSourcesAndJSON(t *testing.T) {
+	root, other := appCatalogue(t, demoInputs), appCatalogue(t, demoSecret)
+	quote := func(s string) string { return quoteArg(s, runtime.GOOS == "windows") }
+	for _, tc := range []struct {
+		query, roots []string
+		visible      int
+	}{
+		{[]string{"list"}, []string{root, root}, 1},
+		{[]string{"search", "DeMo"}, []string{root, other, root}, 2},
+	} {
+		args := withRoots(append([]string{"catalog"}, tc.query...), tc.roots)
+		var out, diag bytes.Buffer
+		for _, flags := range [][]string{nil, {"--verbose", "--ascii"}} {
+			out.Reset()
+			code := execute(t.Context(), append(args, flags...), &out, &diag)
+			got := out.String()
+			if code != 0 || diag.Len() != 0 || !strings.Contains(got, "path is repeated") ||
+				strings.Contains(got, "stacksmith catalog") || strings.Contains(got, "PRIVATE_") ||
+				strings.Count(got, "demo (private)") != tc.visible ||
+				strings.Count(got, "stacksmith secrets list demo --catalog "+quote(root)+"\n") != 1 ||
+				strings.Count(got, "stacksmith secrets list demo --catalog "+quote(other)+"\n") != tc.visible-1 ||
+				strings.Contains(got, "choose one") != (tc.visible == 2) {
+				t.Fatal(args, code, got, diag.String())
+			}
+		}
+		out.Reset()
+		var entries []catalog.Entry
+		if code := execute(t.Context(), append(args, "--json"), &out, &diag); code != 0 ||
+			diag.Len() != 0 || json.Unmarshal(out.Bytes(), &entries) != nil || len(entries) != len(tc.roots) {
+			t.Fatal(args, code, out.String(), diag.String())
+		}
+	}
+}
+
+func TestCatalogueRepeatedRemotePathKeepsOnlyOperatorArguments(t *testing.T) {
+	for _, width := range []int{20, 44, 80} {
+		var out bytes.Buffer
+		p := printer{out: &out, width: width, ascii: true, executable: func() string { return "./local" }}
+		o := options{args: []string{"catalog", "search", "Page Scanner"}, host: "lab", inventory: "team hosts.yml", roots: []string{"/apps", "/apps"}}
+		entry := catalog.Entry{ID: "peer", Name: "Page Scanner", Root: "/peer"}
+		p.catalogue([]catalog.Entry{entry, entry}, o, "")
+		const scope = " --host lab --inventory 'team hosts.yml' --catalog /apps\n"
+		if strings.Contains(out.String(), "./local catalog") ||
+			strings.Count(out.String(), "\n./local secrets list APP"+scope) != 1 ||
+			strings.Contains(out.String(), "--catalog /peer") || strings.Contains(out.String(), "list peer") ||
+			strings.Contains(out.String(), "choose one") || len(o.roots) != 2 {
+			t.Fatal(out.String())
+		}
+		out.Reset()
+		p.catalogue(nil, o, "")
+		if strings.Count(out.String(), "\n./local catalog list"+scope) != 1 {
+			t.Fatal(out.String())
+		}
+		out.Reset()
+		o.inventory = "https://private"
+		p.catalogue([]catalog.Entry{entry, entry}, o, "")
+		p.catalogue(nil, o, "")
+		if strings.Contains(out.String(), "./local") || strings.Contains(out.String(), "private") {
+			t.Fatal(out.String())
+		}
+	}
+}
+
 func TestAppFolderSuggestsTheParentWithoutSearchingIt(t *testing.T) {
 	root := appCatalogue(t, demoInputs)
 	app := filepath.Join(root, "demo")
@@ -165,6 +228,7 @@ func TestAppFolderSuggestsTheParentWithoutSearchingIt(t *testing.T) {
 	}{
 		{[]string{"catalog", "list"}, "catalog list --catalog " + parent},
 		{[]string{"catalog", "search", "Demo App", "--catalog", app, "--verbose"}, "catalog search 'Demo App' --catalog " + parent + " --verbose"},
+		{[]string{"catalog", "search", "Demo App", "--catalog", app, "--catalog", app, "--ascii"}, "catalog search 'Demo App' --catalog " + parent + " --ascii"},
 		{[]string{"secrets", "list", "demo", "--catalog", app, "--ascii"}, "secrets list demo --catalog " + parent + " --ascii"},
 		{[]string{"verify", "demo", "--catalog", app, "--verbose"}, "secrets list demo --catalog " + parent + " --verbose"},
 	} {
@@ -330,8 +394,8 @@ func TestReadOnlyCatalogueCorrectionAndExistingFiles(t *testing.T) {
 	root := appCatalogue(t, demoDirectory+demoInputs)
 	t.Chdir(filepath.Dir(root))
 	var out, diag bytes.Buffer
-	code := execute(t.Context(), []string{"catalog", "search", "Page Scanner", "--catalog", filepath.Base(root)}, &out, &diag)
-	if code != 1 || out.Len() != 0 || !strings.Contains(diag.String(), "catalog search 'Page Scanner' --catalog "+quoteArg(root, runtime.GOOS == "windows")) {
+	code := execute(t.Context(), []string{"catalog", "search", "Page Scanner", "--catalog", filepath.Base(root), "--catalog", filepath.Base(root)}, &out, &diag)
+	if code != 1 || out.Len() != 0 || !strings.Contains(diag.String(), "catalog search 'Page Scanner' --catalog "+quoteArg(root, runtime.GOOS == "windows")+"\n") {
 		t.Fatal(code, diag.String())
 	}
 	for _, cmd := range [][]string{{"prepare", "demo"}, {"verify", "demo"}, {"secrets", "list", "PRIVATE_INPUT"}} {
@@ -430,6 +494,18 @@ func TestRemoteAppFollowUpUsesOnlyTheOriginalSelection(t *testing.T) {
 			if !strings.Contains(out.String(), "stacksmith secrets list APP"+scope+" --catalog /apps --catalog /second\n") ||
 				strings.Contains(out.String(), "secrets list peer") || strings.Contains(out.String(), "--catalog /peer") {
 				t.Fatal(out.String())
+			}
+			for _, rows := range [][]catalog.Entry{
+				{other, other},
+				{entry, {ID: "demo", Root: "/peer"}},
+			} {
+				out.Reset()
+				p.catalogue(rows, o, "")
+				plain := strings.Join(strings.Fields(out.String()), " ")
+				if !strings.Contains(plain, "Check the catalogue on that host.") || strings.Contains(plain, "choose one") ||
+					strings.Contains(plain, "stacksmith ") || strings.Contains(plain, "Replace APP") {
+					t.Fatal(out.String())
+				}
 			}
 			out.Reset()
 			o.args = []string{"secrets", "list", "demo"}

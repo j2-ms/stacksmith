@@ -497,8 +497,12 @@ func (p printer) planSources(config string, roots []string) {
 		p.text("Private bootstrap settings")
 		p.raw(config)
 	}
-	for _, root := range roots {
+	if len(roots) == 1 {
 		p.text("Catalogue")
+	} else if len(roots) > 1 {
+		p.text("Catalogues checked")
+	}
+	for _, root := range roots {
 		p.raw(root)
 	}
 }
@@ -538,6 +542,19 @@ func cliRecoveryAdvice(i plan.Impact, shown bool) plan.Impact {
 func (p printer) impact(r plan.Request, i plan.Impact, offlineShown bool) {
 	if r.Action == "update" && r.Target == "cli" {
 		i = cliRecoveryAdvice(i, offlineShown)
+	}
+	// A saved or remote plan names the same file in two sections. Only
+	// combine the known pair. Leave other paths and the record intact.
+	if r.Action == "prepare" && appID.MatchString(r.Target) {
+		path := catalog.ServiceBase + "/" + r.Target + "/secrets.env"
+		save := slices.Index(i.Changes, "Save private Portainer handoff "+path+" (0600)")
+		check := slices.Index(i.Verification, "After apply, verify the private handoff "+path)
+		if save >= 0 && check >= 0 {
+			i.Changes = slices.Clone(i.Changes)
+			i.Changes[save] = "Save private settings (0600)\n" + path
+			i.Verification = slices.Clone(i.Verification)
+			i.Verification[check] = "Check the private settings file after applying."
+		}
 	}
 	p.planSources(r.Config, r.Catalogs)
 	section := func(title string, items []string) {

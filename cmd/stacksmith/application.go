@@ -105,13 +105,7 @@ func (p printer) applicationError(o options, err error) bool {
 		}
 		p.text("No app with that ID in the selected catalogues.")
 	case errors.Is(err, catalog.ErrAmbiguous) && len(o.args) > 1 && appID.MatchString(o.args[len(o.args)-1]):
-		// Do not repeat an accidental duplicate in the suggested search.
-		var roots []string
-		for _, root := range o.roots {
-			if !slices.Contains(roots, root) {
-				roots = append(roots, root)
-			}
-		}
+		roots := distinctCatalogues(o.roots)
 		if len(roots) != len(o.roots) {
 			p.text("A catalogue path is repeated. Pass each source once.")
 		} else {
@@ -131,6 +125,19 @@ func (p printer) applicationError(o options, err error) bool {
 	}
 	p.next("Check the available app IDs", withRoots(o.command("catalog", "list"), o.roots)...)
 	return true
+}
+
+func distinctCatalogues(roots []string) []string {
+	if len(roots) < 2 {
+		return roots
+	}
+	var distinct []string
+	for _, root := range roots {
+		if !slices.Contains(distinct, root) {
+			distinct = append(distinct, root)
+		}
+	}
+	return distinct
 }
 
 // A correction is a local, read-only example. Never resolve .. across a
@@ -165,6 +172,7 @@ func (o options) localCatalogueExample() (args, roots []string) {
 			roots[i] = absolute
 		}
 	}
+	roots = distinctCatalogues(roots)
 	args = withRoots(o.command(o.args...), roots)
 	if o.verbose {
 		args = append(args, "--verbose")
@@ -227,7 +235,31 @@ func appLabel(e catalog.Entry, number int) string {
 	return label
 }
 
+// A repeated flag can return the same row twice. Keep distinct checkouts
+// and revisions, and leave the original selection and JSON intact.
+func (p printer) catalogueSources(entries []catalog.Entry, o options) ([]catalog.Entry, options) {
+	roots := distinctCatalogues(o.roots)
+	if len(roots) == len(o.roots) {
+		return entries, o
+	}
+	o.roots = roots
+	p.text("A catalogue path is repeated. Showing each source once.")
+	seen := make(map[[3]string]bool)
+	var rows []catalog.Entry
+	for _, e := range entries {
+		key := [3]string{e.Root, e.ID, e.Digest}
+		if !seen[key] {
+			seen[key] = true
+			rows = append(rows, e)
+		}
+	}
+	return rows, o
+}
+
 func (p printer) catalogue(entries []catalog.Entry, o options, query string) {
+	if !p.guided {
+		entries, o = p.catalogueSources(entries, o)
+	}
 	if len(entries) == 0 {
 		p.emptyCatalogue(o, query)
 		return
@@ -294,7 +326,10 @@ func (p printer) remoteInputs(o options, entries []catalog.Entry, duplicate bool
 		id, label = o.args[2], "See input names without values"
 	}
 	if duplicate {
-		if len(o.roots) < 2 {
+		// Only offer a choice when the host reported the requested sources.
+		if len(o.roots) < 2 || slices.ContainsFunc(entries, func(e catalog.Entry) bool {
+			return !slices.Contains(o.roots, e.Root)
+		}) {
 			p.text("Duplicate app IDs. Check the catalogue on that host.")
 			return
 		}
@@ -322,7 +357,7 @@ func (p printer) emptyCatalogue(o options, query string) {
 	}
 	if len(o.args) == 3 && o.args[1] == "search" {
 		p.text("No matching apps. Try another name, ID or requirement.")
-		if o.host == "" || safeInventoryPath(o.inventory) {
+		if !o.all && (o.host == "" || o.validHelpSelection() && o.remotePaths() == nil) {
 			p.next("List all apps in the same catalogue", withRoots(o.command("catalog", "list"), o.roots)...)
 		}
 		return

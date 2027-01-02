@@ -107,6 +107,37 @@ func TestCatalogueUsesTheListedSource(t *testing.T) {
 	}
 }
 
+func TestCatalogueRepeatedPathKeepsNumbersBoundToTheShownSources(t *testing.T) {
+	first, second := appCatalogue(t, demoInputs), appCatalogue(t, demoSecret)
+	for _, verbose := range []bool{false, true} {
+		var out, diag bytes.Buffer
+		g := newGuide(t.Context(), strings.NewReader("3\n2\n*\n1\ndemo\n2\n\n"),
+			printer{out: &out, width: 44}, printer{out: &diag, width: 44}, options{})
+		var opened []string
+		g.run = func(ctx context.Context, o options) (any, int, error) {
+			switch strings.Join(o.args, " ") {
+			case "catalog list":
+			case "secrets list demo":
+				if len(o.roots) != 1 {
+					t.Fatal(o.roots)
+				}
+				opened = append(opened, o.roots[0])
+			default:
+				t.Fatal(o.args)
+			}
+			return dispatch(ctx, o)
+		}
+		o := options{args: []string{"catalog"}, roots: []string{first, second, first}, verbose: verbose}
+		code := g.startTask(o, true)
+		plain := strings.Join(strings.Fields(out.String()), " ")
+		if code != 0 || !slices.Equal(opened, []string{second, first, second}) || strings.Count(plain, "path is repeated") != 1 ||
+			strings.Count(plain, "2 apps") != 3 || strings.Contains(plain, "3 demo") || strings.Contains(plain, "PRIVATE_") ||
+			!strings.Contains(diag.String(), "Choose a listed number") || !slices.Equal(o.roots, []string{first, second, first}) {
+			t.Fatal(code, opened, plain, diag.String())
+		}
+	}
+}
+
 func TestCatalogueChangesExplainHowToReload(t *testing.T) {
 	root := t.TempDir()
 	entry := catalog.Entry{ID: "demo", Name: "Demo", Root: root, Digest: strings.Repeat("a", 64)}

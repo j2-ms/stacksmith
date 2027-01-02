@@ -69,6 +69,18 @@ class HumanCommands(InstalledHost):
         extra = self.run_human((*args, "--verbose"), (plain.returncode,), cwd=cwd)
         return plain, extra
 
+    def repeated_catalogue(self, *target):
+        args = ("catalog", "search", "notes", "--catalog", MOCK, "--catalog", MOCK, *target)
+        for run in self.both(*args):
+            self.assertIn("path is repeated", run.stdout)
+            self.assertIn("1 app", run.stdout)
+            self.assertNotRegex(run.stdout, "2 apps|stacksmith catalog search")
+            line, = [s for s in run.stdout.splitlines() if "stacksmith secrets list " in s]
+            self.assertEqual(shlex.split(line)[1:], list(map(str, ("secrets", "list", "notes", *target, "--catalog", MOCK))))
+        if not target:
+            first, second = self.command(*args)
+            self.assertEqual(first, second)
+
 
 class Commands(HumanCommands):
     def test_output_flags(self):
@@ -188,6 +200,7 @@ os.execv(args[0], args)
                         line, = [s for s in run.stdout.splitlines() if "stacksmith secrets list " in s]
                         app = "notes" if args[1] == "search" else "APP"
                         self.assertEqual(shlex.split(line)[1:], list(map(str, ("secrets", "list", app, *single, *roots))))
+        self.repeated_catalogue(*single)
         other = MOCK / "second"
         terminal.Walkthrough.catalogue_app(other, "notes", "ALT_USER")
         terminal.Walkthrough.catalogue_app(other, "queue", "QUEUE_USER", managed=True)
@@ -208,7 +221,11 @@ os.execv(args[0], args)
             check = self.run_human(("verify", "queue", *single, *roots, *flags), codes=(1,), host_report=True)
             self.assertIn("Application files unverified", check.stdout)
             self.assertNotIn("prepare ", check.stdout)
-        self.both("prepare", "queue", "--plan", *single, *roots)
+        for run in self.both("prepare", "queue", "--plan", *single, *roots):
+            self.assertIn(f"Catalogues checked\n{MOCK}\n{other}\n", run.stdout)
+            self.assertNotIn("Catalogue\n", run.stdout)
+            self.assertEqual(run.stdout.count(str(STATE / "services/queue/secrets.env")), 1)
+            self.assertIn("Save private settings (0600)", run.stdout)
         self.assertFalse((STATE / "services/queue/secrets.env").exists())
         self.both("prepare", "notes", "--catalog", MOCK, "--plan", *single)
         self.both("adopt", "agent", "--plan", *single)
@@ -302,6 +319,7 @@ os.execv(args[0], args)
             self.both("catalog", "search", "Demo", *roots)
             self.both("catalog", "search", "missing", *roots)
             self.both("secrets", "list", "notes", *roots, codes=(1,) if roots == two else (0,))
+        self.repeated_catalogue()
         self.both("secrets", "list", "public", *two)
         self.both("prepare", "notes", *two, codes=(1,))
         self.both("verify", "notes", *two, codes=(1,))
@@ -344,7 +362,8 @@ os.execv(args[0], args)
                 listing = term.expect("> ")
                 if not flags:
                     self.assertIn("History", term.last_rows(listing + "> ", 44))
-                    self.assertIn("5-10. superseded", listing)
+                    self.assertIn("5-6. superseded: prepare public", listing)
+                    self.assertIn("7-12. superseded: prepare notes", listing)
                     self.assertIn("1-2. prepare notes", listing)
                     self.assertIn("Latest first.", listing)
                 else:

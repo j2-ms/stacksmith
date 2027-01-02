@@ -14,6 +14,8 @@ import (
 // Keep the checkout and digest from the chosen row. A new search reads
 // the sources again. Inspecting an entry never redirects to another source.
 func (g *guide) browseApps(entries []catalog.Entry, o options) error {
+	// Number and open the very same rows, including after a search or *.
+	entries, o = g.p.catalogueSources(entries, o)
 	query, showList := "", true
 	returnShown := false
 	var opened *catalog.Entry

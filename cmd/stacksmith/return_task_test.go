@@ -15,6 +15,29 @@ import (
 	"github.com/j2-ms/stacksmith/internal/plan"
 )
 
+func TestPrivateSettingsInSavedAndRemotePlans(t *testing.T) {
+	const path = catalog.ServiceBase + "/demo/secrets.env"
+	const save = "Save private Portainer handoff " + path + " (0600)"
+	for _, target := range []string{"demo", "other"} {
+		verify := "After apply, verify the private handoff " + catalog.ServiceBase + "/" + target + "/secrets.env"
+		i := plan.Impact{Changes: []string{save}, Verification: []string{verify}}
+		for _, width := range []int{20, 44, 80} {
+			var out bytes.Buffer
+			p := printer{out: &out, width: width, ascii: true}
+			p.impact(plan.Request{Action: "prepare", Target: "demo"}, i, false)
+			s := strings.Join(strings.Fields(out.String()), " ")
+			if strings.Count(out.String(), "\n"+path+"\n") != 1 ||
+				(target == "demo" && (!strings.Contains(s, "Save private settings (0600)") || !strings.Contains(s, "Check the private settings file"))) ||
+				(target == "other" && (!strings.Contains(s, save) || !strings.Contains(s, verify))) {
+				t.Fatalf("target %s, width %d:\n%s", target, width, out.String())
+			}
+			if i.Changes[0] != save || i.Verification[0] != verify {
+				t.Fatal("display changed the original plan")
+			}
+		}
+	}
+}
+
 func TestInspectSameMinuteChoicesAndReturnToOriginalList(t *testing.T) {
 	created := time.Now().UTC().Truncate(time.Minute)
 	for _, task := range []string{"init", "prepare", "update"} {
