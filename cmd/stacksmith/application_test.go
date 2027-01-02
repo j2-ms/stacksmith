@@ -188,6 +188,38 @@ func TestCatalogueRepeatedPathKeepsDistinctSourcesAndJSON(t *testing.T) {
 	}
 }
 
+func TestRemoteSearchRefusesUnsendableTermsBeforeReadingTheInventory(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	t.Chdir(t.TempDir())
+	const list = "stacksmith catalog list --host lab --inventory 'team hosts.yml' --catalog /apps --catalog /other"
+	for _, term := range []string{"private phrase", "private*", "private\nword", "https://private", strings.Repeat("a", 1001)} {
+		for _, mode := range []string{"", "--verbose", "--help", "--help --verbose", "--json", "--json --verbose"} {
+			args := []string{"catalog", "search", term, "--host", "lab", "--inventory", "team hosts.yml", "--catalog", "/apps", "--catalog", "/other"}
+			args = append(args, strings.Fields(mode)...)
+			var out, diag bytes.Buffer
+			code := execute(t.Context(), args, &out, &diag)
+			if code != 1 || strings.Contains(out.String()+diag.String(), "private") {
+				t.Fatal(mode, code, out.String(), diag.String())
+			}
+			if strings.Contains(mode, "--json") {
+				if diag.Len() != 0 || !json.Valid(out.Bytes()) || !strings.Contains(out.String(), "unsupported remote argument") {
+					t.Fatal(mode, out.String(), diag.String())
+				}
+				continue
+			}
+			got := diag.String()
+			if out.Len() > 0 || !strings.Contains(got, "one word or an app ID") ||
+				strings.Contains(got, "1,000") != strings.Contains(mode, "--verbose") ||
+				!strings.Contains(got, "\n"+list+"\n") || strings.Contains(got, "--help") {
+				t.Fatal(mode, got)
+			}
+		}
+	}
+	if _, err := parse([]string{"catalog", "search", "Page Scanner"}); err != nil {
+		t.Fatal("local search accepts spaces", err)
+	}
+}
+
 func TestCatalogueRepeatedRemotePathKeepsOnlyOperatorArguments(t *testing.T) {
 	for _, width := range []int{20, 44, 80} {
 		var out bytes.Buffer

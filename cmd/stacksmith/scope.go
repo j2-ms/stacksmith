@@ -28,6 +28,8 @@ var (
 	errPlanOnly           = errors.New("--plan requires a host change")
 	errRemotePrepare      = errors.New("Preview remote file preparation with prepare APP --host NAME --catalog PATH --plan. Use the catalogue path on that Linux host.")
 	errRemoteChange       = errors.New("unsupported remote operation")
+	errRemoteSearch       = errors.New("unsupported remote argument")
+	errSearchHelp         = errors.New("Choose a search term that works on the selected host.")
 	errFleetChange        = errors.New("use an explicit host for changes")
 	errRolloutScope       = errors.New("use rollout start:<canary>, status, next, approve:<id>, discard:<id> or resume with --inventory")
 )
@@ -150,6 +152,9 @@ func (o *options) validateScope(args []string) error {
 	}
 	if err := o.remotePaths(); err != nil {
 		return err
+	}
+	if cmd == "catalog" && target == "search" && !fleet.ValidArgument(args[2]) {
+		return errRemoteSearch
 	}
 	// The SSH transport recognizes the command by its first word. Keep
 	// option/value pairs and the relative order of catalogue roots intact.

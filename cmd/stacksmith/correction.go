@@ -18,7 +18,7 @@ func (unknownOption) Error() string { return "unknown option; see --help" }
 
 func (p printer) parseFailure(o options, args []string, err error) {
 	i, ok := errors.AsType[unknownOption](err)
-	if !ok || len(o.args) == 0 {
+	if !ok || len(o.args) == 0 || slices.Equal(o.args, []string{"help"}) {
 		p.failure(o.correctionScope(args), err)
 		return
 	}
@@ -27,7 +27,11 @@ func (p printer) parseFailure(o options, args []string, err error) {
 	tail := args[i+1:]
 	hint, issue := parse(slices.Concat(args[:i], tail, []string{"-h"}))
 	if issue != nil || !o.matchesHelpSelection(hint, tail) {
-		p.text("Unknown option. Remove it and add --help to check the full selection.")
+		if o.args[0] == "help" || slices.Contains(tail, "--help") || slices.Contains(tail, "-h") {
+			p.text("Unknown option. Remove it to check the full selection.")
+		} else {
+			p.text("Unknown option. Remove it and add --help to check the full selection.")
+		}
 		return
 	}
 	p.failure(hint, err)
@@ -51,6 +55,11 @@ func (o options) matchesHelpSelection(hint options, tail []string) bool {
 	preview := hint.preview
 	if task[0] == "plan" && len(task) > 1 {
 		task, preview = task[1:], true
+	}
+	// Validate a spelling suggestion against the destination as well.
+	// Leave the original task untouched for the actual correction.
+	if fixed := correction(task); fixed != "" && len(task) == 1 {
+		task = []string{fixed}
 	}
 	name := helpTopic(task)
 	remote := hint.host != "" || hint.all || hint.customInventory() && task[0] != "inventory" && task[0] != "rollout"
@@ -151,6 +160,18 @@ func (p printer) scopeFailure(o options, task []string, err error) bool {
 		}
 	case errors.Is(err, errPlanOnly):
 		p.text("This command has no change to preview. Omit --plan.")
+	case errors.Is(err, errRemoteSearch) || errors.Is(err, errSearchHelp):
+		if !remote && !o.customInventory() {
+			p.text("Search by name, app ID or requirement. Omit URLs and control characters.")
+			return true
+		}
+		p.text("For a remote search, use one word or an app ID.")
+		if o.verbose {
+			p.text("Use up to 1,000 characters from A-Z, a-z, 0-9 and @/._=- without spaces.")
+		}
+		if !o.all && o.validHelpSelection() && o.remotePaths() == nil {
+			p.next("List apps on the selected host", withRoots(o.command("catalog", "list"), o.roots)...)
+		}
 	case errors.Is(err, errRemoteChange) || errors.Is(err, errRemotePrepare) || errors.Is(err, errFleetChange):
 		if o.host != "" && o.all {
 			p.text("Select one host or the whole fleet.")

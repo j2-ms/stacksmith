@@ -218,6 +218,12 @@ os.execv(args[0], args)
                 for task in ("status", "discover", "doctor", "verify", "brief", "export"):
                     self.both(task, *target, codes=(0, 2))
                 self.both("export", "--coverage", *target, codes=(0, 2))
+        for verbose, run in enumerate(self.both("catalog", "search", "Demo notes", "--catalog", MOCK, *single, codes=(1,))):
+            self.assertIn("one word or an app ID", run.stderr)
+            self.assertEqual("1,000" in run.stderr, bool(verbose))
+            self.assertNotIn("Demo notes", run.stderr)
+            line, = [s for s in run.stderr.splitlines() if "stacksmith catalog list " in s]
+            self.assertEqual(shlex.split(line)[1:], list(map(str, ("catalog", "list", *single, "--catalog", MOCK))))
         for args in (("catalog", "list"), ("catalog", "search", "notes"), ("secrets", "list", "notes")):
             self.both(*args, "--host", HOSTNAME)
             for roots in ((), ("--catalog", MOCK)):

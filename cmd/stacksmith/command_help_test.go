@@ -260,6 +260,11 @@ func TestCommandHelpAliasesAndMachineOutput(t *testing.T) {
 
 func TestCorrectionKeepsSafeChoicesAndOnlySuggestsHelp(t *testing.T) {
 	for _, tc := range []struct{ line, suggestion string }{
+		{"help --invalid", "stacksmith --help --verbose"},
+		{"-h --invalid", "stacksmith --help --verbose"},
+		{"--invalid --help", "stacksmith --help --verbose"},
+		{"updat --host cedar --bad --inventory hosts.yml", "stacksmith plan update --help --host cedar --inventory hosts.yml"},
+		{"plan adpot --host cedar --bad --inventory hosts.yml", "stacksmith plan adopt --help --host cedar --inventory hosts.yml"},
 		{"upgarde --help", "stacksmith upgrade --help"},
 		{"help updat --plan", "stacksmith update --help --plan"},
 		{"update clii --candidate v2.1.0", "stacksmith update cli --help --candidate v2.1.0"},

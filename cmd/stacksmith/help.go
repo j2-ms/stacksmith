@@ -504,7 +504,7 @@ func (o options) checkHelpSelection(task []string, name string, preview, remote 
 		}
 	case "catalog search":
 		if len(task) == 3 && (!validArgument(task[2]) || strings.Contains(task[2], "://") || remote && !fleet.ValidArgument(task[2])) {
-			return errors.New("Choose a search term that works on the selected host.")
+			return errSearchHelp
 		}
 	case "maintenance":
 		return errSchedule
