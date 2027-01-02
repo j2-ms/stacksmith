@@ -335,7 +335,7 @@ func TestSetupReadinessStartsWithMissingPrerequisites(t *testing.T) {
 			t.Fatal("expected to stop before collecting credentials")
 		}
 		text := strings.Join(strings.Fields(out.String()), " ")
-		for _, want := range []string{dockerAccessAdvice, "Check Tailscale access and this host's Tailscale IPv4 address.",
+		for _, want := range []string{"Could not verify", dockerAccessAdvice, "Check Tailscale access and this host's Tailscale IPv4 address.",
 			"Confirm Serve status", "Check that Compose v2 is available.", "Check local address assignment",
 			"No settings changed. No services started.", "stacksmith init server --setup"} {
 			if strings.Count(text, want) != 1 {
@@ -346,6 +346,10 @@ func TestSetupReadinessStartsWithMissingPrerequisites(t *testing.T) {
 			if strings.Contains(text, name) != verbose {
 				t.Fatal(verbose, name, out.String())
 			}
+		}
+		if verbose && (!strings.Contains(text, "Traefik provider (container labels) volume one volume two network app "+dockerAccessAdvice) ||
+			!strings.Contains(text, "Host Tailscale TCP 443 "+tailscaleAccessAdvice)) {
+			t.Fatal(out.String())
 		}
 		if strings.Contains(out.String(), "\nstacksmith init server --check --verbose\n") == verbose ||
 			strings.Contains(text, "ss -ltnp") || !verbose && rowsUsed(out.String(), 44) > 24 {

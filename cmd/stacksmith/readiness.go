@@ -12,7 +12,10 @@ import (
 	"github.com/j2-ms/stacksmith/internal/discovery"
 )
 
-const dockerAccessAdvice = "Check that Docker is running and its local socket is accessible."
+const (
+	dockerAccessAdvice    = "Check that Docker is running and its local socket is accessible."
+	tailscaleAccessAdvice = "Check Tailscale access and this host's Tailscale IPv4 address."
+)
 
 func readinessAdvice(check base.ReadinessCheck) string {
 	if check.Status == "unchecked" {
@@ -20,7 +23,7 @@ func readinessAdvice(check base.ReadinessCheck) string {
 		case "docker.inventory":
 			return dockerAccessAdvice
 		case "tailscale":
-			return "Check Tailscale access and this host's Tailscale IPv4 address."
+			return tailscaleAccessAdvice
 		}
 	}
 	return check.Message
@@ -70,7 +73,7 @@ func (p printer) readinessChecks(r base.Readiness, verbose bool) {
 
 func (p printer) readinessFindings(r base.Readiness, compact bool, role string) {
 	for _, group := range []struct{ status, title string }{
-		{"blocked", "Blocked"}, {"unchecked", "Unchecked"},
+		{"blocked", "Blocked"}, {"unchecked", "Could not verify"},
 	} {
 		var checks []base.ReadinessCheck
 		for _, check := range r.Checks {
@@ -84,8 +87,8 @@ func (p printer) readinessFindings(r base.Readiness, compact bool, role string) 
 		}
 		p.heading(group.title)
 		all := len(checks)
-		if group.status == "unchecked" && compact {
-			checks = uncheckedPrerequisites(checks, r.Address)
+		if group.status == "unchecked" {
+			checks = uncheckedPrerequisites(checks, r.Address, compact)
 		}
 		p.readinessGroup(checks, len(checks) < all)
 		if len(checks) < all {
@@ -102,9 +105,9 @@ func (p printer) readinessFindings(r base.Readiness, compact bool, role string) 
 	}
 	if !compact && !p.guided && slices.ContainsFunc(r.Checks, healthPortBlocked) {
 		// A wildcard or dual-stack listener can block this bind too.
-		p.heading("Check for listeners on 127.0.0.2 or all addresses")
+		p.heading("Find what blocks the Traefik health check")
 		p.raw("ss -ltnp 'sport = :8082'")
-		p.text("If the owner is unclear, ask the host administrator.")
+		p.text("Look for 127.0.0.2 or a wildcard address. If the owner is unclear, ask the host administrator.")
 	}
 }
 
@@ -137,7 +140,7 @@ func (p printer) readinessGroup(checks []base.ReadinessCheck, brief bool) {
 		if action == "" {
 			continue
 		}
-		if len(resources[action]) > 1 {
+		if len(resources[action]) > 1 && action != dockerAccessAdvice && action != tailscaleAccessAdvice {
 			p.field("For each", explanation(action))
 		} else {
 			p.text(explanation(action))
@@ -145,17 +148,32 @@ func (p printer) readinessGroup(checks []base.ReadinessCheck, brief bool) {
 	}
 }
 
-// Only collapse follow-on checks when their prerequisite is itself
-// unchecked. An occupied port or a name collision is always a blocker.
-func uncheckedPrerequisites(checks []base.ReadinessCheck, address string) []base.ReadinessCheck {
+// The caller supplies only unchecked resources, never an occupied port
+// or name collision. Keep each dependent resource with its first remedy
+// in the full report, and give only the remedy in the compact report.
+func uncheckedPrerequisites(checks []base.ReadinessCheck, address string, compact bool) []base.ReadinessCheck {
 	needDocker := slices.ContainsFunc(checks, func(c base.ReadinessCheck) bool { return c.ID == "docker.inventory" })
 	needAddress := address == "" && slices.ContainsFunc(checks, func(c base.ReadinessCheck) bool { return c.ID == "tailscale" })
-	return slices.DeleteFunc(checks, func(c base.ReadinessCheck) bool {
-		if needDocker && (c.ID == "docker.labels" || strings.HasPrefix(c.ID, "docker.volume.") || strings.HasPrefix(c.ID, "docker.network.")) {
-			return true
+	out := checks[:0]
+	for _, c := range checks {
+		switch {
+		case needDocker && (c.ID == "docker.labels" || strings.HasPrefix(c.ID, "docker.volume.") || strings.HasPrefix(c.ID, "docker.network.")):
+			if compact {
+				continue
+			}
+			if c.ID == "docker.labels" {
+				c.Resource += " (container labels)"
+			}
+			c.Message = dockerAccessAdvice
+		case needAddress && strings.HasPrefix(c.ID, "host.tailscale."):
+			if compact {
+				continue
+			}
+			c.Message = tailscaleAccessAdvice
 		}
-		return needAddress && strings.HasPrefix(c.ID, "host.tailscale.")
-	})
+		out = append(out, c)
+	}
+	return out
 }
 
 func (p printer) readiness(r base.Readiness, verbose bool) {

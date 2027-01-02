@@ -972,7 +972,7 @@ class Setup(ServerFixture):
                     self.assertNotIn(b"(hidden)", term.transcript[term.stdout])
                     screen = term.transcript[term.stderr].decode().replace("\r", "")
                     error = " ".join(screen.split())
-                    for text in ("127.0.0.2:8082 for Traefik health checks", "Identify the owner", "Check that Docker is running",
+                    for text in ("127.0.0.2:8082 for Traefik health checks", "Identify the owner", "Could not verify", "Check that Docker is running",
                                  "Check Tailscale access", "Check that Compose v2 is available",
                                  "stacksmith init server --setup"):
                         self.assertEqual(error.count(text), 1, error)
@@ -980,6 +980,9 @@ class Setup(ServerFixture):
                         self.assertEqual(text in error, bool(flags), error)
                     self.assertLess(error.index("Identify the owner"), error.index("Check that Docker"))
                     self.assertEqual("\nss -ltnp 'sport = :8082'\n" in screen, bool(flags))
+                    if flags:
+                        self.assertIn("Find what blocks the Traefik health check", Terminal.last_rows(screen, 44))
+                        self.assertNotIn("Check access to the Docker volume list", error)
                     self.assertEqual(f"\n{CLI} {' '.join(check)}\n" in screen, not flags)
                     if not flags:
                         last = Terminal.last_rows(screen, 44)
