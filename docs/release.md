@@ -80,7 +80,13 @@ For strict selection append `--tag TAG --commit SHA` after `prepare` inside the 
 
 ## Keep an independent review
 
-**This updater saves the exact review automatically**, even when the
+**On v0.7.0 or v0.7.1**, save the review privately off-host before
+approving. If the updater offers to install or replace the recovery tool,
+save the full review shown, including the tool’s SHA-256. Otherwise use
+`sudo stacksmith-recover export` in another terminal and save the matching
+row. Type `details` at the update prompt if you need the full ID.
+
+**The v0.8.0 updater saves the exact review automatically**, even when the
 offline tool is missing. The protected copy is independent of the saved
 task and journal. No transcript is needed. Find it in
 `/var/lib/stacksmith/cli-recovery/ID.v2` using the full 64-character
@@ -227,11 +233,44 @@ Repeat the path check. Expect `/usr/local/bin/cosign`, a regular file owned by U
 
 ## Before upgrading
 
-Read the proposed version's compatibility notes. On v0.3.0 and newer, `sudo stacksmith work` shows [recent and unfinished work](work.md). Finish approved work, check outstanding plans, the private operation journal, maintenance transactions and any [rollout](../internal/rollout/README.md#recovery). Pause competing operators and reconcile missing receipts first. Confirm space and hard-link support on the installation filesystem. Keep the last known-good executable through your rollback window and until the replacement has passed a meaningful check.
+**Lost the connection during a CLI update?** Run `sudo stacksmith-recover`
+on the original host and [check the result offline](#interruption-and-rollback)
+before starting Stacksmith.
+
+Check the installed version with `stacksmith -v` (`stacksmith --version` on
+older clients). Read the proposed version’s compatibility notes. On v0.3.0
+and newer, `sudo stacksmith work` shows [recent and unfinished work](work.md).
+Finish approved work, check outstanding plans, the private operation journal,
+maintenance transactions and any [rollout](../internal/rollout/README.md#recovery).
+Pause competing operators and reconcile missing receipts first. Confirm space
+and hard-link support on the installation filesystem. Keep the last known-good
+executable through your rollback window and until the replacement has passed
+a meaningful check.
 
 Use [one-time preparation](#prepare-the-first-update) on v0.5.0 and v0.6.0, [manual recovery](#save-the-recovery-tool) on earlier versions and [automatic recovery](#update-the-cli) on later versions. Check how your version [keeps a separate review](#keep-an-independent-review).
 
-**Moving to v0.7.0.** [Replace pre-install SSH probes](operators.md#migrate-pre-install-scripts)
+**Moving to v0.8.0.** On v0.7.0 or later, use `stacksmith update cli --plan`
+to preview without installing. Starting the update invalidates earlier
+previews. Request fresh ones for any changes you still need.
+
+The v0.7.0 and v0.7.1 updaters ask before replacing the CLI.
+[Save the review](#keep-an-independent-review) first. Those updaters leave
+their own recovery tool installed. On the next update, v0.8.0 asks before
+replacing that tool and keeps the old copy. New v0.8.0 installations
+already include the newer tool.
+
+With v0.8.0 installed, `stacksmith update` in a local terminal can
+[install a routine stable update](#update-the-cli) without another question.
+
+**Scripts moving to v0.8.0.** Use [`--json`](operators.md#agent-contract)
+instead of matching prompts or progress text. Plans remain v2 and receipts
+remain v1. A [saved check](work.md#scripts) that found no change can appear
+in History while its ID is still `unused`. Every erasure preview, including
+with `--json`, leaves a [private inventory](uninstall.md#save-an-independent-record)
+even after discard. Interrupting the signed installer’s `--offline` check
+with Ctrl+C exits 130.
+
+**Crossing v0.7.0 from an earlier version.** [Replace pre-install SSH probes](operators.md#migrate-pre-install-scripts)
 in scripts before the update. Finish any Agent rollout first. Update workstations,
 rollout coordinators and scripts before requesting [v2 plans](work.md#scripts)
 from upgraded hosts. Older clients reject those plans. After the update,
@@ -305,11 +344,11 @@ Ordinary installs and updates ignore prereleases. While the installed candidate 
 
 **On v0.5.0 or v0.6.0**, [prepare the first update](#prepare-the-first-update) and use `stacksmith resume`. The installed version controls this step. **On v0.4.0 or earlier**, [save the recovery tool](#save-the-recovery-tool) first and use the instructions for your version below.
 
-**With v0.7.0 or later installed**, use a private Linux terminal. The
-**installed** updater controls the conversation. v0.7.0 and v0.7.1 still
-ask before every replacement and may show the complete record. This build
-installs a routine update in one command. To check without installing, use
-`stacksmith update cli --plan` instead.
+**With v0.7.0 or later installed**, use a private Linux terminal. For
+a preview only, run `stacksmith update cli --plan`. Choose a saved preview
+in [`stacksmith resume`](work.md#continue-a-task) or start a new update
+with the command below. v0.7.0 and v0.7.1 still ask before every replacement.
+[Save the review](#keep-an-independent-review) before approving on those versions.
 
 ```sh
 stacksmith update
@@ -317,7 +356,7 @@ stacksmith update
 
 This checks the installed path and compares the published version before asking for administrator access. A version match ends the check without downloading binaries or saving a plan. It cannot establish the provenance of the installed bytes. Use the [file checks](#check-the-installed-file) if you are unsure. A newer local version, unknown build or unavailable metadata stops the stable update. Check the selected copy and the published release before trying again.
 
-**With this build installed**, the interactive request authorizes one
+**With v0.8.0 installed**, the interactive request authorizes one
 routine stable replacement. Sudo may ask for access. Authentication
 grants no additional permission. Stacksmith rechecks the release, host,
 installed executable and recovery tool under the host lock. A different
@@ -365,7 +404,7 @@ Stable selection trusts the publisher. It refuses an older or identical version.
 
 Compare host, current and proposed versions, architecture, source commit, hashes and recovery path. Both planning and apply use the **installed** verifier to fetch and verify the signed binaries and complete checksum list. An installed v0.4.0 verifier uses the same Cosign policy as the launcher. A temporary verifier runs inside the private staging directory under `/var/lib/stacksmith`. Identical bytes are refused. Strict selection can target an older release only with its own approval and compatibility check.
 
-**Upgrading from v0.1.0?** The version check prints JSON. The plan ends with `stacksmith apply --plan <id>`. Copy just the **full 64-character ID** from that line. If v0.1.0 reports `apply requires a plan ID`, check for missing characters or extra text against the approved plan. In this build the preview shows the full ID once, in the command that starts the change.
+**Upgrading from v0.1.0?** The version check prints JSON. The plan ends with `stacksmith apply --plan <id>`. Copy just the **full 64-character ID** from that line. If v0.1.0 reports `apply requires a plan ID`, check for missing characters or extra text against the approved plan.
 
 **If you stopped at a preview**, review the plan and follow your team's approval process. Stacksmith does not check external approvals. Running the command below starts the change immediately, without a second prompt. Use the same [verified installation](#find-the-active-copy) on the same Linux host. Approvals are single-use. Older v1 plans retain their 15-minute limit. A changed input requires new review.
 
@@ -590,7 +629,7 @@ The filter runs this executable. For a replacement version, use
 
 First [save the recovery tool](#save-the-recovery-tool). On v0.3.0 and newer, `sudo stacksmith work removal` lists [blockers and unknowns](work.md) without staging a plan. Hand off external callers separately.
 
-In a Linux terminal, run `stacksmith uninstall cli`. This build checks
+In a Linux terminal, run `stacksmith uninstall cli`. Stacksmith v0.8.0 checks
 dependencies and shows the consequences before a single decision. Move
 external callers first. Type `remove` only if authorized and ready.
 Enter defers removal.

@@ -2187,9 +2187,35 @@ exec /usr/bin/sync "$@"
         self.assertFalse(list(state.glob("plans/*.used")))
 
     def check_earlier_tool(self, *flags):
-        self.install()
+        # Start with the README launcher and both files shipped by v0.7.1.
+        # The installed updater chooses the helper on each side of the upgrade.
+        prior = "v0.7.1"
+        self.publish(prior, release_id=40)
+        with self.launcher() as term:
+            self.assertIn(commits[prior], term.expect("Type install to continue. Enter cancels."))
+            term.send("install\n")
+            term.finish()
+        self.check_live(prior)
         tool = live.with_name("stacksmith-recover")
-        shutil.copyfile(fixtures / "recover-v2", tool)
+        self.assertEqual(digest(tool), digest(fixtures / "recover-v2"))
+        previous = live.with_name("stacksmith.previous-" + digest(live))
+        self.addCleanup(previous.unlink, missing_ok=True)
+        self.publish(old, release_id=41)
+        with self.terminal([live, "update", *flags], width=80) as term:
+            prompt = term.question()
+            self.assertIn("[y/N]", prompt)
+            self.assertIn("sudo stacksmith-recover export", prompt)
+            first = json.loads(subprocess.check_output([tool, "export"], timeout=15))
+            self.assertEqual((first["current"], first["tag"], first["previous"]), (prior, old, str(previous)))
+            self.assertFalse(previous.exists())
+            term.send("y\n")
+            term.finish()
+            term.record("published v0.7.1 update with its installed helper" + (" --verbose" if flags else ""))
+        self.check_live(old)
+        self.assertEqual(digest(previous), digest(fixtures / prior / native))
+        self.assertEqual(digest(tool), digest(fixtures / "recover-v2"))
+
+        self.publish(new)
         retained = live.with_name("stacksmith-recover.previous-" + digest(tool))
         self.addCleanup(retained.unlink, missing_ok=True)
         for accept, width in ((False, 44), (True, 80)):
@@ -2210,9 +2236,13 @@ exec /usr/bin/sync "$@"
             self.check_live(new if accept else old)
         self.assertEqual(digest(tool), digest(fixtures / "recover"))
         self.assertEqual(digest(retained), digest(fixtures / "recover-v2"))
-        self.assertEqual(len(list(state.glob("plans/*.used"))), 1)
+        self.assertEqual(len(list(state.glob("plans/*.used"))), 2)
+        self.assertEqual(self.cli("work", first["id"])["items"][0]["status"], "applied")
+        history = subprocess.check_output([tool, "history", first["id"]], text=True, timeout=15)
+        for fact in (first["id"], str(previous), "Update record: applied", "Later operations recorded: yes"):
+            self.assertIn(fact, history)
 
-    def test_stable_replaces_known_v070_tool_only_when_requested(self):
+    def test_update_from_v071_then_replace_its_helper_only_when_requested(self):
         self.check_earlier_tool()
 
     def test_verbose_replacement_of_earlier_tool(self):

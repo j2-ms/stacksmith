@@ -58,6 +58,8 @@ class Docs(unittest.TestCase):
     def test_first_session_goes_from_installer_to_portainer(self):
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
         intro = readme.split("## Install the CLI", 1)[0]
+        self.assertIn("# Stacksmith\n\n> [!WARNING]\n> Stacksmith is in v0. Expect breaking changes until v1.", intro)
+        self.assertIn("(docs/release.md#before-upgrading)", intro)
         for word in ("Portainer", "Traefik", "Docker", "HTTPS"):
             self.assertIn(word, intro)
         # Keep publishing, build instructions and legacy menus off the path
@@ -224,6 +226,27 @@ class Docs(unittest.TestCase):
             other_notes = self.render_introduction(other)
             self.assertNotIn("New in v0.7.0", other_notes)
             self.assertNotIn("Recovery ready", other_notes)
+
+    @unittest.skipUnless(shutil.which("bash"), "Bash required to render the release introduction")
+    def test_v080_distinguishes_updating_to_it_from_using_it(self):
+        notes = self.render_introduction("v0.8.0")
+        self.assertIn("New in v0.8.0", notes)
+        self.assertNotIn("Pre-release", notes)
+        before, after = notes.split("With v0.8.0 installed")
+        for text in ("v0.7.0 or v0.7.1", "`sudo stacksmith work`", "keep-an-independent-review",
+                     "before approving", "before-upgrading", "interruption-and-rollback",
+                     "block CLI updates and erasure"):
+            self.assertIn(text, before)
+        tasks = ["v0.7.0 or later", "`sudo stacksmith work`", "`stacksmith update cli --plan`",
+                 "docs/work.md#continue-a-task", "`stacksmith update`", "before approving"]
+        positions = [before.index(task) for task in tasks]
+        self.assertEqual(positions, sorted(positions))
+        self.assertLess(notes.index("`sudo stacksmith-recover`"), notes.index("`stacksmith status`"))
+        for text in ("without another question", "recovery tool",
+                     "docs/uninstall.md#save-an-independent-record"):
+            self.assertIn(text, after)
+        for other in ("v0.7.1", "v0.8.1"):
+            self.assertNotIn("v0.8.0", self.render_introduction(other))
 
     def test_release_links_use_the_approved_commit(self):
         workflow = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
