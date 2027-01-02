@@ -50,7 +50,7 @@ var topics = map[string]topic{
 		"brief"},
 	"export": {
 		"Propose a private inventory",
-		"Save the output separately. Never redirect into the file you are reading. Add --coverage to keep the selection and incomplete checks alongside the inventory.",
+		"Save the output separately. Never redirect into the file you are reading. The --coverage report includes the selection and incomplete checks.",
 		"export"},
 	"inventory": {
 		"Set up a private inventory",
@@ -156,7 +156,7 @@ var topics = map[string]topic{
 		"uninstall"},
 	"uninstall cli": {
 		"Remove the CLI only",
-		"Remove /usr/local/bin/stacksmith. Services, settings and data stay in place. Check the filter, observer, other hosts and external jobs first.",
+		"Services, settings and data stay in place. Check the filter, observer, other hosts and external jobs first.",
 		"uninstall cli --plan"},
 	"uninstall services": {
 		"Remove managed services and schedules",
@@ -275,10 +275,10 @@ func (p printer) commandHelp(o options) error {
 	args := o.args[1:]
 	if len(args) == 0 {
 		switch {
-		case o.host != "" || o.all || o.customInventory():
-			args = []string{"status"}
 		case o.preview:
 			args = []string{"plan"}
+		case o.host != "" || o.all || o.customInventory():
+			args = []string{"status"}
 		default:
 			p.commandIndex(o.verbose)
 			return nil
@@ -400,6 +400,12 @@ func (o options) checkHelpSelection(task []string, name string, preview, remote 
 	command := task[0]
 	if remote {
 		if !supportsRemoteHelp(name, false) {
+			switch command {
+			case "inventory":
+				return errors.New("Check the file offline on this computer. Omit --host and --fleet.")
+			case "licenses", "version":
+				return errors.New("This command runs offline on this computer. Omit host and inventory options.")
+			}
 			return errors.New("This task needs a local Linux session. No connection was requested.")
 		}
 		if !supportsRemoteHelp(name, o.all) {
@@ -501,7 +507,7 @@ func (o options) checkHelpSelection(task []string, name string, preview, remote 
 			return errors.New("Choose a search term that works on the selected host.")
 		}
 	case "maintenance":
-		return errors.New(scheduleHelp)
+		return errSchedule
 	case "setup", "upgrade", "update", "uninstall", "resume", "apply", "licenses", "socket-filter":
 		return errors.New("Check the action and omit extra arguments.")
 	}
@@ -789,8 +795,10 @@ func (p printer) taskAdvice(o options, name string, task []string, preview bool)
 				p.text("To enter settings in a private terminal")
 				p.raw("stacksmith init server --setup")
 			}
-			if !o.setup {
+			if name == "init" {
 				p.text("Use --config PATH for existing private settings.")
+			} else if !o.setup {
+				p.text("For existing private settings, replace --setup with --config PATH.")
 			}
 			p.text("Saving settings starts no services. Review installation separately.")
 		}
@@ -845,6 +853,8 @@ func (p printer) taskAdvice(o options, name string, task []string, preview bool)
 			p.text("To erase data too, test recovery first. Then preview permanent removal")
 			p.raw("stacksmith uninstall all --purge --plan")
 		case name == "uninstall cli":
+			p.text("Approval removes this file")
+			p.raw(cliupdate.InstalledPath)
 			p.text("Check the host and journal for interrupted work. Only after independent reconciliation, repeat --reconciled once per unresolved full ID.")
 		case o.purge && preview:
 			p.text("This preview removes nothing. The printed command with the full review ID and --erase HOST acts immediately. Check the exact hostname.")
@@ -857,7 +867,9 @@ func (p printer) taskAdvice(o options, name string, task []string, preview bool)
 			p.raw(removalGuide)
 		}
 	case "backup":
-		p.text("Missing settings? Check the expected repository mount and /etc/stacksmith/recovery. Never initialize over a missing or existing backup.")
+		p.text("Missing settings? Check the expected repository mount and this folder")
+		p.raw("/etc/stacksmith/recovery")
+		p.text("Never initialize over a missing or existing backup.")
 		p.raw(recovery.ProvisionGuide)
 	case "restore", "recover":
 		p.text("For a CLI update, check the Linux host offline")
@@ -964,7 +976,7 @@ func (p printer) setupHelp(verbose bool) {
 const inventoryGuide = "https://github.com/j2-ms/stacksmith/blob/main/docs/operators.md#inspect-a-fleet"
 
 func (p printer) exportHelp() {
-	p.text("Exit 0 covers the selection. Exit 2 means incomplete checks. Exit 1 has no proposal. With --coverage, a null inventory means no usable proposal.")
+	p.text("Exit 0 covers the selection. Exit 2 means incomplete checks. Exit 1 has no proposal. A null inventory in the report means no usable proposal.")
 }
 
 func (o options) validHelpSelection() bool {

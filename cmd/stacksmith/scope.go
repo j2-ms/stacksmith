@@ -14,11 +14,21 @@ import (
 	"github.com/j2-ms/stacksmith/internal/plan"
 )
 
-const scheduleHelp = "For the schedule and last run, use stacksmith maintenance on the host or stacksmith status for a report. Actions are install, enable, disable and update."
+var (
+	errSchedule           = errors.New("For the schedule and last run, use stacksmith maintenance on the host or stacksmith status for a report. Actions are install, enable, disable and update.")
+	errResumeTerminal     = errors.New("Use stacksmith resume in a terminal on the original Linux host. For scripts, read saved work there with sudo stacksmith work --json.")
+	errLocalLicenses      = errors.New("licenses accepts only --json")
+	errInventorySelection = errors.New("select --host or --fleet with --inventory")
+	errPlanOnly           = errors.New("--plan requires a host change")
+	errRemotePrepare      = errors.New("Preview remote file preparation with prepare APP --host NAME --catalog PATH --plan. Use the catalogue path on that Linux host.")
+	errRemoteChange       = errors.New("unsupported remote operation")
+	errFleetChange        = errors.New("use an explicit host for changes")
+	errRolloutScope       = errors.New("use rollout start:<canary>, status, next, approve:<id>, discard:<id> or resume with --inventory")
+)
 
 func terminalRequired(command string) error {
 	if command == "resume" {
-		return errors.New("Use stacksmith resume in a terminal on the original Linux host. For scripts, read saved work there with sudo stacksmith work --json.")
+		return errResumeTerminal
 	}
 	return errors.New("Use catalog in a terminal. For scripts, use catalog list or catalog search TERM.")
 }
@@ -45,6 +55,9 @@ func (o *options) validateScope(args []string) error {
 	}
 	if cmd == "work" && target == "discard" && (len(args) != 3 || !plan.ValidID.MatchString(args[2])) {
 		return errors.New("Use work discard with the full 64-character ID from work --verbose.")
+	}
+	if slices.Equal(args, []string{"maintenance", "update", "server"}) {
+		return errSchedule
 	}
 	if len(args) > 2 && !(cmd == "work" && target == "discard") && cmd != "catalog" && cmd != "secrets" && cmd != "update" {
 		return errors.New("Unexpected extra arguments. Check the command and target.")
@@ -97,7 +110,7 @@ func (o *options) validateScope(args []string) error {
 			break // choose a local schedule action interactively
 		}
 		if !maintenance.ValidTarget(target) {
-			return errors.New(scheduleHelp)
+			return errSchedule
 		}
 	case "join":
 		if target == "" && (o.preview || o.args[0] == "plan" || o.host != "" || o.all) || target != "" && !base.ValidServer(target) {
@@ -127,7 +140,7 @@ func (o *options) validateScope(args []string) error {
 		return nil
 	}
 	if cmd == "prepare" && !o.preview && o.args[0] != "plan" {
-		return errors.New("Preview remote file preparation with prepare APP --host NAME --catalog PATH --plan. Use the catalogue path on that Linux host.")
+		return errRemotePrepare
 	}
 	if err := o.remotePaths(); err != nil {
 		return err

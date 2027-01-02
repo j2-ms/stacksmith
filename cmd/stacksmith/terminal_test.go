@@ -170,6 +170,11 @@ func TestHelpCorrectionsGiveUsableOfflineCommands(t *testing.T) {
 		{"help rollout statu --inventory selected.yml", "stacksmith rollout status --help --inventory selected.yml"},
 		{"help maintenance updat --host cedar --inventory selected.yml", "stacksmith plan maintenance update --help --host cedar --inventory selected.yml"},
 		{"help plan uninstal --host cedar", "stacksmith plan uninstall --help"},
+		{"help plan adpot --component agent --host cedar --inventory selected.yml", "stacksmith plan adopt --component agent --help --host cedar --inventory selected.yml"},
+		{"rollout strat:oak --inventory selected.yml --help", "stacksmith rollout start:oak --help --inventory selected.yml"},
+		{"rollout strat:" + strings.Repeat("a", 64) + " --help", "stacksmith rollout start --help"},
+		{"status --host cedar --bad --inventory selected.yml", "stacksmith status --help --host cedar --inventory selected.yml"},
+		{"status --bad --fleet --inventory selected.yml", "stacksmith status --help --fleet --inventory selected.yml"},
 	} {
 		var out, diag bytes.Buffer
 		if code := execute(t.Context(), strings.Fields(tc.request), &out, &diag); code != 1 || out.Len() != 0 ||

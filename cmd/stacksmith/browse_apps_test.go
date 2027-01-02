@@ -18,8 +18,11 @@ func TestCatalogueOpensHereAndKeepsTheSelection(t *testing.T) {
 		for _, width := range []int{20, 44, 80} {
 			var out, diag bytes.Buffer
 			input := "8\n1\n\n"
+			comparisonPrompts := 0
 			if !verbose {
-				input = "8\n1\n?\n\n"
+				// An out-of-range number leaves the selected app open.
+				input = "8\n1\n0\n?\n\n"
+				comparisonPrompts = 2
 			}
 			g := newGuide(t.Context(), strings.NewReader(input),
 				printer{out: &out, width: width}, printer{out: &diag, width: width}, options{})
@@ -39,7 +42,7 @@ func TestCatalogueOpensHereAndKeepsTheSelection(t *testing.T) {
 				strings.Count(plain, "1 demo (private)") != 2 || strings.Count(plain, "DEMO_TOKEN") != 1 ||
 				strings.Count(plain, "DEMO_USER") != 1 || strings.Contains(plain, "Backup method") != verbose ||
 				strings.Count(plain, "App file fingerprint") != 1 ||
-				strings.Contains(plain, "? for file comparison") == verbose ||
+				strings.Count(plain, "? for file comparison") != comparisonPrompts ||
 				strings.Count(plain, "sudo ") != 2 || !strings.Contains(plain, "On the Linux Docker host") ||
 				!strings.Contains(plain, "sudo stacksmith verify demo") || !strings.Contains(plain, "sudo stacksmith prepare demo --plan") {
 				t.Fatal(code, reads, out.String(), diag.String())

@@ -50,13 +50,19 @@ func (g *guide) browseApps(entries []catalog.Entry, o options) error {
 			opened, showList = nil, false
 			continue
 		}
+		index, err := strconv.Atoi(answer)
+		if err == nil && len(filtered) != 0 && (index < 1 || index > len(filtered)) {
+			g.diag.warn("Choose a listed number or search again.")
+			showList = false
+			continue
+		}
+		// Only a new search or a listed number replaces the open app.
 		opened = nil
 		if len(entries) == 0 && !chooseFolder && answer != "*" {
 			g.diag.warn("Use * or Enter.")
 			showList = false
 			continue
 		}
-		index, err := strconv.Atoi(answer)
 		if err != nil || len(filtered) == 0 {
 			next := o
 			if chooseFolder && answer != "*" {
@@ -87,11 +93,6 @@ func (g *guide) browseApps(entries []catalog.Entry, o options) error {
 			if chooseFolder || len(entries) == 0 || query == "*" {
 				query = ""
 			}
-			continue
-		}
-		if index < 1 || index > len(filtered) {
-			g.diag.warn("Choose a listed number or search again.")
-			showList = false
 			continue
 		}
 		e := filtered[index-1]

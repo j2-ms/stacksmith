@@ -1,11 +1,162 @@
 package main
 
 import (
+	"errors"
+	"slices"
 	"strings"
 
+	"github.com/j2-ms/stacksmith/internal/catalog"
 	"github.com/j2-ms/stacksmith/internal/cliupdate"
 	"github.com/j2-ms/stacksmith/internal/fleet"
+	"github.com/j2-ms/stacksmith/internal/plan"
 )
+
+// Parsing can stop before a trailing --inventory. A syntax hint must
+// not silently select the default file (or the local host) in its place.
+// Read only explicit destination flags, never an approval or task input.
+func (o options) correctionScope(args []string) options {
+	value := func(flag, fallback string) string {
+		i := slices.Index(args, flag)
+		if i < 0 {
+			return fallback
+		}
+		if i+1 >= len(args) || strings.HasPrefix(args[i+1], "-") || slices.Contains(args[i+1:], flag) {
+			return ""
+		}
+		return args[i+1]
+	}
+	o.host = value("--host", o.host)
+	o.all = slices.Contains(args, "--fleet")
+	o.inventory = value("--inventory", o.inventory)
+	o.inventorySet = slices.Contains(args, "--inventory")
+	return o
+}
+
+// Some selections are valid on their own but cannot be used for this
+// task. Don't direct an operator to a different host or substitute a
+// default catalogue. The diagnostics for scripts stay in the parser.
+func (p printer) scopeFailure(o options, task []string, err error) bool {
+	if len(task) == 0 {
+		if !errors.Is(err, errInventorySelection) {
+			return false
+		}
+		p.chooseInventoryHost(o, "status")
+		return true
+	}
+	cmd := task[0]
+	remote := o.host != "" || o.all
+	wrongScope := errors.Is(err, errInventorySelection) || errors.Is(err, errPlanOnly)
+	switch {
+	case cmd == "resume" && (errors.Is(err, errResumeTerminal) || wrongScope):
+		p.text("Run this in a terminal on the original Linux host")
+		p.raw("stacksmith resume")
+		if len(task) > 1 {
+			p.text("Enter a listed number or view NUMBER at the prompt.")
+		} else if !remote && !o.inventorySet && !o.preview {
+			p.text("For scripts, read the saved work there")
+			p.raw(sudoCLI + "work --json")
+		}
+	case cmd == "work" && (errors.Is(err, errLocalWork) || wrongScope):
+		p.text("Read saved work on the original Linux host")
+		switch {
+		case slices.Equal(task, []string{"work", "removal"}):
+			p.raw(sudoCLI + "work removal")
+		case len(task) > 1:
+			p.raw(sudoCLI + "work --verbose")
+		default:
+			p.raw(sudoCLI + "work")
+		}
+	case cmd == "licenses" && (errors.Is(err, errLocalLicenses) || wrongScope):
+		p.text("Read the license and notices for this copy")
+		p.command(installedCLI, "licenses")
+	case cmd == "version" && wrongScope:
+		p.text("Check this copy of Stacksmith")
+		p.command(installedCLI, "-v")
+	case cmd == "rollout" && (errors.Is(err, errRolloutScope) || errors.Is(err, errPlanOnly)):
+		p.text("Run rollout on the coordinator with its inventory. Choose hosts there.")
+		if safeInventoryPath(o.inventory) {
+			p.next("Check progress without starting a change", (options{inventory: o.inventory}).command("rollout", "status")...)
+		}
+	case errors.Is(err, errInventorySelection):
+		switch {
+		case cmd == "uninstall":
+			p.text("Check removal on the installed Linux host")
+			p.raw(sudoCLI + "work removal")
+		case slices.Equal(task, []string{"update", "cli"}):
+			p.text("Run update cli on the Linux host you want to update. Omit the inventory.")
+		case cmd == "catalog" && len(task) == 1:
+			p.text("Use catalog list --host NAME to read one host's catalogue.")
+			if safeInventoryPath(o.inventory) {
+				p.command(installedCLI, "inventory", "check", "--inventory", o.inventory)
+			}
+		default:
+			p.chooseInventoryHost(o, helpTopic(task))
+		}
+	case errors.Is(err, errPlanOnly):
+		p.text("This command has no change to preview. Omit --plan.")
+	case errors.Is(err, errRemoteChange) || errors.Is(err, errRemotePrepare) || errors.Is(err, errFleetChange):
+		if o.host != "" && o.all {
+			p.text("Select one host or the whole fleet.")
+			return true
+		}
+		if err := o.remotePaths(); err != nil {
+			p.text(err.Error())
+			return true
+		}
+		if cmd == "init" && len(task) == 1 {
+			p.text("Choose server, combined or filter for the remote preview.")
+			p.suggestHelp(o, "Compare installation options", "plan init")
+			return true
+		}
+		p.text("Use plan before the command to preview changes over SSH.")
+		if !o.validHelpSelection() {
+			p.text("Check the inventory path.")
+			return true
+		}
+		// The task was validated before this refusal. A snapshot is a
+		// private record, so keep a placeholder even for a valid ID.
+		if cmd == "restore" || cmd == "recover" {
+			task = []string{cmd, snapshotExample(cmd, task[1])}
+			if strings.HasSuffix(task[1], "@SNAPSHOT") {
+				p.text("Replace SNAPSHOT with the ID on the backup receipt.")
+			}
+		}
+		args := append([]string{"plan"}, task...)
+		if o.config != "" {
+			args = append(args, "--config", o.config)
+		}
+		p.command(o.command(withRoots(args, o.roots)...)...)
+	case errors.Is(err, catalog.ErrInvalidID) && remote:
+		p.text("Use the exact lowercase app ID from the host's catalogue.")
+		if o.all {
+			p.text("Look up IDs on one host at a time with catalog list --host NAME.")
+		} else if o.validHelpSelection() && o.remotePaths() == nil {
+			p.command(withRoots(o.command("catalog", "list"), o.roots)...)
+		}
+	case errors.Is(err, errSchedule):
+		if slices.Equal(task, []string{"maintenance", "update", "server"}) {
+			p.text("For Portainer Server, use update-server as one word.")
+			if o.validHelpSelection() {
+				p.command(o.command("plan", "maintenance", "update-server")...)
+			} else if !remote && !o.inventorySet {
+				p.raw("stacksmith maintenance update-server --plan")
+			}
+			return true
+		}
+		p.text("Choose install, enable, disable, update or update-server.")
+		if o.args[0] == "help" {
+			p.suggestHelp(o, "Compare maintenance actions", "maintenance")
+		} else if o.validHelpSelection() {
+			p.next("Check schedules and last runs", o.command("status")...)
+		} else if !remote && !o.inventorySet {
+			p.text("For the schedule and last run")
+			p.raw("stacksmith maintenance")
+		}
+	default:
+		return false
+	}
+	return true
+}
 
 // Suggest one unambiguous known spelling. Never reflect a misspelling or
 // reinterpret an application, login, host, path or release as a command.
@@ -118,8 +269,8 @@ func (o options) helpTarget(args []string, task string) []string {
 	target := raw[1]
 	switch task {
 	case "rollout start":
-		if host, ok := strings.CutPrefix(target, "start:"); ok && fleet.ValidName(host) {
-			args[len(args)-1] = target
+		if action, host, ok := strings.Cut(target, ":"); ok && nearWord(action, "start") && fleet.ValidName(host) && !plan.ValidID.MatchString(host) {
+			args[len(args)-1] = "start:" + host
 		}
 	case "prepare", "verify", "join", "adopt", "backup", "restore", "recover":
 		if (options{}).checkHelpSelection([]string{task, target}, task, false, false) != nil {

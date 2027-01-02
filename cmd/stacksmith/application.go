@@ -25,7 +25,10 @@ func (p printer) appReturnHelp() {
 func (p printer) appHelp(name string) {
 	switch name {
 	case "catalog", "catalog list", "catalog search", "secrets":
-		p.text("Select the folder containing APP/stacksmith.yml, APP/docker-compose.yml and APP/.env.example. The lowercase folder name is the app ID.")
+		p.text("Choose the folder containing these files. APP is the lowercase app ID.")
+		p.raw("APP/stacksmith.yml")
+		p.raw("APP/docker-compose.yml")
+		p.raw("APP/.env.example")
 		p.text("If an ID appears twice, choose one --catalog path.")
 		if name == "secrets" {
 			p.appReturnHelp()

@@ -60,7 +60,11 @@ func TestUpdateDiagnosticsUseAnExplicitTarget(t *testing.T) {
 	for _, cmd := range []string{"update cli v0.5.0", "update v0.5.0", "update cli --tag", "update cli --commit " + strings.Repeat("a", 40), "update cli --tag v0.5.0"} {
 		var out, diag bytes.Buffer
 		args := strings.Fields(cmd)
-		if code := execute(t.Context(), args, &out, &diag); code != 1 || out.Len() != 0 || !strings.Contains(diag.String(), "\nstacksmith update cli --tag vX.Y.Z --commit SHA --plan\n") || !strings.Contains(strings.Join(strings.Fields(diag.String()), " "), "independently approved 40-character commit") {
+		tag := "vX.Y.Z"
+		if cmd == "update cli --tag v0.5.0" {
+			tag = "v0.5.0"
+		}
+		if code := execute(t.Context(), args, &out, &diag); code != 1 || out.Len() != 0 || !strings.Contains(diag.String(), "\nstacksmith update cli --tag "+tag+" --commit SHA --plan\n") || !strings.Contains(strings.Join(strings.Fields(diag.String()), " "), "independently approved 40-character commit") {
 			t.Fatalf("%s: %d %s %s", cmd, code, out.String(), diag.String())
 		}
 	}

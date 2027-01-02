@@ -55,6 +55,7 @@ func (duplicateOption) Error() string { return "duplicate option" }
 func parse(args []string) (options, error) {
 	o := options{inventory: defaultInventory, asJSON: slices.Contains(args, "--json"), verbose: slices.Contains(args, "--verbose"), ascii: slices.Contains(args, "--ascii")}
 	seen := map[string]bool{}
+	var componentError error
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		if strings.HasPrefix(a, "--") && a != "--catalog" && a != "--reconciled" {
@@ -126,7 +127,12 @@ func parse(args []string) (options, error) {
 				o.roots = append(o.roots, v)
 			case "--component":
 				if len(o.args) == 0 || o.args[len(o.args)-1] != "adopt" {
-					return o, errors.New("--component follows adopt")
+					componentError = errors.New("--component follows adopt")
+					if len(o.args) == 0 || !nearWord(o.args[len(o.args)-1], "adopt") {
+						return o, componentError
+					}
+					// Keep the selection for a spelling correction. Don't
+					// change the command or let it reach dispatch.
 				}
 				o.args = append(o.args, v)
 			}
@@ -159,6 +165,9 @@ func parse(args []string) (options, error) {
 				o.args = append([]string{"help"}, o.args...)
 			}
 		case "--version", "-v":
+			if componentError != nil {
+				return o, componentError
+			}
 			if slices.Contains(args, "--help") || slices.Contains(args, "-h") {
 				o.args = []string{"help", "version"}
 				return o, nil
@@ -172,6 +181,9 @@ func parse(args []string) (options, error) {
 			o.args = append(o.args, a)
 			o.remote = append(o.remote, a)
 		}
+	}
+	if componentError != nil {
+		return o, componentError
 	}
 	// "help COMMAND" and "COMMAND --help" both describe the request.
 	// Neither needs a usable inventory, setup files or private access.
@@ -232,7 +244,7 @@ func parse(args []string) (options, error) {
 	}
 	if len(command) > 0 && command[0] == "licenses" {
 		if len(o.args) != 1 || o.host != "" || o.all || o.config != "" || len(o.roots) != 0 {
-			return o, errors.New("licenses accepts only --json")
+			return o, errLocalLicenses
 		}
 	}
 	if len(command) > 0 && command[0] == "upgrade" &&
@@ -261,10 +273,10 @@ func parse(args []string) (options, error) {
 		if len(o.args) != 0 && o.args[0] == "apply" {
 			return o, errors.New("Choose exactly one --host NAME from the inventory to apply this change.")
 		}
-		return o, errors.New("select --host or --fleet with --inventory")
+		return o, errInventorySelection
 	}
 	if o.preview && (len(o.args) == 0 || !isChange(o.args[0])) {
-		return o, errors.New("--plan requires a host change")
+		return o, errPlanOnly
 	}
 	// Only a named host gets the --plan shorthand. Send the same plan
 	// command that the transport already accepts and the renderer reviews.
@@ -275,6 +287,17 @@ func parse(args []string) (options, error) {
 		o.preview = false
 	}
 	if len(o.args) > 0 {
+		if o.args[0] == "socket-filter" && (o.all || o.host != "") {
+			return o, filter.ErrActivation
+		}
+		// Only an explicit plan can preview changes across a fleet.
+		// A bare update still goes through routeUpdate's ambiguity check.
+		if (o.all || o.host != "") && isChange(o.args[0]) && o.args[0] != "plan" && !slices.Equal(o.args, []string{"update"}) {
+			if o.all {
+				return o, errFleetChange
+			}
+			return o, errRemoteChange
+		}
 		switch o.args[0] {
 		case "apply":
 			if len(o.args) != 1 || o.id == "" || o.config != "" || o.all || len(o.roots) > 0 {
@@ -310,6 +333,10 @@ func execute(ctx context.Context, args []string, out, errOut io.Writer) int {
 	}
 	diag := p
 	diag.out = errOut
+	if err != nil && !o.asJSON {
+		diag.failure(o.correctionScope(args), err)
+		return 1
+	}
 	if interactive {
 		ctx = diag.progress(ctx, o.verbose)
 	}
@@ -454,7 +481,7 @@ func dispatch(ctx context.Context, o options) (any, int, error) {
 	}
 	if o.args[0] == "rollout" {
 		if o.preview || o.host != "" || o.all || len(o.args) != 2 || o.config != "" || len(o.roots) != 0 {
-			return nil, 1, errors.New("use rollout start:<canary>, status, next, approve:<id>, discard:<id> or resume with --inventory")
+			return nil, 1, errRolloutScope
 		}
 		inv, e := readInventory(o.inventory)
 		if e != nil {
@@ -539,7 +566,7 @@ func dispatch(ctx context.Context, o options) (any, int, error) {
 	switch cmd {
 	case "socket-filter":
 		if len(args) != 1 || o.preview || o.asJSON || o.host != "" || o.all {
-			return nil, 1, errors.New("Only systemd starts socket-filter. To install it on Linux, review stacksmith init filter --plan.")
+			return nil, 1, filter.ErrActivation
 		}
 		return nil, 0, filter.Serve()
 	case "catalog":

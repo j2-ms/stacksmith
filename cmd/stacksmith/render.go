@@ -14,6 +14,7 @@ import (
 	"github.com/j2-ms/stacksmith/internal/cliupdate"
 	"github.com/j2-ms/stacksmith/internal/control"
 	"github.com/j2-ms/stacksmith/internal/discovery"
+	"github.com/j2-ms/stacksmith/internal/filter"
 	"github.com/j2-ms/stacksmith/internal/fleet"
 	"github.com/j2-ms/stacksmith/internal/maintenance"
 	"github.com/j2-ms/stacksmith/internal/plan"
@@ -222,7 +223,7 @@ func (p printer) failure(o options, err error) {
 		p.text("Use " + string(flag) + " only once.")
 		return
 	}
-	if topic == "socket-filter" && strings.HasPrefix(err.Error(), "Only systemd starts ") {
+	if topic == "socket-filter" && (errors.Is(err, filter.ErrActivation) || errors.Is(err, errInventorySelection) || errors.Is(err, errPlanOnly)) {
 		p.text("Only systemd starts the Docker socket filter. To review installation on the Linux host")
 		p.raw(sudoCLI + "init filter --plan")
 		return
@@ -256,19 +257,20 @@ func (p printer) failure(o options, err error) {
 			p.linuxExample(false, command, target, "--plan")
 		}
 		return
-	case topic == "resume" && (o.asJSON || !o.guidedTask() || !p.guided):
-		p.text("Run this in a terminal on the original Linux host")
-		p.raw("stacksmith resume")
-		p.text("For scripts, read the saved work there")
-		p.raw(sudoCLI + "work --json")
+	case p.scopeFailure(o, task, err):
 		return
 	case releaseOption && topic != "update cli" && topic != "update":
 		p.text("Only update cli accepts --tag, --commit or --candidate.")
 		return
 	case errors.Is(err, cliupdate.ErrReleaseSyntax):
-		p.text("Supply a stable tag and its independently approved 40-character commit SHA together. Replace vX.Y.Z and SHA in this preview.")
-		p.title("Preview the specific CLI release on the Linux host")
-		p.raw("stacksmith update cli --tag vX.Y.Z --commit SHA --plan")
+		tag := "vX.Y.Z"
+		if !o.candidate && o.host == "" && !o.all && !o.customInventory() && len(o.tag) <= 64 && cliupdate.ValidateTag(o.tag) == nil {
+			tag = o.tag
+			p.text("Replace SHA with the independently approved 40-character commit for this tag.")
+		} else {
+			p.text("Supply a stable tag and its independently approved 40-character commit SHA together.")
+		}
+		p.raw("stacksmith update cli --tag " + tag + " --commit SHA --plan")
 		return
 	case errors.Is(err, errAmbiguousUpdate):
 		if o.all {
@@ -390,7 +392,7 @@ func usageHint(message string) bool {
 	}
 	for _, prefix := range []string{
 		"expected apply ", "expected catalog ", "expected the full ",
-		"use a stable ", "use work ", "use work,", "use rollout ", "use secrets ", "apply requires ", "--",
+		"use a stable ", "use work ", "use work,", "use rollout ", "use secrets ", "apply requires ",
 	} {
 		if strings.HasPrefix(message, prefix) {
 			return true

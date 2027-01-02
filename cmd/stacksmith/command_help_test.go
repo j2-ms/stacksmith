@@ -431,3 +431,65 @@ func TestCombinedExplainsWhoGetsDockerAccess(t *testing.T) {
 		}
 	}
 }
+
+func TestOfflineHelpKeepsWorkstationTasksOnThisComputer(t *testing.T) {
+	for _, cmd := range []string{"inventory", "inventory check", "licenses", "version"} {
+		for _, scope := range []string{"--host cedar", "--fleet"} {
+			request := strings.Fields(cmd + " " + scope + " --inventory selected.yml --help")
+			var out, diag bytes.Buffer
+			code := execute(t.Context(), request, &out, &diag)
+			want := "stacksmith " + cmd + " --help"
+			if strings.HasPrefix(cmd, "inventory") {
+				want += " --inventory selected.yml"
+			}
+			got := diag.String()
+			if code != 1 || out.Len() != 0 || !strings.Contains(got, "offline on this computer") ||
+				!strings.Contains(got, "\n"+want+"\n") || strings.Contains(got, "Linux") || strings.Contains(got, "cedar") {
+				t.Fatalf("%q: exit %d, stdout %q, stderr %q", request, code, out.String(), got)
+			}
+		}
+	}
+}
+
+func TestHelpKeepsFilePathsCopyable(t *testing.T) {
+	for _, width := range []int{20, 44, 80} {
+		for _, flags := range []string{"", " --verbose"} {
+			for cmd, path := range map[string]string{
+				"backup":        "/etc/stacksmith/recovery",
+				"uninstall cli": "/usr/local/bin/stacksmith",
+			} {
+				got := helpText(t, width, strings.Fields(cmd+flags)...)
+				if strings.Count(got, "\n"+path+"\n") != 1 {
+					t.Fatalf("%q at %d columns: %s", cmd+flags, width, got)
+				}
+			}
+		}
+		for _, cmd := range []string{"catalog", "catalog list", "catalog search", "secrets list"} {
+			got := helpText(t, width, strings.Fields(cmd+" --verbose")...)
+			for _, path := range []string{"APP/stacksmith.yml", "APP/docker-compose.yml", "APP/.env.example"} {
+				if strings.Count(got, "\n"+path+"\n") != 1 {
+					t.Fatalf("%q at %d columns: %s", cmd, width, got)
+				}
+			}
+		}
+	}
+}
+
+func TestHelpDistinguishesAlternativeAndSelectedOptions(t *testing.T) {
+	for _, width := range []int{20, 44, 80} {
+		for _, role := range []string{"server", "combined"} {
+			got := helpText(t, width, "init", role)
+			if !strings.Contains(strings.Join(strings.Fields(got), " "), "replace --setup with --config PATH") {
+				t.Fatal(got)
+			}
+		}
+		for _, scope := range []string{"", " --host cedar", " --fleet"} {
+			got := helpText(t, width, strings.Fields("export --coverage"+scope)...)
+			plain := strings.Join(strings.Fields(got), " ")
+			if !strings.Contains(got, "\nstacksmith export --coverage"+scope) ||
+				strings.Contains(plain, "Add --coverage") || !strings.Contains(plain, "null inventory") {
+				t.Fatal(got)
+			}
+		}
+	}
+}

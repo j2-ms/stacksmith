@@ -14,6 +14,8 @@ func TestSelectedHelpKeepsTheTaskAndInventory(t *testing.T) {
 	windows := runtime.GOOS == "windows"
 	for _, tc := range []struct{ request, example string }{
 		{"--host cedar --help", "status --host cedar"},
+		{"--plan --host cedar --help", "plan adopt --component maintenance --host cedar"},
+		{"help --fleet --plan", "plan adopt --component maintenance --fleet"},
 		{"help inspect --host cedar", "status --host cedar"},
 		{"inspect --fleet --help", "status --fleet"},
 		{"help export --coverage --host cedar", "export --coverage --host cedar"},

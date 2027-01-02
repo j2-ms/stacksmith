@@ -2135,7 +2135,9 @@ exec /usr/bin/sync "$@"
                 term.finish(1)
                 failure = " ".join(term.transcript[term.stderr].decode().split())
                 self.assertIn("independently approved 40-character commit", failure)
-                self.assertIn("stacksmith update cli --tag vX.Y.Z --commit SHA --plan", failure)
+                selected = new if tag == new else "vX.Y.Z"
+                self.assertIn(f"stacksmith update cli --tag {selected} --commit SHA --plan", failure)
+                self.assertNotIn(commit, failure)
                 self.assertNotIn(b"> ", term.transcript[term.stdout])
         self.assertFalse(state.exists() or (api / "requests").exists())
         self.check_live(old)
