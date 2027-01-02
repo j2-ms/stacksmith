@@ -120,7 +120,7 @@ class Commands(HumanCommands):
                         self.assertTrue((run.stdout + run.stderr).isascii(), self.label(args))
                 # JSON without a command requests status. It has no human
                 # startup equivalent. Neither presentation flag adds prose.
-                for flags in ((), ("--verbose", "--ascii")):
+                for flags in ((), ("--verbose",), ("--ascii",), ("--verbose", "--ascii")):
                     cmd = [CLI, *args, "--json", *flags]
                     result = subprocess.run(cmd, cwd=MOCK, env=ENV, stdin=subprocess.DEVNULL,
                                             capture_output=True, text=True, timeout=20)
@@ -355,7 +355,17 @@ os.execv(args[0], args)
         for run in self.both("prepare", "notes", "--plan", *one):
             self.assertIn("Existing files and permissions verified", run.stdout)
             self.assertNotRegex(run.stdout, "Start now|apply --plan|resume")
-        self.both("work", "discard", ID, codes=(1,))
+        for run in self.both("work", "discard", ID, codes=(1,)):
+            self.assertIn(f"sudo stacksmith work {ID}", run.stderr.splitlines())
+        for run in self.both("work", ID, codes=(1,)):
+            self.assertIn("No record for that ID", run.stderr)
+            self.assertIn("sudo stacksmith work --verbose", run.stderr.splitlines())
+            self.assertNotIn("plan", run.stderr)
+        for run in self.both("work", "short", codes=(1,)):
+            self.assertIn("full 64-character ID", run.stderr)
+            self.assertIn("sudo stacksmith work --verbose", run.stderr.splitlines())
+        self.assertEqual(self.command("work", ID, code=1)["error"]["message"],
+                         "no record for that ID on this host. Use work to list saved plans")
         self.both("apply", "--plan", ID, "--erase", HOSTNAME, codes=(1,))
         for flags in ((), ("--verbose",)):
             with terminal.Terminal([CLI, "resume", *flags], ENV, 44) as term:

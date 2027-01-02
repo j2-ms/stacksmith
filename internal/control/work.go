@@ -20,6 +20,11 @@ import (
 	"github.com/j2-ms/stacksmith/internal/state"
 )
 
+var (
+	ErrWorkID       = errors.New("use work, work removal or work with a full 64-character plan ID")
+	ErrWorkNotFound = errors.New("no record for that ID on this host. Use work to list saved plans")
+)
+
 // WorkReport is private to an authorized local operator. Never include it
 // in discovery, health feeds or fleet responses.
 type WorkReport struct {
@@ -94,7 +99,7 @@ func localOperator() (string, error) {
 func Work(ctx context.Context, id string, all, checkEvidence bool) (WorkReport, error) {
 	var report WorkReport
 	if id != "" && !plan.ValidID.MatchString(id) {
-		return report, errors.New("use work, work removal or work with a full 64-character plan ID")
+		return report, ErrWorkID
 	}
 	host, err := localOperator()
 	if err != nil {
@@ -128,7 +133,7 @@ func Work(ctx context.Context, id string, all, checkEvidence bool) (WorkReport, 
 		return report, ctx.Err()
 	}
 	if id != "" && len(report.Items) == 0 && len(report.Unavailable) == 0 {
-		return report, errors.New("no record for that ID on this host. Use work to list saved plans")
+		return report, ErrWorkNotFound
 	}
 	if !all {
 		report.recent()

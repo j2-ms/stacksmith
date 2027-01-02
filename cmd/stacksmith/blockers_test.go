@@ -94,6 +94,9 @@ func TestLocalBlockerNamesAFirstStep(t *testing.T) {
 		{"apply", control.ErrUsedReview, "Do not replay.", "sudo stacksmith work " + id, ""},
 		{"apply", control.ErrJournalReview, "Do not replay.", "sudo stacksmith work " + id, ""},
 		{"apply", control.ErrUnreadableReview, "Change did not start.", "sudo stacksmith work --verbose", ""},
+		{"work " + id, control.ErrWorkNotFound, "No record for that ID", "sudo stacksmith work --verbose", ""},
+		{"work short", control.ErrWorkID, "full 64-character ID", "sudo stacksmith work --verbose", ""},
+		{"work discard", errDiscardID, "full 64-character ID", "sudo stacksmith work --verbose", ""},
 		{"work discard " + id, control.ErrDiscardReview, "Only an unused review", "sudo stacksmith work " + id, ""},
 	} {
 		for _, verbose := range []bool{false, true} {

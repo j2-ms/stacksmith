@@ -17,6 +17,7 @@ import (
 var (
 	errSchedule           = errors.New("For the schedule and last run, use stacksmith maintenance on the host or stacksmith status for a report. Actions are install, enable, disable and update.")
 	errResumeTerminal     = errors.New("Use stacksmith resume in a terminal on the original Linux host. For scripts, read saved work there with sudo stacksmith work --json.")
+	errDiscardID          = errors.New("Use work discard with the full 64-character ID from work --verbose.")
 	errLocalLicenses      = errors.New("licenses accepts only --json")
 	errInventorySelection = errors.New("select --host or --fleet with --inventory")
 	errPlanOnly           = errors.New("--plan requires a host change")
@@ -54,7 +55,7 @@ func (o *options) validateScope(args []string) error {
 		return err
 	}
 	if cmd == "work" && target == "discard" && (len(args) != 3 || !plan.ValidID.MatchString(args[2])) {
-		return errors.New("Use work discard with the full 64-character ID from work --verbose.")
+		return errDiscardID
 	}
 	if slices.Equal(args, []string{"maintenance", "update", "server"}) {
 		return errSchedule

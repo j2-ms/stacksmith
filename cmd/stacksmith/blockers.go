@@ -108,6 +108,12 @@ func (p printer) localBlocker(o options, err error) bool {
 	case errors.Is(err, control.ErrUnreadableReview):
 		explain("Cannot read the saved review. Check the ID and the original host.")
 		p.raw(sudoCLI + "work --verbose")
+	case errors.Is(err, control.ErrWorkNotFound):
+		p.text("No record for that ID here. Check saved work on the original host")
+		p.raw(sudoCLI + "work --verbose")
+	case errors.Is(err, control.ErrWorkID), errors.Is(err, errDiscardID):
+		p.text("Use the full 64-character ID from the original host")
+		p.raw(sudoCLI + "work --verbose")
 	case errors.Is(err, control.ErrDiscardReview):
 		p.text("Only an unused review on this host can be discarded.")
 		if len(o.args) == 3 && plan.ValidID.MatchString(o.args[2]) {
