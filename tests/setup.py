@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import shlex
+import shutil
 import signal
 import stat
 import sys
@@ -912,7 +913,9 @@ class Setup(ServerFixture):
                     error = " ".join(term.transcript[term.stderr].decode().split())
                     for part in ("stacksmith_portainer-data", "stacksmith_management", "Preserve it and confirm its owner"):
                         self.assertEqual(error.count(part), 1, error)
-                    self.assertIn("stacksmith " + " ".join(command), error)
+                    self.assertIn("stacksmith init server --setup", error)
+                    self.assertNotIn("stacksmith setup", error)
+                    self.assertNotIn("Clear", error)
                     record_setup(term, " ".join(command) + ", blocked before credentials", flags)
         with self.terminal(command=("init",)) as term:
             pending = self.prompt(term, "stacksmith_portainer-data", "q")
@@ -945,6 +948,20 @@ class Setup(ServerFixture):
         (MOCK / "inventory-unavailable").touch()
         (MOCK / "no-compose").touch()
         with listening("127.0.0.2", 8082):
+            # Compare the same synthetic conflict with the checksum-verified
+            # earlier build. Stop both clients before private input.
+            shutil.copyfile("/fixture/stacksmith-v0.7.1", CLI)
+            try:
+                for flags in ((), ("--verbose",)):
+                    with self.terminal(command=("setup", *flags)) as term:
+                        self.prompt(term, "Choose 1 or 2", "1")
+                        term.finish(1)
+                        self.assertNotIn(b"(hidden)", term.transcript[term.stdout])
+                        self.assertIn(b"8082", term.transcript[term.stderr])
+                        record_setup(term, "published v0.7.1 setup, unavailable dependencies and busy port", flags)
+            finally:
+                shutil.copyfile("/fixture/stacksmith", CLI)
+            self.assertFalse(ROOT.exists() or STATE.exists())
             for flags in ((), ("--verbose",)):
                 with self.terminal(command=("setup", *flags)) as term:
                     self.prompt(term, "Choose 1 or 2", "1")
@@ -953,7 +970,7 @@ class Setup(ServerFixture):
                     error = " ".join(term.transcript[term.stderr].decode().split())
                     for text in ("127.0.0.2:8082", "Identify the owner", "Check that Docker is running",
                                  "Check Tailscale access", "Check that Compose v2 is available",
-                                 "stacksmith setup"):
+                                 "stacksmith init server --setup"):
                         self.assertEqual(error.count(text), 1, error)
                     for text in ("stacksmith_portainer-data", "stacksmith_management", "Host Tailscale TCP 443"):
                         self.assertEqual(text in error, bool(flags), error)
@@ -964,12 +981,12 @@ class Setup(ServerFixture):
         (MOCK / "inventory-unavailable").unlink()
         (MOCK / "no-compose").unlink()
         for flags in ((), ("--verbose",)):
-            with self.terminal(command=("setup", *flags)) as term:
-                self.prompt(term, "Choose 1 or 2", "1")
+            with self.terminal(command=(*SETUP, *flags)) as term:
                 self.prompt(term, "Portainer hostname", "b")
-                self.prompt(term, "Choose 1 or 2", "")
-                term.finish()
-                record_setup(term, "setup, retry after resolving dependencies", flags)
+                term.expect("Setup cancelled.")
+                term.finish(1)
+                self.assertNotIn(b"Choose 1 or 2", term.transcript[term.stdout])
+                record_setup(term, "init server --setup, retry after resolving dependencies and cancel", flags)
         self.assertFalse(ROOT.exists() or STATE.exists())
 
     def test_saved_server_settings_before_first_plan_require_a_role(self):

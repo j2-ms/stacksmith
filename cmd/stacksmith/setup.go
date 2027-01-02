@@ -18,16 +18,26 @@ func (g *guide) setupBlocked(err error, role string) bool {
 	if !ok {
 		return false
 	}
-	title := "Setup stopped"
-	if failure.Report.Host != "" {
-		title = failure.Report.Host + g.diag.sep() + title
-	}
-	g.diag.title(title)
-	g.diag.readinessChecks(failure.Report, g.defaults.verbose)
-	g.diag.raw("")
-	g.diag.text("No settings changed. No services started.")
+	g.setupFindings(failure.Report)
 	g.retrySetup(role)
 	return true
+}
+
+func (g *guide) setupFindings(r base.Readiness) {
+	title := "Setup stopped"
+	if r.Host != "" {
+		title = r.Host + g.diag.sep() + title
+	}
+	g.diag.title(title)
+	g.diag.readinessFindings(r, !g.defaults.verbose)
+	g.diag.raw("")
+	g.diag.text("No settings changed. No services started.")
+	if slices.ContainsFunc(r.Checks, func(c base.ReadinessCheck) bool {
+		return c.Status == "blocked" && (strings.HasPrefix(c.ID, "docker.") || c.ID == "status" || c.ID == "core")
+	}) {
+		g.diag.text("Check for an existing installation")
+		g.diag.shell("stacksmith status")
+	}
 }
 
 func (g *guide) retrySetup(role string) {
@@ -38,11 +48,7 @@ func (g *guide) retrySetup(role string) {
 	case "combined":
 		g.diag.shell("stacksmith init combined --setup")
 	default:
-		if g.defaults.firstHost {
-			g.diag.shell("stacksmith setup")
-		} else {
-			g.diag.shell("stacksmith init server --setup")
-		}
+		g.diag.shell("stacksmith init server --setup")
 	}
 }
 

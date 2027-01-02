@@ -178,27 +178,24 @@ func canSetUpServer(r base.Readiness) bool {
 	return len(r.Checks) > 0
 }
 
-func (g *guide) stopSetup(r base.Readiness) error {
+func (g *guide) stopSetup(r base.Readiness, serverSelected bool) error {
+	if !g.defaults.verbose && os.Geteuid() != 0 {
+		r.Checks = slices.DeleteFunc(slices.Clone(r.Checks), func(c base.ReadinessCheck) bool { return c.Status == "unchecked" })
+	}
+	if serverSelected {
+		// The operator chose the local Server. Keep that choice on retry.
+		// The protected setup still rechecks the host and all private inputs.
+		g.setupFindings(r)
+		g.retrySetup("server")
+		return applyFailed
+	}
 	diag := g.diag
 	diag.guided = false
-	if g.defaults.verbose {
-		diag.readinessSummary(r)
-		diag.readinessChecks(r, true)
-		diag.raw("")
-		diag.text("No plan saved. No services started.")
-	} else {
-		diag.title(r.Host + diag.sep() + "Before setup")
-		if os.Geteuid() != 0 {
-			r.Checks = slices.DeleteFunc(slices.Clone(r.Checks), func(c base.ReadinessCheck) bool { return c.Status == "unchecked" })
-		}
-		diag.readinessChecks(r, false)
-	}
-	retry := []string{installedCLI, "setup"}
-	if slices.Equal(g.defaults.args, []string{"init"}) {
-		retry[1] = "init"
-		if g.defaults.config != "" {
-			retry = append(retry, "--config", g.defaults.config)
-		}
+	diag.title(r.Host + diag.sep() + "Before setup")
+	diag.readinessFindings(r, !g.defaults.verbose)
+	retry := []string{installedCLI, "init"}
+	if g.defaults.config != "" {
+		retry = append(retry, "--config", g.defaults.config)
 	}
 	diag.next("After resolving the blockers, continue with", retry...)
 	diag.next("Already running Portainer? Check this host", installedCLI, "status")
@@ -270,7 +267,7 @@ func (g *guide) firstHostCheck() error {
 		return err
 	}
 	if !canSetUpServer(r) {
-		return g.stopSetup(r)
+		return g.stopSetup(r, true)
 	}
 	if g.defaults.verbose {
 		g.p.readinessSummary(r)
@@ -298,7 +295,7 @@ func (g *guide) chooseSetup() ([]string, error) {
 	})
 	canSetup := canSetUpServer(r)
 	if !canSetup && !filter {
-		return nil, g.stopSetup(r)
+		return nil, g.stopSetup(r, false)
 	}
 	narrow := g.p.width < 44
 	blocked, unchecked := g.p.readinessSummary(r)

@@ -155,11 +155,11 @@ func TestFirstHostReadinessOnlyShowsActionableOrVerboseEvidence(t *testing.T) {
 			text := strings.Join(strings.Fields(out.String()), " ")
 			stop := unchecked && os.Geteuid() == 0
 			if stop && !errors.Is(err, applyFailed) || !stop && err != nil ||
-				strings.Contains(text, "Clear Management network") != verbose ||
+				strings.Contains(text, "Clear Management network") != (verbose && !stop) ||
 				strings.Contains(text, "Docker inventory") != (unchecked && (verbose || stop)) || strings.Contains(text, "Tailscale Serve") != (unchecked && (verbose || stop)) ||
 				strings.Contains(text, "Check local access") != (unchecked && (verbose || stop)) ||
 				strings.Contains(text, "100.64.0.1") ||
-				strings.Contains(text, "stacksmith init") || strings.Contains(text, "> ") {
+				strings.Contains(text, "stacksmith init server --setup") != stop || strings.Contains(text, "> ") {
 				t.Fatal(verbose, unchecked, err, out.String())
 			}
 		}
@@ -298,9 +298,9 @@ func TestReadinessSharesAdviceWithoutLosingResources(t *testing.T) {
 
 			out.Reset()
 			g := guide{diag: p, defaults: options{firstHost: true, verbose: verbose}}
-			if err := g.stopSetup(r); !errors.Is(err, applyFailed) ||
-				strings.Count(out.String(), "\nstacksmith setup\n") != 1 ||
-				strings.Count(out.String(), "\nstacksmith status\n") != 1 ||
+			if err := g.stopSetup(r, true); !errors.Is(err, applyFailed) ||
+				strings.Count(out.String(), "\nstacksmith init server --setup\n") != 1 ||
+				strings.Contains(out.String(), "stacksmith setup") || strings.Contains(out.String(), "Clear") ||
 				strings.Contains(out.String(), "Resolve these issues") || strings.Contains(out.String(), "> ") {
 				t.Fatal(err, out.String())
 			}
@@ -335,7 +335,7 @@ func TestSetupReadinessStartsWithMissingPrerequisites(t *testing.T) {
 		text := strings.Join(strings.Fields(out.String()), " ")
 		for _, want := range []string{dockerAccessAdvice, "Check Tailscale access and this host's Tailscale IPv4 address.",
 			"Confirm Serve status", "Check that Compose v2 is available.", "Check local address assignment",
-			"No settings changed. No services started.", "stacksmith setup"} {
+			"No settings changed. No services started.", "stacksmith init server --setup"} {
 			if strings.Count(text, want) != 1 {
 				t.Fatalf("expected %q once: %s", want, out.String())
 			}
