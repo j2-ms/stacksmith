@@ -357,6 +357,9 @@ esac
         self.assertEqual(ACTIONS.read_text().splitlines(), ["backup", "read"])
 
         def stage(key):
+            pending = self.human("work", key)
+            self.assertEqual(pending.splitlines().count(SNAPSHOT), 1)
+            self.assertIn("Write a private plaintext archive", pending)
             text = self.apply(key, "Private plaintext archive ready for notes")
             attempt = json.loads((folder / f"attempts/{key}.json").read_text())
             archive = folder / attempt["stage"] / "notes.tar.gz"
@@ -388,6 +391,9 @@ esac
         self.assertIn("Complete plaintext archive", complete)
         self.assertIn(str(second), complete.splitlines())
         self.assertNotIn(str(first), complete)
+        for report in (complete, incomplete):
+            self.assertEqual(report.splitlines().count(SNAPSHOT), 1)
+            self.assertNotIn("snapshot starting", report)
         self.assertEqual(ACTIONS.read_text().splitlines(), ["backup", "read", "read", "read"])
 
     def test_iron_files_and_probe_review(self):

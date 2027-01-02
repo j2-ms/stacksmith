@@ -141,6 +141,18 @@ func (p printer) workPin(item control.WorkItem) {
 	}
 }
 
+// Only the full view prints the original changes. A different or missing
+// commit there cannot stand in for the operator's pin.
+func includesCommit(changes []string, pin string) bool {
+	for n, line := range changes {
+		if (line == "Source commit" || line == "Approved commit") && n+1 < len(changes) && changes[n+1] == pin ||
+			strings.HasPrefix(line, "Replace /usr/local/bin/stacksmith with ") && strings.HasSuffix(line, " at commit "+pin) {
+			return true
+		}
+	}
+	return false
+}
+
 // A script can save several reviews for the same task in one second.
 // Expand ambiguous times without putting private approval IDs in the picker.
 func workTimes(items []control.WorkItem, verbose bool) []string {
@@ -245,7 +257,23 @@ func (p printer) originalReview(x control.WorkReport, item control.WorkItem, blo
 	}
 	if item.Impact != nil {
 		p.heading("Original plan")
-		p.impact(plan.Request{Action: item.Action, Target: item.Target, Config: item.Config, Catalogs: item.Catalogs}, *item.Impact)
+		original := *item.Impact
+		local := item.Host == x.Host
+		if item.Action == "restore" || item.Action == "recover" {
+			// The current view already shows the exact snapshot beside
+			// the selected target or the matching local receipt.
+			_, id, explicit := strings.Cut(item.Target, "@")
+			if !explicit && local && item.Recovery != nil {
+				id = item.Recovery.Snapshot
+			}
+			changes := original.Changes
+			if plan.ValidID.MatchString(id) && len(changes) >= 2 && changes[1] == id &&
+				(explicit && changes[0] == "Selected snapshot" || !explicit && changes[0] == "Using the latest local backup receipt") {
+				original.Changes = changes[2:]
+			}
+		}
+		offlineShown := local && (item.Status == "failed" || item.Status == "uncertain") && !hasRecoveryOutcome(item)
+		p.impact(plan.Request{Action: item.Action, Target: item.Target, Config: item.Config, Catalogs: item.Catalogs}, original, offlineShown)
 	}
 	if !p.guided && item.Status == "unused" && !checked && !blocked && item.Host == x.Host &&
 		item.Marker == "absent" && item.Journal == "absent" && item.Impact != nil && plan.ValidID.MatchString(item.ID) {
@@ -355,6 +383,8 @@ func (p printer) workReport(x control.WorkReport, detail, verbose bool) {
 			}
 			if item.Action == "prepare" {
 				label += "prepare " + item.Target
+			} else if (detail || verbose) && (item.Action == "restore" || item.Action == "recover") && strings.Contains(item.Target, "@") {
+				label += taskName(item.Action, item.Target)
 			} else {
 				label += savedTaskName(item)
 			}
@@ -372,14 +402,20 @@ func (p printer) workReport(x control.WorkReport, detail, verbose bool) {
 		}
 		checkedApp := detail && checked && item.Action == "prepare" && item.Impact != nil
 		if detail && verbose && item.Impact != nil && !checkedApp {
-			p.workPin(item)
+			if item.Source.Commit != "" && !includesCommit(item.Impact.Changes, item.Source.Commit) {
+				p.workPin(item)
+			}
 		} else if i >= sharedUntil {
 			p.workSources(item)
 		}
 		if (verbose || detail) && (item.Action == "restore" || item.Action == "recover") {
 			if _, snapshot, _ := strings.Cut(item.Target, "@"); plan.ValidID.MatchString(snapshot) {
-				p.text("Snapshot ID")
-				p.raw(snapshot)
+				// Old reviews put the ID in the staging instruction itself.
+				if !detail || !verbose || item.Impact == nil || len(item.Impact.Changes) == 0 ||
+					!strings.HasPrefix(item.Impact.Changes[0], "Stage "+snapshot+" as a private archive ") {
+					p.text("Snapshot ID")
+					p.raw(snapshot)
+				}
 			}
 		}
 		if detail && !verbose && !item.Finished.IsZero() {

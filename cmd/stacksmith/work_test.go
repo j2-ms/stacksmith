@@ -199,6 +199,51 @@ func TestWorkEvidenceIsAvailableWithoutInvitingUnsafeActions(t *testing.T) {
 	}
 }
 
+func TestReviewShowsOneOfflineCheckAndRetainsTheEvidence(t *testing.T) {
+	pin := strings.Repeat("a", 40)
+	const prefix = "Other saved changes will need a new review.\nFor a private copy before updating\nsudo stacksmith-recover export\n"
+	const restore = "\nsudo stacksmith-recover\nRollback restores the executable only."
+	for _, candidate := range []bool{false, true} {
+		label := "Check offline after a disconnect"
+		if candidate {
+			label = "Check even if the candidate cannot start"
+		}
+		impact := plan.Impact{
+			Changes:  []string{"First effect", "After a disconnect, check this host offline", "sudo stacksmith-recover", "Source commit", pin, "Last effect"},
+			Recovery: prefix + label + restore,
+		}
+		original := plan.Digest(impact)
+		item := control.WorkItem{ID: strings.Repeat("b", 64), Action: "update", Target: "cli", Candidate: candidate,
+			Host: "cedar", Tag: "v1.2.3", Source: plan.Request{Commit: pin}, Impact: &impact}
+		for _, width := range []int{20, 44, 80} {
+			for _, status := range []string{"unused", "failed", "uncertain", "applied"} {
+				item.Status = status
+				var out bytes.Buffer
+				p := printer{out: &out, width: width, ascii: true}
+				p.workReport(savedList(item), true, true)
+				report := out.String()
+				before, _, _ := strings.Cut(report, "Original plan")
+				flat := strings.Join(strings.Fields(report), " ")
+				if strings.Count(report, "\nsudo stacksmith-recover\n") != 1 || strings.Count(report, pin) != 1 ||
+					strings.Contains(before, "sudo stacksmith-recover") != (status == "failed" || status == "uncertain") ||
+					!strings.Contains(report, "\nsudo stacksmith-recover export\n") || !strings.Contains(flat, "Other saved changes") ||
+					!strings.Contains(flat, "Rollback restores the executable only.") || !strings.Contains(flat, "First effect") ||
+					!strings.Contains(flat, "Last effect") || plan.Digest(impact) != original {
+					t.Fatal(status, width, report)
+				}
+			}
+		}
+		out := cliRecoveryAdvice(impact, false)
+		if !strings.Contains(out.Recovery, "disconnect") || strings.Contains(out.Recovery, "candidate cannot start") != candidate {
+			t.Fatal(out)
+		}
+		impact.Recovery = "An earlier recovery procedure"
+		if plan.Digest(cliRecoveryAdvice(impact, true)) != plan.Digest(impact) {
+			t.Fatal("unknown procedure was altered")
+		}
+	}
+}
+
 func TestSavedWorkKeepsUncertainOutcomesAndReleaseChoicesVisible(t *testing.T) {
 	record := func(id, status string) control.WorkItem {
 		return control.WorkItem{ID: strings.Repeat(id, 64), Host: "cedar", Action: "update", Target: "cli",

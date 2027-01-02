@@ -76,6 +76,7 @@ def run(case):
                 if item["status"] in ("failed", "uncertain"):
                     case.assertIn("Do not replay", " ".join(outcome.split()))
                     case.assertIn("sudo stacksmith-recover", outcome.splitlines())
+                    case.assertEqual(report.splitlines().count("sudo stacksmith-recover"), 1)
                     case.assertNotIn("stacksmith doctor", report)
         return data, text
 

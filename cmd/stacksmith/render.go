@@ -500,7 +500,36 @@ func (p printer) planSources(config string, roots []string) {
 	}
 }
 
-func (p printer) impact(r plan.Request, i plan.Impact) {
+// Older and current CLI reviews can include the same offline command in
+// both Changes and Recovery. Keep one check, with both reasons for using
+// it. Never edit the recorded proposal or guess at unfamiliar wording.
+func cliRecoveryAdvice(i plan.Impact, shown bool) plan.Impact {
+	const check = "\nsudo stacksmith-recover\n"
+	before, restore, ok := strings.Cut(i.Recovery, check)
+	start := strings.LastIndexByte(before, '\n') + 1
+	prefix, label := before[:start], before[start:]
+	if !ok || label != "Check offline after a disconnect" && label != "Check even if the candidate cannot start" {
+		return i
+	}
+	for n, line := range i.Changes {
+		if line == "After a disconnect, check this host offline" && n+1 < len(i.Changes) && i.Changes[n+1] == "sudo stacksmith-recover" {
+			i.Changes = slices.Concat(i.Changes[:n], i.Changes[n+2:])
+			if label == "Check even if the candidate cannot start" {
+				i.Recovery = prefix + "Check after a disconnect or if the candidate cannot start" + check + restore
+			}
+			break
+		}
+	}
+	if shown {
+		i.Recovery = prefix + restore
+	}
+	return i
+}
+
+func (p printer) impact(r plan.Request, i plan.Impact, offlineShown bool) {
+	if r.Action == "update" && r.Target == "cli" {
+		i = cliRecoveryAdvice(i, offlineShown)
+	}
 	p.planSources(r.Config, r.Catalogs)
 	section := func(title string, items []string) {
 		if len(items) == 0 {
@@ -668,7 +697,7 @@ func (p printer) evidence(x plan.Plan) {
 	if x.Request.Action == "init" && (x.Request.Target == "server" || x.Request.Target == "combined") {
 		p.text("Services have not started.")
 	}
-	p.impact(x.Request, x.Impact)
+	p.impact(x.Request, x.Impact, false)
 	// For a reconciled removal the earlier IDs belong to interruptions.
 	// Keep the new one only in the action command, if the user defers.
 	if p.guided && len(x.Request.Reconciled) == 0 {
