@@ -262,7 +262,7 @@ func checkBlockedRemoval(t *testing.T, width int, verbose bool, reason, fact str
 	if err := g.chooseRemoval(report); err != applyFailed {
 		t.Fatal(err)
 	}
-	check("picker", "Removal blocked on cedar", false)
+	check("picker", "Removal blocked on cedar", verbose)
 	if reason == control.OpenAgentReview {
 		report.Unavailable = []string{control.UnreadableRollout}
 		direct.removal(report)
@@ -294,12 +294,27 @@ func checkSavedAgentReview(t *testing.T, width int, verbose bool) {
 		}
 		checkRolloutSteps(t, "resume", out.String(), true)
 	}
+	list.Items[0].Created = time.Now().Add(time.Hour)
+	out.Reset()
+	if err := g.openWork(list, item); err != nil {
+		t.Fatal(err)
+	}
+	checkRolloutSteps(t, "changed clock", out.String(), false)
+	if !strings.Contains(strings.Join(strings.Fields(out.String()), " "), "Check the host clock.") {
+		t.Fatal(out.String())
+	}
 	item.Status, item.Marker, item.Journal = "uncertain", "present", "started"
 	out.Reset()
 	p.workReport(savedList(item), true, verbose)
 	checkRolloutSteps(t, "interrupted Agent", out.String(), false)
 	if !strings.Contains(strings.Join(strings.Fields(out.String()), " "), "Do not replay") {
 		t.Fatal(out.String())
+	}
+	list.Host = "other"
+	out.Reset()
+	p.workReport(list, true, verbose)
+	if strings.Contains(out.String(), "rollout status") || strings.Contains(out.String(), "work --verbose") {
+		t.Fatal("wrong host", out.String())
 	}
 }
 

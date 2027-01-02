@@ -39,7 +39,9 @@ func (g *guide) installRequested(o options, x plan.Plan) error {
 		g.diag.warn("Update interrupted before installation. Check saved work on this host.")
 		return applyFailed
 	}
-	return g.perform(options{args: []string{"apply"}, id: x.ID, requestedUpdate: true, verbose: o.verbose})
+	install := *g
+	install.reviewed = &x
+	return install.perform(options{args: []string{"apply"}, id: x.ID, requestedUpdate: true, verbose: o.verbose})
 }
 
 // A direct, explicit preview always stops after saving the plan. A guided task
@@ -283,6 +285,8 @@ func (g *guide) continueLater(r plan.Request) {
 }
 
 func (g *guide) applyReviewed(x plan.Plan) error {
+	selected := *g
+	selected.reviewed = &x
 	args := []string{"apply", "--plan", x.ID}
 	if x.Request.Action == "uninstall" && x.Request.Target == "purge" {
 		args = append(args, "--erase", x.Host)
@@ -296,7 +300,7 @@ func (g *guide) applyReviewed(x plan.Plan) error {
 				progress.Step(g.ctx, "Creating the encrypted backup")
 			}
 		}
-		return g.task(args)
+		return selected.task(args)
 	}
 	g.p.raw("")
 	g.p.title("First sign-in as admin")
@@ -320,7 +324,6 @@ func (g *guide) applyReviewed(x plan.Plan) error {
 		defer clear(password)
 		// Do not carry a private answer into a correction, a later review
 		// or another action in a longer session.
-		selected := *g
 		selected.ctx = ctx
 		return selected.task(args)
 	}

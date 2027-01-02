@@ -590,8 +590,6 @@ func (g *guide) inspectChoice(list control.WorkReport, item control.WorkItem, re
 	case current.Checked(list.Host):
 		// No open decision. Read the observation without executing a
 		// new check, reopening files or contacting another service.
-	case current.Action == "maintenance" && strings.HasPrefix(current.Target, "agent-v"):
-		// The record points to the coordinator. Never resume a host review here.
 	case current.Status == "unused" && !reviewOpen(current, now):
 		// The clock can change after reading the record. Never present
 		// a future date as an expired review eligible for a new attempt.
@@ -601,6 +599,8 @@ func (g *guide) inspectChoice(list control.WorkReport, item control.WorkItem, re
 			current.Explanation = "Plan creation is in the future. Check the host clock."
 		}
 		detail.Items = []control.WorkItem{current}
+	case current.Action == "maintenance" && strings.HasPrefix(current.Target, "agent-v"):
+		// The record points to the coordinator. Never resume a host review here.
 	case current.Status == "expired" || current.Status == "discarded" || current.Status == "superseded" || current.Status == "applied" || current.Status == "failed" || current.Status == "uncertain":
 		// The record itself explains what happened and what remains to check.
 	case detail.OtherWorkIncomplete || detail.Incomplete():

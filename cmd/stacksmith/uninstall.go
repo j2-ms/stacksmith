@@ -126,7 +126,7 @@ func (p printer) removalReasons(reasons []string, statusShown bool) bool {
 			statusShown = true
 		}
 		if slices.Contains(reasons, control.RolloutNeedsVerification) {
-			p.text("Check the pending Agent's journal and running container. Do not repeat the approval.")
+			p.text("If an Agent is pending, check its journal and running container. Do not repeat the approval.")
 		}
 		if slices.Contains(reasons, control.OpenAgentReview) {
 			p.checkAgentReviews()
@@ -138,6 +138,12 @@ func (p printer) removalReasons(reasons []string, statusShown bool) bool {
 	return statusShown
 }
 
+func (p printer) blockedWork(reasons []string, verbose bool) {
+	if p.removalReasons(reasons, false) && verbose {
+		p.text("Rollout status reads saved progress without contacting Agents or approving a change.")
+	}
+}
+
 func (p printer) rolloutBlocker(o options, err error) bool {
 	blocked, ok := errors.AsType[*control.WorkBlockers](err)
 	if !ok || !slices.ContainsFunc(blocked.Reasons, func(reason string) bool { return rolloutFinding(reason) != "" }) {
@@ -146,10 +152,7 @@ func (p printer) rolloutBlocker(o options, err error) bool {
 	if cmd, _ := o.localCommand(); cmd == "apply" {
 		p.text("Change did not start.")
 	}
-	p.removalReasons(blocked.Reasons, false)
-	if o.verbose {
-		p.text("Rollout status reads saved progress without contacting Agents or approving a change.")
-	}
+	p.blockedWork(blocked.Reasons, o.verbose)
 	return true
 }
 
@@ -162,7 +165,7 @@ func (g *guide) chooseRemoval(x control.RemovalReport) error {
 		if x.State == "absent" {
 			g.diag.missingState()
 		}
-		g.diag.removalReasons(slices.Concat(x.Blockers, x.Unavailable), false)
+		g.diag.blockedWork(slices.Concat(x.Blockers, x.Unavailable), g.defaults.verbose)
 		return applyFailed
 	}
 	var view bytes.Buffer

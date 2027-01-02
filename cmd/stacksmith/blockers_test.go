@@ -114,3 +114,43 @@ func TestResumeBlockersThroughThePicker(t *testing.T) {
 		}
 	}
 }
+
+func TestAnotherSessionUsesTheReviewDuringTheDecision(t *testing.T) {
+	for _, request := range []plan.Request{
+		{Action: "update", Target: "cli", Tag: "v1.0.2", PublishedStable: true},
+		{Action: "uninstall", Target: "cli"}, {Action: "uninstall", Target: "purge"},
+		{Action: "uninstall", Target: "all"}, {Action: "uninstall", Target: "services"},
+		{Action: "backup", Target: "notes"},
+	} {
+		x := plan.New(time.Now(), request, discovery.Snapshot{Host: "cedar"}, nil, plan.Impact{Changes: []string{"Example"}})
+		_, answer := decisionPrompt(x)
+		if answer == "" {
+			answer = "y"
+		}
+		for _, cause := range []error{control.ErrUsedReview, control.ErrJournalReview} {
+			for _, verbose := range []bool{false, true} {
+				for _, width := range []int{20, 44, 80} {
+					var screen, diag bytes.Buffer
+					g := simulatedTask(t, &screen, "", freshAnswer{"", answer + "\n"})
+					g.p.width, g.diag.width, g.diag.out, g.defaults.verbose = width, width, &diag, verbose
+					g.run = func(_ context.Context, o options) (any, int, error) {
+						if o.args[0] != "apply" || o.id != x.ID {
+							t.Fatal(o)
+						}
+						return nil, 1, fmt.Errorf("Change did not start. %w", cause)
+					}
+					if g.directReview(x) != 1 || g.reviewed != nil {
+						t.Fatal(screen.String())
+					}
+					got := diag.String()
+					if !strings.Contains(strings.Join(strings.Fields(got), " "), "Do not replay.") ||
+						strings.Contains(got, "\nsudo stacksmith-recover\n") != (request.Action == "update") ||
+						strings.Contains(got, removalCheckGuide) != (request.Action == "uninstall") ||
+						strings.Contains(got, "sudo stacksmith work "+x.ID) != (request.Action == "backup") {
+						t.Fatal(request.Action, request.Target, got)
+					}
+				}
+			}
+		}
+	}
+}
