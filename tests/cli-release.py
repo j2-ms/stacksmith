@@ -1751,6 +1751,12 @@ exec /usr/bin/sync "$@"
         return plan, review
 
     def test_published_v070_still_drives_its_own_update_to_v071(self):
+        self.published_update()
+
+    def test_verbose_published_v070_update_to_v071(self):
+        self.published_update("--verbose")
+
+    def published_update(self, *flags):
         # Both sides are rebuilt from their published source and checked
         # byte for byte against GitHub release assets, not this PR.
         start, target = "v0.7.0", "v0.7.1"
@@ -1759,7 +1765,7 @@ exec /usr/bin/sync "$@"
         self.prev = live.with_name("stacksmith.previous-" + digest(live))
         self.assertFalse(live.with_name("stacksmith-recover").exists())
         self.check_live(start)
-        with self.terminal([live, "update"], width=80) as term:
+        with self.terminal([live, "update", *flags], width=80) as term:
             before = term.expect("> ")
             self.assertIn("Single-use plan ID", before)
             self.assertIn("SHA-256", before)
@@ -1768,7 +1774,7 @@ exec /usr/bin/sync "$@"
             term.send("y\n")
             term.finish()
             self.assertIn(b"stacksmith --version", term.transcript[term.stdout])
-            term.record("published v0.7.0 to v0.7.1, missing helper")
+            term.record("published v0.7.0 to v0.7.1, missing helper" + (" --verbose" if flags else ""))
         self.check_live(target)
         self.assertEqual(digest(live.with_name("stacksmith-recover")), digest(fixtures / "recover-v2"))
 
@@ -2247,6 +2253,8 @@ exec /usr/bin/sync "$@"
             if pipe:
                 # Even an explicit release and a piped "yes" only save a review.
                 previews.insert(0, args)
+                previews.append(["plan", *args, "--plan"])
+                previews.extend([*command, "--ascii"] for command in previews[:3])
             for command in previews:
                 if plan:
                     # Compare each form without a warning about a pending review.
