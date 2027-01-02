@@ -156,6 +156,12 @@ class Commands(HumanCommands):
                     self.assertIn("starts the change immediately", run.stderr)
                 if args[0].startswith("--"):
                     self.assertNotIn("See all commands", run.stderr)
+        for args, message in (
+                (("--component", "agent", "adopt"), "Use --component after adopt."),
+                (("uninstall", "cli", "--reconciled", "short"), "Use --reconciled once per full plan ID."),
+                (("uninstall", "cli", "--reconciled", ID, "--reconciled", ID), "Use --reconciled once per full plan ID.")):
+            for run in self.both(*args, codes=(1,)):
+                self.assertEqual((run.stdout, run.stderr), ("", message + "\n"))
         self.assertFalse(STATE.exists() or (MOCK / "inventory-called").exists())
 
     def test_host_and_fleet(self):

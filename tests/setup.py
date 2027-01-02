@@ -1142,41 +1142,58 @@ class Setup(ServerFixture):
         self.assertFalse((STATE / "operations.jsonl").exists())
 
     def test_expired_default_combined_setup_keeps_role_and_reviews_again(self):
+        self.expired_default_setup(())
+
+    def test_verbose_expired_default_combined_setup(self):
+        self.expired_default_setup(("--verbose",))
+
+    def expired_default_setup(self, flags):
         self.write_inputs()
         expired = self.earlier_review("combined", legacy=True)
         before = CONFIG.read_bytes(), TOKEN.read_bytes()
         self.run_cli("apply", "--plan", expired, "--json", code=1)
-        with self.terminal(command=("setup",)) as term:
-            review = self.expect_plan(term, role="combined")
+        with self.terminal(command=("setup", *flags)) as term:
+            review = self.expect_plan(term, role="combined", verbose=bool(flags))
             self.assertNotEqual(review["id"], expired)
             term.finish()
             text = " ".join(term.transcript[term.stdout].decode().split())
             self.assertIn("local Agent", text)
             self.assertNotIn("(hidden)", text)
+            record_setup(term, "setup, renew expired combined review with default settings", flags)
         self.assertEqual(before, (CONFIG.read_bytes(), TOKEN.read_bytes()))
         self.assertFalse(any((STATE / "plans").glob("*.used")))
 
     def test_expired_custom_setup_offers_original_command_without_acting(self):
+        self.expired_custom_setup(())
+
+    def test_verbose_expired_custom_setup(self):
+        self.expired_custom_setup(("--verbose",))
+
+    def expired_custom_setup(self, flags):
         self.write_inputs()
         chosen = MOCK / "selected settings.yml"
         CONFIG.rename(chosen)
         expired = self.earlier_review("combined", settings=chosen, legacy=True)
         before = chosen.stat().st_ino, chosen.read_bytes(), TOKEN.read_bytes()
-        with self.terminal(command=("setup",), width=44) as term:
+        with self.terminal(command=("setup", *flags), width=44) as term:
             self.prompt(term, "type default", "default")
             self.prompt(term, "Which service should manage Docker", "")
             term.finish()
             self.assertNotIn(b"(hidden)", term.transcript[term.stdout])
-        with self.terminal(command=("setup",), width=20) as term:
+            record_setup(term, "setup, leave earlier custom settings and decline a new role", flags)
+        with self.terminal(command=("setup", *flags), width=20) as term:
             self.prompt(term, str(chosen), "1")
             term.finish()
             text = term.transcript[term.stdout].decode().replace("\r", "")
             self.assertIn("Portainer Server, Agent and Traefik", " ".join(text.split()))
             self.assertIn("No services started", " ".join(text.split()))
+            self.assertEqual("Original plan" in text, bool(flags))
+            self.assertEqual(expired in text, bool(flags))
             self.assertEqual(text.count("> "), 1)
             line, = [line for line in text.splitlines() if "--config" in line]
             offered = shlex.split(line)
             self.assertEqual(offered, ["sudo", "stacksmith", "init", "combined", "--config", str(chosen), "--plan"])
+            record_setup(term, "setup, inspect expired combined review with custom settings", flags)
         self.assertEqual(list((STATE / "plans").glob("*.json")), [STATE / "plans" / (expired + ".json")])
         # Use only the validated arguments, never execute a rendered shell string.
         new = json.loads(self.run_cli(*offered[2:], "--json").stdout)
@@ -1186,6 +1203,12 @@ class Setup(ServerFixture):
         self.assertEqual(before, (chosen.stat().st_ino, chosen.read_bytes(), TOKEN.read_bytes()))
 
     def test_two_custom_choices_in_one_minute_can_be_inspected_then_selected(self):
+        self.choose_custom_settings(())
+
+    def test_verbose_two_custom_choices_in_one_minute(self):
+        self.choose_custom_settings(("--verbose",))
+
+    def choose_custom_settings(self, flags):
         self.write_inputs()
         first, second = MOCK / "north settings.yml", MOCK / "south settings.yml"
         CONFIG.rename(first)
@@ -1194,30 +1217,43 @@ class Setup(ServerFixture):
         first_id = self.earlier_review("server", settings=first, second=10)
         second_id = self.earlier_review("server", settings=second, second=11)
         before = [(p.stat().st_ino, p.read_bytes()) for p in (first, second, TOKEN)]
-        with self.terminal(command=("setup",), width=44) as term:
+        with self.terminal(command=("setup", *flags), width=44) as term:
             choices = self.prompt(term, "view NUMBER", "view 1")
             self.assertLess(choices.index(str(second)), choices.index(str(first)))
+            self.assertLess(choices.index("00:00:11"), choices.index("00:00:10"))
             self.assertNotIn(first_id, choices)
             self.assertNotIn(second_id, choices)
             detail = self.prompt(term, "view NUMBER", "2")
             self.assertIn(second_id, detail)
+            self.assertIn(str(second), detail)
+            self.assertNotIn(str(first), detail)
             self.assertIn("Original plan", detail)
             recheck = self.prompt(term, "Recheck on", "y")
             self.assertIn(str(first), recheck)
             self.assertNotIn(str(second), recheck)
-            selected = self.expect_plan(term)
+            selected = self.expect_plan(term, verbose=bool(flags))
             self.assertEqual(selected["id"], first_id)
+            self.assertEqual(selected["request"]["config"], str(first))
             term.finish()
+            record_setup(term, "setup, inspect one custom file then recheck the other", flags)
         self.assertFalse(CONFIG.exists() or any((STATE / "plans").glob("*.used")))
         self.assertEqual(before, [(p.stat().st_ino, p.read_bytes()) for p in (first, second, TOKEN)])
 
     def test_readiness_details_do_not_repeat_inventory_or_save_anything(self):
-        with self.terminal(command=("init", "--verbose"), width=44) as term:
+        self.cancel_after_readiness(())
+
+    def test_verbose_readiness_does_not_repeat_inventory(self):
+        self.cancel_after_readiness(("--verbose",))
+
+    def cancel_after_readiness(self, flags):
+        with self.terminal(command=("init", *flags), width=44) as term:
             details = self.prompt(term, "No plan saved.")
-            self.assertIn("Clear", details)
+            self.assertIn("Local checks passed.", details)
+            self.assertEqual("Clear" in details, bool(flags))
             (MOCK / "inventory-called").unlink()
             term.send("\n")
             term.finish()
+            record_setup(term, "init, cancel after readiness checks", flags)
         self.assertFalse((MOCK / "inventory-called").exists() or STATE.exists() or ROOT.exists())
 
     def test_join_decline_and_drift_precede_even_local_docker(self):

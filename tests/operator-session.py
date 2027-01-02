@@ -233,6 +233,36 @@ sys.exit(1 if mode in ("denied", "queued") else 0)
         term.finish(1)
     case.assertEqual(len(calls.read_text().splitlines()), 6)
     case.assertFalse(state.exists())
+    # A preview only asks for access to check the named selection. In
+    # particular, neither a release pin nor a trial requests the latest
+    # stable version or authorizes an installation.
+    mode.write_text("denied")
+    requests = (api / "requests").read_bytes()
+    commit = "2" * 40
+    server = "admin.mydomain.test"
+    denied_previews = [
+        (["update", "cli", "--tag", new, "--commit", commit], f"verify {new} against your chosen commit"),
+        (["update", "cli", "--candidate", new], f"verify candidate {new} and the way back to stable"),
+        (["uninstall", "cli"], "check what depends on Stacksmith"),
+        (["upgrade"], "check for service updates"),
+        (["join", server], "check the configured Portainer Server"),
+    ]
+    for task, reason in denied_previews:
+        argv = [*task, "--plan"]
+        with terminal([live, *argv, *flags], env, 44, uid=uid) as term:
+            term.finish(1)
+            notice = " ".join(term.transcript[term.stdout].decode().split())
+            case.assertEqual(notice, f"I need sudo on {socket.gethostname()} to {reason}.")
+            message = " ".join(term.transcript[term.stderr].decode().split())
+            case.assertIn("Could not confirm the preview. No change started.", message)
+            case.assertNotRegex(message, r"stacksmith-recover|apply --plan|If removal started")
+            label = " ".join(argv).replace(commit, "<commit>").replace(server, "<server>")
+            term.record("ordinary account, denied " + label + suffix, commit, server)
+        expected = handoff("direct", "-", [*argv, "--ascii", *flags])
+        case.assertEqual(json.loads(calls.read_text().splitlines()[-1]), ["--", *expected])
+        case.assertEqual((api / "requests").read_bytes(), requests)
+        case.assertFalse(state.exists())
+    case.assertEqual(len(calls.read_text().splitlines()), 6 + len(denied_previews))
     for task in (["update", "cli"], ["uninstall", "all", "--purge"]):
         for argv in (["plan", *task], [*task, "--plan"]):
             for denied in (True, False):
