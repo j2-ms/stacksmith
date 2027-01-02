@@ -399,7 +399,14 @@ class Release(unittest.TestCase):
         self.offline_case("first_update", v050)
 
     def test_current_recovery_helper_prepares_v060(self):
-        self.offline_case("current_prepare", "v0.6.0")
+        self.offline_case("current_prepare", candidate, new, commits[new])
+
+    def test_current_recovery_helper_prepares_candidate_v060(self):
+        self.offline_case("current_prepare", candidate, new, commits[new], "--candidate")
+
+    def test_current_recovery_helper_prepares_pinned_v050(self):
+        # Pin a different release from the published stable so ignoring the selection fails.
+        self.offline_case("current_prepare", v050, old, commits[old], "--tag")
 
     def test_offline_first_update_v060(self):
         self.offline_case("first_update", candidate)
@@ -2709,6 +2716,51 @@ printf 'LoadState=not-found\\nActiveState=inactive\\n'
         self.cli("uninstall", "cli", "--reconciled", interrupted, "--reconciled", removal, ok=False)
         self.cli("apply", "--plan", interrupted, ok=False)
         self.check_live(old)
+
+    def test_defer_reconciled_removal_after_details(self):
+        interrupted = self.interrupted_removal()
+        journal = state / "operations.jsonl"
+        marker = state / "plans" / (interrupted + ".used")
+        before = journal.read_bytes()
+        original = marker.read_bytes()
+        installed = live.stat().st_ino
+        for flags in ((), ("--verbose",)):
+            existing = {path.stem for path in state.glob("plans/*.json")}
+            with self.terminal([live, "uninstall", "cli", "--reconciled", interrupted, *flags], width=44) as term:
+                summary = term.expect("> ")
+                prompt = " ".join(summary.split())
+                self.assertIn("Confirm the outcome of each interruption independently.", prompt)
+                self.assertIn("Type details for the full review.", prompt)
+                self.assertEqual("Checked local dependencies and saved work." in prompt, bool(flags))
+                term.send("details\n")
+                review = term.expect("> ")
+                self.assertIn(digest(live), review.splitlines())
+                for view in (summary, review):
+                    self.assertIn("Interrupted uninstall cli", view)
+                    self.assertIn(interrupted, view.splitlines())
+                    question = " ".join(view.split())
+                    self.assertIn("Type remove to continue.", question)
+                    self.assertIn("Press Enter to decide later.", question)
+                    self.assertNotIn("apply --plan", view)
+                term.send("\n")
+                term.finish()
+                out, err = (term.transcript[fd].decode().replace("\r", "") for fd in (term.stdout, term.stderr))
+                saved = self.preview_id(out)
+                self.assertNotIn(saved, existing)
+                text = " ".join((out + "\n" + err).split())
+                self.assertIn("No change started.", text)
+                self.assertIn("Do not apply their IDs.", text.partition("apply --plan")[0])
+                self.assertEqual(text.count("apply --plan"), 1)
+                self.assertNotIn("stacksmith resume", text)
+                plan = json.loads((state / "plans" / (saved + ".json")).read_bytes())
+                self.assertEqual(plan["request"], dict(action="uninstall", target="cli", reconciled=[interrupted]))
+                self.assertEqual(self.cli("work", saved)["items"][0]["status"], "unused")
+                self.assertEqual(list(state.glob("plans/*.used")), [marker])
+                self.assertEqual(journal.read_bytes(), before)
+                self.assertEqual(marker.read_bytes(), original)
+                self.assertEqual(live.stat().st_ino, installed)
+                self.check_live(old)
+                term.record("uninstall cli --reconciled, details and defer" + (" --verbose" if flags else ""))
 
     def test_reconciliation_requires_unchanged_history_and_marker(self):
         interrupted = self.interrupted_removal()

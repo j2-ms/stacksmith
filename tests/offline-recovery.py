@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import runpy
 import shutil
 import signal
 import subprocess
@@ -40,12 +41,16 @@ def bridge():
     return guide.split("## Prepare the first update\n")[1].split("```bash\n")[1].split("```")[0]
 
 
-def run(case, *args, code=0, stdin=""):
+def run(case, *args, code=0, stdin="", record=None):
     proc = subprocess.run([helper, *args], text=True, input=stdin, capture_output=True, timeout=15)
     case.assertEqual(proc.returncode, code, proc)
     case.assertNotIn("Traceback", proc.stderr)
     case.assertNotIn("fixture-private", proc.stdout + proc.stderr)
     case.assertNotIn("\033", proc.stdout + proc.stderr)
+    if record:
+        case.assertEqual(proc.stderr, "")
+        record_session = runpy.run_path(str(fixture / "terminal.py"))["record_session"]
+        record_session(record, "pipe", code, proc.stdout, proc.stderr, "fixture-private")
     return proc.stdout + proc.stderr
 
 
@@ -186,14 +191,7 @@ def broken_cli(case, row):
     case.assertEqual(identity(journal), original[journal])
 
 
-def current_prepare(case, tag):
-    # An administrator may already have the current verified helper before
-    # doing the one-time preparation with a published CLI.
-    case.install_previous(tag)
-    case.assertFalse(helper.exists())
-    shutil.copyfile(new_tool, helper)
-    helper.chmod(0o755)
-    original = identity(live), identity(helper)
+def cancel_prepare(case, tag):
     invalid = run(case, "prepare", "--candidate", "fixture-private", code=1)
     case.assertIn("--candidate TAG", invalid)
     case.assertNotIn("Never replay", invalid)
@@ -218,20 +216,54 @@ def current_prepare(case, tag):
         term.finish()
         term.record("cancel first update preparation")
     case.assertFalse(case.prev.exists() or list(state.glob("plans/*.json")) or journal.exists())
-    with case.terminal([helper, "prepare"], width=44) as term:
-        term.expect("> ")
+
+
+def current_prepare(case, tag, target, commit, selection=None):
+    # An administrator may already have the current verified helper before
+    # doing the one-time preparation with a published CLI.
+    case.install_previous(tag)
+    case.assertFalse(helper.exists())
+    shutil.copyfile(new_tool, helper)
+    helper.chmod(0o755)
+    original = identity(live), identity(helper)
+    if selection == "--candidate":
+        case.publish_trial(base=tag)
+        args = ["--candidate", target]
+        selected = "Candidate " + target
+        task = "prepare a first update with --candidate TAG"
+    elif selection == "--tag":
+        args = ["--tag", target, "--commit", commit]
+        selected = f"Version {target}\nSource commit\n{commit}"
+        task = "prepare a first update with --tag TAG --commit SHA"
+    else:
+        cancel_prepare(case, tag)
+        args = []
+        selected = "Stacksmith " + tag
+        task = "prepare a first update without installing it"
+    with case.terminal([helper, "prepare", *args], width=44) as term:
+        prompt = term.expect("> ")
+        case.assertIn(selected, prompt)
+        case.assertLess(prompt.index(selected), prompt.index("Type prepare"))
+        case.assertIn("Installing the update needs separate approval.", prompt)
         term.send("prepare\n")
         term.finish()
+        case.assertEqual(term.transcript[term.stderr], b"")
         output = term.transcript[term.stdout].decode().replace("\r", "")
-        term.record("prepare a first update without installing it")
+        term.record(task, "fixture-private")
+    traffic = identity(requests) if requests.exists() else None
     plan, = (state / "plans").glob("*.json")
     row = verify_review(case, plan.stem)
+    case.assertEqual((row["current"], row["tag"], row["commit"]), (tag, target, commit))
+    request = json.loads(plan.read_bytes())["request"]
+    case.assertEqual(request.get("candidate", False), selection == "--candidate")
     for item in ("Recovery ready. No update started.", plan.stem, row["host"], row["current"], row["tag"],
                  "save the review with this ID privately off this host", "sudo stacksmith-recover export",
                  "sudo stacksmith-recover\n", row["expires"], "stacksmith resume"):
         case.assertIn(item, output)
     case.assertLess(output.index("sudo stacksmith-recover export"), output.index("stacksmith resume"))
+    case.assertNotIn("apply --plan", output)
     case.assertEqual(digest(case.prev), row["before"])
+    case.assertFalse(case.prev.samefile(live))
     # A fresh login can identify the same selection. Another preparation
     # must stop before a second decision or release lookup.
     fresh = run(case, code=2)
@@ -240,15 +272,14 @@ def current_prepare(case, tag):
         case.assertIn(item, fresh)
     case.assertLess(fresh.index("sudo stacksmith-recover export"), fresh.index("stacksmith resume"))
     case.assertNotIn("stacksmith-recover restore", fresh)
-    traffic = identity(requests)
     earlier = run(case, "prepare", code=1)
     for item in ("No update prepared", "sudo stacksmith work", "sudo stacksmith-recover"):
         case.assertIn(item, earlier)
     case.assertNotIn("stacksmith resume", earlier)
-    case.assertEqual(identity(requests), traffic)
+    case.assertEqual(identity(requests) if requests.exists() else None, traffic)
     case.assertEqual((identity(live), identity(helper)), original)
     case.assertEqual(list(state.glob("plans/*.json")), [plan])
-    case.assertFalse(plan.with_suffix(".used").exists() or journal.exists())
+    case.assertFalse(list(state.glob("plans/*.used")) or journal.exists())
 
 
 def prepare_first(case, tag, *, existing=False, candidate=None):
@@ -411,11 +442,13 @@ def migrate_update(case, published, current, successor):
     case.assertEqual(digest(helper), digest(new_tool))
     case.assertEqual(digest(earlier), digest(original_tool))
     case.assertEqual({p: identity(p) for p in original}, original)
-    exported = {item["id"]: item for item in map(json.loads, run(case, "export").splitlines())}
+    records = run(case, "export", record="offline check with stacksmith-recover export after migration")
+    exported = {item["id"]: item for item in map(json.loads, records.splitlines())}
     case.assertEqual(exported[first["id"]], first)
-    history = run(case, "history", first["id"])
-    for expected in (first["previous"], "Later operations recorded: yes", "cannot restore",
-                     "Installed CLI, settings and signatures unchecked"):
+    history = run(case, "history", first["id"],
+                  record="offline check with stacksmith-recover history ID after migration")
+    for expected in (first["id"], first["previous"], "Update record: applied", "Later operations recorded: yes",
+                     "cannot restore", "Installed CLI, settings and signatures unchecked"):
         case.assertIn(expected, history)
     case.assertNotIn("stacksmith-recover restore", history)
     for invalid in ([], [first["id"][:10]], ["fixture-private"], [first["id"], "extra"]):
