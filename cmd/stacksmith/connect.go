@@ -79,6 +79,14 @@ func (g *guide) reviewJoin(o *options, host string, settings base.JoinSettings) 
 	})
 	if err != nil || !yes {
 		g.p.text("No Server contacted. No Agent installed.")
+		if err == nil && g.direct {
+			// No plan yet. A bare join asks before contacting the Server.
+			args := []string{installedCLI, "join"}
+			if o.config != "" {
+				args = append(args, "--config", o.config)
+			}
+			g.p.next("To review Agent access later", args...)
+		}
 		return backOr(err)
 	}
 	g.ctx = settings.Reviewed(g.ctx, host)

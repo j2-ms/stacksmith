@@ -97,7 +97,7 @@ class Setup(ServerFixture):
     def expect_plan(self, term, *, defer=True, role="server", verbose=False):
         # The first view keeps the decision and effect together. Ask for
         # the audit trail without losing the plan, then defer that exact ID.
-        review = self.prompt(term, "Enter keeps the settings for later.", "details")
+        review = self.prompt(term, "Enter keeps the review for later.", "details")
         self.assertIn("Review installation", review)
         self.assertIn("Install Portainer", review)
         self.assertIn("now? [y/N]", review)
@@ -113,7 +113,7 @@ class Setup(ServerFixture):
         self.assertRegex(plan_id, r"^[0-9a-f]{64}$")
         prompt = " ".join(decision.split())
         self.assertIn("now? [y/N]", prompt)
-        self.assertIn("Enter keeps the settings for later.", prompt)
+        self.assertIn("Enter keeps the review for later.", prompt)
         plan = json.loads((STATE / "plans" / f"{plan_id}.json").read_text())
         self.assertEqual(plan["id"], plan_id)
         self.assertEqual(plan["schemaVersion"], 2)
@@ -121,6 +121,7 @@ class Setup(ServerFixture):
         self.assertEqual(plan["request"]["target"], role)
         if defer:
             term.send("\n")
+            term.expect("Kept the review on")
         return plan
 
     def test_first_host_asks_the_goal_before_checks_or_credentials(self):
@@ -191,6 +192,7 @@ class Setup(ServerFixture):
                 self.assertIn(part, contact)
             term.expect("No Server contacted.")
             term.finish()
+            self.assertTrue(term.transcript[term.stdout].decode().strip().endswith("stacksmith join"))
             self.assertNotIn(b"Cloudflare", term.transcript[term.stdout][agent_start:])
             self.assertNotIn(b"Cloudflare token", term.transcript[term.stdout])
             record_setup(term, "Agent, change role and decline contact", flags)
@@ -213,6 +215,7 @@ class Setup(ServerFixture):
             self.prompt(term, SAVE, "y")
             self.prompt(term, "Check remote.mydomain.test? [y/N]", "")
             term.finish()
+            self.assertTrue(term.transcript[term.stdout].decode().strip().endswith("stacksmith join"))
             record_setup(term, "join, restore missing Agent secret and decline contact", flags)
         self.assertEqual(CONFIG.stat().st_ino, original)
 
@@ -502,7 +505,7 @@ class Setup(ServerFixture):
                 for ip in ["100.64.0.2", *(f"100.64.0.{n+10}" for n in range(25))]:
                     self.assertEqual(review.split().count(ip), 1, ip)
                 last = Terminal.last_rows(review, width)
-                for text in ("GET /api/status needs no sign-in.", "No automatic cleanup", "Enter keeps the settings",
+                for text in ("GET /api/status needs no sign-in.", "No automatic cleanup", "Enter keeps the review",
                              "Install Portainer", "now? [y/N]"):
                     self.assertIn(text, last)
                 self.assertNotIn("Single-use plan ID", review)
@@ -512,7 +515,7 @@ class Setup(ServerFixture):
                 self.assertIn("Single-use plan ID", details)
                 self.assertIn("now? [y/N]", Terminal.last_rows(details, width))
                 term.send("\n")
-                term.expect("Settings saved on")
+                term.expect("Kept the review on")
                 term.finish()
         self.assertTrue(CONFIG.is_file() and TOKEN.is_file())
 
@@ -611,7 +614,6 @@ class Setup(ServerFixture):
             changes = " ".join(plan["impact"]["changes"] + plan["impact"]["verification"])
             for item in ("127.0.0.1:9443", HOST + ":9443", "GET /api/status", "100.64.0.3"):
                 self.assertIn(item, changes)
-            term.expect("Settings saved on")
             term.expect("stacksmith setup")
             term.finish()
         self.assertIn("adminAccess: loopback", CONFIG.read_text())
@@ -1021,7 +1023,6 @@ class Setup(ServerFixture):
             self.assertIn(IP, review)
             plan = self.expect_plan(term, role="combined")
             self.assertIn("portainer_agent:9001", str(plan["impact"]))
-            term.expect("Settings saved on")
             term.finish()
         self.assertIn(IP, CONFIG.read_text())
         for flags in ((), ("--verbose",)):
@@ -1046,9 +1047,9 @@ class Setup(ServerFixture):
                 self.assertNotIn(str(settings), retry)
                 plan = self.expect_plan(term, role="combined", verbose=bool(flags))
                 self.assertEqual(plan["request"]["config"], str(settings))
-                term.expect("Settings saved on")
                 term.finish()
                 self.assertNotIn(b"(hidden)", term.transcript[term.stdout])
+                self.assertNotIn(b"Settings saved on", term.transcript[term.stdout])
                 self.assertIn(b"stacksmith resume", term.transcript[term.stdout])
                 record_setup(term, "init --config, choose combined", flags)
         self.assertFalse(CONFIG.exists())
@@ -1195,7 +1196,7 @@ class Setup(ServerFixture):
     def test_join_decline_and_drift_precede_even_local_docker(self):
         self.write_inputs()
         other = "other.mydomain.test"
-        settings = MOCK / "agent settings.yml"
+        settings = MOCK / "agent's settings.yml"
         settings.write_text(f"server: {other}\n")
         settings.chmod(0o600)
         for flags in ((), ("--verbose",)):
@@ -1207,6 +1208,10 @@ class Setup(ServerFixture):
                 self.prompt(term, f"Check {other}? [y/N]", "")
                 term.expect("No Server contacted.")
                 term.finish()
+                text = term.transcript[term.stdout].decode()
+                command, = [line for line in text.splitlines() if "stacksmith join" in line]
+                self.assertEqual(shlex.split(command), [str(CLI), "join", "--config", str(settings)])
+                self.assertEqual(text.count("> "), 2)
                 record_setup(term, "join --config, typo and decline contact", flags)
         self.assertFalse(STATE.exists() or (MOCK / "inventory-called").exists())
         with self.terminal(command=("join",), config=settings) as term:
@@ -1234,6 +1239,7 @@ class Setup(ServerFixture):
                 else:
                     term.process.send_signal(answer)
                 term.finish(1)
+                self.assertNotIn(b"stacksmith join", term.transcript[term.stdout])
             self.assertFalse((MOCK / "inventory-called").exists() or STATE.exists())
 
     def test_join_never_contacts_an_untrusted_destination(self):

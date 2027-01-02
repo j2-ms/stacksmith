@@ -211,7 +211,7 @@ func (g *guide) review(x plan.Plan) error {
 				if x.Request.Action == "init" && g.local {
 					p.text("After yes, set a temporary admin password.")
 				}
-				p.text("Enter keeps the settings for later.")
+				p.text("Enter keeps the review for later.")
 			} else {
 				p.text("Press Enter to decide later.")
 			}
@@ -226,7 +226,7 @@ func (g *guide) review(x plan.Plan) error {
 		answer := strings.ToLower(s)
 		if err != nil || answer == "" || answer == "n" || answer == "no" {
 			if install {
-				g.p.text("Settings saved on " + x.Host + ". No services started.")
+				g.p.text("Kept the review on " + x.Host + ". No services started.")
 			} else {
 				g.p.text("Saved the review for " + taskName(x.Request.Action, x.Request.Target) + " on " + x.Host + ". No change started.")
 			}
@@ -306,7 +306,7 @@ func (g *guide) applyReviewed(x plan.Plan) error {
 	g.p.title("First sign-in as admin")
 	g.p.text(temporaryPassword)
 	g.p.text("Portainer reads it from a private file at startup. Change it after signing in.")
-	g.p.text("Enter cancels installation and keeps the settings.")
+	g.p.text("Enter cancels installation and keeps the review.")
 	for {
 		// Never normalize the password. A pasted space must be rejected
 		// here rather than silently changing what the operator will type.
@@ -335,7 +335,7 @@ func (g *guide) stopBeforePassword(r plan.Request, err error) error {
 	} else if errors.Is(err, errHiddenUnavailable) {
 		g.diag.warn(explanation(errHiddenUnavailable.Error()))
 	}
-	g.p.text("Installation has not started. Settings saved.")
+	g.p.text("Installation has not started. The review is saved.")
 	g.continueLater(r)
 	if err != nil && !errors.Is(err, quit) && !errors.Is(err, back) {
 		// The result above is final. Never print an input error or the

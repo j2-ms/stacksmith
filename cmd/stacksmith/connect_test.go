@@ -46,6 +46,10 @@ func TestAgentContactNeedsFreshAnswer(t *testing.T) {
 			return nil
 		}
 		err := g.reviewJoin(&o, "compute", base.JoinSettings{Server: name, Routing: true, Forward: tc.forward})
+		declined := tc.input == "\n" || tc.input == "no\n"
+		if strings.Contains(out.String(), "stacksmith join") != declined || diag.Len() != 0 {
+			t.Fatal("only a deliberate decline should offer a way back", tc, out.String(), diag.String())
+		}
 		if tc.allow {
 			if err != nil || !slices.Equal(o.args, []string{"join", name}) || o.config != g.defaults.config ||
 				strings.HasPrefix(tc.input, "wrong") && fresh != 2 {
@@ -54,6 +58,34 @@ func TestAgentContactNeedsFreshAnswer(t *testing.T) {
 		} else if err == nil || len(o.args) != 1 || tc.forward && fresh != 0 ||
 			tc.input == "yes" && !errors.Is(err, io.EOF) {
 			t.Fatal("unsafe confirmation accepted", tc, err)
+		}
+	}
+}
+
+func TestDeferredAgentContactReturnsToTheSameQuestion(t *testing.T) {
+	for _, tc := range []struct {
+		config, want    string
+		direct, verbose bool
+	}{
+		{"", "stacksmith join", true, false},
+		{"", "stacksmith join", true, true},
+		{"/trusted/Agent settings $1.yml", "stacksmith join --config '/trusted/Agent settings $1.yml'", true, true},
+		{"", "", false, false},
+	} {
+		for _, width := range []int{20, 44, 80} {
+			var out bytes.Buffer
+			o := options{args: []string{"join"}, config: tc.config, verbose: tc.verbose}
+			g := simulatedTask(t, &out, "yes\n", freshAnswer{"[y/N]", "\ny\n"})
+			g.direct, g.p.guided, g.p.width = tc.direct, !tc.direct, width
+			err := g.reviewJoin(&o, "cedar", base.JoinSettings{Server: "admin.mydomain.test"})
+			text := strings.Join(strings.Fields(out.String()), " ")
+			if !errors.Is(err, back) || !slices.Equal(o.args, []string{"join"}) ||
+				!strings.Contains(text, "No Server contacted. No Agent installed.") ||
+				strings.Contains(text, "stacksmith resume") || strings.Contains(text, "apply --plan") ||
+				strings.Contains(text, "stacksmith join") != tc.direct ||
+				tc.direct && !strings.HasSuffix(out.String(), "\n"+tc.want+"\n") {
+				t.Fatal(tc, err, out.String())
+			}
 		}
 	}
 }

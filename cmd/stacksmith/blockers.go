@@ -135,13 +135,13 @@ func (p printer) localBlocker(o options, err error) bool {
 		}
 		p.raw(sudoCLI + "status")
 	case errors.Is(err, base.ErrAgentSettings):
-		explain("Check the Agent settings. Use server and optional forwardAgent. Remove Server access settings.")
+		explain("Check the Agent settings. Use server and optional forwardAgent. Keep Server access settings in a separate file.")
 		if safeAbsolutePath(o.config) || safeRemotePath(o.config) {
 			p.raw(o.config)
 		} else if o.config == "" && cmd == "join" {
 			p.raw(base.SetupFile)
 		}
-		p.text("For local routing, set routing to true and supply an ACME email.")
+		p.text("Include an ACME email only with routing set to true.")
 		if o.verbose {
 			p.raw(bootstrapGuide + "join-an-agent")
 		}

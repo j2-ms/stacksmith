@@ -36,10 +36,42 @@ func TestPrivatePasswordRefusalEndsWithOneSafeNextStep(t *testing.T) {
 				code := directExit(g.stopBeforePassword(plan.Request{Action: "init", Target: "server"}, test.err), p)
 				got := strings.Join(strings.Fields(b.String()), " ")
 				if code != test.code || !strings.Contains(got, test.want) || strings.Contains(got, "private-answer") ||
-					strings.Contains(got, "review was interrupted") || strings.Count(got, "Installation has not started") != 1 ||
+					strings.Contains(got, "review was interrupted") || strings.Contains(got, "Settings saved") ||
+					strings.Count(got, "Installation has not started. The review is saved.") != 1 ||
 					!strings.HasSuffix(b.String(), "\nstacksmith setup\n") {
 					t.Fatal(test.err, code, b.String())
 				}
+			}
+		}
+	}
+}
+
+func TestDeferredInstallationKeepsTheReviewWithoutClaimingASettingsWrite(t *testing.T) {
+	for _, request := range []plan.Request{
+		{Action: "init", Target: "server"},
+		{Action: "init", Target: "combined", Config: "/trusted/combined settings.yml"},
+		{Action: "join", Target: "admin.mydomain.test"},
+		{Action: "join", Target: "admin.mydomain.test", Config: "/trusted/agent settings.yml"},
+	} {
+		x := plan.New(time.Now(), request, discovery.Snapshot{Host: "cedar"}, nil, plan.Impact{})
+		for _, verbose := range []bool{false, true} {
+			var out bytes.Buffer
+			g := simulatedTask(t, &out, "yes\n", freshAnswer{"Type details", "details\n"}, freshAnswer{"Single-use plan ID", "\n"})
+			g.local, g.defaults.verbose = true, verbose
+			g.p.width = 44
+			if g.directReview(x) != 0 {
+				t.Fatal(request, out.String())
+			}
+			text := strings.Join(strings.Fields(out.String()), " ")
+			cmd := "stacksmith setup"
+			if request.Config != "" {
+				cmd = "stacksmith resume"
+			}
+			if strings.Count(text, "Enter keeps the review for later.") != 2 ||
+				strings.Count(text, "Kept the review on cedar. No services started.") != 1 ||
+				strings.Contains(text, "Settings saved") || strings.Contains(text, "apply --plan") ||
+				!strings.HasSuffix(out.String(), "\n"+cmd+"\n") {
+				t.Fatal(request, out.String())
 			}
 		}
 	}
