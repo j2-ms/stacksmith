@@ -1293,6 +1293,58 @@ class Setup(ServerFixture):
         self.assertFalse((MOCK / "inventory-called").exists())
         self.assertFalse(any((STATE / "plans").glob("*.json")))
 
+    def test_join_stops_when_the_server_points_here(self):
+        self.check_join_failure(IP)
+
+    def test_join_stops_when_portainer_status_is_unreachable(self):
+        self.check_join_failure("100.64.0.2", MOCK / "selected agent.yml")
+
+    def check_join_failure(self, address, settings=None):
+        # HOST resolves to IP. A different synthetic Agent address passes
+        # the DNS check, but the isolated container has no route to HOST.
+        local = address == IP
+        (MOCK / "status").write_text(json.dumps(dict(BackendState="Running", TailscaleIPs=[address])))
+        ROOT.mkdir(mode=0o700)
+        selected = settings or CONFIG
+        selected.write_text(f"server: {HOST}\n")
+        AGENT_SECRET.write_text(SECRET + "\n")
+        for path in (selected, AGENT_SECRET):
+            path.chmod(0o600)
+        before = [(p.stat().st_ino, p.read_bytes()) for p in (selected, AGENT_SECRET)]
+        inventory = MOCK / "inventory-called"
+        for command, width in ((("join",), 44), (("join", HOST), 44),
+                               (("join", HOST, "--plan"), 20), (("plan", "join", HOST), 80)):
+            task = " ".join(command) + (" --config" if settings else "")
+            task += ", Server points here" if local else ", HTTPS unavailable"
+            for flags in ((), ("--verbose",)):
+                inventory.unlink(missing_ok=True)
+                with self.subTest(task=task, flags=flags), self.terminal(
+                        command=(*command, *flags), config=settings, width=width) as term:
+                    if command == ("join",):
+                        review = self.prompt(term, f"Check {HOST}? [y/N]")
+                        self.assertIn("Installation needs separate approval", review)
+                        self.assertEqual(str(selected) in review, bool(settings or flags))
+                        self.assertFalse(inventory.exists())
+                        term.send("y\n")
+                    term.finish(1)
+                    self.assertTrue(inventory.exists())
+                    self.assertEqual(term.transcript[term.stdout].count(b"> "), int(command == ("join",)))
+                    error = " ".join(term.transcript[term.stderr].decode().split())
+                    self.assertEqual("Checking the connection to Portainer" in error, not flags)
+                    self.assertEqual("Checking DNS for " + HOST in error, bool(flags))
+                    self.assertEqual("Checking Portainer status" in error, bool(flags) and not local)
+                    if local:
+                        self.assertIn("points to this machine", error)
+                        self.assertIn("Check DNS and choose a remote Server", error)
+                    else:
+                        self.assertIn("Could not verify Portainer status over HTTPS", error)
+                        self.assertIn("Check the Server name, certificate and Tailscale access", error)
+                    self.assertFalse(any((STATE / "plans").glob("*.json")))
+                    record_setup(term, task, flags)
+        self.assertTrue(before == [(p.stat().st_ino, p.read_bytes()) for p in (selected, AGENT_SECRET)])
+        if settings:
+            self.assertFalse(CONFIG.exists())
+
     def test_join_interruptions_do_not_grant_contact(self):
         self.write_inputs()
         AGENT_SECRET.write_text(SECRET + "\n")

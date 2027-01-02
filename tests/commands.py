@@ -12,11 +12,12 @@ import socket
 import subprocess
 import sys
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, "/fixture")
-from readiness import CLI, HOST, MOCK, PRIVATE, ROOT, STATE
+from readiness import CLI, HOST, MOCK, PRIVATE, ROOT, STATE, Inventory
 import terminal
-from uninstall import InstalledHost, JOURNAL
+from uninstall import InstalledHost, JOURNAL, SERVER_ID, docker_inventory
 
 
 HOSTNAME = socket.gethostname()
@@ -164,8 +165,7 @@ class Commands(HumanCommands):
                 self.assertEqual((run.stdout, run.stderr), ("", message + "\n"))
         self.assertFalse(STATE.exists() or (MOCK / "inventory-called").exists())
 
-    def test_host_and_fleet(self):
-        self.joined_agent()
+    def installed_peer(self, role):
         # The simulated peer is a second process in this same closed fixture.
         # No shell, network or authentication. Never run an arbitrary request.
         ssh = CLI.with_name("ssh")
@@ -183,8 +183,43 @@ os.execv(args[0], args)
 """)
         ssh.chmod(0o755)
         inv = MOCK / "selected.yml"
-        inv.write_text(f"schemaVersion: 1\nhosts:\n  {HOSTNAME}: {{address: operator@fixture, role: agent}}\n")
+        inv.write_text(f"schemaVersion: 1\nhosts:\n  {HOSTNAME}: {{address: operator@fixture, role: {role}}}\n")
         (MOCK / "fleet.yml").write_bytes(inv.read_bytes())
+        return inv
+
+    def test_healthy_server(self):
+        # A standalone Server on a bridge avoids the independent access
+        # checks required for an Agent or a host-networked proxy.
+        self.enterContext(patch.object(Inventory, "do_GET", docker_inventory))
+        self.container(dict(Id=SERVER_ID, Name="/example_server", Image="sha256:" + ID,
+                            State=dict(Status="running"), HostConfig=dict(NetworkMode="bridge"),
+                            NetworkSettings=dict(Networks={"bridge": {}}),
+                            Config=dict(Image="portainer/portainer-ce:latest", Env=["AGENT_SECRET=" + PRIVATE])))
+        inv = self.installed_peer("server")
+        for target in ((), ("--host", HOSTNAME), ("--fleet",),
+                       ("--host", HOSTNAME, "--inventory", inv), ("--fleet", "--inventory", inv)):
+            for task in ("brief", "doctor", "verify"):
+                for verbose, run in enumerate(self.both(task, *target)):
+                    self.assertIn("2 passed", run.stdout)
+                    self.assertEqual(HOSTNAME in run.stdout, task != "brief" or bool(target))
+                    self.assertNotRegex(run.stdout, r"(?i)partial|failed|unverified|new SSH connection|\nstacksmith ")
+                    for check in ("inventory.docker", "tailscale.connected"):
+                        self.assertEqual(run.stdout.count(check), verbose)
+                    if task == "brief":
+                        self.assertIn("1 container seen", run.stdout)
+                        self.assertNotIn("example_server", run.stdout)
+                        self.assertNotIn(str(inv), run.stdout)
+                        self.assertEqual("Keep this report private" in run.stdout, bool(target))
+                    else:
+                        self.assertIn("Passed Docker inventory", run.stdout)
+                        self.assertIn("Passed Tailscale connection", run.stdout)
+                        self.assertIn("browser sign-in", run.stdout)
+                        self.assertEqual("Host checks only" in run.stdout, task == "verify")
+        self.assertFalse(JOURNAL.exists() or (MOCK / "actions").exists())
+
+    def test_host_and_fleet(self):
+        self.joined_agent()
+        inv = self.installed_peer("agent")
         self.both("inventory", "check")
         self.both("inventory", "check", "--inventory", inv)
         self.both("inventory", "check", "--inventory", "missing.yml", codes=(1,))
@@ -320,6 +355,26 @@ os.execv(args[0], args)
 
     def test_default_catalogue_previews(self):
         terminal.Walkthrough.catalogue_app(MOCK, "notes", "NOTES_USER", managed=True)
+        for flags in ((), ("--verbose",)):
+            with terminal.Terminal([CLI, "catalog", *flags], ENV, 44, cwd=MOCK) as term:
+                self.assertIn("1 notes", term.question())
+                term.send("missing\n")
+                self.assertIn("No matching apps", term.question())
+                term.send("*\n")
+                self.assertIn("1 notes", term.question())
+                term.send("1\n")
+                detail = term.question()
+                self.assertIn("NOTES_USER", detail)
+                self.assertIn("Review file preparation?", detail)
+                term.send("y\n")
+                review = term.question()
+                self.assertIn("Press Enter to decide later.", review)
+                self.assertNotIn("Review file preparation?", review)
+                term.send("\n")
+                term.finish()
+                text = " ".join(term.transcript[term.stdout].decode().split())
+                self.assertIn("No change started.", text)
+                term.record(self.label(("catalog", *flags)), *self.hidden())
         for args in (("prepare", "notes"), ("plan", "prepare", "notes"), ("prepare", "notes", "--plan")):
             for run in self.both(*args):
                 self.assertIn(str(MOCK), run.stdout.splitlines())

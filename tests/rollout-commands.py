@@ -97,6 +97,7 @@ def agent():
 
 class RolloutCommands(HumanCommands):
     flags = ()
+    selection = ("--inventory", SELECTED)
 
     def setUp(self):
         super().setUp()
@@ -132,8 +133,8 @@ except Exception:
         self.addCleanup(ssh.unlink)
         ssh.chmod(0o755)
 
-    def step(self, task, *, code=0, inventory=SELECTED):
-        selection = ("--inventory", inventory) if inventory else ()
+    def step(self, task, *, code=0, omit_selection=False):
+        selection = () if omit_selection else self.selection
         if task == "status":
             before = CALLS.read_bytes(), PROGRESS.read_bytes(), JOURNAL.read_bytes()
         run = self.run_human(("rollout", task, *selection, *self.flags), (code,))
@@ -146,7 +147,8 @@ except Exception:
         return run.stdout
 
     def check_command(self, text, task):
-        self.assertIn(f"sudo stacksmith rollout {task} --inventory '{SELECTED}'", text.splitlines())
+        path = f"'{SELECTED}'" if self.selection else "fleet.yml"
+        self.assertIn(f"sudo stacksmith rollout {task} --inventory {path}", text.splitlines())
 
     def review(self, task, host):
         text = self.step(task)
@@ -195,7 +197,7 @@ except Exception:
         self.check_command(lost, "status")
         self.phase = "lost reply | "
         # A return without the original --inventory must still expose the uncertain host.
-        wrong = self.step("status", inventory=None)
+        wrong = self.step("status", omit_selection=True)
         self.assertIn("Change unconfirmed on spark", wrong)
         self.assertIn("sudo stacksmith work " + review, wrong.splitlines())
         self.assertNotIn("stacksmith rollout", wrong)
@@ -229,13 +231,35 @@ except Exception:
                                    "verified", "approval-required", "verification-required", "complete"])
         self.assertFalse(PRIVATE in PROGRESS.read_text() + JOURNAL.read_text(), "token in coordinator records")
 
+    def test_default_inventory(self):
+        # No --inventory. The follow-up must still name the file that was
+        # checked, including on return from an interrupted first batch.
+        self.selection = ()
+        SELECTED.rename(MOCK / "fleet.yml")
+        approval, review = self.review("start:spark", "spark")
+        lost = self.step("approve:" + approval, code=1)
+        self.check_command(lost, "status")
+        pending = self.step("status")
+        self.assertIn("sudo stacksmith work " + review, pending.splitlines())
+        self.check_command(pending, "resume")
+        self.check_command(self.step("resume"), "next")
+        approval, _ = self.review("next", "ash")
+        before = CALLS.read_bytes()
+        result = self.step("discard:" + approval)
+        self.assertIn("Verified Agents stay in place.", " ".join(result.split()))
+        self.assertIn("sudo stacksmith work --verbose", result.splitlines())
+        self.assertEqual(CALLS.read_bytes(), before)
+        self.assertTrue((MOCK / "spark").exists())
+        self.assertFalse((MOCK / "ash").exists())
+
 
 def load_tests(loader, tests, pattern):
     suite = unittest.TestSuite()
-    for flags in ((), ("--verbose",)):
-        case = RolloutCommands("test_agent_rollout")
-        case.flags = flags
-        suite.addTest(case)
+    for name in loader.getTestCaseNames(RolloutCommands):
+        for flags in ((), ("--verbose",)):
+            case = RolloutCommands(name)
+            case.flags = flags
+            suite.addTest(case)
     return suite
 
 

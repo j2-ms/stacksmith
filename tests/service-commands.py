@@ -148,6 +148,7 @@ esac
     def test_record_and_compare(self):
         self.joined_agent()
         self.notes()
+        self.previews("adopt", "--component", "agent", expect=("agent baseline", "Existing owners keep control"))
         for selected in (("applications",), ("--component", "applications")):
             self.previews("adopt", *selected, expect=("applications baseline", "Existing owners keep control"))
         with self.guided("adopt") as term:
