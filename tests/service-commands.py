@@ -92,8 +92,14 @@ esac
         saved = set(PLANS.glob("*.json"))
         for command in commands:
             text = self.human(*command)
+            flat = " ".join(text.split())
             for phrase in expect:
-                self.assertIn(phrase, " ".join(text.split()))
+                self.assertIn(phrase, flat)
+            if args[0] == "backup":
+                self.assertEqual("configured app version" in flat, bool(self.flags))
+                self.assertNotIn("running version", flat)
+            if args[0] in ("restore", "recover") and self.flags:
+                self.assertIn("if a local receipt matches" if "@" in args[1] else "latest local receipt", flat)
             self.assertEqual("Checks" in text.splitlines(), bool(self.flags))
             if unchanged:
                 self.assertNotRegex(text, "Start now|apply --plan|stacksmith resume")

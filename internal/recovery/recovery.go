@@ -322,13 +322,15 @@ func reviewPath(path string) string {
 
 func (c *Change) describeBackup(repository string) {
 	scope := "Only the prepared export is included. Check that it contains everything needed to restore this app."
+	version := "configured app version"
 	if c.Target == server {
 		scope = "This covers Portainer's own data. Back up deployed apps separately."
+		version = "running Portainer version"
 	}
 	c.Impact.Changes = []string{scope, "Source", reviewPath(c.Source), "Encrypt and verify a new restic snapshot in", reviewPath(repository),
 		"Mark the verified backup as latest. Keep earlier backups."}
 	c.Impact.Verification = []string{"Read back the exact encrypted snapshot and verify archive structure and checksum",
-		"Record snapshot, running version, image and archive digest"}
+		"Record the snapshot, " + version + ", image and archive checksum."}
 	c.Impact = c.Impact.WithReview(append(c.Impact.Changes, c.Impact.Downtime, "Keep a separate copy of the repository password.")...)
 }
 
@@ -342,7 +344,11 @@ func (c *Change) describeStaging() {
 	c.Impact.Verification = []string{"Check archive integrity. Compare the snapshot and checksum with the independent receipt before an isolated import."}
 	lines := append(c.Impact.Changes, "Live services and data stay in place. Import separately in isolation.",
 		"Compare the snapshot with your independent receipt before proceeding.")
-	c.Impact = c.Impact.WithReviewChecks(lines, []string{"Check archive integrity and compare its checksum with the receipt."})
+	check := "Stacksmith checks the archive and compares its checksum if a local receipt matches this snapshot."
+	if c.latest {
+		check = "Check archive integrity and compare its checksum with the latest local receipt."
+	}
+	c.Impact = c.Impact.WithReviewChecks(lines, []string{check})
 }
 
 func recent(when, now time.Time) bool { return !when.After(now) && now.Sub(when) < 24*time.Hour }

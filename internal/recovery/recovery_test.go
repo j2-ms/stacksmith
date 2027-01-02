@@ -111,6 +111,11 @@ func TestBackupAndStagingReviews(t *testing.T) {
 		c := Change{Target: tc.target, Source: tc.source}
 		c.Impact.Downtime = "No service restarts"
 		c.describeBackup("/mnt/copies")
+		checks := strings.Join(c.Impact.ReviewChecks(), " ")
+		if strings.Contains(checks, "running Portainer version") != (tc.target == server) ||
+			strings.Contains(checks, "configured app version") != (tc.target != server) {
+			t.Fatal(tc.target, checks)
+		}
 		text := strings.Join(c.Impact.Review(), " ")
 		for _, want := range []string{tc.source, tc.scope, "Encrypt and verify", "/mnt/copies", c.Impact.Downtime, "password"} {
 			if !strings.Contains(text, want) || c.Impact.Result() != nil {
@@ -121,6 +126,10 @@ func TestBackupAndStagingReviews(t *testing.T) {
 	for _, latest := range []bool{true, false} {
 		c := Change{Target: server, Snapshot: strings.Repeat("b", 64), Source: "/mnt/copies", latest: latest}
 		c.describeStaging()
+		checks := strings.Join(c.Impact.ReviewChecks(), " ")
+		if strings.Contains(checks, "latest local receipt") != latest || strings.Contains(checks, "if a local receipt matches this snapshot") == latest {
+			t.Fatal(latest, checks)
+		}
 		text := strings.Join(c.Impact.Review(), " ")
 		for _, want := range []string{c.Snapshot, c.Source, private + "/" + server, "plaintext", "isolation", "independent receipt"} {
 			if !strings.Contains(text, want) || strings.Contains(text, "latest local") != latest || c.Impact.Result() != nil {
