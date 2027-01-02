@@ -25,7 +25,16 @@ func With(ctx context.Context, report func(string)) context.Context {
 // The returned function joins the callback before the next phase or prompt.
 // Verbose mode already identifies these checks as they begin.
 func Wait(ctx context.Context, phase string) func() {
-	if ctx.Value(stepsOnly{}) == nil || ctx.Value(key{}) == nil {
+	if ctx.Value(stepsOnly{}) == nil {
+		return func() {}
+	}
+	return IfSlow(ctx, phase)
+}
+
+// IfSlow also waits in verbose mode. Use it for local checks with no
+// other progress messages, and finish before writing anything else.
+func IfSlow(ctx context.Context, phase string) func() {
+	if ctx.Value(key{}) == nil {
 		return func() {}
 	}
 	done := make(chan struct{})

@@ -111,7 +111,7 @@ func Work(ctx context.Context, id string, all, checkEvidence bool) (WorkReport, 
 	}
 	// Opening a record is itself the requested action. Even in verbose
 	// mode, name it only if the local read takes time.
-	done := progress.Wait(progress.StepsOnly(ctx), phase)
+	done := progress.IfSlow(ctx, phase)
 	var interrupted bool
 	err = state.ReadLocked(func() {
 		h := inspectHistory(ctx, host, id)

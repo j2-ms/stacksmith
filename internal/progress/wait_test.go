@@ -15,6 +15,7 @@ func TestWaitOnlyNamesSlowAttendedPhases(t *testing.T) {
 		ctx, cancel := context.WithCancel(quiet)
 		defer cancel()
 		slow := Wait(quiet, "slow")
+		local := IfSlow(verbose, "local")
 		explained := Wait(verbose, "verbose")
 		pipe := Wait(StepsOnly(t.Context()), "pipe")
 		interrupted := Wait(ctx, "cancelled")
@@ -28,11 +29,16 @@ func TestWaitOnlyNamesSlowAttendedPhases(t *testing.T) {
 		time.Sleep(time.Second)
 		synctest.Wait()
 		slow()
+		local()
 		explained()
 		pipe()
 		interrupted()
-		if len(got) != 1 || <-got != "slow" {
-			t.Fatal("only the slow attended phase should report progress")
+		if len(got) != 2 {
+			t.Fatal("only slow attended phases should report progress")
+		}
+		phases := map[string]bool{<-got: true, <-got: true}
+		if !phases["slow"] || !phases["local"] {
+			t.Fatalf("unexpected phases: %v", phases)
 		}
 	})
 }

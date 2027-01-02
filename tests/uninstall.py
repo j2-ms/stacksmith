@@ -935,6 +935,8 @@ class Uninstall(InstalledHost):
                 self.assertNotIn("--purge", review)
                 term.send("\n")
                 term.finish()
+                progress = " ".join(term.transcript[term.stderr].decode().split())
+                self.assertNotRegex(progress, "Checking outstanding work|Checking the installed CLI|Checking what depends")
                 term.record(f"uninstall, select {scope} and defer" + (" --verbose" if flags else ""), PRIVATE)
             path, = set(PLANS.iterdir()) - before
             request = json.loads(path.read_bytes())["request"]

@@ -78,12 +78,11 @@ func RemovalReadiness(ctx context.Context, human bool) (RemovalReport, error) {
 	}}
 	// A writer may stage work during slow service probes. Take the private
 	// snapshot last, without holding the operation lock during those probes.
-	progress.Report(ctx, "Checking the installed CLI, service dependencies and maintenance")
+	defer progress.IfSlow(ctx, "Checking saved work and what depends on Stacksmith")()
 	_, dependencies := cliupdate.CheckRemoval(ctx)
 	if err := ctx.Err(); err != nil {
 		return report, err
 	}
-	progress.Report(ctx, "Checking saved work and rollout progress")
 	err = state.ReadLocked(func() {
 		h := inspectHistory(ctx, host, "")
 		report.State = h.State

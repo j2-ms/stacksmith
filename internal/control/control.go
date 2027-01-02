@@ -162,9 +162,10 @@ func build(ctx context.Context, now time.Time, r plan.Request, current, version 
 				return p, op, err
 			}
 		} else if r.Action == "uninstall" {
-			progress.Report(ctx, "Checking outstanding work and CLI dependencies")
+			done := progress.IfSlow(ctx, "Checking saved work and what depends on Stacksmith")
 			history, historyErr := checkRetirement(ctx, current, host, r.Reconciled)
 			c, installationErr := cliupdate.PlanRemoval(ctx)
+			done()
 			if err := removalErrors(historyErr, installationErr); err != nil {
 				return p, op, err
 			}

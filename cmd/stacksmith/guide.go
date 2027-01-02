@@ -292,10 +292,6 @@ func (g *guide) perform(o options) error {
 			phase = "Checking for service updates after the backup"
 		case cmd == "upgrade":
 			phase = "Checking managed services for updates"
-		case cmd == "uninstall":
-			if target == "cli" {
-				phase = "Checking what depends on Stacksmith"
-			}
 		case cmd == "join":
 			phase = "Checking the connection to Portainer"
 		case cmd == "maintenance" && target != "update" && target != "update-server":
