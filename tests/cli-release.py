@@ -2731,7 +2731,7 @@ printf 'LoadState=not-found\\nActiveState=inactive\\n'
                 prompt = " ".join(summary.split())
                 self.assertIn("Confirm the outcome of each interruption independently.", prompt)
                 self.assertIn("Type details for the full review.", prompt)
-                self.assertEqual("Checked local dependencies and saved work." in prompt, bool(flags))
+                self.assertNotIn("Checked local dependencies and saved work.", prompt)
                 term.send("details\n")
                 review = term.expect("> ")
                 self.assertIn(digest(live), review.splitlines())

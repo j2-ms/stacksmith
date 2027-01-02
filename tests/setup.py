@@ -1159,6 +1159,9 @@ class Setup(ServerFixture):
             text = " ".join(term.transcript[term.stdout].decode().split())
             self.assertIn("local Agent", text)
             self.assertNotIn("(hidden)", text)
+            progress = " ".join(term.transcript[term.stderr].decode().split())
+            for phase in ("Checking reserved Docker", "Checking DNS for"):
+                self.assertEqual(progress.count(phase), int(bool(flags)), progress)
             record_setup(term, "setup, renew expired combined review with default settings", flags)
         self.assertEqual(before, (CONFIG.read_bytes(), TOKEN.read_bytes()))
         self.assertFalse(any((STATE / "plans").glob("*.used")))
@@ -1187,8 +1190,8 @@ class Setup(ServerFixture):
             text = term.transcript[term.stdout].decode().replace("\r", "")
             self.assertIn("Portainer Server, Agent and Traefik", " ".join(text.split()))
             self.assertIn("No services started", " ".join(text.split()))
-            self.assertEqual("Original plan" in text, bool(flags))
-            self.assertEqual(expired in text, bool(flags))
+            self.assertNotIn("Original plan", text)
+            self.assertNotIn(expired, text)
             self.assertEqual(text.count("> "), 1)
             line, = [line for line in text.splitlines() if "--config" in line]
             offered = shlex.split(line)
@@ -1219,6 +1222,7 @@ class Setup(ServerFixture):
         before = [(p.stat().st_ino, p.read_bytes()) for p in (first, second, TOKEN)]
         with self.terminal(command=("setup", *flags), width=44) as term:
             choices = self.prompt(term, "view NUMBER", "view 1")
+            self.assertNotIn("Combined gives", choices)
             self.assertLess(choices.index(str(second)), choices.index(str(first)))
             self.assertLess(choices.index("00:00:11"), choices.index("00:00:10"))
             self.assertNotIn(first_id, choices)

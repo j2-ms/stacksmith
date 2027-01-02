@@ -8,6 +8,7 @@ import (
 
 	"github.com/j2-ms/stacksmith/internal/base"
 	"github.com/j2-ms/stacksmith/internal/discovery"
+	"github.com/j2-ms/stacksmith/internal/progress"
 )
 
 var errHiddenUnavailable = errors.New("cannot confirm hidden terminal input. Use a private Linux terminal")
@@ -55,7 +56,12 @@ func (g *guide) retrySetup(role string) {
 }
 
 func (g *guide) setupInputs(role string) (*base.Setup, error) {
-	s, err := base.ReadSetup(g.ctx, role)
+	// Build checks the host again after reviewing settings. Report the
+	// individual probes there, and any blocking finding here immediately.
+	ctx := progress.StepsOnly(g.ctx)
+	done := progress.Wait(ctx, "Checking this host before setup")
+	s, err := base.ReadSetup(ctx, role)
+	done()
 	if err != nil {
 		if g.ctx.Err() != nil {
 			return nil, g.ctx.Err()

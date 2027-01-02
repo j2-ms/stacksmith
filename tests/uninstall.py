@@ -912,7 +912,36 @@ class Uninstall(InstalledHost):
             for scope in ("cli", "services", "all"):
                 self.command("uninstall", scope, "--plan", code=0 if scope == allowed else 1)
             self.command(*PURGE, code=1)
+            if allowed:
+                self.choose_and_defer(allowed)
         self.assertFalse((MOCK / "actions").exists())
+
+    def test_choose_all_keeps_the_erasure_decision_separate(self):
+        self.joined_agent()
+        self.choose_and_defer("all")
+
+    def choose_and_defer(self, scope):
+        env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "TERM": "dumb"}
+        word = "remove" if scope == "cli" else "remove " + scope
+        journal = JOURNAL.read_bytes()
+        for flags in ([], ["--verbose"]):
+            before = set(PLANS.iterdir())
+            with Terminal([CLI, "uninstall", *flags], env, 44) as term:
+                choices = term.question()
+                self.assertEqual("--purge" in choices, scope == "all")
+                term.send(scope + "\n")
+                review = term.question()
+                self.assertIn(f"Type {word} to continue.", review)
+                self.assertNotIn("--purge", review)
+                term.send("\n")
+                term.finish()
+                term.record(f"uninstall, select {scope} and defer" + (" --verbose" if flags else ""), PRIVATE)
+            path, = set(PLANS.iterdir()) - before
+            request = json.loads(path.read_bytes())["request"]
+            self.assertEqual((request["action"], request["target"]), ("uninstall", scope))
+            self.assertEqual(JOURNAL.read_bytes(), journal)
+            self.assertTrue(CLI.exists())
+            self.assertFalse((MOCK / "actions").exists())
 
     def test_ordinary_removal_and_return(self):
         self.assertTrue(self.command("uninstall")["localChecksPassed"])
@@ -1025,7 +1054,7 @@ class Uninstall(InstalledHost):
         compact = " ".join(before.split())
         self.assertEqual(compact.count("Preview only."), 1)
         self.assertIn("Erasure is permanent.", compact)
-        self.assertEqual("Checked local dependencies and saved work." in compact, verbose)
+        self.assertNotIn("Checked local dependencies and saved work.", compact)
         self.assertEqual(compact.count("credentials"), 1)
         for visible in ("Portainer Server", "Traefik routing", "accounts, settings and database",
                         "certificates and private keys", "local work history", "independent backups",
@@ -1337,7 +1366,7 @@ class Uninstall(InstalledHost):
             review = " ".join(terminal.question().split())
             self.assertIn("erase " + host, review)
             self.assertIn("settings and credentials", review)
-            self.assertEqual("Checked local dependencies and saved work." in review, bool(flags))
+            self.assertNotIn("Checked local dependencies and saved work.", review)
             self.assertNotIn(str(token), review)
             self.assertIn("/root/stacksmith-removal-", review)
             self.assertNotIn(PRIVATE, review)

@@ -30,6 +30,7 @@ func TestRejectedSelectionsKeepOnlyUsableInputs(t *testing.T) {
 		{"rollout approve:" + snapshot + " --plan --inventory selected.yml", "sudo stacksmith rollout status --inventory selected.yml", snapshot},
 		{"status --host", "--host needs a value.", "--help"},
 		{"--host", "--host needs a value.", "--help"},
+		{"--inventory selected.yml", "stacksmith inventory check --inventory selected.yml", "--help"},
 		{"--coverage", "Use --coverage only with export", "--help"},
 		{"--config /private", "Use --config with init or join.", "--catalog"},
 		{"--catalog /apps", "Use --catalog with catalog", "--config"},

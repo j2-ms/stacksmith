@@ -105,11 +105,13 @@ func Work(ctx context.Context, id string, all, checkEvidence bool) (WorkReport, 
 	if err != nil {
 		return report, err
 	}
-	if id == "" {
-		progress.Report(ctx, "Checking earlier tasks on "+host)
-	} else {
-		progress.Report(ctx, "Reading the saved record on "+host)
+	phase := "Checking earlier tasks on " + host
+	if id != "" {
+		phase = "Reading the saved record on " + host
 	}
+	// Opening a record is itself the requested action. Even in verbose
+	// mode, name it only if the local read takes time.
+	done := progress.Wait(progress.StepsOnly(ctx), phase)
 	var interrupted bool
 	err = state.ReadLocked(func() {
 		h := inspectHistory(ctx, host, id)
@@ -119,6 +121,7 @@ func Work(ctx context.Context, id string, all, checkEvidence bool) (WorkReport, 
 			report.Items[0].checkSource(host)
 		}
 	})
+	done()
 	if err != nil {
 		return WorkReport{SchemaVersion: 1, Host: host, State: "unavailable", Items: []WorkItem{}, Unavailable: []string{stateProblem(err)}}, nil
 	}

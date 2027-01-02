@@ -234,7 +234,7 @@ printf 'LoadState=not-found\\nActiveState=inactive\\n'
             case.assertIn("No recheck or change started.", " ".join(term.transcript[term.stdout].decode().split()))
             progress = " ".join(term.transcript[term.stderr].decode().split())
             for phase in ("Checking earlier tasks on", "Reading the saved record on"):
-                case.assertEqual(progress.count(phase), int(bool(flags)), progress)
+                case.assertNotIn(phase, progress)
         with terminal([live, "work", "removal", *flags], env, width) as term:
             term.finish()
             checks = " ".join(term.transcript[term.stdout].decode().split())
@@ -300,8 +300,8 @@ printf 'LoadState=not-found\\nActiveState=inactive\\n'
         case.assertIn("For a fresh review", output)
         case.assertNotIn("Recheck on", output)
         progress = " ".join(term.transcript[term.stderr].decode().split())
-        case.assertEqual(progress.count("Checking earlier tasks on"), 1, progress)
-        case.assertEqual(progress.count("Reading the saved record on"), 2, progress)
+        case.assertNotIn("Checking earlier tasks on", progress)
+        case.assertNotIn("Reading the saved record on", progress)
     case.assertEqual(before, snapshot())
     for entry in extra:
         (plans / (entry["id"] + ".json")).unlink()

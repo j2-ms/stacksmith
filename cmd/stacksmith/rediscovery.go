@@ -41,8 +41,9 @@ func (g *guide) rediscover(o options) (bool, error) {
 		}
 		return true, err
 	}
-	g.diag.text("Checking saved work and local services.")
+	done := progress.Wait(g.ctx, "Checking saved work and local services")
 	x, err := control.InspectSetup(g.returnContext())
+	done()
 	if err != nil {
 		return true, g.returnProblem(err)
 	}
@@ -60,11 +61,15 @@ func (g *guide) rediscover(o options) (bool, error) {
 	case x.Installed.Target.Host() != "":
 		return true, g.resumeManagement(x.Host, x.Role, x.Installed.Target.Host(), x.Installed.LoginURL, x.Reconnect)
 	case len(x.Pending) > 1:
+		var direct, combined bool
 		for _, item := range x.Pending {
 			if item.Action == "init" {
-				g.p.text("Server gives Portainer direct Docker access. Combined gives that access to a local Agent.")
-				break
+				direct = direct || item.Target == "server"
+				combined = combined || item.Target == "combined"
 			}
+		}
+		if direct && combined {
+			g.p.text("Server gives Portainer direct Docker access. Combined gives that access to a local Agent.")
 		}
 		return true, g.savedResult(g.chooseWork(control.WorkReport{Host: x.Host, Items: x.Pending}))
 	case len(x.Pending) == 1:

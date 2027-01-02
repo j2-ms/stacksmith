@@ -703,7 +703,6 @@ func (p printer) reviewChecks(x plan.Plan) {
 	case r.Action == "prepare":
 		p.text("Checked the app descriptor, Compose file and input template.")
 	case r.Action == "uninstall":
-		p.text("Checked local dependencies and saved work.")
 		if r.Target == "all" || r.Target == "purge" {
 			p.text("CLI to remove")
 			p.raw(cliupdate.InstalledPath)

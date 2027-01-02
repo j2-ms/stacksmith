@@ -659,7 +659,10 @@ func (g *guide) inspectChoice(list control.WorkReport, item control.WorkItem, re
 		return g.offerRecheck(&view, current, len(list.Items) > 1)
 	}
 	p.out = g.p.out
-	p.workReport(detail, true, g.defaults.verbose)
+	// Selecting an old setup is a request for the command to renew it.
+	// Only an explicit "view" or "work ID --verbose" needs the obsolete plan.
+	renew := setupChoice(current) && (current.Status == "expired" || current.Status == "superseded")
+	p.workReport(detail, true, g.defaults.verbose && !renew)
 	_, err = view.WriteTo(g.p.out)
 	return err
 }
