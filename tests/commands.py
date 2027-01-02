@@ -115,6 +115,10 @@ class Commands(HumanCommands):
         for args in [*other, *changes, *(("plan", *c) for c in changes)]:
             with self.subTest(task=args):
                 plain, extra = self.both(*args, "--ascii", codes=(0, 1, 2))
+                if args == ("licenses",):
+                    original = self.run_human(args).stdout
+                    self.assertEqual(plain.stdout, original)
+                    self.assertEqual(extra.stdout, original)
                 for run in (plain, extra):
                     if "licenses" not in args:
                         self.assertTrue((run.stdout + run.stderr).isascii(), self.label(args))
@@ -186,12 +190,23 @@ os.execv(args[0], args)
             self.both("plan", "prepare", "notes", "--catalog", MOCK, *target)
         for target in (("--host", HOSTNAME), ("--fleet",), single, fleet):
             self.both(*target, codes=(0, 2))
+            # These parse as valid destinations. The selected task still
+            # belongs on the original host or the rollout coordinator.
+            for request in (("work",), ("work", ID), ("work", "discard", ID), ("work", "removal"),
+                            *(("rollout", action) for action in ("status", "resume", "next", "start:cedar",
+                                                                 "approve:" + ID, "discard:" + ID))):
+                for run in self.both(*request, *target, codes=(1,)):
+                    self.assertEqual(run.stdout, "")
+                    self.assertIn("original Linux host" if request[0] == "work" else "coordinator", run.stderr)
+                    self.assertNotRegex(run.stderr, r"SSH|approve:|discard:|apply --plan")
             for run in self.both("update", *target, codes=(1,)):
                 self.assertIn("No remote update started.", run.stderr)
                 scope = target if "--inventory" in target else (*target, "--inventory", "fleet.yml")
                 self.assertIn("stacksmith plan update " + " ".join(map(str, scope)), run.stderr)
             if "--inventory" not in target:
-                self.both("status", *target, codes=(0, 2))
+                for task in ("status", "discover", "doctor", "verify", "brief", "export"):
+                    self.both(task, *target, codes=(0, 2))
+                self.both("export", "--coverage", *target, codes=(0, 2))
         for args in (("catalog", "list"), ("catalog", "search", "notes"), ("secrets", "list", "notes")):
             self.both(*args, "--host", HOSTNAME)
             for roots in ((), ("--catalog", MOCK)):
