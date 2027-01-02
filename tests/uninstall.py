@@ -372,11 +372,14 @@ class Uninstall(InstalledHost):
             self.assertEqual(error["code"], "operation.failed")
             self.assertIn(reason, error["message"])
             self.assertNotIn(lookup, error["message"])
-        plain = self.run_cli("uninstall", "all", "--plan", code=1)
-        self.assertEqual(plain.stdout, "")
-        self.assertIn("This request removed nothing.", plain.stderr)
-        self.assertIn("sudo stacksmith work " + lookup, plain.stderr.splitlines())
-        self.assertNotIn("apply --plan", plain.stderr)
+            for flags in ((), ("--verbose",)):
+                result = self.run_cli(*args, *flags, code=1)
+                self.assertEqual(result.stdout, "")
+                self.assertIn("This request removed nothing.", result.stderr)
+                self.assertIn("sudo stacksmith work " + lookup, result.stderr.splitlines())
+                self.assertNotIn("apply --plan", result.stderr)
+                task = " ".join((*args, *flags)) + ", filter blocked, " + reason
+                record_session(task, "pipe", result.returncode, result.stdout, result.stderr, PRIVATE)
         self.assertTrue(CLI.exists() and all(p.exists() for p in units))
         self.assertFalse((MOCK / "actions").exists())
         self.assertEqual({p: p.read_bytes() for p in PLANS.glob("*")}, originals)
@@ -402,6 +405,7 @@ class Uninstall(InstalledHost):
                     self.assertIn("sudo stacksmith work " + identifier, error.splitlines())
                     self.assertNotIn(PRIVATE, error)
                     self.assertNotIn("apply --plan", error)
+                    terminal.record("uninstall all, reused filter" + (" --verbose" if flags else ""), PRIVATE)
         self.assertFalse((MOCK / "actions").exists())
 
     def test_no_installation_record_and_incomplete_filter(self):
@@ -437,19 +441,21 @@ class Uninstall(InstalledHost):
         # Return after saving the review off-host. Recheck that exact ID
         # and decline erasure before making a separate explicit decision.
         env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "TERM": "dumb", "LANG": "C.UTF-8"}
-        with Terminal([CLI, "resume", "--verbose"], env, 44) as terminal:
-            choices = terminal.question()
-            self.assertNotIn(review["id"], choices)
-            self.assertNotIn(ordinary["id"], choices)
-            terminal.send("view 1\n")
-            self.assertIn(review["id"], terminal.question())
-            terminal.send("1\n")
-            decision = terminal.question()
-            self.assertIn("erase " + review["host"], decision)
-            self.assertNotIn(PRIVATE, decision)
-            terminal.send("\n")
-            terminal.finish()
-        self.assertFalse((MOCK / "actions").exists())
+        for flags in ((), ("--verbose",)):
+            with Terminal([CLI, "resume", *flags], env, 44) as terminal:
+                choices = terminal.question()
+                self.assertNotIn(review["id"], choices)
+                self.assertNotIn(ordinary["id"], choices)
+                terminal.send("view 1\n")
+                self.assertIn(review["id"], terminal.question())
+                terminal.send("1\n")
+                decision = terminal.question()
+                self.assertIn("erase " + review["host"], decision)
+                self.assertNotIn(PRIVATE, decision)
+                terminal.send("\n")
+                terminal.finish()
+                terminal.record("resume, decline erasure" + (" --verbose" if flags else ""), PRIVATE)
+            self.assertFalse((MOCK / "actions").exists() or (PLANS / (review["id"] + ".used")).exists())
         result = self.command("apply", "--plan", review["id"], "--erase", review["host"])
         self.assertEqual(result["retirement"]["setupId"], setup_id)
         self.assertEqual([v["name"] for v in result["retirement"]["volumes"]], VOLUMES)
@@ -576,6 +582,12 @@ class Uninstall(InstalledHost):
         self.assertTrue(CLI.exists() and JOURNAL.exists() and (CORE / ".env").exists())
 
     def test_late_caller_after_erasure_preserves_confirmed_losses(self):
+        self.check_late_caller_after_erasure()
+
+    def test_verbose_late_caller_after_erasure_preserves_confirmed_losses(self):
+        self.check_late_caller_after_erasure("--verbose")
+
+    def check_late_caller_after_erasure(self, *flags):
         self.installed_server()
         job = Path("/etc/cron.d/fixture-purge")
         job.parent.mkdir(exist_ok=True)
@@ -586,7 +598,7 @@ class Uninstall(InstalledHost):
         })
         review = self.command(*PURGE)
         args = ("apply", "--plan", review["id"], "--erase", review["host"])
-        failure = self.run_cli(*args, code=1)
+        failure = self.run_cli(*args, *flags, code=1)
         self.assertFalse(failure.stdout)
         receipt = self.removal_record(review["id"], "receipt")
         self.assertEqual(receipt["status"], "failed")
@@ -599,19 +611,25 @@ class Uninstall(InstalledHost):
         self.assertFalse((CORE / ".env").exists())
         self.assertTrue(CLI.exists() and JOURNAL.exists())
         self.assertEqual(json.loads(JOURNAL.read_text().splitlines()[-1])["status"], "failed")
-        record_session("purge stopped before CLI removal after data loss", "pipe", failure.returncode,
-                       failure.stdout, failure.stderr, PRIVATE)
+        task = "purge stopped before CLI removal after data loss" + (" --verbose" if flags else "")
+        record_session(task, "pipe", failure.returncode, failure.stdout, failure.stderr, PRIVATE)
         actions = (MOCK / "actions").read_bytes()
         self.command(*args, code=1)
         self.assertEqual((MOCK / "actions").read_bytes(), actions)
 
     def test_unconfirmed_second_volume_erasure_preserves_settings_and_evidence(self):
+        self.check_unconfirmed_second_volume()
+
+    def test_verbose_unconfirmed_second_volume_erasure_preserves_settings_and_evidence(self):
+        self.check_unconfirmed_second_volume("--verbose")
+
+    def check_unconfirmed_second_volume(self, *flags):
         _, _, data = self.installed_server()
         review = self.command(*PURGE)
         # Simulate a successful Docker exit with the volume still listed.
         self.respond("docker", {"volume rm " + data["Name"]: "echo unconfirmed >> actions"})
         args = ("apply", "--plan", review["id"], "--erase", review["host"])
-        failure = self.run_cli(*args, code=1)
+        failure = self.run_cli(*args, *flags, code=1)
         self.assertFalse(failure.stdout)
         self.assertIn("Confirmed erasure of " + VOLUMES[0], " ".join(failure.stderr.split()))
         self.assertIn("Could not confirm erasure of " + data["Name"], " ".join(failure.stderr.split()))
@@ -621,7 +639,8 @@ class Uninstall(InstalledHost):
         partial = self.removal_record(review["id"], "receipt")
         self.assertEqual(partial["status"], "failed")
         self.assertIn("Confirmed erasure of " + VOLUMES[0], partial["detail"])
-        record_session("purge, partial erasure", "pipe", failure.returncode, failure.stdout, failure.stderr, PRIVATE)
+        task = "purge, partial erasure" + (" --verbose" if flags else "")
+        record_session(task, "pipe", failure.returncode, failure.stdout, failure.stderr, PRIVATE)
         actions = (MOCK / "actions").read_text().splitlines()
         self.assertEqual(actions[-2:], ["erase " + VOLUMES[0], "unconfirmed"])
         self.assertEqual((MOCK / "volumes").read_text().split(), [data["Name"]])
@@ -654,11 +673,14 @@ class Uninstall(InstalledHost):
         self.assertTrue(CLI.exists())
         for path, before in originals.items():
             self.assertEqual((path.stat().st_ino, path.read_bytes()), before)
-        with Terminal([CLI, "setup"], {"PATH": "/usr/local/bin:/usr/bin:/bin", "TERM": "dumb"}, 44) as terminal:
-            terminal.finish()
-            result = " ".join(terminal.transcript[terminal.stdout].decode().split())
-            self.assertIn("intentional service retirement", result)
-            self.assertNotIn(PRIVATE, result)
+        env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "TERM": "dumb"}
+        for flags in ((), ("--verbose",)):
+            with Terminal([CLI, "setup", *flags], env, 44) as terminal:
+                terminal.finish()
+                result = " ".join(terminal.transcript[terminal.stdout].decode().split())
+                self.assertIn("intentional service retirement", result)
+                self.assertNotIn(PRIVATE, result)
+                terminal.record("setup, after Agent retirement" + (" --verbose" if flags else ""), PRIVATE)
         review = self.command(*PURGE)
         self.assertIn(str(ROOT / "agent-secret"), review["impact"]["changes"])
         result = self.command("apply", "--plan", review["id"], "--erase", review["host"])
@@ -824,19 +846,78 @@ class Uninstall(InstalledHost):
         self.command("apply", "--plan", all_services["id"], code=1)
         self.assertTrue(CLI.exists())
 
+    def test_retire_agent_then_cli(self):
+        self.check_retained_settings(("services", "cli"))
+
+    def test_verbose_retire_agent_then_cli(self):
+        self.check_retained_settings(("services", "cli"), "--verbose")
+
+    def test_retire_agent_and_cli_together(self):
+        self.check_retained_settings(("all",))
+
+    def test_verbose_retire_agent_and_cli_together(self):
+        self.check_retained_settings(("all",), "--verbose")
+
+    def check_retained_settings(self, scopes, *flags):
+        self.joined_agent()
+        originals = {p: (p.stat().st_ino, p.read_bytes()) for p in ROOT.iterdir()}
+        env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "TERM": "dumb"}
+        decisions = {
+            "services": ("remove services", "Removed the reviewed services. The CLI remains."),
+            "cli": ("remove", "Removed the CLI only."),
+            "all": ("remove all", "Removed the reviewed services and CLI."),
+        }
+        ids = []
+        for scope in scopes:
+            word, result = decisions[scope]
+            before = JOURNAL.read_bytes()
+            with Terminal([CLI, "uninstall", scope, *flags], env, 44) as term:
+                review = term.question()
+                self.assertIn(f"Type {word} to continue.", review)
+                self.assertIn("settings, credentials, volumes and history", review.lower())
+                if scope != "cli":
+                    self.assertIn("Portainer Agent", review)
+                    self.assertFalse((MOCK / "actions").exists())
+                self.assertTrue(CLI.exists())
+                self.assertEqual(JOURNAL.read_bytes(), before)
+                term.send(word + "\n")
+                term.finish()
+                term.record(f"uninstall {scope}, retain Agent settings" + (" --verbose" if flags else ""), PRIVATE)
+                text = " ".join(term.transcript[term.stdout].decode().split())
+                self.assertIn(result, text)
+                self.assertEqual("Removal ID" in text, bool(flags))
+            self.assertEqual(CLI.exists(), scope == "services")
+            self.assertEqual((MOCK / "actions").read_text().splitlines(),
+                             ["stop portainer_agent", "remove portainer_agent", "network"])
+            for path, original in originals.items():
+                self.assertTrue((path.stat().st_ino, path.read_bytes()) == original, path)
+            after = JOURNAL.read_bytes()
+            self.assertTrue(after.startswith(before))
+            started, receipt = map(json.loads, after[len(before):].splitlines())
+            self.assertEqual((started["status"], receipt["status"]), ("started", "applied"))
+            self.assertEqual((receipt["id"], receipt["target"]), (started["id"], scope))
+            self.assertEqual(receipt["id"] in text, bool(flags))
+            ids.append(receipt["id"])
+        self.reinstall()
+        for key in ids:
+            self.assertEqual(self.command("work", key)["items"][0]["status"], "applied")
+
     def check_purge_conversation(self, width, color=False, verbose=False, pipe=False):
+        # Each test starts with a fresh Server. Comparing modes must never
+        # reuse an erasure approval or inspect an already removed installation.
         setup_id, units, _ = self.installed_server()
         env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "TERM": "xterm-256color", "LANG": "C.UTF-8"}
         if not color:
             env["NO_COLOR"] = ""
+        flags = ["--verbose"] if verbose else []
+        suffix = " verbose" if verbose else ""
 
         def run(*args):
-            flags = ["--verbose"] if verbose else []
+            task = "purge " + ("preview" if args == PURGE else "apply")
             if pipe:
                 response = self.run_cli(*args, *flags)
                 self.assertFalse(response.stderr)
-                record_session("purge " + ("preview" if args == PURGE else "apply"), "pipe",
-                               response.returncode, response.stdout, response.stderr, PRIVATE)
+                record_session(task + suffix, "pipe", response.returncode, response.stdout, response.stderr, PRIVATE)
                 return response.stdout, ""
             with Terminal([CLI, *args, *flags], env, width) as terminal:
                 terminal.finish()
@@ -844,8 +925,7 @@ class Uninstall(InstalledHost):
                 self.assertEqual("\x1b[" in out, color)
                 self.assertNotIn("> ", out)
                 self.assertNotIn(PRIVATE, out + err)
-                terminal.record("purge " + ("preview" if args == PURGE else "apply")
-                                + (" color" if color else " plain") + (" verbose" if verbose else ""), PRIVATE)
+                terminal.record(task + (" color" if color else " plain") + suffix, PRIVATE)
                 return tuple(re.sub(r"\x1b\[[0-9;]*m", "", s) for s in (out, err))
 
         before, _ = run(*PURGE)
@@ -855,6 +935,7 @@ class Uninstall(InstalledHost):
         compact = " ".join(before.split())
         self.assertEqual(compact.count("Preview only."), 1)
         self.assertIn("Erasure is permanent.", compact)
+        self.assertEqual("Checked local dependencies and saved work." in compact, verbose)
         self.assertEqual(compact.count("credentials"), 1)
         for visible in ("Portainer Server", "Traefik routing", "accounts, settings and database",
                         "certificates and private keys", "local work history", "independent backups",
@@ -883,6 +964,9 @@ class Uninstall(InstalledHost):
         self.assertIn("Removed Stacksmith and erased the reviewed local data.", " ".join(after.split()))
         self.assertEqual(after.count("Removed Stacksmith"), 1)
         self.assertIn(str(directory / "receipt.json"), after.splitlines())
+        self.assertEqual("Erased volumes" in after, verbose)
+        for name in VOLUMES:
+            self.assertEqual(name in after.splitlines(), verbose)
         self.assertNotIn(key, after + phases)
         self.assertNotIn("applied", after)
         self.assertNotIn("stacksmith work", after)
@@ -899,6 +983,12 @@ class Uninstall(InstalledHost):
             self.assertIn("Erasing the reviewed data", phases)
 
     def test_published_purge_conversation(self):
+        self.check_published_purge()
+
+    def test_verbose_published_purge_conversation(self):
+        self.check_published_purge("--verbose")
+
+    def check_published_purge(self, *flags):
         # Retain the complete earlier experience on the same fake Server,
         # including progress on stderr. Only the installed client changes.
         setup, _, _ = self.installed_server()
@@ -906,18 +996,19 @@ class Uninstall(InstalledHost):
         shutil.copyfile("/fixture/stacksmith-v0.7.1", CLI)
         self.assertEqual(self.command("--version")["version"], "v0.7.1")
         env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "TERM": "dumb"}
-        with Terminal([CLI, *PURGE], env, 44) as term:
+        suffix = " --verbose" if flags else ""
+        with Terminal([CLI, *PURGE, *flags], env, 44) as term:
             term.finish()
-            term.record("published v0.7.1 purge preview", PRIVATE)
+            term.record("published v0.7.1 purge preview" + suffix, PRIVATE)
             preview = term.transcript[term.stdout].decode()
             self.assertFalse((MOCK / "actions").exists())
             saved, = [p for p in PLANS.glob("*.json") if p.stem != setup]
             review = json.loads(saved.read_bytes())
             self.assertEqual(review["host"], socket.gethostname())
             self.assertIn("apply --plan " + saved.stem + " --erase " + review["host"], preview)
-        with Terminal([CLI, "apply", "--plan", saved.stem, "--erase", review["host"]], env, 44) as term:
+        with Terminal([CLI, "apply", "--plan", saved.stem, "--erase", review["host"], *flags], env, 44) as term:
             term.finish()
-            term.record("published v0.7.1 purge apply", PRIVATE)
+            term.record("published v0.7.1 purge apply" + suffix, PRIVATE)
             self.assertIn(saved.stem, term.transcript[term.stdout].decode())
         self.assertFalse(CLI.exists() or JOURNAL.exists())
 
@@ -936,8 +1027,20 @@ class Uninstall(InstalledHost):
     def test_purge_conversation_verbose(self):
         self.check_purge_conversation(44, verbose=True)
 
+    def test_purge_conversation_verbose_narrow_color(self):
+        self.check_purge_conversation(44, color=True, verbose=True)
+
+    def test_purge_conversation_verbose_ordinary(self):
+        self.check_purge_conversation(80, verbose=True)
+
+    def test_purge_conversation_verbose_ordinary_color(self):
+        self.check_purge_conversation(80, color=True, verbose=True)
+
     def test_purge_conversation_pipe(self):
         self.check_purge_conversation(80, pipe=True)
+
+    def test_purge_conversation_verbose_pipe(self):
+        self.check_purge_conversation(80, verbose=True, pipe=True)
 
     def test_discard_closes_only_the_review_and_preserves_private_evidence(self):
         self.joined_agent()
@@ -994,11 +1097,18 @@ class Uninstall(InstalledHost):
         self.assertEqual(self.command(*args)["status"], "applied")
 
     def test_interrupted_purge_has_independent_evidence_and_no_replay(self):
+        self.check_interrupted_purge()
+
+    def test_verbose_interrupted_purge_has_independent_evidence_and_no_replay(self):
+        self.check_interrupted_purge("--verbose")
+
+    def check_interrupted_purge(self, *flags):
         self.joined_agent()
         env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "TERM": "dumb"}
-        with Terminal([CLI, *PURGE], env, 44) as term:
+        suffix = " --verbose" if flags else ""
+        with Terminal([CLI, *PURGE, *flags], env, 44) as term:
             term.finish()
-            term.record("Agent erasure preview before disconnect", PRIVATE)
+            term.record("Agent erasure preview before disconnect" + suffix, PRIVATE)
             preview = term.transcript[term.stdout].decode()
             self.assertIn("Agent registration and shared access with the Portainer administrator", " ".join(preview.split()))
             command = preview.splitlines()[-1]
@@ -1007,7 +1117,7 @@ class Uninstall(InstalledHost):
         key = args[2]
         self.assertIn("review.json", preview)
         self.respond("docker", {"container rm " + AGENT_ID: "touch removing; exec sleep 30"})
-        with Terminal([CLI, *args], env, 44) as term:
+        with Terminal([CLI, *args, *flags], env, 44) as term:
             deadline = time.monotonic() + 10
             while not (MOCK / "removing").exists() and time.monotonic() < deadline:
                 time.sleep(0.02)
@@ -1015,7 +1125,7 @@ class Uninstall(InstalledHost):
             self.assertEqual(self.removal_record(key, "started")["status"], "started")
             term.process.send_signal(signal.SIGHUP)
             term.finish(1)
-            term.record("purge interrupted after stop", PRIVATE)
+            term.record("purge interrupted after stop" + suffix, PRIVATE)
             text = " ".join(term.transcript[term.stderr].decode().split())
             self.assertIn("Could not confirm removal of portainer_agent", text)
             self.assertIn("The container stopped.", text)
@@ -1029,15 +1139,28 @@ class Uninstall(InstalledHost):
         self.command(*args, code=1)
         self.assertEqual((MOCK / "actions").read_text().splitlines(), ["stop portainer_agent"])
 
-    def check_lost_removal_record(self, filename):
+    def check_lost_removal_record(self, filename, *, human=None):
         self.joined_agent()
         review = self.command(*PURGE)
         key = review["id"]
         path = Path("/root/stacksmith-removal-" + key[:16]) / filename
         self.respond("docker", {"network rm " + NETWORK_ID:
                                 f"test ! -s consumers; : > '{path}'; : > networks; echo network >> actions"})
-        result = self.command("apply", "--plan", key, "--erase", review["host"], code=1)
-        self.assertIn("Stopped before clearing local history", result["error"]["message"])
+        args = ("apply", "--plan", key, "--erase", review["host"])
+        if human is None:
+            result = self.command(*args, code=1)
+            self.assertIn("Stopped before clearing local history", result["error"]["message"])
+        else:
+            result = self.run_cli(*args, *human, code=1)
+            self.assertEqual(result.stdout, "")
+            message = " ".join(result.stderr.split())
+            self.assertIn("Stopped before clearing local history", message)
+            self.assertIn("Do not replay", message)
+            self.assertIn(str(path.parent), result.stderr.splitlines())
+            self.assertIn("ls -ld " + str(CLI), result.stderr.splitlines())
+            self.assertNotRegex(result.stderr, "stacksmith work|apply --plan")
+            task = "purge, lost " + filename + (" --verbose" if human else "")
+            record_session(task, "pipe", result.returncode, result.stdout, result.stderr, PRIVATE)
         self.assertFalse(CLI.exists())
         self.assertTrue((PLANS / (key + ".used")).exists())
         self.assertEqual(json.loads(JOURNAL.read_text().splitlines()[-1])["status"], "failed")
@@ -1049,28 +1172,82 @@ class Uninstall(InstalledHost):
     def test_erasure_start_lost_during_removal_preserves_history(self):
         self.check_lost_removal_record("started.json")
 
+    def test_lost_erasure_inventory_after_cli_removal(self):
+        self.check_lost_removal_record("review.json", human=())
+
+    def test_verbose_lost_erasure_inventory_after_cli_removal(self):
+        self.check_lost_removal_record("review.json", human=("--verbose",))
+
+    def test_lost_erasure_start_after_cli_removal(self):
+        self.check_lost_removal_record("started.json", human=())
+
+    def test_verbose_lost_erasure_start_after_cli_removal(self):
+        self.check_lost_removal_record("started.json", human=("--verbose",))
+
+    def test_confirm_erasure_at_the_terminal(self):
+        self.check_terminal_erasure()
+
+    def test_verbose_confirm_erasure_at_the_terminal(self):
+        self.check_terminal_erasure("--verbose")
+
+    def check_terminal_erasure(self, *flags):
+        setup = self.joined_agent()
+        host = socket.gethostname()
+        env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "TERM": "dumb"}
+        with Terminal([CLI, "uninstall", "all", "--purge", *flags], env, 44) as term:
+            review = term.question()
+            self.assertIn("Permanent removal. No undo.", review)
+            self.assertIn(f"Type erase {host} to continue.", review)
+            self.assertNotIn("apply --plan", review)
+            key, = [p.stem for p in PLANS.glob("*.json") if p.stem != setup]
+            directory = Path("/root/stacksmith-removal-" + key[:16])
+            self.assertIn(str(directory / "review.json"), review)
+            self.assertEqual(self.removal_record(key)["resources"]["setupId"], setup)
+            self.assertFalse((MOCK / "actions").exists() or (directory / "started.json").exists())
+            term.send("erase " + host + "\n")
+            term.finish()
+            term.record("uninstall all --purge, confirm host" + (" --verbose" if flags else ""), PRIVATE)
+            result = term.transcript[term.stdout].decode()
+            self.assertIn("Removed Stacksmith and erased the reviewed local data.", " ".join(result.split()))
+            self.assertIn(str(directory / "receipt.json"), result.splitlines())
+        self.assertFalse(CLI.exists() or JOURNAL.exists() or (ROOT / "agent-secret").exists())
+        self.assertEqual(self.removal_record(key, "started")["status"], "started")
+        self.assertEqual(self.removal_record(key, "receipt")["status"], "applied")
+        self.assertEqual((MOCK / "actions").read_text().splitlines(),
+                         ["stop portainer_agent", "remove portainer_agent", "network"])
+
     def test_purge_is_exact_and_separate(self):
+        self.check_exact_erasure_decision()
+
+    def test_verbose_purge_is_exact_and_separate(self):
+        self.check_exact_erasure_decision("--verbose")
+
+    def check_exact_erasure_decision(self, *flags):
         self.write_inputs()
         host = socket.gethostname()
         token = ROOT / "cloudflare-token"
         env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "TERM": "dumb", "LANG": "C.UTF-8"}
-        with Terminal([CLI, "uninstall"], env, 40) as terminal:
+        suffix = " --verbose" if flags else ""
+        with Terminal([CLI, "uninstall", *flags], env, 40) as terminal:
             self.assertIn("services", terminal.question())
             terminal.send("\n")
             terminal.finish()
+            terminal.record("uninstall, keep everything" + suffix, PRIVATE)
         self.assertFalse(STATE.exists())
-        with Terminal([CLI, "uninstall", "all", "--purge"], env, 40) as terminal:
+        with Terminal([CLI, "uninstall", "all", "--purge", *flags], env, 40) as terminal:
             review = " ".join(terminal.question().split())
             self.assertIn("erase " + host, review)
             self.assertIn("settings and credentials", review)
+            self.assertEqual("Checked local dependencies and saved work." in review, bool(flags))
             self.assertNotIn(str(token), review)
             self.assertIn("/root/stacksmith-removal-", review)
             self.assertNotIn(PRIVATE, review)
             self.assertNotIn("apply --plan", review)
             terminal.send("yes\n")
-            terminal.question()
+            self.assertIn("erase " + host, terminal.question())
             terminal.send("\n")
             terminal.finish()
+            terminal.record("uninstall all --purge, incorrect confirmation and defer" + suffix, PRIVATE)
         self.assertFalse(JOURNAL.exists())
         self.assertTrue(CLI.exists() and token.exists())
         draft, = PLANS.glob("*.json")

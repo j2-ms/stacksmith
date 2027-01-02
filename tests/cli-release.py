@@ -2703,7 +2703,7 @@ printf 'LoadState=not-found\\nActiveState=inactive\\n'
         journal = state / "operations.jsonl"
         before = journal.read_bytes()
         for flags in ((), ("--verbose",)):
-            for prefix, suffix in ((("plan",), ()), ((), ("--plan",))):
+            for prefix, suffix in (((), ()), (("plan",), ()), ((), ("--plan",))):
                 out, err = self.update_output(*prefix, "uninstall", "cli", "--reconciled", interrupted,
                                               *suffix, *flags, pipe=True)
                 self.assertFalse(err)
