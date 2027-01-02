@@ -2,6 +2,7 @@
 
 import fcntl
 import hashlib
+from itertools import product
 import json
 import os
 from pathlib import Path
@@ -23,33 +24,60 @@ def run(case):
     def snapshot():
         installed = live.lstat()
         files = {live: (installed.st_ino, installed.st_mode, installed.st_ctime_ns, installed.st_size)}
-        for root in (state, maintenance):
+        for root in (state, maintenance, Path("/api/requests")):
             if not root.exists():
                 continue
             for path in (root, *root.rglob("*")):
                 info = path.lstat()
                 files[path] = (info.st_ino, info.st_mode, info.st_uid, info.st_gid, info.st_mtime_ns,
-                               path.read_bytes() if path.is_file() and not path.is_symlink() else None)
+                               hashlib.sha256(path.read_bytes()).digest()
+                               if path.is_file() and not path.is_symlink() else None)
         return files
+
+    def work(*args, code=0):
+        p = subprocess.run([live, "work", *args], capture_output=True, text=True,
+                           stdin=subprocess.DEVNULL, timeout=15)
+        if any(value in p.stdout + p.stderr for value in ("private-fixture", "example.invalid")):
+            case.fail("private fixture value in saved work output")
+        case.assertEqual(p.returncode, code, p)
+        case.assertNotRegex(p.stdout + p.stderr, r"\x1b|(?m:^> )|\[y/N\]")
+        if "--json" in args:
+            case.assertEqual(p.stderr, "")
+            data = json.loads(p.stdout)
+            case.assertEqual(data["schemaVersion"], 1)
+            if code == 1:
+                case.assertEqual(data["error"]["code"], "operation.failed")
+            return data
+        case.assertEqual(p.stdout if code == 1 else p.stderr, "")
+        text = p.stderr if code == 1 else p.stdout
+        case.assertTrue(text.strip())
+        case.assertNotIn("apply --plan", text)
+        return text
 
     def read(*args, code=0):
         before = snapshot()
-        results = []
-        for mode in (["--json"], []):
-            def once():
-                p = subprocess.run([live, *mode, "work", *args], capture_output=True, text=True,
-                                   stdin=subprocess.DEVNULL, timeout=15)
-                case.assertEqual((p.returncode, p.stderr), (code, ""), p)
-                case.assertNotIn("private-fixture", p.stdout)
-                case.assertNotIn("\x1b", p.stdout)
-                return p.stdout
-            output = once()
-            case.assertEqual(output, once())
-            results.append(output)
+        data = work(*args, "--json", code=code)
+        case.assertEqual(data, work(*args, "--json", "--verbose", code=code))
+        text = work(*args, code=code)
+        case.assertEqual(text, work(*args, code=code))
+        full = work(*args, "--verbose", code=code)
         case.assertEqual(before, snapshot())
-        data = json.loads(results[0])
-        case.assertEqual(data["schemaVersion"], 1)
-        return data, results[1]
+        if code == 1 or args == ("removal",) or not data["items"]:
+            case.assertEqual(text, full)
+        elif args:
+            item, = data["items"]
+            active = item["status"] == "unused"
+            for verbose, report in ((False, text), (True, full)):
+                outcome, proposal, _ = report.partition("Original plan")
+                case.assertIn(item["status"], outcome)
+                case.assertEqual(bool(proposal), active or verbose)
+                case.assertEqual("work discard" in report, active)
+                case.assertEqual("stacksmith resume" in report, active)
+                if item["status"] in ("failed", "uncertain"):
+                    case.assertIn("Do not replay", " ".join(outcome.split()))
+                    case.assertIn("sudo stacksmith-recover", outcome.splitlines())
+                    case.assertNotIn("stacksmith doctor", report)
+        return data, text
 
     def private(path, contents):
         path.write_text(contents)
@@ -108,9 +136,7 @@ test -e /var/lib/stacksmith/rollout.json || echo '{"schemaVersion":1,"status":"a
 printf 'LoadState=not-found\\nActiveState=inactive\\n'
 """)
         systemctl.chmod(0o755)
-        p = subprocess.run([live, "--json", "work", "removal"], capture_output=True, text=True, timeout=15)
-        case.assertEqual((p.returncode, p.stderr), (2, ""), p)
-        case.assertIn("unfinished rollout", " ".join(json.loads(p.stdout)["blockers"]))
+        case.assertIn("unfinished rollout", " ".join(work("removal", "--json", code=2)["blockers"]))
         checks, text = read("removal", code=2)
         case.assertNotIn("servicesBlocked", checks)
         case.assertIn("rollout status", " ".join(text.split()))
@@ -139,9 +165,11 @@ printf 'LoadState=not-found\\nActiveState=inactive\\n'
     case.assertIn("Apply rechecks the host, executable and inputs", " ".join(text.split()))
     case.assertIn("sudo stacksmith work discard " + original, text)
     case.assertIn("stacksmith resume", text)
-    case.assertNotIn("apply --plan", text)
     case.assertNotIn("Decision", text)
     missing = "b" * 64
+    failure, text = read(missing, code=1)
+    case.assertIn("no record", failure["error"]["message"])
+    case.assertNotIn(missing, text)
     case.assertNotIn(missing, case.cli("apply", "--plan", missing, ok=False)["error"]["message"])
 
     # A moved state directory is indistinguishable from a fresh host at
@@ -175,11 +203,13 @@ printf 'LoadState=not-found\\nActiveState=inactive\\n'
         term.send("\n")
         term.finish()
         case.assertNotIn(b"Single-use plan ID", term.transcript[term.stdout])
-    for width in (20, 44, 80):
-        with terminal([live, "resume"], env, width) as term:
-            case.assertNotIn(original, term.expect("> "))
+    for width, flags in product((20, 44, 80), ((), ("--verbose",))):
+        with terminal([live, "resume", *flags], env, width) as term:
+            choices = term.question()
+            case.assertIn("Ready to review", choices)
+            case.assertNotIn(original, choices)
             term.send("1\nyes\n")
-            review = " ".join(term.expect("> ").split())
+            review = term.question()
             case.assertIn("Type details for the saved review.", review)
             case.assertIn(saved["request"]["tag"], review)
             case.assertIn("release and signatures from GitHub", review)
@@ -190,8 +220,8 @@ printf 'LoadState=not-found\\nActiveState=inactive\\n'
             case.assertNotIn("Single-use plan ID", review)
             # The queued yes after either answer must never start a recheck.
             term.send("details\nyes\n")
-            detail = " ".join(term.expect("> ").split())
-            case.assertIn("Original plan", detail)
+            detail = term.question()
+            case.assertEqual(detail.count("Original plan"), 1)
             case.assertNotIn("Type details for the saved review.", detail)
             case.assertIn(original, detail)
             case.assertNotIn("Approval expiry", detail)
@@ -201,7 +231,10 @@ printf 'LoadState=not-found\\nActiveState=inactive\\n'
             term.send("\n")
             term.finish()
             case.assertIn("No recheck or change started.", " ".join(term.transcript[term.stdout].decode().split()))
-        with terminal([live, "work", "removal"], env, width) as term:
+            progress = " ".join(term.transcript[term.stderr].decode().split())
+            for phase in ("Checking earlier tasks on", "Reading the saved record on"):
+                case.assertEqual(progress.count(phase), int(bool(flags)), progress)
+        with terminal([live, "work", "removal", *flags], env, width) as term:
             term.finish()
             checks = " ".join(term.transcript[term.stdout].decode().split())
             case.assertIn("No local blockers", checks)
@@ -224,6 +257,18 @@ printf 'LoadState=not-found\\nActiveState=inactive\\n'
     expired = expired_plan(1)
     extra = [expired_plan(day) for day in range(2, 12)]
     before = snapshot()
+    recent = work("--json")
+    expanded = work("--json", "--verbose")
+    case.assertEqual(len(expanded["items"]), 12)
+    case.assertEqual(expanded["items"][-1]["id"], expired["id"])
+    case.assertNotIn("omitted", expanded)
+    case.assertEqual(recent, dict(expanded, items=expanded["items"][:-1], omitted=1))
+    case.assertEqual(recent["items"][0]["id"], original)
+    text, full = work(), work("--verbose")
+    case.assertIn("1 older record omitted.", text)
+    case.assertNotIn(expired["id"], text)
+    case.assertIn(expired["id"], full.splitlines())
+    case.assertNotIn("older record omitted", full)
     with terminal([live, "resume"], env, 80) as term:
         summary = term.expect("> ")
         case.assertNotIn(original, summary)
@@ -261,7 +306,7 @@ printf 'LoadState=not-found\\nActiveState=inactive\\n'
         (plans / (entry["id"] + ".json")).unlink()
     detail, text = read(expired["id"])
     case.assertEqual(detail["items"][0]["status"], "expired")
-    case.assertNotIn("apply --plan", text)
+    case.assertIn("For a fresh review", text)
     # A lost session may be older than the approval window. Preserve the
     # warning about earlier attempts even when only one record survived.
     prior = dict(schemaVersion=1, id=expired["id"], host=expired["host"],
@@ -326,42 +371,47 @@ printf 'LoadState=not-found\\nActiveState=inactive\\n'
     unused = case.plan()
     with (state / "lock").open("rb") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        case.cli("work", "discard", unused, ok=False)
+        read("discard", unused, code=1)
     case.assertEqual(read(unused)[0]["items"][0]["status"], "unused")
-    case.assertEqual(case.cli("work", "discard", unused)["items"][0]["status"], "discarded")
+    for flags in ((), ("--verbose",), ("--json",), ("--json", "--verbose")):
+        # Each successful discard needs a different, still-unused review.
+        key = case.plan() if flags else unused
+        result = work("discard", key, *flags)
+        if "--json" in flags:
+            item, = result["items"]
+            case.assertEqual((item["id"], item["status"]), (key, "discarded"))
+        else:
+            case.assertIn("Review discarded", result)
+            case.assertIn("Nothing started.", result)
+            case.assertNotIn(key, result)
+        case.assertFalse(journal.exists() or (plans / (key + ".used")).exists())
+        case.assertTrue((plans / (key + ".json")).exists())
     case.assertEqual(read(unused)[0]["items"][0]["status"], "discarded")
     case.assertIn("discarded", case.cli("apply", "--plan", unused, ok=False)["error"]["message"])
-    case.cli("work", "discard", unused, ok=False)
-    case.assertFalse(journal.exists() or (plans / (unused + ".used")).exists())
-    case.assertTrue((plans / (unused + ".json")).exists())
+    _, refused = read("discard", unused, code=1)
+    case.assertIn("sudo stacksmith work " + unused, refused.splitlines())
     case.assertTrue(read("removal")[0]["localChecksPassed"])
 
     # Lose the receipt after a real fixture update. A new process must
     # distinguish saved completion, a failed receipt and both crash windows.
     stale = case.plan()
     case.assertEqual(case.cli("apply", "--plan", original)["status"], "applied")
-    details, text = read(stale)
+    details, _ = read(stale)
     case.assertEqual(details["items"][0]["status"], "superseded")
-    case.assertIn("superseded",case.cli("apply","--plan",stale,ok=False)["error"]["message"])
-    case.cli("work","discard",original,ok=False)
-    case.assertNotIn("apply --plan", text)
+    case.assertIn("superseded", case.cli("apply", "--plan", stale, ok=False)["error"]["message"])
+    read("discard", original, code=1)
     details, text = read(original)
     case.assertEqual(details["items"][0]["status"], "applied")
-    case.assertNotIn("apply --plan", text)
+    case.assertIn("stacksmith -v", text)
     first, final = journal.read_bytes().splitlines(keepends=True)
     journal.write_bytes(first + final.replace(b'"applied"', b'"failed"'))
     details, text = read(original)
     case.assertEqual(details["items"][0]["status"], "failed")
     case.assertIn("may have changed", text)
-    case.assertIn("sudo stacksmith-recover", text)
-    case.assertNotIn("stacksmith doctor", text)
-    case.assertNotIn("work discard", text)
     journal.write_bytes(first)
     details, text = read(original, code=2)
     case.assertEqual(details["items"][0]["journal"], "started")
-    case.assertIn("sudo stacksmith-recover", text)
-    case.assertNotIn("stacksmith doctor", text)
-    case.assertNotIn("apply --plan", text)
+    case.assertIn("journal confirms a start", text)
     journal.unlink()
     details, _ = read(original, code=2)
     case.assertEqual((details["items"][0]["status"], details["items"][0]["journal"]),
