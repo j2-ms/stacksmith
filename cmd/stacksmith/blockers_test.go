@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -35,7 +34,7 @@ func TestLocalBlockerNamesAFirstStep(t *testing.T) {
 		{"maintenance disable", maintenance.ErrNoTimer, "No maintenance timer", "sudo stacksmith status", ""},
 		{"update", maintenance.ErrUpdaterFiles, "file ownership", "sudo stacksmith status", "/etc/stacksmith-maintenance.json"},
 		{"join cedar.example", base.ErrAgentSettings, "forwardAgent", "", bootstrapGuide + "join-an-agent"},
-		{"egress install", egress.ErrAccountMissing, "matching private group", ironGuide, "getent passwd stacksmith-iron"},
+		{"egress init", egress.ErrAccountMissing, "matching private group", ironGuide, "getent passwd stacksmith-iron"},
 		{"egress verify", egress.ErrAccountMismatch, "matching private group", ironGuide, "getent group stacksmith-iron"},
 		{"rollout start:cedar", rollout.ErrSettings, "coordinator settings", "/etc/stacksmith/rollout.json", "0600"},
 		{"rollout next", rollout.ErrToken, "Portainer access token", "/etc/stacksmith/rollout-key", "0600"},
@@ -54,9 +53,13 @@ func TestLocalBlockerNamesAFirstStep(t *testing.T) {
 					o.id = id
 				}
 				p := printer{out: &out, width: width, ascii: true}
-				p.failure(o, fmt.Errorf("wrapped: %w", test.cause))
+				cause := fmt.Errorf("wrapped: %w", test.cause)
+				if test.task == "apply" {
+					cause = fmt.Errorf("Change did not start. %w", test.cause)
+				}
+				p.failure(o, cause)
 				got := strings.Join(strings.Fields(out.String()), " ")
-				if !strings.Contains(got, test.fact) || test.command != "" && strings.Count(out.String(), "\n"+test.command+"\n") != 1 ||
+				if strings.Count(got, test.fact) != 1 || test.command != "" && strings.Count(out.String(), "\n"+test.command+"\n") != 1 ||
 					test.extra != "" && strings.Contains(got, test.extra) != verbose || strings.Contains(got, "apply --plan") || strings.Contains(got, "--help") {
 					t.Fatalf("%d %q verbose=%v: %s", width, test.task, verbose, out.String())
 				}
@@ -70,21 +73,43 @@ func TestLocalBlockerNamesAFirstStep(t *testing.T) {
 	}
 }
 
-func TestReturnToUpgradeWithExpiredBackup(t *testing.T) {
+func TestResumeBlockersThroughThePicker(t *testing.T) {
 	x := plan.New(time.Now(), plan.Request{Action: "upgrade"}, discovery.Snapshot{Host: "cedar"}, nil, plan.Impact{BackupRequired: true})
-	for _, verbose := range []bool{false, true} {
-		for _, width := range []int{20, 44, 80} {
-			var out bytes.Buffer
-			p := printer{out: &out, width: width, ascii: true}
-			g := guide{ctx: t.Context(), diag: p, defaults: options{verbose: verbose}, recheck: func(context.Context, string, string) (plan.Plan, error) {
-				return x, fmt.Errorf("The matching backup expired. %w", recovery.ErrBackupRequired)
-			}}
-			if err := g.recheckPlan(savedItem(x)); !errors.Is(err, applyFailed) {
-				t.Fatal(err)
-			}
-			if !strings.Contains(strings.Join(strings.Fields(out.String()), " "), "No change started.") ||
-				!strings.Contains(out.String(), "\nsudo stacksmith backup portainer --plan\n") || strings.Contains(out.String(), "apply --plan") {
-				t.Fatal(out.String())
+	for _, test := range []struct {
+		err       error
+		next      string
+		uncertain bool
+	}{
+		{fmt.Errorf("The matching backup expired. %w", recovery.ErrBackupRequired), "sudo stacksmith backup portainer --plan", false},
+		{&control.InventoryError{Host: "cedar", OS: "linux"}, "sudo stacksmith status", false},
+		{control.ErrUsedReview, "sudo stacksmith work " + x.ID, true},
+		{control.ErrJournalReview, "sudo stacksmith work " + x.ID, true},
+	} {
+		for _, verbose := range []bool{false, true} {
+			for _, width := range []int{20, 44, 80} {
+				var screen, out bytes.Buffer
+				g := simulatedTask(t, &screen, "1\n", freshAnswer{"Recheck on cedar?", "y\n"})
+				g.p.width, g.diag.width, g.diag.out = width, width, &out
+				g.run = func(_ context.Context, o options) (any, int, error) {
+					if o.args[0] != "work" {
+						t.Fatal(o)
+					}
+					return savedList(savedItem(x)), 0, nil
+				}
+				g.recheck = func(_ context.Context, id, _ string) (plan.Plan, error) {
+					if id != x.ID {
+						t.Fatal(id)
+					}
+					return x, test.err
+				}
+				if code := g.startTask(options{args: []string{"resume"}, verbose: verbose}, false); code != 1 {
+					t.Fatal(code, screen.String(), out.String())
+				}
+				words := strings.Join(strings.Fields(out.String()), " ")
+				if strings.Contains(words, "No change started.") == test.uncertain || strings.Contains(words, "Do not replay.") != test.uncertain ||
+					strings.Count(out.String(), "\n"+test.next+"\n") != 1 || strings.Contains(out.String(), "apply --plan") {
+					t.Fatal(out.String())
+				}
 			}
 		}
 	}

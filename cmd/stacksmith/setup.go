@@ -11,6 +11,7 @@ import (
 )
 
 var errHiddenUnavailable = errors.New("cannot confirm hidden terminal input. Use a private Linux terminal")
+var errTerminalRestore = errors.New("Could not restore terminal settings. Reconnect before typing again.")
 
 func (g *guide) setupBlocked(err error, role string) bool {
 	failure, ok := errors.AsType[*base.ReadinessError](err)
@@ -339,6 +340,10 @@ func (g *guide) setupField(s *base.Setup, field string) error {
 		}
 		for {
 			value, err := g.hiddenInput(label + " or protected file path")
+			if errors.Is(err, errTerminalRestore) {
+				g.diag.warn(errTerminalRestore.Error())
+				return applyFailed
+			}
 			if errors.Is(err, errHiddenUnavailable) {
 				g.diag.warn(explanation(err.Error()))
 				g.diag.text("An administrator can save the credential in this root-owned file with mode 0600 before you retry")

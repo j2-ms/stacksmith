@@ -205,18 +205,21 @@ func (p printer) sharedCatalogs(x control.WorkReport, i int, blocked bool) int {
 	return end
 }
 
-// The picker still accepts every number in a range. Combine only retired
-// copies of the same app review in the same catalogue group. Keep separate
-// decisions, attempts, different revisions and older CLI records visible.
-func supersededCopies(items []control.WorkItem) int {
+// The picker still accepts every number in a range. Within one catalogue
+// group, combine retired copies or matching checks. Never group decisions,
+// attempts, different revisions or older CLI records.
+func historyCopies(items []control.WorkItem) int {
 	first := items[0]
-	if first.Status != "superseded" || first.Action != "prepare" || !first.Expires.IsZero() {
+	checked := first.Checked(first.Host)
+	if first.Action != "prepare" || !first.Expires.IsZero() ||
+		first.Status != "superseded" && !(checked && first.Source.CatalogDigest != "") {
 		return 1
 	}
 	n := 1
 	for _, next := range items[1:] {
 		if next.Target != first.Target || next.Status != first.Status || !next.Expires.IsZero() ||
-			next.Source.CatalogDigest != first.Source.CatalogDigest || next.Explanation != first.Explanation {
+			next.Source.CatalogDigest != first.Source.CatalogDigest || next.Explanation != first.Explanation ||
+			next.Checked(first.Host) != checked {
 			break
 		}
 		n++
@@ -247,8 +250,10 @@ func (p printer) originalReview(x control.WorkReport, item control.WorkItem, blo
 	if !p.guided && item.Status == "unused" && !checked && !blocked && item.Host == x.Host &&
 		item.Marker == "absent" && item.Journal == "absent" && item.Impact != nil && plan.ValidID.MatchString(item.ID) {
 		if item.Action == "maintenance" && strings.HasPrefix(item.Target, "agent-v") {
-			p.warn("Check the Agent rollout on its coordinator first. Finish or withdraw the batch there before discarding a host review.")
-		} else if len(item.Source.Reconciled) > 0 {
+			// Only the coordinator can confirm this batch is no longer in use.
+			return
+		}
+		if len(item.Source.Reconciled) > 0 {
 			p.text("Review the interruptions with the owner. Never replay their IDs.")
 		} else if !x.OtherWorkIncomplete {
 			p.heading("To recheck this task")
@@ -330,8 +335,12 @@ func (p printer) workReport(x control.WorkReport, detail, verbose bool) {
 				sharedUntil = p.sharedCatalogs(x, i, blocked)
 			}
 			if p.guided && !verbose && i < sharedUntil && item.Host == x.Host {
-				if n := supersededCopies(x.Items[i:sharedUntil]); n > 1 {
-					p.text(fmt.Sprintf("%d-%d. superseded%sprepare %s", i+1, i+n, p.sep(), item.Target))
+				if n := historyCopies(x.Items[i:sharedUntil]); n > 1 {
+					if checked {
+						p.text(fmt.Sprintf("%d-%d. prepare %s%sno change needed at preview. Latest first.", i+1, i+n, item.Target, p.sep()))
+					} else {
+						p.text(fmt.Sprintf("%d-%d. superseded%sprepare %s", i+1, i+n, p.sep(), item.Target))
+					}
 					i += n - 1
 					continue
 				}
@@ -378,10 +387,18 @@ func (p printer) workReport(x control.WorkReport, detail, verbose bool) {
 		} else if detail && !item.Created.IsZero() {
 			p.text("Saved " + item.Created.UTC().Format("2006-01-02T15:04:05.999Z"))
 		}
-		if checkedApp {
+		if detail && checked {
 			p.text("Host not rechecked.")
+		}
+		if checkedApp {
+			verified := false
 			for _, check := range item.Impact.Verification {
 				p.detail(check)
+				verified = verified || strings.HasPrefix(check, "Verified existing private handoff /")
+			}
+			if verified && appID.MatchString(item.Target) && len(item.Catalogs) > 0 {
+				p.text("To check the files against the current catalogue")
+				p.command(withRoots([]string{"sudo", installedCLI, "verify", item.Target}, item.Catalogs)...)
 			}
 			continue
 		}
@@ -416,6 +433,14 @@ func (p printer) workReport(x control.WorkReport, detail, verbose bool) {
 		}
 		if detail && verbose {
 			p.originalReview(x, item, blocked, checked)
+		}
+		if detail && !checked && item.Host != "" && item.Host == x.Host &&
+			item.Action == "maintenance" && strings.HasPrefix(item.Target, "agent-v") {
+			p.rolloutStatus()
+			if item.Status == "unused" && reviewOpen(item, time.Now()) {
+				p.warn("Keep this review until the coordinator finishes or withdraws the batch.")
+				p.checkAgentReviews()
+			}
 		}
 	}
 	if x.Incomplete() {
@@ -462,6 +487,7 @@ func (p printer) removal(x control.RemovalReport) {
 	} else {
 		p.warn("Keep the CLI until these checks pass.")
 	}
+	statusShown := false
 	for _, section := range []struct {
 		name  string
 		items []string
@@ -474,9 +500,7 @@ func (p printer) removal(x control.RemovalReport) {
 			continue
 		}
 		p.heading(section.name)
-		for _, reason := range section.items {
-			p.detail(explanation(reason))
-		}
+		statusShown = p.removalReasons(section.items, statusShown)
 	}
 	if !x.ServicesBlocked && (!x.LocalChecksPassed || !x.Clear()) {
 		p.next("To review service removal first", "stacksmith", "uninstall", "services", "--plan")
@@ -567,7 +591,7 @@ func (g *guide) inspectChoice(list control.WorkReport, item control.WorkItem, re
 		// No open decision. Read the observation without executing a
 		// new check, reopening files or contacting another service.
 	case current.Action == "maintenance" && strings.HasPrefix(current.Target, "agent-v"):
-		p.text("Check the Agent rollout on its coordinator.")
+		// The record points to the coordinator. Never resume a host review here.
 	case current.Status == "unused" && !reviewOpen(current, now):
 		// The clock can change after reading the record. Never present
 		// a future date as an expired review eligible for a new attempt.
@@ -714,12 +738,14 @@ func (g *guide) recheckPlan(item control.WorkItem) error {
 		}
 	}
 	if err != nil {
-		if g.diag.filterProblem(err) {
+		diag := g.diag
+		diag.guided = false
+		if diag.usedReview(err, control.Receipt{ID: item.ID, Action: item.Action, Target: item.Target}) || diag.filterProblem(err) {
 			return applyFailed
 		}
-		g.diag.warn("Cannot resume this plan. No change started.")
+		diag.warn("Cannot resume this plan. No change started.")
 		o := options{args: []string{item.Action, item.Target}, config: item.Config, verbose: g.defaults.verbose}
-		if g.diag.localBlocker(o, err) || g.diag.prerequisites(err, g.defaults.verbose) {
+		if diag.localBlocker(o, err) || diag.prerequisites(err, g.defaults.verbose) {
 			return applyFailed
 		}
 		g.diag.detail(err.Error())

@@ -200,6 +200,9 @@ func (p printer) prerequisites(err error, verbose bool) bool {
 }
 
 func (p printer) failure(o options, err error) {
+	// A terminal failure ends the guide. The next command belongs in
+	// the shell even if the task started in a menu.
+	p.guided = false
 	if p.filterProblem(err) || p.localBlocker(o, err) || p.prerequisites(err, o.verbose) {
 		return
 	}
@@ -349,6 +352,8 @@ func (p printer) failure(o options, err error) {
 		if o.requestedUpdate {
 			p.text("Update interrupted before replacement. Check the original host offline.")
 			p.raw("sudo stacksmith-recover")
+		} else if o.localPreview() {
+			p.interruptedSession("", o)
 		} else if topic == "export" {
 			p.text("Interrupted. No inventory proposal was created. Keep the existing file.")
 		} else {
@@ -594,7 +599,9 @@ func (p printer) unchanged(x plan.Plan, lines []string, verbose bool) {
 	case "prepare":
 		task = "No file changes needed for " + x.Request.Target
 	case "egress":
-		task = "Iron Proxy"
+		if len(lines) > 0 {
+			task, lines = lines[0], lines[1:]
+		}
 	case "uninstall":
 		task = "Service removal"
 	}

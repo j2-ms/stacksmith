@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"path/filepath"
@@ -160,6 +161,45 @@ func TestUnconfirmedReceiptNeverClaimsSuccess(t *testing.T) {
 		s := strings.Join(strings.Fields(out.String()), " ")
 		if !strings.Contains(s, "compute") || !strings.Contains(s, "Do not replay") || strings.Contains(s, "Backup verified") || strings.Contains(s, "Removed the CLI") || strings.Contains(s, "Preparation complete") {
 			t.Error(task, s)
+		}
+	}
+}
+
+func TestExplicitPreviewsCannotStartAChangeEvenWhenInterrupted(t *testing.T) {
+	for _, task := range []string{"update cli", "uninstall cli", "uninstall all --purge", "backup notes", "adopt agent"} {
+		for _, request := range []string{"plan " + task, task + " --plan"} {
+			for _, verbose := range []bool{false, true} {
+				o, err := parse(strings.Fields(request))
+				if err != nil || !o.localPreview() || o.offerDecision() {
+					t.Fatal(request, err)
+				}
+				o.verbose = verbose
+				for _, width := range []int{20, 44, 80} {
+					var out bytes.Buffer
+					p := printer{out: &out, width: width, ascii: true}
+					for _, report := range []func(){
+						func() { p.interruptedSession("cedar", o) },
+						func() { p.failure(o, context.Canceled) },
+						func() { p.accessUnconfirmed(o) },
+					} {
+						out.Reset()
+						report()
+						got := strings.Join(strings.Fields(out.String()), " ")
+						if !strings.Contains(got, "No change started.") || strings.Contains(got, "recover") ||
+							strings.Contains(got, "Do not replay") || strings.Contains(got, removalCheckGuide) ||
+							strings.Contains(got, "interrupted") != strings.Contains(out.String(), "\nsudo stacksmith work\n") {
+							t.Fatal(request, out.String())
+						}
+					}
+				}
+			}
+		}
+	}
+	for _, request := range []string{"update cli", "uninstall all --purge", "apply --plan " + strings.Repeat("a", 64), "plan adopt agent"} {
+		o, err := parse(strings.Fields(request))
+		o.interactive = request == "plan adopt agent" // Guided selection can reach approval.
+		if err != nil || o.localPreview() {
+			t.Fatal(request, err)
 		}
 	}
 }

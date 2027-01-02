@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -206,6 +207,7 @@ func TestRolloutsGuardUpdatesAndRetirement(t *testing.T) {
 			removal := h.blockers(nil)
 			checkRollout(&removal, read)
 			check(removal.Err())
+			check(workBlockers(removal))
 			for _, r := range []plan.Request{
 				{Action: "update", Target: "cli", PublishedStable: true},
 				{Action: "update", Target: "cli", Candidate: true},
@@ -217,9 +219,45 @@ func TestRolloutsGuardUpdatesAndRetirement(t *testing.T) {
 				{Action: "maintenance", Target: "update-server"},
 				{Action: "maintenance", Target: "enable"},
 			} {
-				check(h.checkUpdate(r, read))
+				got := h.checkUpdate(r, read)
+				check(got)
+				if got != nil {
+					blocked, ok := errors.AsType[*WorkBlockers](got)
+					if !ok || !slices.Equal(blocked.Reasons, slices.Concat(removal.Blockers, removal.Unavailable)) || got.Error() != removal.Err().Error() {
+						t.Fatalf("lost rollout findings for %v: %v", r, got)
+					}
+				}
 			}
 		})
+	}
+}
+
+func TestRolloutBlockersPreserveJoinedDiagnostics(t *testing.T) {
+	h := history{WorkReport: WorkReport{Items: []WorkItem{{Action: "maintenance", Target: "agent-v2.99.2", Status: "unused"}}}}
+	checks := h.blockers(nil)
+	checkRollout(&checks, func(string) ([]byte, error) { return nil, errors.New("private coordinator record") })
+	if !slices.Equal(checks.Blockers, []string{OpenAgentReview}) || !slices.Equal(checks.Unavailable, []string{UnreadableRollout}) {
+		t.Fatal(checks)
+	}
+	historyErr := workBlockers(checks)
+	filter := progress.Failure("filter socket present")
+	for _, installation := range []error{nil, filter, errors.New("private installation record")} {
+		err := removalErrors(historyErr, installation)
+		want := []string{OpenAgentReview, UnreadableRollout}
+		if installation == filter {
+			want = append(want, filter.Error())
+		}
+		blocked, ok := errors.AsType[*WorkBlockers](err)
+		if !ok || !slices.Equal(blocked.Reasons, want) {
+			t.Fatalf("human findings: %v, want %q", blocked, want)
+		}
+		if err.Error() != errors.Join(checks.Err(), installation).Error() || !errors.Is(err, checks.Err()) ||
+			installation != nil && !errors.Is(err, installation) {
+			t.Fatalf("changed error or lost cause: %v", err)
+		}
+	}
+	if removalErrors(nil, nil) != nil || !errors.Is(removalErrors(nil, filter), filter) {
+		t.Fatal("changed installation-only result")
 	}
 }
 

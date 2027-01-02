@@ -17,6 +17,34 @@ import (
 	"github.com/j2-ms/stacksmith/internal/plan"
 )
 
+func TestPrivatePasswordRefusalEndsWithOneSafeNextStep(t *testing.T) {
+	for _, verbose := range []bool{false, true} {
+		for _, width := range []int{20, 44, 80} {
+			for _, test := range []struct {
+				err  error
+				want string
+				code int
+			}{
+				{errHiddenUnavailable, "private Linux terminal", 1},
+				{errTerminalRestore, "Reconnect before typing again", 1},
+				{errors.New("private-answer"), "", 1},
+				{io.EOF, "", 1}, {context.Canceled, "", 1}, {nil, "", 0}, {back, "", 0}, {quit, "", 0},
+			} {
+				var b bytes.Buffer
+				p := printer{out: &b, width: width, ascii: true}
+				g := guide{p: p, diag: p, local: true, defaults: options{verbose: verbose}}
+				code := directExit(g.stopBeforePassword(plan.Request{Action: "init", Target: "server"}, test.err), p)
+				got := strings.Join(strings.Fields(b.String()), " ")
+				if code != test.code || !strings.Contains(got, test.want) || strings.Contains(got, "private-answer") ||
+					strings.Contains(got, "review was interrupted") || strings.Count(got, "Installation has not started") != 1 ||
+					!strings.HasSuffix(b.String(), "\nstacksmith setup\n") {
+					t.Fatal(test.err, code, b.String())
+				}
+			}
+		}
+	}
+}
+
 func TestDirectConfirmationScope(t *testing.T) {
 	for _, tc := range []struct {
 		command string

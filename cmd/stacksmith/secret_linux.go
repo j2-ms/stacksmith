@@ -52,7 +52,7 @@ func (g *guide) hiddenInput(label string) (answer string, err error) {
 	defer func() {
 		if terminalAttributes(fd, setAndFlush, &before) != nil {
 			_ = terminalAttributes(fd, syscall.TCSETS, &before)
-			answer, err = "", errors.New("could not restore terminal settings. Reconnect before continuing")
+			answer, err = "", errTerminalRestore
 		}
 		fmt.Fprintln(g.p.out)
 	}()

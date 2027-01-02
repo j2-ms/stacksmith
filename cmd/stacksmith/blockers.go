@@ -26,22 +26,18 @@ func (p printer) localBlocker(o options, err error) bool {
 	if _, attempted := errors.AsType[*control.ApplyError](err); attempted || o.host != "" || o.all {
 		return false
 	}
+	if p.usedReview(err, control.Receipt{ID: o.id}) || p.rolloutBlocker(o, err) {
+		return true
+	}
 	cmd, target := o.localCommand()
 	explain := func(message string) {
 		if cmd == "apply" {
 			p.text("Change did not start.")
+			message = strings.TrimPrefix(message, "Change did not start. ")
 		}
 		p.text(message)
 	}
 	switch {
-	case errors.Is(err, control.ErrUsedReview), errors.Is(err, control.ErrJournalReview):
-		if errors.Is(err, control.ErrJournalReview) {
-			p.warn("The journal records an attempt but its start marker is missing. Do not replay.")
-		} else {
-			p.warn("This review may already have been used. Do not replay.")
-		}
-		p.checkOutcome(control.Receipt{}, o.id)
-		return true
 	case errors.Is(err, control.ErrUnreadableReview):
 		explain("Cannot read the saved review. Check the ID and the original host.")
 		p.raw(sudoCLI + "work --verbose")
@@ -81,6 +77,8 @@ func (p printer) localBlocker(o options, err error) bool {
 		explain("Check the Agent settings. Use server and optional forwardAgent. Remove Server access settings.")
 		if safeAbsolutePath(o.config) {
 			p.raw(o.config)
+		} else if o.config == "" && cmd == "join" {
+			p.raw(base.SetupFile)
 		}
 		p.text("For local routing, set routing to true and supply an ACME email.")
 		if o.verbose {
@@ -113,5 +111,20 @@ func (p printer) localBlocker(o options, err error) bool {
 	default:
 		return false
 	}
+	return true
+}
+
+// Another session can consume the selected ID after the picker opens.
+// When the interrupted task is known, prefer its offline recovery check.
+func (p printer) usedReview(err error, r control.Receipt) bool {
+	switch {
+	case errors.Is(err, control.ErrJournalReview):
+		p.warn("The journal records an attempt but its start marker is missing. Do not replay.")
+	case errors.Is(err, control.ErrUsedReview):
+		p.warn("This review may already have been used. Do not replay.")
+	default:
+		return false
+	}
+	p.checkOutcome(r, r.ID)
 	return true
 }

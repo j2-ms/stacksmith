@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -181,23 +183,133 @@ func TestRemovalHelpNamesOnlyEligibleDecisions(t *testing.T) {
 	}
 }
 
-func TestSharedRemovalBlockerStopsBeforeChoosingScope(t *testing.T) {
-	for _, width := range []int{20, 44, 80} {
-		var out bytes.Buffer
-		g := simulatedTask(t, &out, "all\n")
-		g.p.width, g.diag.width = width, width
-		report := control.RemovalReport{Host: "cedar", State: "present"}
-		report.ServicesBlocked = true
-		report.Blockers = []string{"unfinished rollout. Check rollout status on the coordinator"}
-		g.p.removal(report)
-		if err := g.chooseRemoval(report); err != applyFailed {
+func TestRolloutBlocksRemovalUntilTheOwnerChecksProgress(t *testing.T) {
+	for _, verbose := range []bool{false, true} {
+		for _, width := range []int{20, 44, 80} {
+			t.Run(fmt.Sprintf("%d/verbose=%t", width, verbose), func(t *testing.T) {
+				checkBlockedRemoval(t, width, verbose, control.OpenAgentReview, "An Agent rollout is open")
+				checkBlockedRemoval(t, width, verbose, control.UnreadableRollout, "Cannot read rollout progress")
+				checkBlockedRemoval(t, width, verbose, control.RolloutBetweenBatches, "between verified batches")
+				checkBlockedRemoval(t, width, verbose, control.RolloutAwaitingApproval, "batch awaiting review")
+				checkBlockedRemoval(t, width, verbose, control.RolloutNeedsVerification, "Do not repeat the approval")
+				checkSavedAgentReview(t, width, verbose)
+			})
+		}
+	}
+}
+
+func checkRolloutSteps(t *testing.T, stage, text string, agent bool) {
+	t.Helper()
+	words := strings.Join(strings.Fields(text), " ")
+	if !strings.Contains(words, "original inventory") || !strings.Contains(words, "coordinator") ||
+		strings.Count(text, "\nsudo stacksmith rollout status\n") != 1 ||
+		strings.Contains(text, "\nsudo stacksmith work --verbose\n") != agent ||
+		strings.Contains(words, "Leave unmatched reviews alone.") != agent {
+		t.Fatal(stage, text)
+	}
+	for _, forbidden := range []string{"private record", "approve:", "discard", "apply --plan", "rollout next", "rollout resume", "--erase", "uninstall services", "want to review"} {
+		if strings.Contains(words, forbidden) {
+			t.Fatal(stage, forbidden, text)
+		}
+	}
+}
+
+func checkBlockedRemoval(t *testing.T, width int, verbose bool, reason, fact string) {
+	t.Helper()
+	x := plan.New(time.Now(), plan.Request{Action: "uninstall", Target: "cli"}, discovery.Snapshot{Host: "cedar"}, nil, plan.Impact{})
+	var out bytes.Buffer
+	g := simulatedTask(t, &out, "all\nremove\n")
+	g.p.width, g.diag.width, g.defaults.verbose = width, width, verbose
+	direct := printer{out: &out, width: width, ascii: true}
+	report := control.RemovalReport{Host: x.Host, State: "present"}
+	report.ServicesBlocked = true
+	report.Blockers = []string{"filter socket present"}
+	if reason == control.UnreadableRollout {
+		report.Unavailable = []string{reason}
+	} else {
+		report.Blockers = append(report.Blockers, reason)
+	}
+	blocked := &control.WorkBlockers{Reasons: slices.Concat(report.Blockers, report.Unavailable), Cause: report.Err()}
+	cause := fmt.Errorf("private record %s: %w", x.ID, blocked)
+	check := func(stage, want string, details bool) {
+		t.Helper()
+		text := out.String()
+		out.Reset()
+		checkRolloutSteps(t, stage, text, reason == control.OpenAgentReview)
+		words := strings.Join(strings.Fields(text), " ")
+		filter := strings.Index(words, "filter socket present")
+		if !strings.Contains(words, fact) || !strings.Contains(words, want) || strings.Contains(words, x.ID) ||
+			filter < 0 || stage != "work removal" && filter < strings.Index(words, "rollout status") ||
+			strings.Contains(words, "without contacting Agents") != details || strings.Contains(text, "> ") {
+			t.Fatal(stage, fact, want, text)
+		}
+	}
+	for _, task := range []string{"uninstall cli", "plan uninstall all", "maintenance enable", "apply"} {
+		direct.failure(options{args: strings.Fields(task), verbose: verbose}, cause)
+		want := ""
+		if task == "apply" {
+			want = "Change did not start."
+		}
+		check(task, want, verbose)
+	}
+	g.recheck = func(context.Context, string, string) (plan.Plan, error) { return x, cause }
+	if err := g.recheckPlan(savedItem(x)); err != applyFailed {
+		t.Fatal(err)
+	}
+	check("resume", "No change started.", verbose)
+	direct.removal(report)
+	check("work removal", "Read only.", false)
+	if err := g.chooseRemoval(report); err != applyFailed {
+		t.Fatal(err)
+	}
+	check("picker", "Removal blocked on cedar", false)
+	if reason == control.OpenAgentReview {
+		report.Unavailable = []string{control.UnreadableRollout}
+		direct.removal(report)
+		check("both roles", "Unavailable evidence Cannot read rollout progress", false)
+	}
+}
+
+func checkSavedAgentReview(t *testing.T, width int, verbose bool) {
+	t.Helper()
+	x := plan.New(time.Now(), plan.Request{Action: "maintenance", Target: "agent-v2.1.0"}, discovery.Snapshot{Host: "cedar"}, nil, plan.Impact{})
+	item := savedItem(x)
+	list := savedList(item)
+	var out bytes.Buffer
+	g := simulatedTask(t, &out, "yes\n")
+	g.p.width, g.diag.width, g.defaults.verbose = width, width, verbose
+	g.run = func(_ context.Context, o options) (any, int, error) {
+		if !slices.Equal(o.args, []string{"work", x.ID}) || o.verbose != verbose {
+			t.Fatal("unexpected dispatch", o)
+		}
+		return list, 0, nil
+	}
+	p := printer{out: &out, width: width, ascii: true}
+	p.workReport(list, true, verbose)
+	checkRolloutSteps(t, "work ID", out.String(), true)
+	for _, view := range []bool{false, true} {
+		out.Reset()
+		if err := g.inspectChoice(list, item, view); err != nil {
 			t.Fatal(err)
 		}
-		text := strings.Join(strings.Fields(out.String()), " ")
-		if strings.Count(text, "rollout status") != 2 || !strings.Contains(text, "Removal blocked on cedar") ||
-			strings.Contains(text, "choose") || strings.Contains(text, "uninstall services") ||
-			strings.Contains(text, "want to review") || strings.Contains(text, "> ") {
-			t.Fatal(text)
-		}
+		checkRolloutSteps(t, "resume", out.String(), true)
+	}
+	item.Status, item.Marker, item.Journal = "uncertain", "present", "started"
+	out.Reset()
+	p.workReport(savedList(item), true, verbose)
+	checkRolloutSteps(t, "interrupted Agent", out.String(), false)
+	if !strings.Contains(strings.Join(strings.Fields(out.String()), " "), "Do not replay") {
+		t.Fatal(out.String())
+	}
+}
+
+func TestRolloutAdviceStaysLocalAndBeforeDispatch(t *testing.T) {
+	var out bytes.Buffer
+	p := printer{out: &out, width: 44, ascii: true}
+	blocked := &control.WorkBlockers{Reasons: []string{control.OpenAgentReview}, Cause: errors.New("private record")}
+	if p.localBlocker(options{host: "remote"}, blocked) || p.localBlocker(options{all: true}, blocked) ||
+		p.localBlocker(options{}, errors.Join(blocked, &control.ApplyError{Dispatched: true})) ||
+		p.localBlocker(options{}, errors.New(control.OpenAgentReview)) || out.Len() != 0 {
+		t.Fatal(out.String())
 	}
 }

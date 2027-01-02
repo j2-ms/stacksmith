@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -126,8 +127,47 @@ func checkRetirement(ctx context.Context, current, host string, ids []string) (r
 	}
 	checks := h.blockers(approval.Reviewed)
 	checkRollout(&checks, state.Read)
-	return approval, checks.Err()
+	return approval, workBlockers(checks)
 }
+
+// WorkBlockers keeps the individual findings available to the local
+// renderer. The joined diagnostic and its error chain stay intact for
+// scripts and callers that don't display the individual checks.
+type WorkBlockers struct {
+	Reasons []string
+	Cause   error
+}
+
+func (e *WorkBlockers) Error() string { return e.Cause.Error() }
+func (e *WorkBlockers) Unwrap() error { return e.Cause }
+
+func workBlockers(checks cliupdate.RemovalChecks) error {
+	if checks.Clear() {
+		return nil
+	}
+	return &WorkBlockers{Reasons: slices.Concat(checks.Blockers, checks.Unavailable), Cause: checks.Err()}
+}
+
+// CLI-only removal checks the installation even when saved work blocks
+// every scope. Keep those dependencies visible alongside the rollout.
+func removalErrors(history, installation error) error {
+	err := errors.Join(history, installation)
+	if blocked, ok := history.(*WorkBlockers); ok && installation != nil {
+		if issue, ok := errors.AsType[progress.Failure](installation); ok {
+			return &WorkBlockers{Reasons: append(blocked.Reasons, issue.Error()), Cause: err}
+		}
+	}
+	return err
+}
+
+// These findings are also part of the v1 JSON removal report.
+const (
+	OpenAgentReview          = "An Agent rollout is open on this host. Check rollout status with the coordinator first. After the batch is withdrawn, check work --verbose and use work discard ID for each unused Agent review"
+	UnreadableRollout        = "cannot read rollout progress. Check rollout status on the coordinator before continuing"
+	RolloutBetweenBatches    = "unfinished rollout. Check rollout status on the coordinator. Continue the rollout or stop between verified batches with rollout discard:ID"
+	RolloutAwaitingApproval  = "unfinished rollout. Check rollout status on the coordinator. Finish the rollout or withdraw the unused batch with rollout discard:ID"
+	RolloutNeedsVerification = "unfinished rollout. Check rollout status and resolve any pending verification on the coordinator before continuing"
+)
 
 func (item WorkItem) agentRollout() bool {
 	return item.Action == "maintenance" && strings.HasPrefix(item.Target, "agent-v")
@@ -139,7 +179,7 @@ func (h history) rolloutChecks() cliupdate.RemovalChecks {
 	checks := cliupdate.RemovalChecks{Blockers: []string{}, Unavailable: h.Unavailable}
 	for _, item := range h.Items {
 		if item.Status == "unused" && item.agentRollout() {
-			checks.Blockers = append(checks.Blockers, "An Agent rollout is open on this host. Check rollout status with the coordinator first. After the batch is withdrawn, check work --verbose and use work discard ID for each unused Agent review")
+			checks.Blockers = append(checks.Blockers, OpenAgentReview)
 			break
 		}
 	}
@@ -172,12 +212,12 @@ func checkRollout(checks *cliupdate.RemovalChecks, read func(string) ([]byte, er
 	var r rollout.Progress
 	switch {
 	case err != nil || json.Unmarshal(data, &r) != nil || !r.ValidSaved():
-		checks.Unavailable = append(checks.Unavailable, "cannot read rollout progress. Check rollout status on the coordinator before continuing")
+		checks.Unavailable = append(checks.Unavailable, UnreadableRollout)
 	case r.Status == "verified" && r.Pending == "" && r.Approval == "":
-		checks.Blockers = append(checks.Blockers, "unfinished rollout. Check rollout status on the coordinator. Continue the rollout or stop between verified batches with rollout discard:ID")
+		checks.Blockers = append(checks.Blockers, RolloutBetweenBatches)
 	case r.Status == "approval-required" && r.Pending == "":
-		checks.Blockers = append(checks.Blockers, "unfinished rollout. Check rollout status on the coordinator. Finish the rollout or withdraw the unused batch with rollout discard:ID")
+		checks.Blockers = append(checks.Blockers, RolloutAwaitingApproval)
 	case r.Status != "complete" && r.Status != "discarded" || r.Pending != "" || len(r.Batch) > 0 || r.Approval != "":
-		checks.Blockers = append(checks.Blockers, "unfinished rollout. Check rollout status and resolve any pending verification on the coordinator before continuing")
+		checks.Blockers = append(checks.Blockers, RolloutNeedsVerification)
 	}
 }

@@ -308,9 +308,7 @@ func (g *guide) applyReviewed(x plan.Plan) error {
 		// here rather than silently changing what the operator will type.
 		value, err := navigation(g.hiddenInput("Temporary password for admin"))
 		if err != nil || value == "" {
-			g.p.text("Installation has not started. Settings saved.")
-			g.continueLater(x.Request)
-			return err
+			return g.stopBeforePassword(x.Request, err)
 		}
 		password := []byte(value)
 		ctx, err := base.WithFirstPassword(g.ctx, x.ID, password)
@@ -326,6 +324,22 @@ func (g *guide) applyReviewed(x plan.Plan) error {
 		selected.ctx = ctx
 		return selected.task(args)
 	}
+}
+
+func (g *guide) stopBeforePassword(r plan.Request, err error) error {
+	if errors.Is(err, errTerminalRestore) {
+		g.diag.warn(errTerminalRestore.Error())
+	} else if errors.Is(err, errHiddenUnavailable) {
+		g.diag.warn(explanation(errHiddenUnavailable.Error()))
+	}
+	g.p.text("Installation has not started. Settings saved.")
+	g.continueLater(r)
+	if err != nil && !errors.Is(err, quit) && !errors.Is(err, back) {
+		// The result above is final. Never print an input error or the
+		// generic interruption message after a private prompt.
+		return applyFailed
+	}
+	return err
 }
 
 func canReselect(r plan.Request) bool {

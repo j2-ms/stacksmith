@@ -239,6 +239,7 @@ func (g *guide) perform(o options) error {
 		o.firstHost = false
 		return g.firstUse(o)
 	}
+	o.interactive = !g.direct || o.offerDecision()
 	if g.local {
 		if handled, err := g.access(o); handled {
 			if err != nil && !errors.Is(err, quit) && !errors.Is(err, applyFailed) && !errors.Is(err, changeGoal) {
@@ -276,7 +277,6 @@ func (g *guide) perform(o options) error {
 		}
 		o.setup = false
 	}
-	o.interactive = !g.direct || o.offerDecision()
 	if !o.verbose && o.localChange() {
 		cmd, target := o.localCommand()
 		phase := ""

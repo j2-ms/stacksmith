@@ -79,6 +79,80 @@ func (p printer) filterProblem(err error) bool {
 	return true
 }
 
+func rolloutFinding(reason string) string {
+	switch reason {
+	case control.OpenAgentReview:
+		return "An Agent rollout is open on this host."
+	case control.UnreadableRollout:
+		return "Cannot read rollout progress. Preserve the saved records."
+	case control.RolloutBetweenBatches:
+		return "An unfinished rollout is between verified batches."
+	case control.RolloutAwaitingApproval:
+		return "An unfinished rollout has a batch awaiting review."
+	case control.RolloutNeedsVerification:
+		return "An unfinished rollout needs verification."
+	}
+	return ""
+}
+
+func (p printer) rolloutStatus() {
+	p.text("Check the Agent rollout on its coordinator.")
+	p.text("Use the original inventory. Include the same --inventory path if you used one.")
+	p.raw(sudoCLI + "rollout status")
+}
+
+// An Agent review can outlive its batch. Its presence alone doesn't
+// identify the rollout, or prove the coordinator has stopped using it.
+func (p printer) checkAgentReviews() {
+	p.text("Once the rollout ends, check unused reviews on this Agent")
+	p.raw(sudoCLI + "work --verbose")
+	p.text("Match the host and full plan ID to the coordinator journal. Leave unmatched reviews alone.")
+}
+
+// A host can have both an Agent review and unreadable coordinator
+// progress. Show each finding in its section but the status command once.
+func (p printer) removalReasons(reasons []string, statusShown bool) bool {
+	var other []string
+	for _, reason := range reasons {
+		if finding := rolloutFinding(reason); finding != "" {
+			p.text(finding)
+		} else {
+			other = append(other, reason)
+		}
+	}
+	if len(other) < len(reasons) {
+		if !statusShown {
+			p.rolloutStatus()
+			statusShown = true
+		}
+		if slices.Contains(reasons, control.RolloutNeedsVerification) {
+			p.text("Check the pending Agent's journal and running container. Do not repeat the approval.")
+		}
+		if slices.Contains(reasons, control.OpenAgentReview) {
+			p.checkAgentReviews()
+		}
+	}
+	for _, reason := range other {
+		p.detail(explanation(reason))
+	}
+	return statusShown
+}
+
+func (p printer) rolloutBlocker(o options, err error) bool {
+	blocked, ok := errors.AsType[*control.WorkBlockers](err)
+	if !ok || !slices.ContainsFunc(blocked.Reasons, func(reason string) bool { return rolloutFinding(reason) != "" }) {
+		return false
+	}
+	if cmd, _ := o.localCommand(); cmd == "apply" {
+		p.text("Change did not start.")
+	}
+	p.removalReasons(blocked.Reasons, false)
+	if o.verbose {
+		p.text("Rollout status reads saved progress without contacting Agents or approving a change.")
+	}
+	return true
+}
+
 // CLI-only blockers such as the Docker socket filter are often exactly
 // why someone wants to review service retirement. Leave those choices
 // available, with their own ownership and consumer checks.
@@ -88,9 +162,7 @@ func (g *guide) chooseRemoval(x control.RemovalReport) error {
 		if x.State == "absent" {
 			g.diag.missingState()
 		}
-		for _, reason := range slices.Concat(x.Blockers, x.Unavailable) {
-			g.diag.detail(explanation(reason))
-		}
+		g.diag.removalReasons(slices.Concat(x.Blockers, x.Unavailable), false)
 		return applyFailed
 	}
 	var view bytes.Buffer

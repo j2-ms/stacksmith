@@ -165,7 +165,7 @@ func build(ctx context.Context, now time.Time, r plan.Request, current, version 
 			progress.Report(ctx, "Checking outstanding work and CLI dependencies")
 			history, historyErr := checkRetirement(ctx, current, host, r.Reconciled)
 			c, installationErr := cliupdate.PlanRemoval(ctx)
-			if err := errors.Join(historyErr, installationErr); err != nil {
+			if err := removalErrors(historyErr, installationErr); err != nil {
 				return p, op, err
 			}
 			impact := history.reconciliation(c.Impact(), r.Reconciled)
@@ -254,7 +254,7 @@ func updateReady(ctx context.Context, host string, r plan.Request) error {
 func (h history) checkUpdate(r plan.Request, read func(string) ([]byte, error)) error {
 	checks := h.rolloutChecks()
 	checkRollout(&checks, read)
-	if err := checks.Err(); err != nil {
+	if err := workBlockers(checks); err != nil {
 		return err
 	}
 	// A trial needs a complete journal for recovery. A stable update can

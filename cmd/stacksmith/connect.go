@@ -37,6 +37,9 @@ func (g *guide) confirmJoin(o *options) error {
 	}
 	settings, err := base.ReadJoin(g.ctx, o.config)
 	if err != nil {
+		if errors.Is(err, base.ErrAgentSettings) {
+			return err // localBlocker identifies the selected settings.
+		}
 		g.p.text("Selected Agent settings")
 		if o.config != "" {
 			g.p.raw(o.config)

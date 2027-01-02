@@ -21,7 +21,6 @@ import (
 	"github.com/j2-ms/stacksmith/internal/cliupdate"
 	"github.com/j2-ms/stacksmith/internal/discovery"
 	"github.com/j2-ms/stacksmith/internal/plan"
-	"github.com/j2-ms/stacksmith/internal/progress"
 )
 
 var errAmbiguousUpdate = errors.New("Choose what to update. Use update cli --plan for Stacksmith itself or plan update for the previous routine service check. Neither preview starts the change.")
@@ -41,6 +40,13 @@ func (o *options) routeUpdate(interactive bool) error {
 
 func (o options) localChange() bool {
 	return len(o.args) != 0 && isChange(o.args[0]) && !o.check && !o.asJSON && !o.all && o.host == ""
+}
+
+// A direct preview can only save a review. The guide can also request a
+// plan internally before a decision. Keep recovery advice for that case
+// and for apply --plan ID, which never sets the preview flag.
+func (o options) localPreview() bool {
+	return !o.interactive && o.localChange() && (o.preview || o.args[0] == "plan")
 }
 
 func (o options) localCommand() (cmd, target string) {
@@ -252,9 +258,7 @@ func (g *guide) access(o options) (bool, error) {
 		return false, nil
 	}
 	if cmd == "update" && target == "cli" && o.tag == "" && !g.child {
-		finish := progress.Wait(g.ctx, "Checking for a newer Stacksmith release")
 		c, err := cliupdate.CheckStable(g.ctx, version)
-		finish()
 		if errors.Is(err, cliupdate.ErrLatest) {
 			g.p.title("Stacksmith " + version + " is the latest stable version.")
 			if o.verbose {
@@ -381,30 +385,45 @@ func (g *guide) requestAccess(o options) error {
 		g.diag.interruptedSession(host, o)
 		return applyFailed
 	}
-	g.diag.warn("Could not confirm administrator access or completion. If sudo refused, ask an administrator.")
-	if !o.preview {
-		switch {
-		case cmd == "update" && target == "cli":
-			g.diag.text("If the update started, check offline before using the CLI")
-			g.diag.raw("sudo stacksmith-recover")
-		case cmd == "uninstall":
-			g.diag.text("If removal started, check the record before continuing")
-			g.diag.raw(removalCheckGuide)
-		case cmd == "work":
-			g.diag.text("For a possible CLI update, check offline first")
-			g.diag.raw("sudo stacksmith-recover")
-			g.diag.text("For a possible removal")
-			g.diag.raw(removalCheckGuide)
-		default:
-			g.diag.text("If a change started, check saved work before continuing.")
-		}
-	}
+	g.diag.accessUnconfirmed(o)
 	return applyFailed
+}
+
+func (p printer) accessUnconfirmed(o options) {
+	if o.localPreview() {
+		p.warn("Could not confirm the preview. No change started. If sudo refused, ask an administrator.")
+		return
+	}
+	p.warn("Could not confirm administrator access or completion. If sudo refused, ask an administrator.")
+	cmd, target := o.localCommand()
+	switch {
+	case cmd == "update" && target == "cli":
+		p.text("If the update started, check offline before using the CLI")
+		p.raw("sudo stacksmith-recover")
+	case cmd == "uninstall":
+		p.text("If removal started, check the record before continuing")
+		p.raw(removalCheckGuide)
+	case cmd == "work":
+		p.text("For a possible CLI update, check offline first")
+		p.raw("sudo stacksmith-recover")
+		p.text("For a possible removal")
+		p.raw(removalCheckGuide)
+	default:
+		p.text("If a change started, check saved work before continuing")
+		p.raw(sudoCLI + "work")
+	}
 }
 
 func (p printer) interruptedSession(host string, o options) {
 	cmd, target := o.localCommand()
 	switch {
+	case o.localPreview():
+		where := ""
+		if host != "" {
+			where = " on " + host
+		}
+		p.warn("Preview interrupted" + where + ". No change started. A review may have been saved.")
+		p.raw(sudoCLI + "work")
 	case cmd == "update" && target == "cli":
 		p.warn("Update interrupted. Check " + host + " offline before continuing.")
 		p.raw("sudo stacksmith-recover")
