@@ -5,6 +5,10 @@
 
 # Stacksmith
 
+> [!WARNING]
+> Stacksmith is in v0. Expect breaking changes until v1.
+> [Check what to do before upgrading](docs/release.md#before-upgrading).
+
 Stacksmith helps you run Docker apps on your own Linux host. It sets up
 **Portainer** so you can deploy and manage apps in a browser, and **Traefik**
 so you can reach them over HTTPS. The CLI handles the Docker network,
@@ -147,16 +151,18 @@ even if you saved an installer. Wait for **Recovery ready** and save the
 review privately. Select that update in `stacksmith resume` before its
 15-minute deadline.
 
-**With v0.7.0 or later installed**, updates prepare recovery automatically.
-[Check for breaking changes](docs/release.md#before-upgrading) and finish
-pending work first.
+**On v0.7.0 or later**, [check for breaking changes](docs/release.md#before-upgrading)
+and finish pending work first. To preview without installing, run
+`stacksmith update cli --plan`.
 
-**With this build installed**, running `stacksmith update` in a terminal
-requests the latest signed stable CLI. A routine update proceeds without
-another question. Stacksmith checks the new version and keeps the previous
-copy. It asks before adding or replacing the recovery tool or invalidating
-saved work. The v0.7.0 and v0.7.1 updaters still ask on every update.
-To look first without installing, use `stacksmith update cli --plan`.
+**On v0.7.0 and v0.7.1**, `stacksmith update` asks before replacing
+the CLI. [Save the review privately](docs/release.md#keep-an-independent-review)
+before approving.
+
+**On v0.8.0 or later**, `stacksmith update` in a local terminal installs
+a routine signed stable update without another question. Stacksmith
+checks the new version and keeps the previous copy. It asks before
+adding or replacing the recovery tool or invalidating saved work.
 
 | Goal | Command or guide |
 | --- | --- |

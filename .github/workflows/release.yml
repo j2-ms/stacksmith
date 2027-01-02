@@ -332,6 +332,18 @@ jobs:
           **Scripts** — [Migrate \`inspect\` and \`doctor LOGIN\`]($source/docs/operators.md#migrate-pre-install-scripts). They now exit 1 before connecting. Update scripts, workstations and rollout coordinators to read [v2 plans]($source/docs/work.md#scripts) before requesting new previews. Health reports and receipts remain v1. [\`export --host\`]($source/docs/operators.md#reuse-an-export) now keeps unselected hosts in the inventory.
 
           **Services and data** — New installs include offline recovery. Once on v0.7.0, \`stacksmith update\` prepares recovery automatically. [\`stacksmith upgrade\`]($source/internal/maintenance/README.md#upgrade-this-host) checks images and managed Compose settings. A settings change alone can restart a service. [\`stacksmith uninstall\`]($source/docs/uninstall.md) checks dependencies before removing the CLI, services or both. It keeps private data unless you separately approve erasure."
+          elif [[ "$GITHUB_REF_NAME" == v0.8.0 ]]; then
+            highlights="**New in v0.8.0** — The CLI [prints less routine output]($source/docs/cli-sessions.md#how-much-the-operator-had-to-read), even with \`--verbose\`. Setup separates blockers from checks it couldn’t run. When a preview finds nothing to change, \`stacksmith resume\` shows the result in History.
+
+          **Disconnected during a CLI update?** Run \`sudo stacksmith-recover\` on the original host before starting Stacksmith. [Rollback]($guide#interruption-and-rollback) restores only the CLI. With the newer recovery tool in place, v0.7.0 and v0.7.1 block CLI updates and erasure.
+
+          **Before upgrading** — On v0.7.0 or later, check \`sudo stacksmith work\` for unfinished tasks. Use \`stacksmith update cli --plan\` to preview without installing. For earlier versions, [check the upgrade steps]($guide#before-upgrading).
+
+          **Updating from v0.7.0 or v0.7.1** — Choose a saved preview in [\`stacksmith resume\`]($source/docs/work.md#continue-a-task) or run \`stacksmith update\` for a new review. [Save the review privately]($guide#keep-an-independent-review) before approving. Your installed CLI keeps its own recovery tool.
+
+          **With v0.8.0 installed**, \`stacksmith update\` in a local terminal installs a routine stable CLI update without another question. Replacing the older recovery tool or invalidating saved work still requires your approval.
+
+          **Scripts** — Plans remain v2 and receipts remain v1. Every erasure preview, including with \`--json\`, keeps a [private inventory]($source/docs/uninstall.md#save-an-independent-record) even after discard."
           else
             highlights="Run \`stacksmith\` in a terminal for the version and common tasks or \`stacksmith setup --help\` for one task. On an installed Linux host you can preview a signed CLI update or check what would block removal.
 
@@ -352,9 +364,9 @@ jobs:
 
           **New host?** [Install the stable CLI]($source/README.md#install-the-cli), then run \`stacksmith setup\` to [sign in to Portainer]($source/README.md#sign-in-to-portainer).
 
-          **Already installed?** Sign in to the Linux host and run \`stacksmith status\` or \`stacksmith doctor\` there. For several hosts, use [ordinary SSH and a private inventory]($source/docs/operators.md#inspect-a-fleet).
-
           ${highlights}
+
+          **Check a working installation** — Run \`stacksmith status\` or \`stacksmith doctor\` on the Linux host. For several hosts, use [ordinary SSH and a private inventory]($source/docs/operators.md#inspect-a-fleet).
 
           **Compatibility** — Signed builds for Linux AMD64 and ARM64. Build from source for Windows and macOS workstations. Host changes require authorized Linux root access. Finish outstanding work first and review fresh plans after replacing the executable. The CLI update leaves services and stored data in place.
 
