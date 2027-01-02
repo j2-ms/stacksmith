@@ -59,5 +59,5 @@ func (g *guide) hiddenInput(label string) (answer string, err error) {
 	if terminalAttributes(fd, syscall.TCGETS, &actual) != nil || actual.Lflag&(syscall.ECHO|syscall.ECHONL) != 0 {
 		return "", errHiddenUnavailable
 	}
-	return reader.exactLine(label + " (hidden)")
+	return reader.exactLine(label+" (hidden)", false)
 }

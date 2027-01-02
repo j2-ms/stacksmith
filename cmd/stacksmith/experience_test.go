@@ -543,7 +543,8 @@ func TestUnexpectedExecutableOffersAnIndependentCheck(t *testing.T) {
 		p := printer{out: &out, width: width, ascii: true, executable: func() string { return "/private/other-cli" }}
 		p.failure(options{args: []string{"upgrade"}}, cliupdate.ErrInstallation)
 		got := out.String()
-		if !strings.Contains(got, "\ntype -a stacksmith\nls -ld / /usr /usr/local /usr/local/bin /usr/local/bin/stacksmith\n") ||
+		if strings.Count(strings.Join(strings.Fields(got), " "), "Check which copy runs") != 1 ||
+			!strings.Contains(got, "\ntype -a stacksmith\nls -ld / /usr /usr/local /usr/local/bin /usr/local/bin/stacksmith\n") ||
 			strings.Contains(got, "/private/") || strings.Contains(got, "--help") {
 			t.Errorf("unexpected copy at %d columns: %s", width, got)
 		}

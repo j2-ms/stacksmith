@@ -43,14 +43,14 @@ var (
 
 // A line is an answer only after Enter. A signal must also cancel a blocked
 // read (including while the operator is reviewing a saved plan).
-func (g *guide) exactLine(label string) (string, error) {
+func (g *guide) exactLine(label string, finishOnInterrupt bool) (string, error) {
 	if g.ctx.Err() != nil {
 		return "", g.ctx.Err()
 	}
 	if label != "" {
 		g.p.title(label)
 	}
-	line, err := g.inputLine()
+	line, err := g.inputLine(finishOnInterrupt)
 	if err != nil {
 		return "", err
 	}
@@ -63,7 +63,7 @@ func (g *guide) exactLine(label string) (string, error) {
 
 // Keep the original line ending so the shared yes/no reader can distinguish
 // an intentional Enter from input cut short by a lost terminal.
-func (g *guide) inputLine() (string, error) {
+func (g *guide) inputLine(finishOnInterrupt bool) (string, error) {
 	if n, err := fmt.Fprint(g.p.out, "> "); err != nil {
 		return "", err
 	} else if n != 2 {
@@ -78,18 +78,24 @@ func (g *guide) inputLine() (string, error) {
 		s, err := g.input.ReadString('\n')
 		done <- answer{s, err}
 	}()
+	var a answer
 	select {
 	case <-g.ctx.Done():
-		return "", g.ctx.Err()
-	case a := <-done:
-		if a.err != nil {
-			return "", a.err
-		}
-		if g.ctx.Err() != nil {
-			return "", g.ctx.Err()
-		}
-		return a.s, nil
+		a.err = g.ctx.Err()
+	case a = <-done:
 	}
+	if a.err != nil {
+		// Without Enter the cursor is still beside the answer. Ask and
+		// hidden input already end their own prompts, even on interruption.
+		if finishOnInterrupt {
+			g.p.raw("")
+		}
+		return "", a.err
+	}
+	if err := g.ctx.Err(); err != nil {
+		return "", err
+	}
+	return a.s, nil
 }
 
 // Only an attended guide can reach this method. Refresh the terminal after
@@ -105,7 +111,7 @@ func (g *guide) confirm(q cli.Question) (bool, error) {
 			readErr = errors.New("could not confirm fresh terminal input")
 			return "", readErr
 		}
-		line, err := g.inputLine()
+		line, err := g.inputLine(false)
 		if err == nil {
 			_, err = navigation(strings.TrimSpace(line), nil)
 		}
@@ -131,7 +137,7 @@ func (g *guide) confirm(q cli.Question) (bool, error) {
 }
 
 func (g *guide) readLine(label string) (string, error) {
-	answer, err := g.exactLine(label)
+	answer, err := g.exactLine(label, true)
 	return strings.TrimSpace(answer), err
 }
 

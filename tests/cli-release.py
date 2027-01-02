@@ -952,6 +952,8 @@ exec /usr/bin/sync "$@"
             self.assertIn("offline rollback", prompt)
             self.assertIn("new CLI calls fail", prompt)
             self.assertIn("Docker filter, observer and other jobs use the candidate", term.last_rows(review, 80))
+            self.assertEqual(prompt.count("Docker filter, observer and other jobs use the candidate"), 1)
+            self.assertEqual(review.splitlines().count("sudo stacksmith-recover"), 1)
             term.send("\n")
             term.expect("Saved the review")
             term.finish()
@@ -1886,6 +1888,8 @@ exec /usr/bin/sync "$@"
             if condition != "checked":
                 prompt = term.question()
                 self.assertIn("Other saved changes" if pending else "Earlier work may be incomplete", prompt)
+                if not pending:
+                    self.assertIn(b"sudo stacksmith work", term.transcript[term.stdout].splitlines())
                 self.assertIn("[y/N]", prompt)
                 term.send("\n")
             term.finish()
@@ -2317,12 +2321,12 @@ exec /usr/bin/sync "$@"
                     plan, _ = self.expect_decision(term)
                     if interrupt:
                         term.send("y")  # No Enter.
+                        term.expect("y")  # Wait for the terminal to echo the partial answer.
                         term.process.send_signal(interrupt)
-                        term.finish(1)
                     else:
                         term.send("N\n")
-                        term.expect("Saved the review")
-                        term.finish()
+                    self.assertEqual(term.expect("Saved the review"), "\n" if interrupt else "N\n")
+                    term.finish(1 if interrupt else 0)
                     name = interrupt.name if interrupt else "defer"
                     term.record("update cli --tag --commit, " + name + (" --verbose" if flags else ""))
                     self.assertEqual(self.cli("work", plan)["items"][0]["status"], "unused")

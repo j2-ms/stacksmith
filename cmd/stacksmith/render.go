@@ -317,7 +317,7 @@ func (p printer) failure(o options, err error) {
 		return
 	}
 	if errors.Is(err, cliupdate.ErrInstallation) {
-		p.text(explanation(err.Error()))
+		p.text(explanation(strings.Replace(err.Error(), " Check which copy runs.", "", 1)))
 		p.heading("Check which copy runs on this Linux host")
 		p.raw("type -a stacksmith")
 		p.raw("ls -ld / /usr /usr/local /usr/local/bin " + cliupdate.InstalledPath)
@@ -427,7 +427,7 @@ func reviewLiteral(word string) (string, bool) {
 		switch value {
 		case "/var/lib/stacksmith-maintenance", "/etc/stacksmith-maintenance.json", "/srv/iron-proxy",
 			"/usr/local/bin", "/usr/local/bin/stacksmith", "/usr/local/bin/stacksmith-recover", "/usr/bin/python3",
-			"/etc/stacksmith", "/etc/stacksmith/bootstrap.yml", "/etc/stacksmith/agent-secret", "/etc/stacksmith/cloudflare-token",
+			"/root", "/var/lib/stacksmith/plans", "/etc/stacksmith", "/etc/stacksmith/bootstrap.yml", "/etc/stacksmith/agent-secret", "/etc/stacksmith/cloudflare-token",
 			"/etc/stacksmith/status-url", "/etc/stacksmith/core", "/etc/stacksmith/rollout.json", "/etc/stacksmith/rollout-key":
 			return value, true
 		}
@@ -443,6 +443,11 @@ func reviewLiteral(word string) (string, bool) {
 // Impact descriptions can contain absolute paths or long digests. Keep
 // these on their own logical lines even in a narrow terminal.
 func (p printer) detail(s string) {
+	if s == "Earlier work may be incomplete. Check stacksmith work before updating." {
+		p.text("Earlier work may be incomplete. Check before updating")
+		p.raw(sudoCLI + "work")
+		return
+	}
 	if strings.Contains(s, "\n") {
 		for _, line := range strings.Split(s, "\n") {
 			p.detail(line)
@@ -504,6 +509,12 @@ func (p printer) planSources(config string, roots []string) {
 // both Changes and Recovery. Keep one check, with both reasons for using
 // it. Never edit the recorded proposal or guess at unfamiliar wording.
 func cliRecoveryAdvice(i plan.Impact, shown bool) plan.Impact {
+	const callers = "The Docker filter, observer and other jobs use the candidate on their next CLI call."
+	if slices.Contains(i.Verification, callers+" Check those callers again after rollback.") {
+		if n := slices.Index(i.Changes, callers); n >= 0 {
+			i.Changes = slices.Concat(i.Changes[:n], i.Changes[n+1:])
+		}
+	}
 	const check = "\nsudo stacksmith-recover\n"
 	before, restore, ok := strings.Cut(i.Recovery, check)
 	start := strings.LastIndexByte(before, '\n') + 1
