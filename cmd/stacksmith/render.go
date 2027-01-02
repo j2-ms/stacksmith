@@ -65,10 +65,8 @@ func (p printer) render(result any, o options, code int) {
 			item := x.Items[0]
 			p.title(x.Host + p.sep() + "Review discarded")
 			if item.Action == "uninstall" && item.Target == "purge" {
-				p.text("No data erased. Discarding a review keeps its private inventory.")
-				if dir := control.ErasureDirectory(item.ID); dir != "" {
-					p.raw(dir + "/review.json")
-				}
+				p.text("No data erased.")
+				p.retainedInventory(item.ID)
 			} else {
 				p.text("Kept your settings for " + savedTaskName(item) + ". Nothing started.")
 			}

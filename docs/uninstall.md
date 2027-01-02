@@ -10,7 +10,9 @@ stacksmith uninstall
 Check the hostname first. The initial dependency report does not save a plan
 or change the installation. Enter leaves it there. The report checks whether
 the **CLI** can go now. A filter or observer that still needs the CLI can
-make service removal the right first step.
+make service removal the right first step. The menu omits choices blocked
+by local scheduled jobs. For example, a cron job that runs `stacksmith status`
+needs the CLI even after service removal. Each preview checks its own scope.
 
 | What you want | Review | What stays |
 | --- | --- | --- |
@@ -200,6 +202,10 @@ and keep that password separately before removing its local copy.
 
 Each preview creates a separate private inventory, including with `--json`.
 Discarding the review, cancelling or completing erasure does not delete it.
+While the CLI and history are available, open the record with
+`sudo stacksmith work ID` on the original host to find where to look.
+Earlier releases may not have written the file. Current previews
+have no deadline. Expiry of a legacy review does not clean up any records.
 For a recurring check, use `sudo stacksmith work removal --json` to inspect
 CLI dependencies without creating a review. That check does not inventory
 what erasure would delete. Keep removal records private under your retention

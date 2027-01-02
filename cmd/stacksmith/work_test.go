@@ -29,7 +29,7 @@ func TestSavedChecksShowPastResultsWithoutNewDecisions(t *testing.T) {
 			"Last service failure retained. Review its journal",
 			"Pending recovery remains for agent",
 			"Maintenance journal unreadable. Recovery status remains unknown",
-		}}, []string{"legacy timer was inactive", "Only its owner", "still change workloads", "Last service failure", "recovery remains for agent", "remains unknown"}, "missed run"},
+		}}, []string{"legacy timer was inactive", "Only its owner", "service was active", "still change workloads", "Last service failure", "Recovery was pending for agent", "status was unknown"}, "missed run"},
 		{"upgrade", "", plan.Impact{Preserves: []string{
 			"Portainer Agent 2.33.1 is current.", "Traefik 3.4.1 image and Compose settings are current.",
 		}, Verification: []string{"Confirm authenticated connectivity separately in Portainer."}},

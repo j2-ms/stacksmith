@@ -56,9 +56,11 @@ An administrator can read recent records with `sudo stacksmith work`.
 The list includes all unused and uncertain items plus up to ten other
 recent items. Use `--verbose` to include older history, times and full
 IDs. Looking up one record shows the full effects before a pending
-decision. For completed tasks it shows the outcome. Add `--verbose` to
-see the original review and recorded times. In a private Bash session,
-inspect the record with its full ID.
+decision. For attempted changes it shows the outcome. Add `--verbose`
+for the original review and recorded times. A check that found no change
+shows what was verified at the time, even with `--verbose`. To inspect
+all recorded effects for that check, use `sudo stacksmith work ID --json`
+in private. To look up a record by its full ID in Bash, run
 
 ```bash
 sudo stacksmith work --verbose

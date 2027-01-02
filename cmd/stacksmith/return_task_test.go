@@ -215,6 +215,34 @@ func TestReturnProvidesOnlyTheOriginalSafeNextStep(t *testing.T) {
 	}
 }
 
+func TestReturningToAnErasurePreviewCanLocateIndependentEvidence(t *testing.T) {
+	for _, status := range []string{"expired", "superseded", "discarded"} {
+		item := control.WorkItem{
+			ID: plan.Digest(status), Host: "cedar", Action: "uninstall", Target: "purge",
+			Status: status, Marker: "absent", Journal: "absent",
+		}
+		path := control.ErasureDirectory(item.ID) + "/review.json"
+		for _, view := range []bool{false, true} {
+			for _, verbose := range []bool{false, true} {
+				var out bytes.Buffer
+				g := simulatedTask(t, &out, "")
+				g.p.width, g.defaults.verbose = 44, verbose
+				g.run = func(_ context.Context, o options) (any, int, error) {
+					if !slices.Equal(o.args, []string{"work", item.ID}) {
+						t.Fatal(o)
+					}
+					return savedList(item), 0, nil
+				}
+				if err := g.inspectChoice(savedList(item), item, view); err != nil ||
+					strings.Count(out.String(), "\n"+path+"\n") != 1 || !strings.Contains(out.String(), "Check for") ||
+					strings.Contains(out.String(), "apply --plan") || strings.Contains(out.String(), "receipt.json") {
+					t.Fatal(status, view, verbose, err, out.String())
+				}
+			}
+		}
+	}
+}
+
 func TestBothWaysOfOpeningARecordKeepReadOnlyChecks(t *testing.T) {
 	for _, tc := range []struct{ action, target, status, want string }{
 		{"update", "cli", "applied", "-v"},

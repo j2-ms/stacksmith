@@ -1137,6 +1137,14 @@ class Uninstall(InstalledHost):
             self.assertIn("discarded", self.command("apply", "--plan", key, "--erase", review["host"],
                                                     code=1)["error"]["message"])
             self.assertEqual(list(directory.iterdir()), [directory / "review.json"])
+            found = subprocess.run([CLI, "work", key, *flags], stdin=subprocess.DEVNULL,
+                                   text=True, capture_output=True, timeout=15)
+            self.assertEqual((found.returncode, found.stderr), (0, ""))
+            self.assertIn("discarded", found.stdout)
+            self.assertEqual(found.stdout.splitlines().count(str(directory / "review.json")), 1)
+            self.assertNotRegex(found.stdout, "apply --plan|work discard|stacksmith resume")
+            record_session("find discarded erasure inventory" + (" verbose" if flags else ""), "pipe",
+                           found.returncode, found.stdout, found.stderr, PRIVATE)
         self.assertEqual(len(kept), 2)
         for key, original in kept.items():
             self.assertEqual(self.removal_record(key), original)

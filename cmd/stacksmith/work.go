@@ -454,7 +454,7 @@ func (p printer) workReport(x control.WorkReport, detail, verbose bool) {
 				}
 				p.warn(workReason(reason))
 			} else {
-				p.text(item.Explanation)
+				p.text(workReason(item.Explanation))
 			}
 		}
 		if detail {

@@ -22,6 +22,8 @@ func workReason(reason string) string {
 		return "The recorded attempt and journal disagree about which operation started."
 	case "Consumed marker without a final receipt.":
 		return "This review was used. No final receipt."
+	case "Review discarded. No action started from it. Settings were kept.":
+		return "Nothing started from this review. Settings were kept."
 	default:
 		return reason
 	}
@@ -63,7 +65,19 @@ func (p printer) earlierCheck(item control.WorkItem, verbose bool) {
 			case "legacy " + timer:
 				p.text("The legacy timer was inactive and disabled at boot, with no next run. Only its owner should resume it.")
 			case "the service, its result, updater files and journals", "workloads, images, volumes and other schedulers":
+			case "Maintenance journal unreadable. Recovery status remains unknown":
+				p.warn("Could not read the journal. Recovery status was unknown.")
 			default:
+				if state, running := strings.CutPrefix(line, "The service is "); running {
+					if state, known := strings.CutSuffix(state, ". An in-flight update can still change workloads"); known {
+						p.warn("The service was " + state + ". An update could still change workloads.")
+						continue
+					}
+				}
+				if services, pending := strings.CutPrefix(line, "Pending recovery remains for "); pending {
+					p.warn("Recovery was pending for " + services + ".")
+					continue
+				}
 				p.warn(explanation(line))
 			}
 		}
@@ -97,8 +111,13 @@ func (p printer) earlierCheck(item control.WorkItem, verbose bool) {
 	case item.Action == "uninstall" && item.Target == "services":
 		p.text("No managed services needed removal. The CLI and data stayed in place.")
 		if verbose {
+			heading := false
 			for _, line := range i.Preserves {
 				if line != "The installed Stacksmith CLI" {
+					if !heading {
+						p.heading("Retained at preview")
+						heading = true
+					}
 					p.detail(line)
 				}
 			}
@@ -126,6 +145,13 @@ func (p printer) taskOutcome(item control.WorkItem, host string, complete, full 
 	// here, even when the surrounding list suppresses action suggestions.
 	p.guided = false
 	p.componentResults(item.Components)
+	if item.Host == host && host != "" && item.Action == "uninstall" && item.Target == "purge" &&
+		item.Marker == "absent" && item.Journal == "absent" &&
+		slices.Contains([]string{"unused", "discarded", "superseded", "expired"}, item.Status) {
+		// A historical client may not have saved the separate inventory.
+		// Listing a record does not read that file or establish its presence.
+		p.retainedInventory(item.ID)
+	}
 	switch item.Status {
 	case "failed", "uncertain":
 		if item.StoppedBefore == "" {

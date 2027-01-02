@@ -300,6 +300,13 @@ func (g *guide) chooseRemoval(x control.RemovalReport) error {
 	}
 }
 
+func (p printer) retainedInventory(id string) {
+	if dir := control.ErasureDirectory(id); dir != "" {
+		p.text("Check for the retained private inventory")
+		p.raw(dir + "/review.json")
+	}
+}
+
 func (p printer) removalReview(x plan.Plan, lines []string) {
 	target := x.Request.Target
 	if target == "purge" && !p.guided {
