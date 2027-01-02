@@ -28,10 +28,15 @@ the original record. Enter stops. Use `stacksmith resume --verbose` to
 include older records and times down to the second.
 
 When a preview confirms that nothing needs changing, it appears in
-**History**. Selecting it shows the earlier observation without reopening
-files, contacting services or asking you to start work. Run the original
-command to check the host again. A routine CLI update can proceed without
-asking about that check. A saved change or uncertain outcome still matters.
+**History**. Repeated checks of the same app and catalogue revision can
+share a row. The lowest number in the row is the latest check. An older
+**applied** entry records when a change actually ran.
+
+Opening a check shows the earlier observation without reopening files,
+contacting services or asking you to start work. For prepared files use
+the displayed `verify APP` command to check the current catalogue. A
+routine CLI update can proceed without asking about a completed check.
+A saved change or uncertain outcome still matters.
 
 Your system may ask for sudo access to read these private records.
 Keep paths, identifiers and approvals private.

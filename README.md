@@ -204,9 +204,11 @@ stacksmith catalog search paper --catalog /srv/catalogue
 stacksmith secrets list paperless --catalog /srv/catalogue
 ```
 
-**Existing installation** — Run the same `secrets list` check on Linux against the same revision. Compare the inputs, directories and requirements. If the older CLI cannot read them, stop. For files already prepared on that host, use `sudo stacksmith verify paperless --catalog /srv/catalogue`. Preserve existing credentials and volumes during migration.
+**Existing installation** — Run the same `secrets list` check on Linux against the same revision. Compare the inputs, directories and requirements. If the older CLI cannot read them, stop. Check files already prepared on that host with `sudo stacksmith verify paperless --catalog /srv/catalogue`. Preserve existing credentials and volumes during migration.
 
-**New app** — Preview file creation with `sudo stacksmith prepare paperless --catalog /srv/catalogue --plan`. After approval, Stacksmith verifies the files. Give Portainer the private settings and remaining inputs securely. Check deployment and runtime health in Portainer.
+**Preview preparation** — To see what files would be created, run `sudo stacksmith prepare paperless --catalog /srv/catalogue --plan`. The preview saves a record without changing app files. If no changes are needed, there is nothing to approve. If files are missing for an existing app, locate its original settings before proceeding.
+
+**New app** — After approval, Stacksmith creates and verifies the files. Give Portainer the private settings and remaining inputs securely. Check deployment and runtime health in Portainer.
 
 ### Operator guide
 
