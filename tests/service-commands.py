@@ -120,7 +120,14 @@ esac
             detail = self.human("work", key)
             self.assertIn("no change needed at preview", detail)
             self.assertIn("Host not rechecked.", detail)
-            self.assertNotRegex(detail, "Start now|apply --plan|stacksmith resume|work discard")
+            self.assertIn({
+                "adopt": "Matched baselines: agent, applications",
+                "maintenance": "inactive and disabled at boot, with no next run",
+                "egress": "Iron Proxy certificate, signing key, policy and file permissions",
+            }[args[0]], " ".join(detail.split()))
+            if args[0] == "egress":
+                self.assertEqual("IRON_PROXY_CONFIG_DIR=" in detail, bool(self.flags))
+            self.assertNotRegex(detail, "Start now|apply --plan|stacksmith resume|work discard|Original plan|Apply only|Core ")
             self.assertEqual(self.command("work", key)["items"][0]["status"], "unused")
         self.assertTrue(before == (JOURNAL.read_bytes() if JOURNAL.exists() else None))
         return key

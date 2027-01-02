@@ -400,8 +400,7 @@ func (p printer) workReport(x control.WorkReport, detail, verbose bool) {
 		if detail && verbose || !p.guided && (verbose || item.Status == "failed" || item.Status == "uncertain" || item.Status == "unused" && !checked) {
 			p.raw(item.ID)
 		}
-		checkedApp := detail && checked && item.Action == "prepare" && item.Impact != nil
-		if detail && verbose && item.Impact != nil && !checkedApp {
+		if detail && verbose && item.Impact != nil && !checked {
 			if item.Source.Commit != "" && !includesCommit(item.Impact.Changes, item.Source.Commit) {
 				p.workPin(item)
 			}
@@ -425,20 +424,12 @@ func (p printer) workReport(x control.WorkReport, detail, verbose bool) {
 		}
 		if detail && checked {
 			p.text("Host not rechecked.")
-		}
-		if checkedApp {
-			verified := false
-			for _, check := range item.Impact.Verification {
-				p.detail(check)
-				verified = verified || strings.HasPrefix(check, "Verified existing private handoff /")
-			}
-			if verified && appID.MatchString(item.Target) && len(item.Catalogs) > 0 {
-				p.text("To check the files against the current catalogue")
-				p.command(withRoots([]string{"sudo", installedCLI, "verify", item.Target}, item.Catalogs)...)
+			if item.Impact != nil {
+				p.earlierCheck(item, verbose)
 			}
 			continue
 		}
-		if verbose && !item.Expires.IsZero() {
+		if verbose && !item.Expires.IsZero() && (item.Status == "unused" || item.Status == "expired") {
 			p.text("Approval expiry " + item.Expires.Format(time.RFC3339))
 		} else if item.Status == "unused" && !item.Expires.IsZero() {
 			p.text("Expires " + item.Expires.UTC().Format("2 Jan 15:04:05 UTC"))
@@ -449,7 +440,7 @@ func (p printer) workReport(x control.WorkReport, detail, verbose bool) {
 				if detail && item.Host == x.Host {
 					reason = strings.TrimSuffix(reason, " Plan consumed. Do not replay.")
 				}
-				p.warn(reason)
+				p.warn(workReason(reason))
 			} else {
 				p.text(item.Explanation)
 			}

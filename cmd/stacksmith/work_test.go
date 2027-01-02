@@ -16,6 +16,73 @@ import (
 	"github.com/j2-ms/stacksmith/internal/plan"
 )
 
+func TestSavedChecksShowPastResultsWithoutNewDecisions(t *testing.T) {
+	for _, tc := range []struct {
+		action, target string
+		impact         plan.Impact
+		want           []string
+		extra          string
+	}{
+		{"maintenance", "disable", plan.Impact{Preserves: []string{
+			"legacy stacksmith-maintenance.timer is already disabled. Apply only verifies it",
+			"The service is active. An in-flight update can still change workloads",
+			"Last service failure retained. Review its journal",
+			"Pending recovery remains for agent",
+			"Maintenance journal unreadable. Recovery status remains unknown",
+		}}, []string{"legacy timer was inactive", "Only its owner", "still change workloads", "Last service failure", "recovery remains for agent", "remains unknown"}, "missed run"},
+		{"upgrade", "", plan.Impact{Preserves: []string{
+			"Portainer Agent 2.33.1 is current.", "Traefik 3.4.1 image and Compose settings are current.",
+		}, Verification: []string{"Confirm authenticated connectivity separately in Portainer."}},
+			[]string{"Agent 2.33.1 was current.", "Traefik 3.4.1 image and Compose settings were current."}, "Confirm Agent access"},
+		{"egress", "init", plan.Impact{Preserves: []string{"Portainer deployment stays manual. IRON_PROXY_CONFIG_DIR=/srv/iron-proxy IRON_PROXY_UID=981 IRON_PROXY_GID=982"}},
+			[]string{"certificate, signing key, policy and file permissions"}, "IRON_PROXY_UID=981"},
+		{"uninstall", "services", plan.Impact{Preserves: []string{"/etc/stacksmith", "The installed Stacksmith CLI"}},
+			[]string{"No managed services needed removal."}, "/etc/stacksmith"},
+		{"adopt", "all", plan.Impact{Preserves: []string{"workloads", "agent baseline", "applications baseline"}},
+			[]string{"Matched baselines: agent, applications"}, ""},
+	} {
+		item := control.WorkItem{Action: tc.action, Target: tc.target, Impact: &tc.impact}
+		before := plan.Digest(tc.impact)
+		for _, width := range []int{20, 44, 80} {
+			for _, verbose := range []bool{false, true} {
+				var out bytes.Buffer
+				p := printer{out: &out, width: width, ascii: true}
+				p.earlierCheck(item, verbose)
+				body := strings.Join(strings.Fields(out.String()), " ")
+				for _, want := range tc.want {
+					if strings.Count(body, want) != 1 {
+						t.Fatal(tc.action, width, want, out.String())
+					}
+				}
+				if tc.extra != "" && strings.Contains(body, tc.extra) != verbose ||
+					strings.Contains(body, "Apply") || strings.Contains(body, "resume --") ||
+					strings.Contains(body, "Original plan") || plan.Digest(tc.impact) != before {
+					t.Fatal(tc.action, width, verbose, out.String())
+				}
+			}
+		}
+	}
+}
+
+func TestWorkReasonsAndExpiry(t *testing.T) {
+	for _, reason := range []string{"Consumed marker unreadable or inconsistent with the saved plan.",
+		"Consumed marker and journal start disagree.", "Journal entry without a consumed marker.", "Consumed marker without a final receipt."} {
+		if strings.Contains(workReason(reason), "marker") || workReason(reason+" More detail") != reason+" More detail" {
+			t.Fatal(reason)
+		}
+	}
+	for _, state := range []string{"applied", "failed", "discarded", "uncertain", "expired", "unused"} {
+		var out bytes.Buffer
+		item := savedItem(testPlan())
+		item.Status, item.Expires = state, item.Created.Add(time.Hour)
+		p := printer{out: &out, width: 44, ascii: true}
+		p.workReport(savedList(item), true, true)
+		if strings.Contains(out.String(), "Approval expiry") != (state == "unused" || state == "expired") {
+			t.Fatal(state, out.String())
+		}
+	}
+}
+
 func TestWorkRejectsRemoteAndChangeOptions(t *testing.T) {
 	cases := []string{
 		"work --host probe --inventory should-not-open.yml", "work --fleet", "work removal --host probe",
@@ -269,7 +336,7 @@ func TestSavedWorkKeepsUncertainOutcomesAndReleaseChoicesVisible(t *testing.T) {
 			p.render(x, options{args: []string{"work"}, verbose: verbose}, 2)
 			screen := strings.Join(strings.Fields(out.String()), " ")
 			for _, part := range []string{"Pending write", "pinned CLI update v1.2.4", "stable CLI update v1.2.4", "CLI candidate v1.2.4",
-				"failed", failed.Explanation, "uncertain", "old-host", uncertain.Explanation, "Do not replay", "2 older records omitted",
+				"failed", failed.Explanation, "uncertain", "old-host", "This review was used. No final receipt.", "Do not replay", "2 older records omitted",
 				"/var/lib/stacksmith/operations.jsonl", "sudo stacksmith work --verbose"} {
 				if !strings.Contains(screen, part) {
 					t.Fatalf("missing %q at %d columns: %s", part, width, out.String())
