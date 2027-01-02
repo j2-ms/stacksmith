@@ -41,6 +41,7 @@ show the extra interaction for an ordinary account.
 
 | Task | Earlier client | This build | What still needs attention |
 | --- | ---: | ---: | --- |
+| [Blocked `setup --verbose`](#blocked-setup-and-retry), 44 columns | 69 | 49 | Find what’s using port 8082 and recheck Docker and Tailscale |
 | Stable update with the recovery tool missing, 80 columns | 63 | 13 | One decision about adding the tool |
 | Server erasure preview, 44 columns | 106 | 33 | Check losses, handoffs, backups and private inventory before approval |
 | Server erasure with the reviewed ID and hostname, 44 columns | 63 | 11 | Check the receipt and outstanding external work |
