@@ -1698,9 +1698,9 @@ exec /usr/bin/sync "$@"
         self.assertNotIn("Single-use plan ID", output)
         return key
 
-    def update_output(self, *args, pipe=False, code=0):
+    def update_output(self, *args, pipe=False, code=0, context=""):
         """Capture an installed command that should finish without a question."""
-        task = "installed " + re.sub(r"\b[a-f0-9]{64}\b", "<id>", " ".join(args))
+        task = "installed " + context + re.sub(r"\b[a-f0-9]{64}\b", "<id>", " ".join(args))
         task = re.sub(r"\b[a-f0-9]{40}\b", "<commit>", task)
         if pipe:
             proc = subprocess.run([live, *args], input="yes\n", capture_output=True, text=True, timeout=30)
@@ -1901,12 +1901,17 @@ exec /usr/bin/sync "$@"
         # Follow both the interactive and machine-generated IDs without
         # bringing back the checkout or the Docker socket.
         listing = read_work("work")
-        self.assertEqual(key in listing, bool(flags) or condition != "checked")
-        if condition == "checked":
+        checked = condition in ("checked", "explicit")
+        self.assertEqual(key in listing, bool(flags) or not checked)
+        self.assertEqual("sudo stacksmith work --verbose" in listing, not flags and not pending)
+        if checked:
             self.assertEqual(listing.count("no change needed at preview"), 2)
             self.assertNotRegex(listing, "unused|stacksmith resume|apply --plan")
             read_preview("work on terminal preview", key, "unused")
             read_preview("work on JSON preview", public["id"], "unused")
+            if condition == "explicit":
+                self.apply_stable_after_checks((key, public["id"]), *flags)
+                return
         elif pending:
             self.assertIn("unused", listing)
         else:
@@ -1947,6 +1952,35 @@ exec /usr/bin/sync "$@"
         if condition == "checked":
             read_preview("work after CLI update", key, "superseded")
             read_preview("work on JSON preview after CLI update", public["id"], "superseded")
+
+    def apply_stable_after_checks(self, app_ids, *flags):
+        # Take the command printed by the stable preview on a later visit.
+        # Neither earlier app check should be consumed by the CLI update.
+        def run(*args):
+            return self.update_output(*args, *flags, context="after app check | ")[0]
+
+        self.assertEqual(run("-v").strip(), f"Stacksmith {old}")
+        preview = run("update", "cli", "--plan")
+        selected = self.preview_id(preview)
+        self.assertNotIn(selected, app_ids)
+        saved = json.loads((state / "plans" / (selected + ".json")).read_bytes())
+        self.assertEqual(saved["request"], dict(action="update", target="cli", tag=new,
+                                                commit=commits[new], publishedStable=True))
+        self.check_live(old)
+        journal = state / "operations.jsonl"
+        self.assertFalse(journal.exists())
+        receipt = run("apply", "--plan", selected)
+        self.assertIn(f"Stacksmith {new} installed.", receipt)
+        self.check_live(new)
+        records = [json.loads(line) for line in journal.read_bytes().splitlines()]
+        self.assertEqual([(r["id"], r["status"]) for r in records], [(selected, "started"), (selected, "applied")])
+        self.assertEqual([p.stem for p in state.glob("plans/*.used")], [selected])
+
+    def test_stable_preview_after_completed_app_checks(self):
+        self.check_app_return("explicit")
+
+    def test_verbose_stable_preview_after_completed_app_checks(self):
+        self.check_app_return("explicit", "--verbose")
 
     def test_update_after_completed_check(self):
         self.check_app_return("checked")

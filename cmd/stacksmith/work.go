@@ -338,6 +338,7 @@ func (p printer) workReport(x control.WorkReport, detail, verbose bool) {
 		return
 	}
 	uncertaintyShown := false
+	hiddenIDs := false
 	day := ""
 	group := -1
 	sharedUntil := 0
@@ -436,6 +437,8 @@ func (p printer) workReport(x control.WorkReport, detail, verbose bool) {
 		}
 		if detail && verbose || !p.guided && (verbose || item.Status == "failed" || item.Status == "uncertain" || item.Status == "unused" && !checked) {
 			p.raw(item.ID)
+		} else if !detail && !p.guided {
+			hiddenIDs = true
 		}
 		if detail && verbose && item.Impact != nil && !checked {
 			if item.Source.Commit != "" && !includesCommit(item.Impact.Changes, item.Source.Commit) {
@@ -531,7 +534,7 @@ func (p printer) workReport(x control.WorkReport, detail, verbose bool) {
 	}
 	if !detail && !p.guided && len(x.Items) > 0 {
 		p.raw("")
-		if !verbose || x.Omitted > 0 {
+		if hiddenIDs || x.Omitted > 0 {
 			p.text("Show all records with full IDs and times")
 			p.raw(sudoCLI + "work --verbose")
 		}

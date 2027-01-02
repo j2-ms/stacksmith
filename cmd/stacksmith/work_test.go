@@ -64,6 +64,31 @@ func TestSavedChecksShowPastResultsWithoutNewDecisions(t *testing.T) {
 	}
 }
 
+func TestWorkOffersFullIDsOnlyWhenSomeAreMissing(t *testing.T) {
+	pending := control.WorkItem{ID: strings.Repeat("a", 64), Action: "prepare", Target: "demo", Status: "unused"}
+	done := control.WorkItem{ID: strings.Repeat("b", 64), Action: "prepare", Target: "demo", Status: "applied"}
+	for _, tc := range []struct {
+		report        control.WorkReport
+		omitted       int
+		verbose, hint bool
+	}{
+		{savedList(pending), 0, false, false},
+		{savedList(pending), 1, false, true},
+		{savedList(pending, done), 0, false, true},
+		{savedList(pending, done), 0, true, false},
+	} {
+		var out bytes.Buffer
+		p := printer{out: &out, width: 44, ascii: true}
+		tc.report.Omitted = tc.omitted
+		p.workReport(tc.report, false, tc.verbose)
+		body := out.String()
+		if strings.Contains(body, "sudo stacksmith work --verbose") != tc.hint ||
+			!strings.Contains(body, pending.ID) || !strings.Contains(body, "sudo stacksmith work ID") {
+			t.Fatal(body)
+		}
+	}
+}
+
 func TestWorkReasonsAndExpiry(t *testing.T) {
 	for _, reason := range []string{"Consumed marker unreadable or inconsistent with the saved plan.",
 		"Consumed marker and journal start disagree.", "Journal entry without a consumed marker.", "Consumed marker without a final receipt."} {
