@@ -79,7 +79,13 @@ func (i Impact) ReviewChecks() []string {
 // is already complete. Empty changes alone never skip a decision. An
 // interactive check may finish here without writing an unused approval.
 func (i Impact) WithResult(lines ...string) Impact {
-	i = i.WithReview(lines...)
+	return i.WithResultChecks(lines, i.Verification)
+}
+
+// WithResultChecks records what was actually checked when no replacement
+// is needed. Keep instructions for a future change out of that result.
+func (i Impact) WithResultChecks(lines, checks []string) Impact {
+	i = i.WithReviewChecks(lines, checks)
 	i.review.complete = len(i.Changes) == 0 && len(i.Restarts) == 0 && !i.BackupRequired
 	return i
 }

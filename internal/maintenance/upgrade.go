@@ -100,6 +100,14 @@ type Upgrade struct {
 	Impact                                                  plan.Impact
 }
 
+func backupPhase(ctx context.Context) recovery.BackupCheck {
+	// The control layer installs the receipt listener only at apply.
+	if ctx.Value(resultsKey{}) != nil {
+		return recovery.AfterApproval
+	}
+	return recovery.ForReview
+}
+
 func PlanUpgrade(ctx context.Context, s discovery.Snapshot) (Upgrade, error) {
 	u, err := readInstallation(ctx, s)
 	if err != nil {
@@ -111,12 +119,7 @@ func PlanUpgrade(ctx context.Context, s discovery.Snapshot) (Upgrade, error) {
 	if err := u.check(ctx); err != nil {
 		return Upgrade{}, err
 	}
-	check := recovery.ForReview
-	// The control layer installs the receipt listener only at apply.
-	if ctx.Value(resultsKey{}) != nil {
-		check = recovery.AfterApproval
-	}
-	err = u.review(ctx, s, registry{manifest: inspectManifest, tags: publicTags}, check.VerifyForUpgrade)
+	err = u.review(ctx, s, registry{manifest: inspectManifest, tags: publicTags}, backupPhase(ctx).VerifyForUpgrade)
 	if err != nil {
 		return Upgrade{}, err
 	}
@@ -258,7 +261,11 @@ func (u Upgrade) impact() plan.Impact {
 		}
 	}
 	if len(current) > 0 && len(current) == len(u.Services) {
-		return i.WithResult(current...)
+		checks := []string{"Checked Portainer over HTTPS and compared the running images with the registry."}
+		if u.Role == "agent" || u.Role == "combined" {
+			checks = append(checks, "Confirm Agent access separately in Portainer.")
+		}
+		return i.WithResultChecks(current, checks)
 	}
 	if len(i.Restarts) > 0 {
 		if images {

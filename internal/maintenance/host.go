@@ -120,6 +120,10 @@ func units() map[string][]byte {
 }
 
 func Plan(ctx context.Context, s discovery.Snapshot, target string) (Change, error) {
+	return planChange(ctx, s, target, backupPhase(ctx))
+}
+
+func planChange(ctx context.Context, s discovery.Snapshot, target string, phase recovery.BackupCheck) (Change, error) {
 	if err := ctx.Err(); err != nil {
 		return Change{}, err
 	}
@@ -184,7 +188,7 @@ func Plan(ctx context.Context, s discovery.Snapshot, target string) (Change, err
 		return Change{}, err
 	}
 	c, err := prepare(s, target, cfg, func(imageID string) (recovery.VerifiedBackup, error) {
-		return recovery.VerifyServerBackup(ctx, imageID)
+		return phase.VerifyServerBackup(ctx, imageID)
 	})
 	if history != "" && err == nil {
 		c.History = history
@@ -250,7 +254,7 @@ func Apply(ctx context.Context, c Change) error {
 	if err != nil {
 		return err
 	}
-	current, err := Plan(ctx, s, c.Target)
+	current, err := planChange(ctx, s, c.Target, recovery.BeforeUpdater)
 	if err != nil {
 		return err
 	}
@@ -271,7 +275,11 @@ func Apply(ctx context.Context, c Change) error {
 	}
 	// Execute the embedded policy rather than arbitrary code from disk.
 	// Both variants acquire the legacy flock and use its recovery journal.
+	phase := updaterPhase(c.Target)
+	progress.Report(ctx, phase)
+	done := progress.Wait(ctx, phase)
 	output, err := execute(ctx, invocation(current), "python3", args...)
+	done()
 	if len(current.Services) > 0 {
 		err = current.report(ctx, output, err)
 	}
@@ -292,4 +300,17 @@ func Apply(ctx context.Context, c Change) error {
 		}
 	}
 	return nil
+}
+
+func updaterPhase(target string) string {
+	switch target {
+	case "install", "enable":
+		return "Checking the installed updater"
+	case "update-server":
+		return "Running the Portainer Server updater and checking the result"
+	case "update":
+		return "Running service maintenance and checking the results"
+	default:
+		return "Updating the Portainer Agent and checking its health"
+	}
 }
