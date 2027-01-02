@@ -207,7 +207,6 @@ func TestRolloutsGuardUpdatesAndRetirement(t *testing.T) {
 			removal := h.blockers(nil)
 			checkRollout(&removal, read)
 			check(removal.Err())
-			check(workBlockers(removal))
 			for _, r := range []plan.Request{
 				{Action: "update", Target: "cli", PublishedStable: true},
 				{Action: "update", Target: "cli", Candidate: true},
@@ -222,7 +221,7 @@ func TestRolloutsGuardUpdatesAndRetirement(t *testing.T) {
 				got := h.checkUpdate(r, read)
 				check(got)
 				if got != nil {
-					blocked, ok := errors.AsType[*WorkBlockers](got)
+					blocked, ok := errors.AsType[*cliupdate.WorkBlockers](got)
 					if !ok || !slices.Equal(blocked.Reasons, slices.Concat(removal.Blockers, removal.Unavailable)) || got.Error() != removal.Err().Error() {
 						t.Fatalf("lost rollout findings for %v: %v", r, got)
 					}
@@ -239,25 +238,39 @@ func TestRolloutBlockersPreserveJoinedDiagnostics(t *testing.T) {
 	if !slices.Equal(checks.Blockers, []string{OpenAgentReview}) || !slices.Equal(checks.Unavailable, []string{UnreadableRollout}) {
 		t.Fatal(checks)
 	}
-	historyErr := workBlockers(checks)
+	historyErr := checks.Err()
 	filter := progress.Failure("filter socket present")
-	for _, installation := range []error{nil, filter, errors.New("private installation record")} {
+	jobs := cliupdate.RemovalChecks{Blockers: []string{"cron caller", "systemd caller"}}.Err()
+	for _, installation := range []error{nil, filter, jobs, errors.New("private installation record")} {
 		err := removalErrors(historyErr, installation)
 		want := []string{OpenAgentReview, UnreadableRollout}
 		if installation == filter {
 			want = append(want, filter.Error())
+		} else if installation == jobs {
+			want = append(want, "cron caller", "systemd caller")
 		}
-		blocked, ok := errors.AsType[*WorkBlockers](err)
+		blocked, ok := errors.AsType[*cliupdate.WorkBlockers](err)
 		if !ok || !slices.Equal(blocked.Reasons, want) {
 			t.Fatalf("human findings: %v, want %q", blocked, want)
 		}
-		if err.Error() != errors.Join(checks.Err(), installation).Error() || !errors.Is(err, checks.Err()) ||
+		if err.Error() != errors.Join(historyErr, installation).Error() || !errors.Is(err, historyErr) ||
+			!errors.Is(err, progress.Failure(strings.Join([]string{OpenAgentReview, UnreadableRollout}, ". "))) ||
 			installation != nil && !errors.Is(err, installation) {
 			t.Fatalf("changed error or lost cause: %v", err)
 		}
 	}
 	if removalErrors(nil, nil) != nil || !errors.Is(removalErrors(nil, filter), filter) {
 		t.Fatal("changed installation-only result")
+	}
+}
+
+func TestRepeatedCallersAtFinalRemovalCheck(t *testing.T) {
+	checks := cliupdate.RemovalChecks{Blockers: []string{"cron caller", "systemd caller", "cron caller"}}
+	failure := applyFailure(Receipt{Action: "uninstall", Target: "all", StoppedBefore: "unlink"}, checks.Err())
+	if strings.Count(failure.Error(), "cron caller") != 2 || strings.Count(failure.Detail(), "cron caller") != 1 ||
+		!strings.Contains(failure.Detail(), "systemd caller") || !strings.Contains(failure.Detail(), retainedAfterRetirement) ||
+		!strings.Contains(failure.Detail(), stopExplanation("unlink")) {
+		t.Fatal(failure.Error(), failure.Detail())
 	}
 }
 

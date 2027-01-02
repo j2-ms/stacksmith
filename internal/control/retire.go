@@ -142,34 +142,19 @@ func checkRetirement(ctx context.Context, current, host string, ids []string) (r
 	}
 	checks := h.blockers(approval.Reviewed)
 	checkRollout(&checks, state.Read)
-	return approval, workBlockers(checks)
-}
-
-// WorkBlockers keeps the individual findings available to the local
-// renderer. The joined diagnostic and its error chain stay intact for
-// scripts and callers that don't display the individual checks.
-type WorkBlockers struct {
-	Reasons []string
-	Cause   error
-}
-
-func (e *WorkBlockers) Error() string { return e.Cause.Error() }
-func (e *WorkBlockers) Unwrap() error { return e.Cause }
-
-func workBlockers(checks cliupdate.RemovalChecks) error {
-	if checks.Clear() {
-		return nil
-	}
-	return &WorkBlockers{Reasons: slices.Concat(checks.Blockers, checks.Unavailable), Cause: checks.Err()}
+	return approval, checks.Err()
 }
 
 // CLI-only removal checks the installation even when saved work blocks
 // every scope. Keep those dependencies visible alongside the rollout.
 func removalErrors(history, installation error) error {
 	err := errors.Join(history, installation)
-	if blocked, ok := history.(*WorkBlockers); ok && installation != nil {
+	if blocked, ok := history.(*cliupdate.WorkBlockers); ok && installation != nil {
+		if dependencies, ok := installation.(*cliupdate.WorkBlockers); ok {
+			return &cliupdate.WorkBlockers{Reasons: slices.Concat(blocked.Reasons, dependencies.Reasons), Cause: err}
+		}
 		if issue, ok := errors.AsType[progress.Failure](installation); ok {
-			return &WorkBlockers{Reasons: append(blocked.Reasons, issue.Error()), Cause: err}
+			return &cliupdate.WorkBlockers{Reasons: append(blocked.Reasons, issue.Error()), Cause: err}
 		}
 	}
 	return err

@@ -860,20 +860,34 @@ class Uninstall(InstalledHost):
     def test_picker_respects_each_scheduled_caller(self):
         self.joined_agent()
         env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "TERM": "dumb"}
-        job = Path("/etc/cron.d/fixture-choices")
-        job.parent.mkdir(exist_ok=True)
-        self.assertFalse(job.exists())
-        self.addCleanup(job.unlink)
+        jobs = [Path("/etc", folder, "fixture-choices") for folder in ("cron.d", "cron.daily")]
+        for job in jobs:
+            job.parent.mkdir(exist_ok=True)
+            self.assertFalse(job.exists())
+            self.addCleanup(job.unlink, missing_ok=True)
         cli = "/usr/local/bin/stacksmith status"
         services = "docker inspect portainer_agent"
         for caller, allowed in ((cli, "services"), (services, "cli"), (cli + " && " + services, "")):
-            job.write_text("@daily root " + caller + " # " + PRIVATE + "\n")
+            for job in jobs:
+                job.write_text("@daily root " + caller + " # " + PRIVATE + "\n")
             # Scripts get the same CLI-only report, without picker state.
             check = self.command("work", "removal", code=0 if allowed == "cli" else 2)
             self.assertEqual(check["localChecksPassed"], allowed == "cli")
+            self.assertEqual(sum("local cron job" in s for s in check["blockers"]), 0 if allowed == "cli" else 2)
             self.assertTrue({"allBlocked", "servicesBlocked", "serviceJobs"}.isdisjoint(check))
             before = set(PLANS.iterdir())
             for flags in ([], ["--verbose"]):
+                if not allowed:
+                    for args in (("work", "removal"), ("uninstall", "cli", "--plan"),
+                                 ("uninstall", "services", "--plan"), ("uninstall", "all", "--plan")):
+                        code = 2 if args[0] == "work" else 1
+                        run = self.run_cli(*args, *flags, code=code)
+                        text = run.stdout + run.stderr
+                        self.assertEqual(text.count("A local cron job references Stacksmith"), 1)
+                        self.assertEqual("sudo stacksmith work removal" in text, "cli" in args)
+                        self.assertNotRegex(text, "apply --plan|docker inspect|fixture-choices")
+                        task = "multiple scheduled callers, " + " ".join((*args, *flags))
+                        record_session(task, "pipe", code, run.stdout, run.stderr, PRIVATE)
                 for width in (20, 44, 80):
                     with Terminal([CLI, "uninstall", *flags], env, width) as term:
                         if allowed:

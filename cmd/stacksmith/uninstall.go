@@ -11,7 +11,6 @@ import (
 	"github.com/j2-ms/stacksmith/internal/cliupdate"
 	"github.com/j2-ms/stacksmith/internal/control"
 	"github.com/j2-ms/stacksmith/internal/plan"
-	"github.com/j2-ms/stacksmith/internal/progress"
 	"github.com/j2-ms/stacksmith/internal/retire"
 )
 
@@ -110,55 +109,44 @@ func (p printer) checkAgentReviews() {
 	p.text("Match the host and full plan ID to the coordinator journal. Leave unmatched reviews alone.")
 }
 
-// The picker has individual findings. A direct removal can carry the same
-// checks joined with ". " by RemovalChecks.Err. Group only the exact unit
-// pairs. The live filter socket has a separate Traefik handoff.
-func (p printer) unitHandoffs(reasons []string) bool {
+// Each dependency reaches the renderer separately. Group only the exact
+// unit handoffs. The live filter socket has a separate Traefik handoff.
+func (p printer) unitHandoffs(reasons []string) {
 	const handoff = "Hand off its consumers and retire the unit separately"
 	var units, other []string
 	for _, reason := range reasons {
-		parts := strings.Split(reason, ". ")
-		start := 0
-		for i := 1; i < len(parts); i++ {
-			if parts[i] != handoff {
+		unit, ok := strings.CutSuffix(reason, " present. "+handoff)
+		switch unit {
+		case "stacksmith-filter.socket", "stacksmith-filter.service", "stacksmith-observer.timer", "stacksmith-observer.service":
+			if ok {
+				units = append(units, unit)
 				continue
 			}
-			switch parts[i-1] {
-			case "stacksmith-filter.socket present", "stacksmith-filter.service present",
-				"stacksmith-observer.timer present", "stacksmith-observer.service present":
-				if start < i-1 {
-					other = append(other, strings.Join(parts[start:i-1], ". "))
-				}
-				units = append(units, strings.TrimSuffix(parts[i-1], " present"))
-				start = i + 1
-			}
 		}
-		if start < len(parts) {
-			other = append(other, strings.Join(parts[start:], ". "))
-		}
-	}
-	if len(units) == 0 {
-		return false
+		other = append(other, reason)
 	}
 	for _, reason := range other {
 		p.detail(explanation(reason))
 	}
-	if len(units) == 1 {
+	switch len(units) {
+	case 0:
+		return
+	case 1:
 		p.raw(units[0] + " present.")
 		p.text(handoff + ".")
-		return true
+		return
 	}
 	p.text("Hand off anything that uses these units. Retire each unit separately.")
 	for _, unit := range units {
 		p.raw(unit)
 	}
-	return true
 }
 
 // A host can have both an Agent review and unreadable coordinator
 // progress. Show each finding in its section but the status command once.
 func (p printer) removalReasons(reasons []string, statusShown bool) bool {
 	var other []string
+	reasons = cliupdate.DistinctFindings(reasons)
 	for _, reason := range reasons {
 		if finding := rolloutFinding(reason); finding != "" {
 			p.text(finding)
@@ -178,11 +166,7 @@ func (p printer) removalReasons(reasons []string, statusShown bool) bool {
 			p.checkAgentReviews()
 		}
 	}
-	if !p.unitHandoffs(other) {
-		for _, reason := range other {
-			p.detail(explanation(reason))
-		}
-	}
+	p.unitHandoffs(other)
 	return statusShown
 }
 
@@ -194,27 +178,22 @@ func (p printer) blockedWork(reasons []string, verbose bool) {
 
 func (p printer) removalBlocker(o options, err error) bool {
 	cmd, target := o.localCommand()
-	blocked, ok := errors.AsType[*control.WorkBlockers](err)
-	if ok && slices.ContainsFunc(blocked.Reasons, func(reason string) bool { return rolloutFinding(reason) != "" }) {
-		if cmd == "apply" {
-			p.text("Change did not start.")
-		}
-		p.blockedWork(blocked.Reasons, o.verbose)
-		return true
-	}
-	if cmd != "uninstall" || target != "cli" {
+	blocked, ok := errors.AsType[*cliupdate.WorkBlockers](err)
+	if !ok {
 		return false
 	}
-	var reasons []string
-	if ok {
-		reasons = blocked.Reasons
-	} else if issue, found := errors.AsType[progress.Failure](err); found && issue.Error() == err.Error() {
-		reasons = []string{issue.Error()}
-	}
-	if !p.unitHandoffs(reasons) {
+	rollout := slices.ContainsFunc(blocked.Reasons, func(reason string) bool { return rolloutFinding(reason) != "" })
+	if !rollout && (cmd != "uninstall" && cmd != "apply" || blocked.Error() != err.Error()) {
+		// A separate error, such as a bad reconciliation ID, must survive.
 		return false
 	}
-	p.next("Check removal without saving a plan", "sudo", installedCLI, "work", "removal")
+	if cmd == "apply" {
+		p.text("Change did not start.")
+	}
+	p.blockedWork(blocked.Reasons, o.verbose)
+	if !rollout && cmd == "uninstall" && target == "cli" {
+		p.next("Check removal without saving a plan", "sudo", installedCLI, "work", "removal")
+	}
 	return true
 }
 
@@ -225,12 +204,7 @@ func (g *guide) chooseRemoval(x control.RemovalReport) error {
 	cliOnly := x.LocalChecksPassed && x.Clear()
 	services := !x.ServicesBlocked
 	all := services && !x.AllBlocked
-	reasons := slices.Concat(x.Blockers, x.Unavailable)
-	for _, job := range x.ServiceJobs {
-		if !slices.Contains(reasons, job) {
-			reasons = append(reasons, job)
-		}
-	}
+	reasons := slices.Concat(x.Blockers, x.Unavailable, x.ServiceJobs)
 	if !services && !cliOnly {
 		g.diag.title("Removal blocked on " + x.Host)
 		if x.State == "absent" {

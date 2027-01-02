@@ -161,10 +161,10 @@ func TestRemovalPickerKeepsOnlyChoicesUnaffectedByLocalJobs(t *testing.T) {
 			for _, width := range []int{20, 44, 80} {
 				x := control.RemovalReport{Host: "cedar", State: "present", LocalChecksPassed: want == "cli", AllBlocked: true}
 				if want != "cli" {
-					x.Blockers = []string{job}
+					x.Blockers = []string{job, job}
 				}
 				if want != "services" {
-					x.ServicesBlocked, x.ServiceJobs = true, []string{job}
+					x.ServicesBlocked, x.ServiceJobs = true, []string{job, job}
 				}
 				var answers []freshAnswer
 				if want != "neither" {
@@ -194,7 +194,7 @@ func TestRemovalGroupsOnlyMatchingUnitHandoffs(t *testing.T) {
 	const unavailable = "Cannot check local cron jobs. Have their owner inspect scheduled callers"
 	const preview = "stacksmith uninstall all --purge --plan"
 	units := []string{"stacksmith-filter.socket", "stacksmith-filter.service", "stacksmith-observer.timer", "stacksmith-observer.service"}
-	checks := cliupdate.RemovalChecks{Blockers: []string{socket}, Unavailable: []string{unavailable}}
+	checks := cliupdate.RemovalChecks{Blockers: []string{socket}, Unavailable: []string{unavailable, unavailable}}
 	for _, unit := range units {
 		checks.Blockers = append(checks.Blockers, unit+handoff)
 	}
@@ -217,7 +217,7 @@ func TestRemovalGroupsOnlyMatchingUnitHandoffs(t *testing.T) {
 							t.Fatal(stage, unit, raw)
 						}
 					}
-					if strings.Count(text, socket) != 1 || !strings.Contains(text, unavailable) ||
+					if strings.Count(text, socket) != 1 || strings.Count(text, unavailable) != 1 ||
 						strings.Count(text, "Retire each unit separately.") != 1 || strings.Contains(text, "Hand off its consumers") ||
 						strings.Contains(raw, "\nsudo stacksmith rollout status\n") != rollout ||
 						strings.Contains(raw, "\n"+preview+"\n") != picker || strings.Contains(raw, "> ") != picker ||
@@ -253,7 +253,7 @@ func TestRemovalGroupsOnlyMatchingUnitHandoffs(t *testing.T) {
 				check("blocked menu", true, false)
 				// A direct request can join the installation failure to a
 				// separate rollout finding. Keep both, without the wrapper.
-				blocked := &control.WorkBlockers{Reasons: []string{control.UnreadableRollout, original}, Cause: report.Err()}
+				blocked := &cliupdate.WorkBlockers{Reasons: slices.Concat([]string{control.UnreadableRollout}, checks.Blockers, checks.Unavailable), Cause: report.Err()}
 				p.failure(options{args: []string{"uninstall", "cli"}, verbose: verbose}, fmt.Errorf("private record: %w", blocked))
 				check("blocked CLI", true, false)
 				if checks.Err().Error() != original {
@@ -363,7 +363,7 @@ func checkBlockedRemoval(t *testing.T, width int, verbose bool, reason, fact str
 	} else {
 		report.Blockers = append(report.Blockers, reason)
 	}
-	blocked := &control.WorkBlockers{Reasons: slices.Concat(report.Blockers, report.Unavailable), Cause: report.Err()}
+	blocked := &cliupdate.WorkBlockers{Reasons: slices.Concat(report.Blockers, report.Unavailable), Cause: report.Err()}
 	cause := fmt.Errorf("private record %s: %w", x.ID, blocked)
 	check := func(stage, want string, details bool) {
 		t.Helper()
@@ -455,7 +455,7 @@ func checkSavedAgentReview(t *testing.T, width int, verbose bool) {
 func TestRolloutAdviceStaysLocalAndBeforeDispatch(t *testing.T) {
 	var out bytes.Buffer
 	p := printer{out: &out, width: 44, ascii: true}
-	blocked := &control.WorkBlockers{Reasons: []string{control.OpenAgentReview}, Cause: errors.New("private record")}
+	blocked := &cliupdate.WorkBlockers{Reasons: []string{control.OpenAgentReview}, Cause: errors.New("private record")}
 	if p.localBlocker(options{host: "remote"}, blocked) || p.localBlocker(options{all: true}, blocked) ||
 		p.localBlocker(options{}, errors.Join(blocked, &control.ApplyError{Dispatched: true})) ||
 		p.localBlocker(options{}, errors.New(control.OpenAgentReview)) || out.Len() != 0 {

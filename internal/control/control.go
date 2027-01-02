@@ -256,7 +256,7 @@ func updateReady(ctx context.Context, host string, r plan.Request) error {
 func (h history) checkUpdate(r plan.Request, read func(string) ([]byte, error)) error {
 	checks := h.rolloutChecks()
 	checkRollout(&checks, read)
-	if err := workBlockers(checks); err != nil {
+	if err := checks.Err(); err != nil {
 		return err
 	}
 	// A trial needs a complete journal for recovery. A stable update can
@@ -574,6 +574,11 @@ func applyFailure(r Receipt, err error) *ApplyError {
 		if message, ok := errors.AsType[progress.Failure](err); ok {
 			detail = message.Error()
 			step += ". " + detail
+			// Preserve the complete failure for scripts. During a final
+			// dependency check, one caller can appear in several locations.
+			if blocked, ok := errors.AsType[*cliupdate.WorkBlockers](err); ok && blocked.Error() == detail {
+				detail = strings.Join(cliupdate.DistinctFindings(blocked.Reasons), ". ")
+			}
 		} else if r.Action == "prepare" {
 			detail = "Preserve existing credentials, volumes and any private files"
 			step += ". " + detail
