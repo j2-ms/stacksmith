@@ -247,7 +247,7 @@ func TestServerReadinessHelpAndReports(t *testing.T) {
 		p.render(r, options{check: true}, 0)
 		s := strings.Join(strings.Fields(out.String()), " ")
 		if !strings.Contains(s, "Local checks passed") || !strings.Contains(s, r.Address) ||
-			!strings.Contains(s, "80, 443 and 8082") || !strings.Contains(out.String(), "\nstacksmith setup\n") ||
+			!strings.Contains(s, "80, 443 and 8082") || !strings.Contains(out.String(), "\nstacksmith init server --setup\n") ||
 			strings.Contains(s, "apply") {
 			t.Fatal(s)
 		}
@@ -336,7 +336,7 @@ func TestSetupReadinessStartsWithMissingPrerequisites(t *testing.T) {
 		}
 		text := strings.Join(strings.Fields(out.String()), " ")
 		for _, want := range []string{"Could not verify", dockerAccessAdvice, "Check Tailscale access and this host's Tailscale IPv4 address.",
-			"Confirm Serve status", "Check that Compose v2 is available.", "Check local address assignment",
+			"Check Tailscale Serve", "Check that Compose v2 is available.", "Check local address assignment",
 			"No settings changed. No services started.", "stacksmith init server --setup"} {
 			if strings.Count(text, want) != 1 {
 				t.Fatalf("expected %q once: %s", want, out.String())
@@ -351,7 +351,8 @@ func TestSetupReadinessStartsWithMissingPrerequisites(t *testing.T) {
 			!strings.Contains(text, "Host Tailscale TCP 443 "+tailscaleAccessAdvice)) {
 			t.Fatal(out.String())
 		}
-		if strings.Contains(out.String(), "\nstacksmith init server --check --verbose\n") == verbose ||
+		if strings.Contains(out.String(), "\ntailscale serve status\n") != verbose ||
+			strings.Contains(out.String(), "\nstacksmith init server --check --verbose\n") == verbose ||
 			strings.Contains(text, "ss -ltnp") || !verbose && rowsUsed(out.String(), 44) > 24 {
 			t.Fatal(verbose, out.String())
 		}

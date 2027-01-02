@@ -15,6 +15,7 @@ import (
 const (
 	dockerAccessAdvice    = "Check that Docker is running and its local socket is accessible."
 	tailscaleAccessAdvice = "Check Tailscale access and this host's Tailscale IPv4 address."
+	serveAdvice           = "Check Tailscale Serve on this host."
 )
 
 func readinessAdvice(check base.ReadinessCheck) string {
@@ -24,6 +25,10 @@ func readinessAdvice(check base.ReadinessCheck) string {
 			return dockerAccessAdvice
 		case "tailscale":
 			return tailscaleAccessAdvice
+		case "tailscale.serve":
+			if check.Message == "Confirm Serve status on this host" {
+				return serveAdvice
+			}
 		}
 	}
 	return check.Message
@@ -134,6 +139,11 @@ func (p printer) readinessGroup(checks []base.ReadinessCheck, brief bool) {
 		if i > 0 || brief {
 			p.raw("")
 		}
+		if action == serveAdvice {
+			p.text(serveAdvice)
+			p.raw("tailscale serve status")
+			continue
+		}
 		for _, resource := range resources[action] {
 			p.text(resource)
 		}
@@ -188,13 +198,13 @@ func (p printer) readiness(r base.Readiness, verbose bool) {
 			p.text("The required Docker names and TCP ports 80, 443 and 8082 are available.")
 		}
 		p.text("Nothing reserved. No plan saved.")
-		p.next("When the Portainer hostname resolves to "+r.Address+", start setup", installedCLI, "setup")
+		p.next("When the Portainer hostname resolves to "+r.Address+", start setup", installedCLI, "init", "server", "--setup")
 		return
 	}
 	p.raw("")
 	p.text("No plan saved. No services started.")
 	if canSetUpServer(r) {
-		p.next("To recheck with sudo, choose to run Portainer here", installedCLI, "setup")
+		p.next("Recheck with sudo during Server setup", installedCLI, "init", "server", "--setup")
 	} else {
 		p.text("Preserve existing resources. Resolve these issues before setup.")
 	}

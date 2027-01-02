@@ -980,6 +980,8 @@ class Setup(ServerFixture):
                         self.assertEqual(text in error, bool(flags), error)
                     self.assertLess(error.index("Identify the owner"), error.index("Check that Docker"))
                     self.assertEqual("\nss -ltnp 'sport = :8082'\n" in screen, bool(flags))
+                    self.assertEqual(error.count("Check Tailscale Serve on this host."), 1)
+                    self.assertEqual("\ntailscale serve status\n" in screen, bool(flags))
                     if flags:
                         self.assertIn("Find what blocks the Traefik health check", Terminal.last_rows(screen, 44))
                         self.assertNotIn("Check access to the Docker volume list", error)

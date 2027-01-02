@@ -292,9 +292,16 @@ sys.exit(1)
         self.assertEqual({k for k in checks if k.startswith("host.")}, {
             "host.tailscale.80", "host.tailscale.443", "host.secondary.80",
             "host.secondary.443", "host.health.8082"})
-        result = self.run_cli("init", "server", "--check", "--verbose")
-        for name in [*VOLUMES, NETWORK, "127.0.0.2:8082", IP + ":443", "No plan saved"]:
-            self.assertIn(name, result.stdout)
+        record = runpy.run_path("/fixture/terminal.py")["record_session"]
+        for flags in ((), ("--verbose",)):
+            result = self.run_cli("init", "server", "--check", *flags)
+            self.assertIn("No plan saved", result.stdout)
+            self.assertIn("stacksmith init server --setup", result.stdout)
+            self.assertNotIn("stacksmith setup", result.stdout)
+            for name in [*VOLUMES, NETWORK, "127.0.0.2:8082", IP + ":443"]:
+                self.assertEqual(name in result.stdout, bool(flags))
+            record("init server --check, clear" + (" --verbose" if flags else ""), "pipe", 0,
+                   result.stdout, result.stderr, PRIVATE)
         self.assertFalse(ROOT.exists() or STATE.exists())
 
     def test_all_name_and_listener_conflicts_without_containers(self):
