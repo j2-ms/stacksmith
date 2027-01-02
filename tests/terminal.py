@@ -327,7 +327,7 @@ sys.exit(2)
         scope = ["--host", "compute", "--inventory", self.inv]
         for width, settings, flags in ((20, {"TERM": "dumb"}, []), (44, {"NO_COLOR": ""}, []),
                                        (44, {}, ["--ascii"]), (80, {}, [])):
-            for args in (["doctor"], ["doctor", "--verbose"], ["--verbose", "doctor"], ["verify"]):
+            for args in (["doctor"], ["doctor", "--verbose"], ["--verbose", "doctor"], ["verify"], ["verify", "--verbose"]):
                 self.log.write_text("")
                 with Terminal([self.cli, *args, *scope, *flags], {**self.env, **settings}, width) as term:
                     report = " ".join(self.one_shot(term, 2).split())
@@ -340,6 +340,8 @@ sys.exit(2)
                         self.assertNotIn(b"\x1b", term.transcript[term.stdout])
                     if flags:
                         self.assertTrue(term.transcript[term.stdout].isascii())
+                        if args[0] != "--verbose":
+                            term.record(" ".join([*args, "--ascii", "on UTF-8 terminal"]))
                     self.assertNotIn("·", report)
                     self.assertEqual(len(self.log.read_text().splitlines()), 1)
                     self.assertIn("operator@compute", self.log.read_text())
@@ -482,13 +484,19 @@ sys.exit(2)
             self.assert_offline()
 
     def test_catalog_uses_the_selected_source_without_preparing_files(self):
+        self.select_source()
+
+    def test_verbose_catalog_uses_the_selected_source(self):
+        self.select_source("--verbose")
+
+    def select_source(self, *flags):
         with tempfile.TemporaryDirectory() as work:
             first, second = Path(work) / "A", Path(work) / "O'Neil & Co"
             for root, name in ((first, "FIRST_USER"), (second, "SECOND_USER")):
                 self.catalogue_app(root, "demo", name)
             before = self.catalogue_state(Path(work))
             # Reverse the arguments so the selection must use the displayed rows.
-            argv = [self.cli, "catalog", "--catalog", second, "--catalog", first]
+            argv = [self.cli, "catalog", "--catalog", second, "--catalog", first, *flags]
             with Terminal(argv, {**self.env, "TERM": "dumb"}, 44) as term:
                 apps = term.question()
                 for part in ("1 demo", "2 demo", "App number or search term"):
@@ -509,7 +517,7 @@ sys.exit(2)
                 term.send("\n")
                 term.finish()
                 self.check_catalogue_read_only(term, Path(work), before)
-                term.record("app in one of two checkouts, correct selection")
+                term.record("app in one of two checkouts, correct selection" + (" --verbose" if flags else ""))
 
     def test_correct_empty_explicit_catalogue_without_losing_other_sources(self):
         env = {**self.env, "TERM": "dumb", "STACKSMITH_TEST_WORKSTATION": "1"}
@@ -607,6 +615,12 @@ sys.exit(2)
                     self.check_catalogue_read_only(term, root, before)
 
     def test_workstation_linux_steps_belong_to_the_open_app(self):
+        self.compare_app()
+
+    def test_verbose_workstation_linux_steps_belong_to_the_open_app(self):
+        self.compare_app("--verbose")
+
+    def compare_app(self, *flags):
         env = {**self.env, "TERM": "dumb", "STACKSMITH_TEST_WORKSTATION": "1"}
         for width in (20, 44, 80):
             with self.subTest(width=width), tempfile.TemporaryDirectory() as work:
@@ -614,7 +628,7 @@ sys.exit(2)
                 self.catalogue_app(root, "notes", "NOTES_USER", managed=True)
                 self.catalogue_app(root, "queue", "QUEUE_USER", managed=True)
                 before = self.catalogue_state(root)
-                argv = [self.helper, "-test.run=^TestWorkstationPTY$", "--", "catalog", "--catalog", root]
+                argv = [self.helper, "-test.run=^TestWorkstationPTY$", "--", "catalog", "--catalog", root, *flags]
                 with Terminal(argv, env, width, cwd=work) as term:
                     term.question()
                     term.send("1\n")
@@ -622,22 +636,27 @@ sys.exit(2)
                     term.send("2\n")
                     detail = term.expect("> ")
                     self.assertIn("QUEUE_USER", detail)
-                    self.assertIn("? for file comparison", " ".join(detail.split()))
-                    self.assertNotIn("sudo ", detail)
-                    term.send("?\n")
-                    comparison = term.expect("> ")
+                    if flags:
+                        self.assertNotIn("? for file comparison", " ".join(detail.split()))
+                        start = detail.index("On the Linux")
+                        comparison, detail = detail[start:], detail[:start]
+                    else:
+                        self.assertIn("? for file comparison", " ".join(detail.split()))
+                        self.assertNotIn("sudo ", detail)
+                        term.send("?\n")
+                        comparison = term.expect("> ")
                     steps = " ".join(comparison.split())
                     self.assertIn("\nstacksmith resume\n", detail)
                     self.assertIn("type view NUMBER", " ".join(detail.split()))
                     self.assertNotIn("stacksmith resume", steps)
                     self.assertIn("Missing files", steps)
-                    if width >= 44:
+                    if width >= 44 and not flags:
                         visible = Terminal.last_rows(detail + comparison, width)
                         for fact in ("QUEUE_USER", "DB_PASSWORD", "fingerprint for queue",
                                      "stacksmith secrets list queue --verbose", "sudo stacksmith verify queue"):
                             self.assertIn(fact, visible)
-                    for step in ("fingerprint for queue", "On the Linux Docker host",
-                                 "stacksmith secrets list queue --verbose", "sudo stacksmith verify queue",
+                    self.assertIn("fingerprint for queue", " ".join((detail+comparison).split()))
+                    for step in ("On the Linux Docker host", "stacksmith secrets list queue --verbose", "sudo stacksmith verify queue",
                                  "sudo stacksmith prepare queue --plan", "Stop if they differ."):
                         self.assertIn(step, steps)
                     for noise in ("notes", "NOTES_USER", "QUEUE_USER", "Review file preparation", str(root)):
@@ -645,7 +664,7 @@ sys.exit(2)
                     term.send("\n")
                     term.finish()
                     if width == 44:
-                        term.record("workstation, compare a selected app with Linux")
+                        term.record("workstation, compare a selected app with Linux" + (" --verbose" if flags else ""))
                 self.assertEqual(self.catalogue_state(root), before)
                 self.assert_offline()
 
@@ -953,12 +972,11 @@ sys.exit(2)
         inventory = self.inv.with_name("partial.yml")
         inventory.write_text(self.inv.read_text().replace("operator@lost", "operator@busy") +
                              "  tail: {address: operator@tail, role: agent}\n")
-        for machine in (False, True):
+        for flags in ((), ("--verbose",), ("--json",), ("--json", "--verbose")):
             calls.write_text("")
             ready.unlink(missing_ok=True)
-            args = [self.cli, "plan", "adopt", "--component", "maintenance", "--fleet", "--inventory", inventory]
-            if machine:
-                args.append("--json")
+            machine = "--json" in flags
+            args = [self.cli, "plan", "adopt", "--component", "maintenance", "--fleet", "--inventory", inventory, *flags]
             with Terminal(args, env, 44) as term:
                 deadline = time.monotonic() + 10
                 while not ready.exists():
@@ -978,7 +996,7 @@ sys.exit(2)
                                  "sudo stacksmith work --verbose"):
                         self.assertIn(fact, " ".join(error.split()))
                     self.assertNotIn("apply --plan", error)
-                    term.record("fleet preview interrupted after one host")
+                    term.record("fleet preview interrupted after one host" + (" --verbose" if flags else ""))
 
     def test_named_host_plan(self):
         fixture = subprocess.run([self.helper, "-test.run=^TestSavedPlanFixture$"],

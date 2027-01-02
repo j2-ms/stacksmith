@@ -516,7 +516,13 @@ class Setup(ServerFixture):
         self.assertTrue(CONFIG.is_file() and TOKEN.is_file())
 
     def test_first_plan_corrections_and_hidden_entry(self):
-        with self.terminal() as term:
+        self.correct_server_settings()
+
+    def test_verbose_plan_corrections_and_hidden_entry(self):
+        self.correct_server_settings("--verbose")
+
+    def correct_server_settings(self, *flags):
+        with self.terminal(command=(*SETUP, *flags)) as term:
             self.prompt(term, "Portainer hostname", "https://" + HOST)
             term.expect("Use the full lowercase", error=True)
             self.prompt(term, "Portainer hostname", HOST)
@@ -536,12 +542,14 @@ class Setup(ServerFixture):
             term.send(SECRET + "!\n")
             term.expect("Use a dedicated token", error=True)
             self.prompt(term, ASK_TOKEN, SECRET)
-            first = self.prompt(term, SAVE, "details")
-            self.assertNotIn("0600", first)
-            review = self.prompt(term, SAVE)
+            first = self.prompt(term, SAVE, None if flags else "details")
+            self.assertEqual("0600" in first, bool(flags))
+            review = first if flags else self.prompt(term, SAVE)
             for item in (HOST, "100.64.0.2", "100.64.0.3"):
                 self.assertIn(item, first)
-                self.assertNotIn(item, review)
+                self.assertEqual(first.count(item), 1)
+                if not flags:
+                    self.assertNotIn(item, review)
             for item in (str(ROOT), str(CONFIG), str(TOKEN), "0700", "0600"):
                 self.assertIn(item, review)
             self.assertNotIn("Type details", review)
@@ -563,12 +571,12 @@ class Setup(ServerFixture):
             term.send("email\n")
             self.prompt(term, "Certificate contact email", "ops@mydomain.test")
             self.prompt(term, "ops@mydomain.test", "y")
-            saved = self.expect_plan(term)
+            saved = self.expect_plan(term, verbose=bool(flags))
             term.finish()
             text = " ".join(term.transcript[term.stdout].decode().split())
             self.assertIn("Private settings saved. Services have not started.", text)
             self.assertNotIn(b"Try again", term.transcript[term.stderr])
-            record_setup(term, "Server settings, correct a field and inspect permissions")
+            record_setup(term, "Server settings, correct a field and inspect permissions", flags)
         for path, mode in [(ROOT, 0o700), (CONFIG, 0o600), (TOKEN, 0o600)]:
             info = path.lstat()
             self.assertEqual((info.st_uid, stat.S_IMODE(info.st_mode)), (0, mode))
@@ -582,12 +590,11 @@ class Setup(ServerFixture):
         for key in ("request", "impact", "fingerprint"):
             self.assertEqual(saved[key], other[key])
         identities = [p.stat().st_ino for p in (CONFIG, TOKEN)]
-        for flags in ((), ("--verbose",)):
-            with self.terminal(command=(*SETUP, *flags)) as term:
-                term.expect("Reusing the private settings")
-                self.expect_plan(term, verbose=bool(flags))
-                term.finish()
-                record_setup(term, "init server --setup, reuse settings", flags)
+        with self.terminal(command=(*SETUP, *flags)) as term:
+            term.expect("Reusing the private settings")
+            self.expect_plan(term, verbose=bool(flags))
+            term.finish()
+            record_setup(term, "init server --setup, reuse settings", flags)
         self.assertEqual([p.stat().st_ino for p in (CONFIG, TOKEN)], identities)
 
     def test_init_offers_setup_and_defers_separate_apply(self):

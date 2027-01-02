@@ -382,6 +382,10 @@ class Release(unittest.TestCase):
         self.install()
         runpy.run_path(str(fixtures / "operator-session.py"))["run"](self, old, new)
 
+    def test_verbose_operator_session(self):
+        self.install()
+        runpy.run_path(str(fixtures / "operator-session.py"))["run"](self, old, new, "--verbose")
+
     def test_agent_reinstall_and_rediscovery(self):
         runpy.run_path(str(fixtures / "rediscovery.py"))["run"](self)
 
@@ -2072,20 +2076,29 @@ exec /usr/bin/sync "$@"
     def test_verbose_absent_tool_accept(self):
         self.check_absent_tool(44, True, "--verbose")
 
+    def test_verbose_absent_tool_accept_ordinary(self):
+        self.check_absent_tool(80, True, "--verbose")
+
     def test_verbose_absent_tool_defer(self):
         self.check_absent_tool(44, False, "--verbose")
 
     def test_stable_protects_other_saved_work(self):
+        self.check_outstanding_work()
+
+    def test_verbose_outstanding_work(self):
+        self.check_outstanding_work("--verbose")
+
+    def check_outstanding_work(self, *flags):
         self.install()
         earlier = self.plan()
-        with self.terminal([live, "update"], width=44) as term:
+        with self.terminal([live, "update", *flags], width=44) as term:
             shown = term.question()
             self.assertIn(f"Earlier reviews for {new} will no longer apply.", " ".join(shown.split()))
             self.assertNotIn("Other saved changes", shown)
             self.assertNotIn(earlier, shown)
             term.send("\n")
             term.finish()
-            term.record("update, outstanding work")
+            term.record("update, outstanding work" + (" --verbose" if flags else ""))
         self.check_live(old)
         self.assertFalse(list(state.glob("plans/*.used")))
 
@@ -2140,9 +2153,15 @@ exec /usr/bin/sync "$@"
         self.check_live(old)
 
     def test_direct_terminal_update_applies_only_the_reviewed_plan(self):
+        self.check_reviewed_update()
+
+    def test_verbose_reviewed_update(self):
+        self.check_reviewed_update("--verbose")
+
+    def check_reviewed_update(self, *flags):
         self.install()
         live.with_name("stacksmith-recover").unlink()
-        with self.terminal(["stacksmith", "update"], width=80) as term:
+        with self.terminal(["stacksmith", "update", *flags], width=80) as term:
             plan, review = self.expect_decision(term)
             self.assertIn("Also install stacksmith-recover", term.transcript[term.stdout].decode())
             for value in (commits[new], digest(live), digest(fixtures / new / native), str(self.prev)):
@@ -2154,9 +2173,9 @@ exec /usr/bin/sync "$@"
             term.expect(f"Stacksmith {new} installed.")
             term.finish()
             self.assertNotIn(b"stacksmith --version", term.transcript[term.stdout])
-            term.record("update, missing helper, details and accept")
+            term.record("update, missing helper, details and accept" + (" --verbose" if flags else ""))
         self.check_live(new)
-        with self.terminal(["stacksmith", "--version"]) as term:
+        with self.terminal(["stacksmith", "--version", *flags]) as term:
             term.finish()
             self.assertEqual(term.transcript[term.stdout].decode().strip(), "Stacksmith " + new)
         self.assertEqual([p.stem for p in state.glob("plans/*.used")], [plan])
@@ -2164,12 +2183,18 @@ exec /usr/bin/sync "$@"
         self.assertEqual([(r["id"], r["status"]) for r in records], [(plan, "started"), (plan, "applied")])
 
     def test_new_work_during_a_decision_protects_both_previews(self):
+        self.check_concurrent_update()
+
+    def test_verbose_concurrent_update(self):
+        self.check_concurrent_update("--verbose")
+
+    def check_concurrent_update(self, *flags):
         self.install()
         self.publish("v0.7.1", release_id=40)
         self.publish(new)
         helper = live.with_name("stacksmith-recover")
         helper.unlink()
-        with self.terminal([live, "update"], width=44) as term:
+        with self.terminal([live, "update", *flags], width=44) as term:
             self.assertIn("Also install stacksmith-recover", term.question())
             first, = state.glob("plans/*.json")
             other = self.cli("update", "cli", "--tag", "v0.7.1", "--commit", commits["v0.7.1"])["id"]
@@ -2179,22 +2204,28 @@ exec /usr/bin/sync "$@"
             self.assertIn("now affects other saved work", reason)
             self.assertIn("\nsudo stacksmith work\n", term.transcript[term.stderr].decode().replace("\r", ""))
             self.assertNotIn("effects or recovery requirements", reason)
-            term.record("different saved release during a decision")
+            term.record("different saved release during a decision" + (" --verbose" if flags else ""))
         self.assertFalse(helper.exists() or self.prev.exists())
         self.assertFalse(list(state.glob("plans/*.used")))
         self.assertEqual({p.stem for p in state.glob("plans/*.json")}, {first.stem, other})
         self.check_live(old)
 
     def test_direct_terminal_refuses_changed_release_without_replanning(self):
+        self.check_changed_publication()
+
+    def test_verbose_changed_publication(self):
+        self.check_changed_publication("--verbose")
+
+    def check_changed_publication(self, *flags):
         self.install()
         live.with_name("stacksmith-recover").unlink()
-        with self.terminal(["stacksmith", "update", "cli"]) as term:
+        with self.terminal(["stacksmith", "update", "cli", *flags]) as term:
             plan, _ = self.expect_decision(term)
             self.publish(new, release_id=43)
             term.send("y\n")
             term.expect("Change did not start", error=True)
             term.finish(1)
-            term.record("update, changed publication")
+            term.record("update, changed publication" + (" --verbose" if flags else ""))
         self.assertEqual([p.stem for p in state.glob("plans/*.json")], [plan])
         self.assertFalse(list(state.glob("plans/*.used")))
         self.assertFalse(self.prev.exists() or (state / "operations.jsonl").exists())
@@ -2317,18 +2348,25 @@ exec /usr/bin/sync "$@"
         self.check_live(old)
 
     def test_terminal_defer_then_reconnect_and_approve(self):
+        self.check_reconnect_and_approve()
+
+    def test_verbose_reconnect_and_approve(self):
+        self.check_reconnect_and_approve("--verbose")
+
+    def check_reconnect_and_approve(self, *flags):
         self.install()
         hold = api / "hold-check"
         hold.touch()
         self.addCleanup(hold.unlink, missing_ok=True)
         live.with_name("stacksmith-recover").unlink()
-        with self.terminal([live, "update", "--verbose"]) as term:
+        with self.terminal([live, "update", *flags]) as term:
             # A pasted answer already queued during verification must not
             # count as approval. The same applies after an invalid answer.
             term.expect("Checking the latest stable version", error=True)
             term.send("y\n")
             hold.unlink()
-            term.expect("Checking the signature", error=True)
+            if flags:
+                term.expect("Checking the signature", error=True)
             plan, review = self.expect_decision(term)
             self.assertIn("\n" + str(self.prev) + "\n", review)
             term.send("typo\nyes\n")
@@ -2342,15 +2380,20 @@ exec /usr/bin/sync "$@"
             self.assertIn("No change started.", saved)
             self.assertIn("stacksmith resume", saved)
             self.assertNotIn("> ", saved)
-            term.record("update --verbose, defer after correcting an answer")
+            term.record("update, defer after correcting an answer" + (" --verbose" if flags else ""))
         self.check_live(old)
         self.assertFalse((state / "plans" / (plan + ".used")).exists())
-        with self.terminal(["stacksmith", "apply", "--plan", plan]) as term:
+        with self.terminal(["stacksmith", "apply", "--plan", plan, *flags]) as term:
             term.finish()
             receipt = term.transcript[term.stdout].decode().replace("\r", "")
-            self.assertEqual(" ".join(receipt.split()), f"Stacksmith {new} installed. Offline recovery ready.")
+            expected = f"Stacksmith {new} installed. Offline recovery ready."
+            if flags:
+                self.assertTrue(" ".join(receipt.split()).startswith(expected), receipt)
+                self.assertIn("sudo stacksmith-recover", receipt.splitlines())
+            else:
+                self.assertEqual(" ".join(receipt.split()), expected)
             self.assertNotIn("> ", receipt)
-            term.record("apply --plan after reconnecting, missing helper")
+            term.record("apply --plan after reconnecting, missing helper" + (" --verbose" if flags else ""))
         self.check_live(new)
         self.cli("apply", "--plan", plan, ok=False)
         self.check_live(new)
@@ -2415,14 +2458,20 @@ exec /usr/bin/sync "$@"
         self.check_live(new)
 
     def test_deferred_removal_rechecks_without_staging_another_plan(self):
+        self.check_deferred_removal()
+
+    def test_verbose_deferred_removal(self):
+        self.check_deferred_removal("--verbose")
+
+    def check_deferred_removal(self, *flags):
         self.install()
-        with self.terminal([live, "uninstall", "cli"], width=80) as term:
+        with self.terminal([live, "uninstall", "cli", *flags], width=80) as term:
             saved, _ = self.expect_decision(term, removal=True)
             term.send("\n")
             term.expect("stacksmith resume")
             term.finish()
-            term.record("defer CLI removal after details")
-        with self.terminal([live, "resume"], width=80) as term:
+            term.record("defer CLI removal after details" + (" --verbose" if flags else ""))
+        with self.terminal([live, "resume", *flags], width=80) as term:
             self.assertNotIn(saved, term.expect("> "))
             term.send("1\n")
             selected, _ = self.expect_decision(term, removal=True)
@@ -2430,7 +2479,7 @@ exec /usr/bin/sync "$@"
             term.send("remove\n")
             term.expect("Removed the CLI only.")
             term.finish()
-            term.record("resume CLI removal and check details")
+            term.record("resume CLI removal and check details" + (" --verbose" if flags else ""))
         self.assertFalse(live.exists())
         self.assertEqual([p.stem for p in state.glob("plans/*.json")], [saved])
         # The journal search from the guide works without a CLI or a retained ID.
@@ -2651,12 +2700,24 @@ printf 'LoadState=not-found\\nActiveState=inactive\\n'
 
     def test_reconciliation_requires_unchanged_history_and_marker(self):
         interrupted = self.interrupted_removal()
+        journal = state / "operations.jsonl"
+        before = journal.read_bytes()
+        for flags in ((), ("--verbose",)):
+            for prefix, suffix in ((("plan",), ()), ((), ("--plan",))):
+                out, err = self.update_output(*prefix, "uninstall", "cli", "--reconciled", interrupted,
+                                              *suffix, *flags, pipe=True)
+                self.assertFalse(err)
+                self.assertIn("Interrupted uninstall cli", out)
+                self.assertIn(interrupted, out.splitlines())
+                saved = self.preview_id(out)
+                self.assertNotEqual(saved, interrupted)
+                self.assertEqual(self.cli("work", saved)["items"][0]["status"], "unused")
+                self.assertEqual(journal.read_bytes(), before)
         removal = self.cli("uninstall", "cli", "--reconciled", interrupted)["id"]
         marker = state / "plans" / (interrupted + ".used")
         marker.rename(marker.with_suffix(".saved"))
         self.cli("apply", "--plan", removal, ok=False)
         marker.with_suffix(".saved").rename(marker)
-        journal = state / "operations.jsonl"
         with journal.open("a") as f:
             f.write('{"action":"rollout","progress":{"schemaVersion":1,"status":"complete"}}\n')
         error = self.cli("apply", "--plan", removal, ok=False)["error"]["message"]

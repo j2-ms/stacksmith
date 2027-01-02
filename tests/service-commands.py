@@ -89,6 +89,7 @@ esac
         if args == ("update",):
             commands = (("plan", "update"),)  # Bare update has a different meaning.
         key = None
+        saved = set(PLANS.glob("*.json"))
         for command in commands:
             text = self.human(*command)
             for phrase in expect:
@@ -106,6 +107,15 @@ esac
             self.assertEqual((request["action"], request.get("target", "")),
                              (args[0], args[-1] if len(args) > 1 else ""))
             self.assertFalse((PLANS / (key + ".used")).exists())
+        if unchanged:
+            records = set(PLANS.glob("*.json")) - saved
+            self.assertEqual(len(records), len(commands))
+            key = sorted(records)[0].stem
+            detail = self.human("work", key)
+            self.assertIn("no change needed at preview", detail)
+            self.assertIn("Host not rechecked.", detail)
+            self.assertNotRegex(detail, "Start now|apply --plan|stacksmith resume|work discard")
+            self.assertEqual(self.command("work", key)["items"][0]["status"], "unused")
         self.assertTrue(before == (JOURNAL.read_bytes() if JOURNAL.exists() else None))
         return key
 
@@ -331,6 +341,18 @@ esac
         self.assertEqual(json.loads(receipt.read_text())["Checksum"], checksum)
         self.assertIn(str(receipt), self.human("work", key).splitlines())
         self.previews("restore", selected, expect=("Selected snapshot", SNAPSHOT))
+        self.previews("recover", "notes", expect=("Using the latest local backup receipt", SNAPSHOT))
+        # The historical shorthand is for scripts only. In a terminal a
+        # replacement host always needs an independently selected snapshot.
+        saved = set(PLANS.iterdir())
+        for command in (("recover", "notes"), ("plan", "recover", "notes"), ("recover", "notes", "--plan")):
+            args = (*command, *self.flags)
+            with Terminal([CLI, *args], ENV, 44) as term:
+                term.finish(1)
+                self.assertFalse(term.transcript[term.stdout])
+                self.assertIn("recover APP@SNAPSHOT", " ".join(term.transcript[term.stderr].decode().split()))
+                term.record(self.label(args), *self.hidden())
+        self.assertEqual(set(PLANS.iterdir()), saved)
         restore = self.previews("restore", "notes", expect=("Using the latest local backup receipt", SNAPSHOT))
         self.assertEqual(ACTIONS.read_text().splitlines(), ["backup", "read"])
 

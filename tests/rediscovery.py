@@ -162,19 +162,20 @@ esac
     case.assertFalse(log.exists())
     case.assertEqual(journal.read_bytes(), before)
     (mock / "network").write_text(json.dumps(network))
-    with case.terminal([live, "uninstall", "services"], width=44) as term:
-        review = term.question()
-        for part in ("Portainer Agent", "private network", "registration", "remove services"):
-            case.assertIn(part, review)
-        for name in ("portainer_agent", "stacksmith_agent"):
-            case.assertNotIn(name, review)
-        term.send("details\n")
-        evidence = term.question()
-        for name in ("portainer_agent", "stacksmith_agent"):
-            case.assertIn(name, evidence)
-        term.send("\n")
-        term.finish()
-        term.record("Agent retirement, inspect details and defer")
+    for flags in ((), ("--verbose",)):
+        with case.terminal([live, "uninstall", "services", *flags], width=44) as term:
+            review = term.question()
+            for part in ("Portainer Agent", "private network", "registration", "remove services"):
+                case.assertIn(part, review)
+            for name in ("portainer_agent", "stacksmith_agent"):
+                case.assertNotIn(name, review)
+            term.send("details\n")
+            evidence = term.question()
+            for name in ("portainer_agent", "stacksmith_agent"):
+                case.assertIn(name, evidence)
+            term.send("\n")
+            term.finish()
+            term.record("Agent retirement, inspect details and defer" + (" --verbose" if flags else ""))
     case.assertFalse(log.exists())
     review = case.cli("uninstall", "services", "--plan")
     (mock / "interrupted").touch()
@@ -327,14 +328,15 @@ esac
     unit.parent.mkdir(parents=True, exist_ok=True)
     unit.touch()
     case.addCleanup(unit.unlink, missing_ok=True)
-    with case.terminal([live, "uninstall", "cli"]) as term:
-        term.finish(1)
-        case.assertFalse(term.transcript[term.stdout])
-        view = " ".join(term.transcript[term.stderr].decode().split())
-        for part in (unit.name, "Hand off its consumers", "sudo stacksmith work removal"):
-            case.assertIn(part, view)
-        case.assertNotIn("> ", view)
-        term.record("CLI removal blocked by a live dependency")
+    for flags in ((), ("--verbose",)):
+        with case.terminal([live, "uninstall", "cli", *flags]) as term:
+            term.finish(1)
+            case.assertFalse(term.transcript[term.stdout])
+            view = " ".join(term.transcript[term.stderr].decode().split())
+            for part in (unit.name, "Hand off its consumers", "sudo stacksmith work removal"):
+                case.assertIn(part, view)
+            case.assertNotIn("> ", view)
+            term.record("CLI removal blocked by a live dependency" + (" --verbose" if flags else ""))
     case.cli("uninstall", "cli", ok=False)
     unit.unlink()
     removal = case.cli("uninstall", "cli")["id"]
