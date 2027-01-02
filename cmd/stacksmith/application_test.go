@@ -93,7 +93,8 @@ func TestCatalogueScope(t *testing.T) {
 				}
 				if tc.scope == "none" && (!strings.Contains(s, "No managed files") || strings.Contains(s, "settings file")) ||
 					tc.scope == "proposed" && (strings.Contains(s, "Proposed private settings file") || !strings.Contains(s, "Host files, deployment and runtime health unchecked") ||
-						!strings.Contains(s, "Check stacksmith resume") || strings.Contains(s, "--plan") || strings.Contains(s, "sudo ")) {
+						!strings.Contains(out.String(), "\nstacksmith resume\n") || !strings.Contains(s, "Keep existing credentials and volumes") ||
+						strings.Contains(s, "--plan") || strings.Contains(s, "sudo ")) {
 					t.Fatal(s)
 				}
 				out.Reset()
@@ -165,12 +166,13 @@ func TestAppFolderSuggestsTheParentWithoutSearchingIt(t *testing.T) {
 		{[]string{"catalog", "list"}, "catalog list --catalog " + parent},
 		{[]string{"catalog", "search", "Demo App", "--catalog", app, "--verbose"}, "catalog search 'Demo App' --catalog " + parent + " --verbose"},
 		{[]string{"secrets", "list", "demo", "--catalog", app, "--ascii"}, "secrets list demo --catalog " + parent + " --ascii"},
+		{[]string{"verify", "demo", "--catalog", app, "--verbose"}, "secrets list demo --catalog " + parent + " --verbose"},
 	} {
 		var out, diag bytes.Buffer
 		code := execute(t.Context(), tc.args, &out, &diag)
 		got := out.String() + diag.String()
 		if (code == 0) != (tc.args[0] == "catalog") || !strings.Contains(got, tc.want+"\n") ||
-			!strings.Contains(got, "reviewed catalogue") || strings.Contains(got, "DEMO_USER") || strings.Contains(got, "Try another name") {
+			!strings.Contains(got, "reviewed catalogue") || strings.Contains(got, "DEMO_USER") || strings.Contains(got, "Try another name") || strings.Contains(got, "sudo ") {
 			t.Fatal(tc.args, code, got)
 		}
 	}
@@ -183,6 +185,95 @@ func TestAppFolderSuggestsTheParentWithoutSearchingIt(t *testing.T) {
 		o.args = []string{"catalog", "list"}
 		if p.suggestCatalogueParent(o) {
 			t.Fatal("suggested the local parent outside the selected scope", o)
+		}
+	}
+}
+
+func TestApplicationCheckingExistingFiles(t *testing.T) {
+	root := appCatalogue(t, demoDirectory+demoInputs+demoSecret)
+	app, err := catalog.Describe([]string{root}, "demo", catalog.ServiceBase)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.FileStatus = catalog.FilesVerified
+	for _, verbose := range []bool{false, true} {
+		for _, width := range []int{20, 44, 80} {
+			var out bytes.Buffer
+			p := printer{out: &out, width: width, ascii: true}
+			p.preparation(app, options{args: []string{"verify", "demo"}, verbose: verbose})
+			plain := strings.Join(strings.Fields(out.String()), " ")
+			for _, want := range []string{"Verified private settings file (0600)", app.Handoff, "DEMO_DIR", "owner 1000:1001 (0700)",
+				app.Directories[0], "DEMO_TOKEN", "Inputs unchecked", "DEMO_USER", root, "Deployment and runtime health unchecked."} {
+				if strings.Count(plain, want) != 1 {
+					t.Fatalf("want %q once in %q", want, out.String())
+				}
+			}
+			for _, unwanted := range []string{"For a new app", "loader", "Supply privately", "prepare ", "Generate", "PRIVATE_"} {
+				if strings.Contains(plain, unwanted) {
+					t.Fatal(unwanted, out.String())
+				}
+			}
+			if strings.Contains(out.String(), app.Entry.Digest) != verbose || strings.Contains(out.String(), app.Entry.ComposePath) != verbose {
+				t.Fatal(width, verbose, out.String())
+			}
+		}
+	}
+}
+
+func TestApplicationMissingFilesAndExistingDeployment(t *testing.T) {
+	const root = "/srv/reviewed apps"
+	for _, verbose := range []bool{false, true} {
+		for _, width := range []int{20, 44, 80} {
+			var diag bytes.Buffer
+			p := printer{out: &diag, width: width, ascii: true}
+			o := options{args: []string{"plan", "prepare", "demo"}, roots: []string{root}, verbose: verbose}
+			p.failure(o, control.ErrExistingApplication)
+			plain := strings.Join(strings.Fields(diag.String()), " ")
+			if !strings.Contains(plain, "No files created.") || !strings.Contains(plain, "credentials and volumes") ||
+				!strings.Contains(diag.String(), "\nsudo stacksmith verify demo --catalog '/srv/reviewed apps'\n") ||
+				strings.Contains(plain, "baseline only") != verbose || strings.Contains(plain, "apply --plan") {
+				t.Fatal(diag.String())
+			}
+			diag.Reset()
+			o.args = []string{"verify", "demo"}
+			p.failure(o, catalog.ErrMissingFiles)
+			plain = strings.Join(strings.Fields(diag.String()), " ")
+			if !strings.Contains(plain, "Managed files missing for demo") || !strings.Contains(plain, "credentials and volumes") ||
+				!strings.Contains(diag.String(), "\n"+catalog.ServiceBase+"/demo\n") ||
+				!strings.Contains(diag.String(), "\nstacksmith resume\n") || !strings.Contains(plain, "type view NUMBER") ||
+				strings.Contains(plain, "prepare ") || strings.Contains(plain, "apply --plan") {
+				t.Fatal(diag.String())
+			}
+			o.host = "cedar"
+			if p.applicationError(o, catalog.ErrMissingFiles) || p.applicationError(o, control.ErrExistingApplication) {
+				t.Fatal("printed local recovery for a remote request")
+			}
+		}
+	}
+}
+
+func TestApplicationVariablesStayCopyable(t *testing.T) {
+	name := "DEMO_" + strings.Repeat("APPLICATION_", 6)
+	app := catalog.Preparation{
+		Entry:              catalog.Entry{ID: "demo", Root: "/srv/catalogue", ComposePath: "demo/docker-compose.yml"},
+		Handoff:            catalog.ServiceBase + "/demo/secrets.env",
+		Inputs:             []string{name + "URL", "DEMO_USER"},
+		Secrets:            []string{name + "PASSWORD"},
+		DirectoryVariables: []catalog.DirectoryVariable{{Variable: name + "DIR", UID: 1000, GID: 1001, Path: catalog.ServiceBase + "/demo/storage"}},
+	}
+	for _, width := range []int{20, 44, 80} {
+		for _, status := range []string{catalog.FilesProposed, catalog.FilesVerified} {
+			for _, verbose := range []bool{false, true} {
+				app.FileStatus = status
+				var out bytes.Buffer
+				p := printer{out: &out, width: width, ascii: true}
+				p.preparation(app, options{verbose: verbose})
+				for _, variable := range []string{app.Inputs[0], app.Inputs[1], app.Secrets[0], app.DirectoryVariables[0].Variable} {
+					if strings.Count(out.String(), variable) != 1 {
+						t.Fatalf("missing or repeated variable %q in %q", variable, out.String())
+					}
+				}
+			}
 		}
 	}
 }
@@ -244,9 +335,16 @@ func TestReadOnlyCatalogueCorrectionAndExistingFiles(t *testing.T) {
 		t.Fatal(code, diag.String())
 	}
 	for _, cmd := range [][]string{{"prepare", "demo"}, {"verify", "demo"}, {"secrets", "list", "PRIVATE_INPUT"}} {
-		if args := (options{args: cmd, roots: []string{filepath.Base(root)}}).localCatalogueExample(); args != nil {
+		if args, _ := (options{args: cmd, roots: []string{filepath.Base(root)}}).localCatalogueExample(); args != nil {
 			t.Fatal(args)
 		}
+	}
+	t.Chdir(root)
+	diag.Reset()
+	if code := execute(t.Context(), []string{"catalog", "search", "Demo", "--catalog", "demo", "--verbose"}, &out, &diag); code != 1 ||
+		out.Len() != 0 || !strings.Contains(diag.String(), "catalog search Demo --catalog "+quoteArg(root, runtime.GOOS == "windows")+" --verbose\n") ||
+		strings.Contains(diag.String(), filepath.Join(root, "demo")) || strings.Contains(diag.String(), "DEMO_USER") {
+		t.Fatal(code, out.String(), diag.String())
 	}
 	diag.Reset()
 	if code := execute(t.Context(), []string{"secrets", "list", "demo", "--catalog", root, "--verbose"}, &out, &diag); code != 0 || diag.Len() != 0 {

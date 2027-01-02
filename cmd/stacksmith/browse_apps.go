@@ -35,7 +35,7 @@ func (g *guide) browseApps(entries []catalog.Entry, o options) error {
 			prompt = "Search or type * to reload. Enter finishes."
 		}
 		if opened != nil {
-			prompt = "Same list. ? for file comparison and Linux checks. * reloads all. Enter finishes."
+			prompt = "Same list. Number or search. ? for file comparison and Linux checks. * reloads all. Enter finishes."
 		}
 		showList = true
 		answer, err := g.readLine(prompt)
@@ -145,10 +145,12 @@ func (g *guide) appInputs(selected catalog.Entry, index int) (bool, error) {
 		}
 		return true, nil
 	}
-	g.p.text("Check existing files")
+	g.p.text("Keep existing credentials and volumes. Check existing files")
 	g.p.command("sudo", installedCLI, "verify", selected.ID, "--catalog", selected.Root)
+	g.p.text("For saved work")
+	g.p.raw("stacksmith resume")
 	yes, err := g.confirm(cli.Question{
-		Review:  cli.Section{Text: []string{"For new apps only. Portainer deploys the app separately. For an existing app, keep its credentials and volumes and check stacksmith resume."}},
+		Review:  cli.Section{Text: []string{"For new apps only. Portainer deploys the app separately."}},
 		Prompt:  "Review file preparation?",
 		OnEnter: "keep browsing",
 	})
@@ -156,7 +158,9 @@ func (g *guide) appInputs(selected catalog.Entry, index int) (bool, error) {
 		return false, err
 	}
 	if !yes {
-		return false, back
+		// Leave the inputs and existing-file check in view. Only an
+		// explicit Back asks to redisplay the whole list.
+		return false, nil
 	}
 	// Recheck before requesting access. Check again while planning as
 	// administrator, then let the saved plan protect apply as usual.

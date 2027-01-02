@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -75,7 +76,7 @@ func TestCheckOnlyReportsVerifiedFiles(t *testing.T) {
 	if err != nil || p.FileStatus != FilesMissing {
 		t.Fatal(p, err)
 	}
-	if _, err := check(); err == nil || !strings.Contains(err.Error(), "managed files missing") {
+	if _, err := check(); !errors.Is(err, ErrMissingFiles) || err.Error() != "managed files missing for demo. Check the host and existing deployment before preparing anything" {
 		t.Fatal(err)
 	}
 	if err := Apply(p); err != nil {
@@ -100,7 +101,7 @@ func TestCheckOnlyReportsVerifiedFiles(t *testing.T) {
 	if err := os.Remove(p.Handoff); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := check(); err == nil || !strings.Contains(err.Error(), "handoff missing") {
+	if _, err := check(); err == nil || errors.Is(err, ErrMissingFiles) || !strings.Contains(err.Error(), "handoff missing") {
 		t.Fatal(err)
 	}
 	if _, err := os.Lstat(p.Handoff); !os.IsNotExist(err) {

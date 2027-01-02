@@ -59,6 +59,7 @@ var (
 	ErrInvalidID    = errors.New("invalid service ID")
 	ErrNotFound     = errors.New("service not found in the selected catalogues")
 	ErrHostRequired = errors.New("verify managed files on the Linux host. Use --host NAME with that host's --catalog path")
+	ErrMissingFiles = errors.New("managed files missing")
 )
 
 // Sources locates the same candidates for interactive selection and for
@@ -234,7 +235,7 @@ func Check(roots []string, id, base string) (Preparation, error) {
 	case FilesProposed:
 		return Preparation{}, ErrHostRequired
 	case FilesMissing:
-		return Preparation{}, fmt.Errorf("managed files missing for %s. Check the host and existing deployment before preparing anything", p.Entry.ID)
+		return Preparation{}, fmt.Errorf("%w for %s. Check the host and existing deployment before preparing anything", ErrMissingFiles, p.Entry.ID)
 	}
 	return p, nil
 }
