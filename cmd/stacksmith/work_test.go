@@ -238,3 +238,66 @@ func TestSavedWorkKeepsUncertainOutcomesAndReleaseChoicesVisible(t *testing.T) {
 		}
 	}
 }
+
+func TestSharedCatalogueKeepsEachChoiceAndItsEvidence(t *testing.T) {
+	when := time.Date(2026, 12, 25, 0, 0, 0, 240000000, time.UTC)
+	const reason = "Another operation superseded this review. Check the latest outcome before starting again."
+	const root = "/srv/team apps"
+	var records []control.WorkItem
+	for i := range 12 {
+		item := control.WorkItem{Host: "cedar", Action: "prepare", Target: "notes", ID: plan.Digest(i),
+			Created: when.Add(-time.Duration(i) * time.Millisecond), Status: "superseded", Explanation: reason,
+			Source: plan.Request{Catalogs: []string{root}}}
+		if i < 2 {
+			item.Status, item.Explanation = "unused", ""
+		}
+		if i >= 10 {
+			item.Source.Catalogs = []string{root, "/srv/old"}
+		}
+		records = append(records, item)
+	}
+	x := savedList(records...)
+	for _, width := range []int{20, 44, 80} {
+		for _, verbose := range []bool{false, true} {
+			var out bytes.Buffer
+			g := simulatedTask(t, &out, "view 6\n\n")
+			g.p.width, g.defaults.verbose = width, verbose
+			g.run = func(_ context.Context, o options) (any, int, error) {
+				item := records[5]
+				if !slices.Equal(o.args, []string{"work", item.ID}) {
+					t.Fatal("number lost its original record", o)
+				}
+				item.Catalogs = item.Source.Catalogs
+				item.Impact = &plan.Impact{Changes: []string{"Original effect"}}
+				return savedList(item), 0, nil
+			}
+			if err := g.chooseWork(x); err != nil {
+				t.Fatal(err)
+			}
+			summary, detail, ok := strings.Cut(out.String(), "> ")
+			plain := strings.Join(strings.Fields(summary), " ")
+			if !ok || strings.Count(summary, "\n"+root+"\n") != 3 || strings.Count(summary, "\n/srv/old\n") != 1 ||
+				!strings.Contains(plain, "records 1 to 2") || !strings.Contains(plain, "records 3 to 10") ||
+				!strings.Contains(plain, "records 11 to 12") || strings.Count(plain, "superseded") != 10 ||
+				strings.Contains(summary, "Another operation") || width >= 44 && rowsUsed(summary, width) > 31 {
+				t.Fatal(summary)
+			}
+			for _, item := range records {
+				if strings.Contains(summary, item.ID) || !strings.Contains(summary, item.Created.Format("15:04:05.999")) {
+					t.Fatal("ambiguous or private choice", summary)
+				}
+			}
+			if !strings.Contains(detail, records[5].ID) || !strings.Contains(detail, "Original effect") ||
+				!strings.Contains(strings.Join(strings.Fields(detail), " "), reason) || strings.Contains(detail, "Recheck on") {
+				t.Fatal(detail)
+			}
+			out.Reset()
+			p := printer{width: width, out: &out, ascii: true}
+			p.render(x, options{args: []string{"work"}, verbose: verbose}, 0)
+			if strings.Count(out.String(), "\n"+root+"\n") != 3 || strings.Contains(out.String(), "Another operation") ||
+				strings.Contains(out.String(), records[5].ID) != verbose {
+				t.Fatal(out.String())
+			}
+		}
+	}
+}

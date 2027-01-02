@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/j2-ms/stacksmith/internal/catalog"
 	"github.com/j2-ms/stacksmith/internal/control"
 	"github.com/j2-ms/stacksmith/internal/plan"
 )
@@ -101,6 +102,42 @@ func TestChangedCatalogueShowsEachOriginalPathOnce(t *testing.T) {
 	}
 }
 
+func TestSavedPreparationWithoutManagedFilesOffersOnlyPortainerInputs(t *testing.T) {
+	item := control.WorkItem{Host: "cedar", ID: plan.Digest("inputs"), Action: "prepare", Target: "public",
+		Status: "applied", Marker: "present", Journal: "applied", Catalogs: []string{"/srv/apps"},
+		MatchedCatalog: &catalog.Preparation{FileStatus: catalog.FilesNone, Inputs: []string{"CONTACT"}},
+		Impact:         &plan.Impact{Verification: []string{"No managed files declared.", "Supply privately in Portainer CONTACT"}}}
+	for _, width := range []int{20, 44, 80} {
+		for _, verbose := range []bool{false, true} {
+			for _, view := range []bool{false, true} {
+				var out bytes.Buffer
+				g := simulatedTask(t, &out, "")
+				g.p.width, g.defaults.verbose = width, verbose
+				g.run = func(_ context.Context, o options) (any, int, error) {
+					if !slices.Equal(o.args, []string{"work", item.ID}) {
+						t.Fatal(o)
+					}
+					return savedList(item), 0, nil
+				}
+				if err := g.inspectChoice(savedList(item), item, view); err != nil {
+					t.Fatal(err)
+				}
+				text := strings.Join(strings.Fields(out.String()), " ")
+				for _, want := range []string{"No managed files declared.", "Supply privately in Portainer", "CONTACT",
+					"Deployment and runtime health unchecked.", "/srv/apps"} {
+					if strings.Count(text, want) != 1 {
+						t.Fatalf("missing or repeated %q: %s", want, out.String())
+					}
+				}
+				if strings.Contains(text, "stacksmith verify") || strings.Contains(text, "prepared files") ||
+					strings.Contains(text, "Recheck on") || strings.Contains(text, "Original plan") != (view || verbose) {
+					t.Fatal(text)
+				}
+			}
+		}
+	}
+}
+
 func TestReturnProvidesOnlyTheOriginalSafeNextStep(t *testing.T) {
 	const settings = "/etc/custom settings/host's choice.yml"
 	roots := []string{"/srv/team apps", "/srv/operator's files"}
@@ -110,7 +147,7 @@ func TestReturnProvidesOnlyTheOriginalSafeNextStep(t *testing.T) {
 		render := func(ready bool) string {
 			var out bytes.Buffer
 			p := printer{width: width, out: &out, ascii: true}
-			p.taskOutcome(item, "cedar", ready)
+			p.taskOutcome(item, "cedar", ready, false)
 			return out.String()
 		}
 		for _, status := range []string{"expired", "superseded"} {
@@ -121,16 +158,16 @@ func TestReturnProvidesOnlyTheOriginalSafeNextStep(t *testing.T) {
 			}
 		}
 		item.Action, item.Target, item.Status = "prepare", "demo", "applied"
-		item.Config, item.Catalogs, item.CatalogMatches = "", roots, true
+		item.Config, item.Catalogs, item.MatchedCatalog = "", roots, &catalog.Preparation{FileStatus: catalog.FilesProposed}
 		want := "\nsudo stacksmith verify demo --catalog " + quoteArg(roots[0], windows) + " --catalog " + quoteArg(roots[1], windows) + "\n"
 		if got := render(true); !strings.Contains(got, want) || strings.Contains(render(false), "stacksmith verify") {
 			t.Fatal(got)
 		}
-		item.CatalogMatches = false
+		item.MatchedCatalog = nil
 		if got := render(true); strings.Contains(got, "stacksmith verify") || !strings.Contains(got, "Warning:") {
 			t.Fatal(got)
 		}
-		item.Status, item.Journal, item.CatalogMatches = "uncertain", "started", true
+		item.Status, item.Journal, item.MatchedCatalog = "uncertain", "started", &catalog.Preparation{FileStatus: catalog.FilesProposed}
 		if got := render(false); strings.Contains(got, "stacksmith verify") || strings.Contains(got, "apply --plan") ||
 			strings.Contains(got, "work "+item.ID) || !strings.Contains(got, "stacksmith doctor") || !strings.Contains(strings.Join(strings.Fields(got), " "), "journal confirms a start") {
 			t.Fatal(got)
@@ -210,7 +247,7 @@ func TestMixedWorkKeepsTheSelectedReceiptWithoutOfferingBlockedSteps(t *testing.
 		case "join":
 			item.Config = "/etc/custom.yml"
 		case "prepare":
-			item.CatalogMatches, item.Catalogs = true, []string{"/srv/apps"}
+			item.MatchedCatalog, item.Catalogs = &catalog.Preparation{FileStatus: catalog.FilesProposed}, []string{"/srv/apps"}
 		}
 		for _, mode := range []string{"number", "verbose", "view", "work", "new interruption"} {
 			var out bytes.Buffer
@@ -278,6 +315,42 @@ func TestInterruptedWorkExplainsReplayOnce(t *testing.T) {
 			text := strings.Join(strings.Fields(out.String()), " ")
 			if strings.Count(text, "Do not replay") != 1 || !strings.Contains(text, "sudo stacksmith-recover") ||
 				strings.Contains(text, "Plan consumed") || (status == "failed") != strings.Contains(text, "Stopped before replacement.") {
+				t.Fatal(text)
+			}
+		}
+	}
+}
+
+func TestInterruptedRolloutOrChangedClockNeverInvitesAnotherAttempt(t *testing.T) {
+	for _, scenario := range []string{"rollout", "clock"} {
+		item := savedItem(testPlan())
+		want := "Check the Agent rollout on its coordinator."
+		if scenario == "rollout" {
+			item.Action, item.Target = "maintenance", "agent-v2.1.0"
+			item.Status, item.Marker, item.Journal = "uncertain", "present", "started"
+		} else {
+			item.Action, item.Target = "init", "server"
+			item.Created = time.Now().Add(time.Hour)
+			want = "Check the host clock."
+		}
+		for _, verbose := range []bool{false, true} {
+			var out bytes.Buffer
+			g := simulatedTask(t, &out, "1\n")
+			g.defaults.verbose = verbose
+			list := savedList(item)
+			g.run = func(_ context.Context, o options) (any, int, error) {
+				if !slices.Equal(o.args, []string{"work", item.ID}) {
+					t.Fatal(o)
+				}
+				return list, 0, nil
+			}
+			if err := g.chooseWork(list); err != nil {
+				t.Fatal(err)
+			}
+			text := strings.Join(strings.Fields(out.String()), " ")
+			if !strings.Contains(text, want) || !strings.Contains(text, "Do not replay") ||
+				strings.Contains(text, "Resume an Agent") || strings.Contains(text, "stacksmith setup") ||
+				strings.Contains(text, "expired") || list.Items[0].Status != item.Status {
 				t.Fatal(text)
 			}
 		}

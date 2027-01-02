@@ -5,12 +5,13 @@ import (
 	"strings"
 
 	"github.com/j2-ms/stacksmith/internal/base"
+	"github.com/j2-ms/stacksmith/internal/catalog"
 	"github.com/j2-ms/stacksmith/internal/control"
 )
 
 // Lead with what happened. Show a new command only when both the evidence
 // and the original selection allow it. A saved record never repeats a task.
-func (p printer) taskOutcome(item control.WorkItem, host string, complete bool) {
+func (p printer) taskOutcome(item control.WorkItem, host string, complete, full bool) {
 	if item.Host != "" && item.Host != host {
 		p.warn("This record belongs to another host. Check its history there.")
 		return
@@ -57,11 +58,23 @@ func (p printer) taskOutcome(item control.WorkItem, host string, complete bool) 
 		}
 		switch item.Action {
 		case "prepare":
-			if !item.CatalogMatches || len(item.Catalogs) == 0 {
+			if item.MatchedCatalog == nil || len(item.Catalogs) == 0 {
 				p.warn("Cannot match the original catalogue. Check the selected files and revision before verifying anything.")
 				return
 			}
-			p.text("Check the prepared files using the original catalogue. Deployment and runtime health are separate.")
+			if item.MatchedCatalog.FileStatus == catalog.FilesNone {
+				// The full view includes the original verification and
+				// input names below the receipt. Don't print them twice.
+				if full && item.Impact != nil && len(item.Impact.Verification) > 0 {
+					p.text("Catalogue matched. No files to verify.")
+				} else {
+					p.text("No managed files declared.")
+					p.operatorInputs(item.MatchedCatalog.Inputs)
+				}
+				p.text("Deployment and runtime health unchecked.")
+				return
+			}
+			p.text("Check the prepared files. Deployment and runtime health are separate.")
 			p.command(withRoots([]string{"sudo", installedCLI, "verify", item.Target}, item.Catalogs)...)
 		case "init", "join":
 			if setupChoice(item) {

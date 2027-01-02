@@ -253,6 +253,9 @@ printf 'LoadState=not-found\\nActiveState=inactive\\n'
         output = term.transcript[term.stdout].decode()
         case.assertIn("For a fresh review", output)
         case.assertNotIn("Recheck on", output)
+        progress = " ".join(term.transcript[term.stderr].decode().split())
+        case.assertEqual(progress.count("Checking earlier tasks on"), 1, progress)
+        case.assertEqual(progress.count("Reading the saved record on"), 2, progress)
     case.assertEqual(before, snapshot())
     for entry in extra:
         (plans / (entry["id"] + ".json")).unlink()

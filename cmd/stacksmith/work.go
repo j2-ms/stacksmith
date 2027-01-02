@@ -17,6 +17,8 @@ import (
 	"github.com/j2-ms/stacksmith/internal/progress"
 )
 
+var errLocalWork = errors.New("use work [ID | removal | discard ID] on the local Linux host")
+
 // Keep private history local even when the caller supplies fleet options.
 func work(ctx context.Context, o options) (any, int, error) {
 	discard := len(o.args) == 3 && o.args[1] == "discard"
@@ -24,7 +26,7 @@ func work(ctx context.Context, o options) (any, int, error) {
 		return nil, 1, errors.New("Use work discard with the full ID from sudo stacksmith work --verbose.")
 	}
 	if len(o.args) > 2 && !discard || o.all || o.host != "" || o.config != "" || len(o.roots) != 0 || o.preview {
-		return nil, 1, errors.New("use work [ID | removal | discard ID] on the local Linux host")
+		return nil, 1, errLocalWork
 	}
 	if runtime.GOOS != "linux" {
 		return nil, 1, errors.New("Read the private history on the original Linux host with sudo stacksmith work.")
@@ -54,7 +56,7 @@ func work(ctx context.Context, o options) (any, int, error) {
 		return checks, 0, nil
 	}
 	// Scripts read the journal and saved plan. The v1 JSON report omits
-	// local recovery evidence, so avoid reading a potentially large archive.
+	// local catalogue checks and recovery evidence.
 	report, err := control.Work(ctx, selection, o.verbose, !o.asJSON)
 	if err != nil {
 		return nil, 1, err
@@ -139,6 +141,70 @@ func (p printer) workPin(item control.WorkItem) {
 	}
 }
 
+// A script can save several reviews for the same task in one second.
+// Expand ambiguous times without putting private approval IDs in the picker.
+func workTimes(items []control.WorkItem, verbose bool) []string {
+	type slot struct {
+		host, action, target, status string
+		minute                       time.Time
+	}
+	format := "15:04"
+	if verbose {
+		format = "15:04:05"
+	}
+	times := make([]string, len(items))
+	first := make(map[slot]int)
+	for i, item := range items {
+		when := item.Created.UTC()
+		key := slot{item.Host, item.Action, item.Target, item.Status, when.Truncate(time.Minute)}
+		if j, repeated := first[key]; repeated {
+			times[j] = items[j].Created.UTC().Format("15:04:05.999")
+			times[i] = when.Format("15:04:05.999")
+		} else {
+			first[key] = i
+			times[i] = when.Format(format)
+		}
+	}
+	return times
+}
+
+// A set of previews from one checkout can fill a narrow terminal. Keep
+// each task and number, but show the common paths once, with their scope.
+// A new day, host or section always starts a new group of paths.
+func (p printer) sharedCatalogs(x control.WorkReport, i int, blocked bool) int {
+	first := x.Items[i]
+	roots := first.Source.Catalogs
+	if first.Action != "prepare" || len(roots) == 0 {
+		return i
+	}
+	end := i + 1
+	for end < len(x.Items) {
+		next := x.Items[end]
+		if next.Action != first.Action || next.Host != first.Host || !slices.Equal(next.Source.Catalogs, roots) ||
+			workGroup(next, x.Host, blocked) != workGroup(first, x.Host, blocked) ||
+			!next.Created.Truncate(24*time.Hour).Equal(first.Created.Truncate(24*time.Hour)) {
+			break
+		}
+		end++
+	}
+	if end == i+1 {
+		return i
+	}
+	label := "Catalogue"
+	if len(roots) > 1 {
+		label = "Catalogues"
+	}
+	if p.guided {
+		p.text(fmt.Sprintf("%s for records %d to %d", label, i+1, end))
+	} else {
+		p.text(fmt.Sprintf("%s for the next %d records", label, end-i))
+	}
+	for _, root := range roots {
+		p.raw(root)
+	}
+	return end
+}
+
 func (p printer) workReport(x control.WorkReport, detail, verbose bool) {
 	if detail {
 		p.title(x.Host + p.sep() + "Saved record (read only)")
@@ -146,6 +212,7 @@ func (p printer) workReport(x control.WorkReport, detail, verbose bool) {
 		p.title(x.Host + p.sep() + "Saved work")
 	} else {
 		p.title(x.Host + p.sep() + "Saved work (read only)")
+		x = workChoices(x)
 	}
 	if x.State == "absent" {
 		p.missingState()
@@ -161,6 +228,11 @@ func (p printer) workReport(x control.WorkReport, detail, verbose bool) {
 	uncertaintyShown := false
 	day := ""
 	group := -1
+	sharedUntil := 0
+	var times []string
+	if !detail {
+		times = workTimes(x.Items, verbose)
+	}
 	blocked := x.Incomplete()
 	if detail && !blocked && x.OtherWorkIncomplete {
 		p.warn("Check unfinished work and the operation journal before continuing.")
@@ -189,13 +261,8 @@ func (p printer) workReport(x control.WorkReport, detail, verbose bool) {
 		if !detail {
 			date := "Saved time unknown"
 			if !item.Created.IsZero() {
-				when := item.Created.UTC()
-				date = "Saved " + when.Format("2 Jan 2006 UTC")
-				format := "15:04"
-				if verbose {
-					format = "15:04:05"
-				}
-				label = strings.TrimSpace(when.Format(format) + " " + label)
+				date = "Saved " + item.Created.UTC().Format("2 Jan 2006 UTC")
+				label = strings.TrimSpace(times[i] + " " + label)
 			}
 			if date != day {
 				if day != "" || !p.guided {
@@ -203,6 +270,9 @@ func (p printer) workReport(x control.WorkReport, detail, verbose bool) {
 				}
 				day = date
 				p.text(day)
+			}
+			if i >= sharedUntil {
+				sharedUntil = p.sharedCatalogs(x, i, blocked)
 			}
 		}
 		if item.Host != "" && item.Host != x.Host {
@@ -212,7 +282,11 @@ func (p printer) workReport(x control.WorkReport, detail, verbose bool) {
 			if label != "" {
 				label += p.sep()
 			}
-			label += savedTaskName(item)
+			if item.Action == "prepare" {
+				label += "prepare " + item.Target
+			} else {
+				label += savedTaskName(item)
+			}
 		}
 		if !detail && p.guided {
 			label = fmt.Sprintf("%d. %s", i+1, label)
@@ -227,7 +301,7 @@ func (p printer) workReport(x control.WorkReport, detail, verbose bool) {
 		}
 		if detail && verbose && item.Impact != nil {
 			p.workPin(item)
-		} else {
+		} else if i >= sharedUntil {
 			p.workSources(item)
 		}
 		if (verbose || detail) && (item.Action == "restore" || item.Action == "recover") {
@@ -237,14 +311,14 @@ func (p printer) workReport(x control.WorkReport, detail, verbose bool) {
 			}
 		}
 		if detail && !item.Created.IsZero() {
-			p.text("Saved " + item.Created.Format(time.RFC3339))
+			p.text("Saved " + item.Created.UTC().Format("2006-01-02T15:04:05.999Z"))
 		}
 		if verbose && !item.Expires.IsZero() {
 			p.text("Approval expiry " + item.Expires.Format(time.RFC3339))
 		} else if item.Status == "unused" && !item.Expires.IsZero() {
 			p.text("Expires " + item.Expires.UTC().Format("2 Jan 15:04:05 UTC"))
 		}
-		if !checked && item.Explanation != "" && (detail || item.Status != "unused" && item.Status != "discarded") {
+		if !checked && item.Explanation != "" && (detail || item.Status == "uncertain" || item.Status == "failed") {
 			if item.Status == "uncertain" || item.Status == "failed" {
 				reason := item.Explanation
 				if detail && item.Host == x.Host {
@@ -259,7 +333,7 @@ func (p printer) workReport(x control.WorkReport, detail, verbose bool) {
 			// A matching preparation can still be checked read-only. Setup
 			// and new reviews must wait for the rest of the host history.
 			verify := item.Status == "applied" && item.Action == "prepare"
-			p.taskOutcome(item, x.Host, !blocked && (!x.OtherWorkIncomplete || verify))
+			p.taskOutcome(item, x.Host, !blocked && (!x.OtherWorkIncomplete || verify), verbose)
 			if item.Host == x.Host {
 				p.recoveryEvidence(item)
 				uncertaintyShown = item.Status == "uncertain"
@@ -371,9 +445,9 @@ func (g *guide) chooseWork(x control.WorkReport) error {
 	if len(x.Items) == 0 {
 		return nil
 	}
-	prompt := "Enter a record number to continue, or view NUMBER to inspect it. Enter stops."
+	prompt := "Enter a record number to continue, or view NUMBER for details. Enter stops."
 	if workGroup(x.Items[0], x.Host, x.Incomplete()) != 0 {
-		prompt = "Enter a number to inspect a record. Enter stops."
+		prompt = "Enter a number for the result or view NUMBER for details. Enter stops."
 	}
 	for {
 		s, err := g.read(prompt)
@@ -435,17 +509,25 @@ func (g *guide) inspectChoice(list control.WorkReport, item control.WorkItem, re
 	}
 	var view bytes.Buffer
 	p.out = &view
+	now := time.Now()
 	switch {
+	case current.Host != "" && current.Host != list.Host:
+		// The outcome already identifies the other host.
 	case current.Checked(list.Host):
 		// No open decision. Read the observation without executing a
 		// new check, reopening files or contacting another service.
 	case current.Action == "maintenance" && strings.HasPrefix(current.Target, "agent-v"):
-		p.text("Resume an Agent rollout on its coordinator.")
-	case current.Status == "expired" || current.Status == "unused" && !reviewOpen(current, time.Now()):
-		if current.Status != "expired" {
-			detail.Items[0].Status = "expired"
+		p.text("Check the Agent rollout on its coordinator.")
+	case current.Status == "unused" && !reviewOpen(current, now):
+		// The clock can change after reading the record. Never present
+		// a future date as an expired review eligible for a new attempt.
+		current.Status, current.Explanation = "expired", ""
+		if now.Before(current.Created) {
+			current.Status = "uncertain"
+			current.Explanation = "Plan creation is in the future. Check the host clock."
 		}
-	case current.Status == "discarded" || current.Status == "superseded" || current.Status == "applied" || current.Status == "failed" || current.Status == "uncertain":
+		detail.Items = []control.WorkItem{current}
+	case current.Status == "expired" || current.Status == "discarded" || current.Status == "superseded" || current.Status == "applied" || current.Status == "failed" || current.Status == "uncertain":
 		// The record itself explains what happened and what remains to check.
 	case detail.OtherWorkIncomplete || detail.Incomplete():
 		// The report explains why this task cannot be resumed.

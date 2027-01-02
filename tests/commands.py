@@ -24,13 +24,19 @@ ENV = {"PATH": "/usr/local/bin:/usr/bin:/bin", "TERM": "dumb", "LANG": "C.UTF-8"
 HIDDEN = (PRIVATE, "PRIVATE_VALUE", "EXISTING_VALUE")
 
 
-def label(args):
-    # Keep option names in the transcript index, never log a real review ID.
-    text = " ".join(map(str, args)).replace(HOSTNAME, "cedar")
-    return "command " + (re.sub(r"[a-f0-9]{64}", "<id>", text) or "(no arguments)")
+class HumanCommands(InstalledHost):
+    phase = ""
 
+    def hidden(self):
+        return HIDDEN
 
-class Commands(InstalledHost):
+    def label(self, args):
+        # Keep the fixture and option names in the index, never a real review ID.
+        fixture = self._testMethodName.removeprefix("test_").replace("_", " ")
+        text = " ".join(map(str, args)).replace(HOSTNAME, "cedar")
+        command = re.sub(r"[a-f0-9]{64}", "<id>", text) or "(no arguments)"
+        return f"command {fixture} {self.phase}{command}"
+
     def run_human(self, args, codes=(0,), *, cwd=MOCK):
         p = subprocess.run([CLI, *args], cwd=cwd, env=ENV, stdin=subprocess.DEVNULL,
                            capture_output=True, text=True, timeout=20)
@@ -38,19 +44,20 @@ class Commands(InstalledHost):
         handoff = STATE / "services/notes/secrets.env"
         if handoff.exists() and handoff.read_text().strip().split("=")[-1] in text:
             self.fail("generated app value in command output")
-        if any(hidden in text for hidden in HIDDEN):
+        hidden = self.hidden()
+        if any(value in text for value in hidden):
             self.fail("private fixture value in command output")
-        self.assertIn(p.returncode, codes, (label(args), p.stdout, p.stderr))
-        self.assertTrue(text.strip(), label(args))
+        self.assertIn(p.returncode, codes, (self.label(args), p.stdout, p.stderr))
+        self.assertTrue(text.strip(), self.label(args))
         self.assertNotRegex(text, r"\x1b|(?m:^> )|\[y/N\]|Try again:|Choose \[1\]")
         if p.returncode == 1:
-            self.assertTrue(p.stderr.strip(), label(args))
+            self.assertTrue(p.stderr.strip(), self.label(args))
         elif args and args[0] == "export":
             self.assertIn("schemaVersion", json.loads(p.stdout))
         else:
-            self.assertEqual(p.stderr, "", label(args))
+            self.assertEqual(p.stderr, "", self.label(args))
         if "licenses" not in args:
-            terminal.record_session(label(args), "pipe", p.returncode, p.stdout, p.stderr, *HIDDEN)
+            terminal.record_session(self.label(args), "pipe", p.returncode, p.stdout, p.stderr, *hidden)
         return p
 
     def both(self, *args, codes=(0,), cwd=MOCK):
@@ -58,6 +65,8 @@ class Commands(InstalledHost):
         extra = self.run_human((*args, "--verbose"), (plain.returncode,), cwd=cwd)
         return plain, extra
 
+
+class Commands(HumanCommands):
     def test_start_and_usage_errors(self):
         for args in ((), ("--ascii",), ("version",), ("-v",), ("--version",), ("licenses",)):
             plain, extra = self.both(*args)
@@ -140,19 +149,30 @@ os.execv(args[0], args)
         self.both("secrets", "list", "public", *two)
         self.both("prepare", "notes", *two, codes=(1,))
         self.both("verify", "notes", *two, codes=(1,))
-        self.both("verify", "notes", *one, codes=(1,))
+        for run in self.both("verify", "notes", *one, codes=(1,)):
+            self.assertIn("Managed files missing for notes", run.stderr)
+            self.assertIn("/var/lib/stacksmith/services/notes", run.stderr)
+            self.assertIn("stacksmith resume", run.stderr)
+            self.assertNotRegex(run.stderr, "prepare notes|apply --plan")
+        self.assertEqual(self.command("verify", "notes", *one, code=1)["error"]["message"],
+                         "managed files missing for notes. Check the host and existing deployment before preparing anything")
         for args in (("prepare", "public"), ("prepare", "public", *two),
                      ("prepare", "notes", *one), ("prepare", "notes", "--plan", *one),
                      ("plan", "prepare", "notes", *one)):
             self.both(*args)
         self.assertFalse(JOURNAL.exists())
+        self.phase = "after preparation | "
         for flags, app in (((), "notes"), (("--verbose",), "public")):
             review = self.command("prepare", app, *one, "--plan")
             key = review["id"]
             run = self.run_human(("apply", "--plan", key, *flags))
             self.assertNotIn("apply --plan", run.stdout)
             self.both("verify", app, *one)
-            self.both("work", key)
+            for row in self.both("work", key):
+                if app == "public":
+                    self.assertRegex(row.stdout, "No managed files declared|No files to verify")
+                    self.assertIn("CONTACT", row.stdout)
+                    self.assertNotRegex(row.stdout, "verify public|Check the prepared files")
             self.both("apply", "--plan", key, codes=(1,))
         self.both("work")
         self.both("work", "removal")
@@ -169,7 +189,7 @@ os.execv(args[0], args)
                 term.question()
                 term.send("\n")
                 term.finish()
-                term.record(label(["resume", *flags]) + " view", *HIDDEN)
+                term.record(self.label(["resume", *flags]) + " view", *HIDDEN)
 
     def test_direct_and_explicit_previews(self):
         self.write_inputs()
@@ -237,6 +257,7 @@ os.execv(args[0], args)
         for run in self.both("status", codes=(2,)):
             self.assertIn("Docker inventory unavailable", run.stdout)
         missing.unlink()
+        self.phase = "after Docker recovery | "
         for run in self.both("status", codes=(0, 2)):
             self.assertNotIn("Docker inventory unavailable", run.stdout)
         for run in self.both(*prepare):

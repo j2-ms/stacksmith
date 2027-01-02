@@ -35,7 +35,9 @@ type WorkReport struct {
 }
 
 type WorkItem struct {
-	CatalogMatches bool `json:"-"`
+	// Only a matching local descriptor can tell us whether the original
+	// preparation called for files or just Portainer inputs.
+	MatchedCatalog *catalog.Preparation `json:"-"`
 	// Keep the full selection available to the authorized local picker.
 	// The v1 summary never exports private file names or release pins.
 	customConfig  bool
@@ -88,8 +90,8 @@ func localOperator() (string, error) {
 
 // Work reads a specific plan's impact only on request. By default list all
 // unfinished work and the most recent ten completed or expired items.
-// Only the human detail view requests local recovery file checks.
-func Work(ctx context.Context, id string, all, checkRecovery bool) (WorkReport, error) {
+// Only the human detail view requests local catalogue and recovery checks.
+func Work(ctx context.Context, id string, all, checkEvidence bool) (WorkReport, error) {
 	var report WorkReport
 	if id != "" && !plan.ValidID.MatchString(id) {
 		return report, errors.New("use work, work removal or work with a full 64-character plan ID")
@@ -98,14 +100,18 @@ func Work(ctx context.Context, id string, all, checkRecovery bool) (WorkReport, 
 	if err != nil {
 		return report, err
 	}
-	progress.Report(ctx, "Checking earlier tasks on "+host)
+	if id == "" {
+		progress.Report(ctx, "Checking earlier tasks on "+host)
+	} else {
+		progress.Report(ctx, "Reading the saved record on "+host)
+	}
 	var interrupted bool
 	err = state.ReadLocked(func() {
 		h := inspectHistory(ctx, host, id)
 		report = h.WorkReport
 		_, interrupted = h.interrupted[id]
-		if id != "" && len(report.Items) == 1 {
-			report.Items[0].checkSource()
+		if checkEvidence && id != "" && len(report.Items) == 1 {
+			report.Items[0].checkSource(host)
 		}
 	})
 	if err != nil {
@@ -113,7 +119,7 @@ func Work(ctx context.Context, id string, all, checkRecovery bool) (WorkReport, 
 	}
 	// Reading a large staged archive can take time. Only check a selected
 	// attempt, without holding the host lock or changing the journal result.
-	if id != "" && len(report.Items) == 1 && report.Items[0].canCheckRecovery(host, interrupted, checkRecovery) {
+	if id != "" && len(report.Items) == 1 && report.Items[0].canCheckRecovery(host, interrupted, checkEvidence) {
 		item := &report.Items[0]
 		e := recovery.FindEvidence(ctx, host, id, item.Source, *item.Impact)
 		item.Recovery = &e
@@ -386,10 +392,14 @@ func (r Receipt) matches(p plan.Plan) bool {
 
 // Compare only the local catalogue inputs on an authorized detail read.
 // Do not probe Docker, run hooks or read the private handoff.
-func (item *WorkItem) checkSource() {
-	if item.Action != "prepare" || item.Status != "applied" || item.Source.CatalogDigest == "" || len(item.Catalogs) == 0 {
+func (item *WorkItem) checkSource(host string) {
+	item.MatchedCatalog = nil
+	if host == "" || item.Host != host || item.Action != "prepare" || item.Status != "applied" ||
+		item.Source.CatalogDigest == "" || len(item.Catalogs) == 0 {
 		return
 	}
 	current, err := catalog.Describe(item.Catalogs, item.Target, ServiceBase)
-	item.CatalogMatches = err == nil && current.Entry.Digest == item.Source.CatalogDigest
+	if err == nil && current.Entry.Digest == item.Source.CatalogDigest {
+		item.MatchedCatalog = &current
+	}
 }
