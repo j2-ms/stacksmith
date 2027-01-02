@@ -46,31 +46,40 @@ func (e inventoryError) Error() string {
 
 func (p printer) inventoryFailure(e inventoryError) {
 	p.text(e.problem)
-	if safeInventoryPath(e.path) {
-		p.raw(e.path)
+	// Show the selected file once, in the offline check when possible.
+	file := func(check string) {
+		if !safeInventoryPath(e.path) {
+			return
+		}
+		if check == "" || p.guided {
+			p.raw(e.path)
+		} else {
+			p.next(check, "stacksmith", "inventory", "check", "--inventory", e.path)
+		}
 	}
 	switch e.problem {
 	case "Inventory file not found":
+		file("")
 		if e.path == defaultInventory {
 			p.text("Use --inventory FILE if your inventory is outside the current directory.")
 		} else {
 			p.text("Check the selected --inventory path.")
 		}
 	case "Inventory access denied", "Could not read inventory":
+		file("")
 		p.text("Check read access with the file owner. Keep the file private.")
 		return
 	case "Unknown inventory host":
 		p.text("Use the exact hostname under hosts for --host. Put the SSH login in address.")
 		if safeInventoryPath(e.path) {
-			p.next("List inventory names without connecting", "stacksmith", "inventory", "check", "--inventory", e.path)
+			file("List inventory names without connecting")
 			return
 		}
 	case "Invalid v1 fleet inventory":
+		file("")
 		p.text("Check the format, hostnames, unique SSH addresses and roles. Keep the original inventory.")
 	default:
-		if safeInventoryPath(e.path) {
-			p.next("Check the selected file without connecting", "stacksmith", "inventory", "check", "--inventory", e.path)
-		}
+		file("Check the selected file without connecting")
 		return
 	}
 	if e.path == "" {
@@ -148,11 +157,9 @@ func (o options) selectedInventory(ctx context.Context) (selection fleet.Invento
 		return fleet.Inventory{}, inventoryError{"Unknown inventory host", o.inventory}
 	}
 	if !brief && safeInventoryPath(o.inventory) {
-		phase := "Checking inventory for " + o.scope(len(inv.Hosts))
-		if !o.reportsInventoryPath() {
-			phase += "\n" + o.inventory
-		}
-		progress.Report(ctx, phase)
+		// Name the file with the result or next command, including when
+		// progress isn't visible or the connection fails.
+		progress.Report(ctx, "Checking inventory for "+o.scope(len(inv.Hosts)))
 	}
 	if ctx.Err() != nil {
 		return fleet.Inventory{}, ctx.Err()
@@ -167,13 +174,10 @@ func (o options) selectedInventory(ctx context.Context) (selection fleet.Invento
 	return inv, nil
 }
 
-// Keep the file with the result when possible. An export writes a document
-// instead, and a brief never discloses the private path.
-func (o options) reportsInventoryPath() bool {
-	if len(o.args) == 0 || o.args[0] == "export" || o.args[0] == "brief" {
-		return false
+func (p printer) inventorySource(o options) {
+	if len(o.args) > 0 && o.args[0] != "brief" && safeInventoryPath(o.inventory) {
+		p.raw("Inventory: " + o.inventory)
 	}
-	return o.all || o.verbose && o.inventory != defaultInventory && (o.args[0] == "doctor" || o.args[0] == "verify")
 }
 
 func (o options) scope(total int) string {
@@ -215,6 +219,9 @@ func (p printer) inventoryResult(inv fleet.Inventory, o options, code int, diag 
 }
 
 func (p printer) exportAdvice(coverage fleet.Coverage, o options, code int) {
+	if (o.host != "" || o.all) && o.verbose && o.inventory != defaultInventory {
+		p.inventorySource(o)
+	}
 	if coverage.Issue != "" {
 		p.warn("Cannot use this result as a fleet inventory. Keep the original file.")
 		switch coverage.Issue {

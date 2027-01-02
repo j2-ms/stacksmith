@@ -32,6 +32,39 @@ func emptyHealthHost() discovery.Snapshot {
 	}
 }
 
+func TestHealthSeparatesUnknownRoleFromCheckResults(t *testing.T) {
+	s := emptyHealthHost()
+	r := observedReport(s, false)
+	for _, width := range []int{20, 44, 80} {
+		for _, verbose := range []bool{false, true} {
+			got := healthText(t, width, options{args: []string{"brief"}, verbose: verbose}, summarize(s, r.Findings))
+			if !strings.Contains(got, "Portainer role unknown") || !strings.Contains(got, "2 passed") {
+				t.Fatal(got)
+			}
+			for _, message := range []string{"", "Connected.", "Assigned an address."} {
+				checks := report{Host: "cedar", Findings: []discovery.Finding{
+					{ID: "inventory.docker", Status: "passed"},
+					{ID: "tailscale.connected", Status: "passed", Message: message},
+				}}
+				got = healthText(t, width, options{args: []string{"doctor"}, verbose: verbose}, checks)
+				if !strings.Contains(got, "Tailscale connection") || strings.Contains(got, "Connected.") ||
+					strings.Contains(got, "Check this resource") || strings.Contains(got, "Assigned an address.") != (verbose && message == "Assigned an address.") {
+					t.Fatal(got)
+				}
+			}
+			partial := s
+			partial.Issues = []string{"new.check", "maintenance.partial", "maintenance.partial"}
+			for _, task := range []string{"status", "discover"} {
+				got = healthText(t, width, options{args: []string{task}, verbose: verbose}, partial)
+				if strings.Count(got, "new.check") != 1 || strings.Count(got, "maintenance.partial") > 1 ||
+					strings.Contains(got, "maintenance.partial") != verbose {
+					t.Fatal(got)
+				}
+			}
+		}
+	}
+}
+
 func TestNamedHealthChecks(t *testing.T) {
 	for _, issue := range []bool{false, true} {
 		s := emptyHealthHost()

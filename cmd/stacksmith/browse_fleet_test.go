@@ -86,7 +86,9 @@ func TestFleetChangedBeforeConnectionOrAfterObservation(t *testing.T) {
 				if !json.Valid(out.Bytes()) || !strings.Contains(out.String(), err.Error()) || diag.Len() != 0 {
 					t.Fatal(out.String(), diag.String())
 				}
-			} else if out.Len() != 0 || !strings.Contains(diag.String(), "\n"+path+"\n") {
+			} else if out.Len() != 0 || strings.Count(diag.String(), path) != 1 ||
+				remove != strings.Contains(diag.String(), "\n"+path+"\n") ||
+				!remove && !strings.Contains(diag.String(), "stacksmith inventory check --inventory 'checked file.yml'") {
 				t.Fatal(out.String(), diag.String())
 			}
 		}
@@ -140,11 +142,70 @@ func TestFleetInventoryProgressAndResults(t *testing.T) {
 				}
 				out := inspectionScreen(t, width, o, result, code)
 				if !strings.Contains(strings.Join(strings.Fields(out), " "), tc.want) ||
-					strings.Contains(out, "Requests:") || strings.Contains(out, "Inventory: "+path) != (o.all || verbose && o.args[0] == "doctor") ||
-					strings.Contains(diag.String(), path) != (verbose && o.args[0] == "status" && !o.all) ||
+					strings.Contains(out, "Requests:") || strings.Contains(out, "Inventory: "+path) != (o.all || verbose) ||
+					strings.Contains(diag.String(), path) ||
 					strings.Contains(diag.String(), "Checking inventory") != verbose || !verbose && diag.Len() != 0 {
 					t.Fatal(tc.command, out, diag.String())
 				}
+			}
+		}
+	}
+}
+
+func TestFailedFleetSelectionNamesTheFileOnce(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("PATH", t.TempDir()) // No SSH client or connection.
+	const path = "selected list.yml"
+	writeInventoryFixture(t, path, "cedar")
+	for _, task := range []string{"status --host cedar", "status --host missing", "plan adopt --host cedar", "export --host cedar", "export --fleet", "brief --fleet"} {
+		for _, verbose := range []bool{false, true} {
+			args := append(strings.Fields(task), "--inventory", path)
+			if verbose {
+				args = append(args, "--verbose")
+			}
+			for _, terminal := range []bool{false, true} {
+				var out, diag bytes.Buffer
+				ctx := t.Context()
+				if terminal {
+					ctx = (printer{out: &diag, width: 44, ascii: true}).progress(ctx, verbose)
+				}
+				code := execute(ctx, args, &out, &diag)
+				got := out.String() + diag.String()
+				want := 1
+				if strings.HasPrefix(task, "brief") {
+					want = 0
+				}
+				if code != 1 || strings.Count(got, path) != want || strings.Contains(got, "ops@") ||
+					strings.HasPrefix(task, "export") && !strings.Contains(out.String(), "stacksmith status "+strings.TrimPrefix(task, "export ")+" --inventory 'selected list.yml'") {
+					t.Fatal(args, terminal, code, out.String(), diag.String())
+				}
+			}
+		}
+	}
+}
+
+func TestSelectedExportKeepsThePathOffTheDocument(t *testing.T) {
+	const path = "selected list.yml"
+	inv := fleet.Inventory{SchemaVersion: 1, Hosts: map[string]fleet.Host{"cedar": {Role: "agent", Address: "ops@cedar"}}}
+	for _, host := range []string{"cedar", ""} {
+		o := options{args: []string{"export"}, host: host, all: host == "", inventory: path, verbose: true}
+		var out, diag bytes.Buffer
+		p := printer{out: &out, width: 44, ascii: true}
+		d := printer{out: &diag, width: 44, ascii: true}
+		for _, machine := range []bool{true, false} {
+			o.asJSON = machine
+			out.Reset()
+			diag.Reset()
+			if code := p.inventoryResult(inv, o, 0, d); code != 0 || !json.Valid(out.Bytes()) ||
+				strings.Contains(out.String(), path) || machine && diag.Len() != 0 || !machine && strings.Count(diag.String(), path) != 1 {
+				t.Fatal(host, machine, code, out.String(), diag.String())
+			}
+		}
+		for _, failure := range []string{fleet.NotStarted, "Interrupted during SSH."} {
+			diag.Reset()
+			d.interruptedFleet([]fleet.Result{{Name: "cedar", Code: 1, Error: failure}}, o)
+			if strings.Count(diag.String(), path) != 1 || strings.Contains(diag.String(), "stacksmith status") {
+				t.Fatal(host, failure, diag.String())
 			}
 		}
 	}
@@ -171,7 +232,7 @@ func TestFleetDirectFollowUpPreservesScopeAndAgentOutput(t *testing.T) {
 			(printer{out: &out, width: 44, ascii: true}).fleet(rows, o)
 			want := "\nstacksmith doctor " + scope + " --inventory 'an inventory.yml'\n"
 			if strings.Contains(strings.Join(strings.Fields(out.String()), " "), "replace --fleet with --host NAME") != o.all ||
-				!strings.Contains(out.String(), want) || strings.Contains(out.String(), "--host alpha") ||
+				!strings.Contains(out.String(), want) || !o.all && strings.Count(out.String(), path) != 1 || strings.Contains(out.String(), "--host alpha") ||
 				strings.Contains(out.String(), "> ") || strings.Contains(out.String(), "sudo ") {
 				t.Fatal(out.String())
 			}

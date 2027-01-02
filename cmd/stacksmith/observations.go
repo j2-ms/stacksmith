@@ -294,9 +294,16 @@ func (p printer) snapshot(s discovery.Snapshot, o options, code int) {
 	if o.verbose {
 		p.heading("Inventory details")
 		p.text(strings.Trim(s.OS+"/"+s.Arch, "/"))
-		if len(s.Issues) > 0 {
+		// Unknown IDs were shown verbatim with their warnings above.
+		var ids []string
+		for _, issue := range s.Issues {
+			if coverageGap(issue) != "" && !slices.Contains(ids, issue) {
+				ids = append(ids, issue)
+			}
+		}
+		if len(ids) > 0 {
 			p.text("Unchecked")
-			for _, issue := range s.Issues {
+			for _, issue := range ids {
 				p.raw(issue)
 			}
 		}
@@ -579,7 +586,9 @@ func (p printer) hostBrief(host string, b brief, verbose, partial bool) {
 	if host != "" {
 		title = host + p.sep() + title
 	}
-	if b.Role != "" {
+	if b.Role == "unknown" {
+		title += p.sep() + "Portainer role unknown"
+	} else if b.Role != "" {
 		title += p.sep() + b.Role
 	}
 	if partial {
@@ -688,6 +697,9 @@ func (p printer) interruptedFleet(rows []fleet.Result, o options) {
 	}
 	if len(attempted) == 0 {
 		p.title("Interrupted before any host was checked.")
+		if o.verbose && o.inventory != defaultInventory {
+			p.inventorySource(o)
+		}
 	}
 	if len(unchecked) != 0 {
 		p.warn("Not checked" + p.sep() + strings.Join(unchecked, ", "))
@@ -703,6 +715,9 @@ func (p printer) interruptedFleet(rows []fleet.Result, o options) {
 // approval from an interrupted selection or rely on an unverified reply.
 func (p printer) interruptedPreviews(rows []fleet.Result, o options) {
 	p.title("Preview interrupted. No changes requested.")
+	if o.verbose && o.inventory != defaultInventory {
+		p.inventorySource(o)
+	}
 	var saved, unknown, skipped []string
 	for _, r := range rows {
 		switch {

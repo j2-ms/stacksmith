@@ -134,7 +134,7 @@ func TestFleetOutputAgreesWithExit(t *testing.T) {
 	t.Setenv("STACKSMITH_TEST_ROW_beta", `2{"schemaVersion":1,"observedAt":"2026-01-01T01:00:00Z","role":"unknown","completeDockerInventory":false,"containers":0,"checks":{"unverified":{"inventory.docker":1}}}`)
 	t.Setenv("STACKSMITH_TEST_ROW_gamma", strings.Replace(good, "agent", "PRIVATE", 1))
 	run("brief --fleet", 1, []int{0, 2, 1}, "1 failed, 1 partial, 1 succeeded", "2 containers seen", "Docker inventory unavailable", "Incompatible health summary")
-	run("brief --host beta", 2, []int{2}, "beta: Health summary: unknown", "1 unverified", "Docker inventory unavailable")
+	run("brief --host beta", 2, []int{2}, "beta: Health summary: Portainer role unknown", "1 unverified", "Docker inventory unavailable")
 	run("brief --host gamma", 1, []int{1}, "gamma: Failed", "Incompatible health summary")
 
 	t.Run("partial exports identify hosts only in human diagnostics", func(t *testing.T) {

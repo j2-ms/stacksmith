@@ -336,6 +336,7 @@ sys.exit(2)
                         self.assertIn(part, report)
                     self.assertEqual("Host checks only" in report, "verify" in args)
                     self.assertEqual("inventory.docker" in report, "--verbose" in args)
+                    self.assertNotIn("Connected.", report)
                     if flags or settings:
                         self.assertNotIn(b"\x1b", term.transcript[term.stdout])
                     if flags:

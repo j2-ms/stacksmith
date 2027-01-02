@@ -69,6 +69,9 @@ func checkName(f discovery.Finding, host string) string {
 }
 
 func (r report) evidence(f discovery.Finding) string {
+	if f.Status == "passed" && (f.Message == "" || f.ID == "tailscale.connected" && f.Message == "Connected.") {
+		return "" // The result already says this. No follow-up is needed.
+	}
 	if problem := r.problem(f); problem != "" {
 		return problem
 	}

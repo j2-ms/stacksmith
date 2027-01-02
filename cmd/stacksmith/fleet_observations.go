@@ -146,8 +146,10 @@ func (p printer) fleetReport(rows []fleet.Result, o options, interrupted bool) {
 	if !interrupted && !single {
 		p.title("Fleet" + p.sep() + hostCount(len(rows)))
 	}
-	if task != "brief" && safeInventoryPath(o.inventory) && !single {
-		p.raw("Inventory: " + o.inventory)
+	// A failed export includes the selection in the status command below.
+	// An interrupted one has no next command.
+	if !single && (task != "export" || interrupted || p.guided) {
+		p.inventorySource(o)
 	}
 	if !single && (interrupted || totals[0]+totals[1] > 0) {
 		p.field("Requests", fmt.Sprintf("%d failed, %d partial, %d succeeded", totals[0], totals[1], totals[2]))
@@ -233,9 +235,9 @@ func (p printer) fleetReport(rows []fleet.Result, o options, interrupted bool) {
 			}
 		}
 	}
-	if single && task != "brief" && o.inventory != defaultInventory && safeInventoryPath(o.inventory) &&
-		(totals[0] != 0 || o.reportsInventoryPath()) {
-		p.raw("Inventory: " + o.inventory)
+	customHost := single && o.inventory != defaultInventory
+	if customHost && task != "export" && (totals[0] != 0 || o.verbose && (task == "doctor" || task == "verify")) {
+		p.inventorySource(o)
 	}
 	p.fleetHealthAdvice(confirmed, task)
 	if interrupted || len(rows) == 0 || task == "apply" || task == "plan" {
@@ -259,6 +261,9 @@ func (p printer) fleetReport(rows []fleet.Result, o options, interrupted bool) {
 		return h.health == nil && !h.linuxRequired &&
 			(h.priority != noProblems || h.snapshot != nil && needsHealthCheck(*h.snapshot, h.Code))
 	}) {
+		if customHost && o.verbose && (task == "status" || task == "discover") {
+			p.inventorySource(o)
+		}
 		return
 	}
 	if o.all && len(rows) > 1 {
