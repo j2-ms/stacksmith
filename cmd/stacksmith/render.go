@@ -284,14 +284,10 @@ func (p printer) failure(o options, err error) {
 		p.raw("stacksmith update cli --tag " + tag + " --commit SHA --plan")
 		return
 	case errors.Is(err, errAmbiguousUpdate):
-		if o.all {
-			p.text("No fleet-wide update started. Choose one inventory host for a routine service preview. Update the CLI locally on each host.")
-			return
-		}
-		if o.host != "" {
-			p.text("No remote update started. Update Stacksmith locally on the intended host. For routine maintenance, request a named service preview.")
+		if o.all || o.host != "" {
+			p.text("No remote update started. Update the CLI locally on each intended host.")
 			if o.validHelpSelection() {
-				p.next("Preview routine services on the selected host", o.command("plan", "update")...)
+				p.next("Preview routine service maintenance", o.command("plan", "update")...)
 			}
 			return
 		}
@@ -440,10 +436,12 @@ func reviewLiteral(word string) (string, bool) {
 	return word, strings.HasPrefix(word, "https://") || strings.HasPrefix(word, "IRON_PROXY_") && strings.Contains(word, "=")
 }
 
+const incompleteUpdateWarning = "Earlier work may be incomplete. Check stacksmith work before updating."
+
 // Impact descriptions can contain absolute paths or long digests. Keep
 // these on their own logical lines even in a narrow terminal.
 func (p printer) detail(s string) {
-	if s == "Earlier work may be incomplete. Check stacksmith work before updating." {
+	if s == incompleteUpdateWarning {
 		p.text("Earlier work may be incomplete. Check before updating")
 		p.raw(sudoCLI + "work")
 		return

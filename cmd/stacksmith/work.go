@@ -259,6 +259,13 @@ func (p printer) originalReview(x control.WorkReport, item control.WorkItem, blo
 		p.heading("Original plan")
 		original := *item.Impact
 		local := item.Host == x.Host
+		if item.Action == "update" && item.Target == "cli" && (item.Status != "unused" || x.OtherWorkIncomplete || !local || blocked) {
+			// A past prerequisite isn't permission to run an executable
+			// that might have changed. Give the current check separately.
+			if rest, ok := strings.CutPrefix(original.Recovery, incompleteUpdateWarning+"\n"); ok {
+				original.Recovery = "Earlier work was unconfirmed at preview.\n" + rest
+			}
+		}
 		if item.Action == "restore" || item.Action == "recover" {
 			// The current view already shows the exact snapshot beside
 			// the selected target or the matching local receipt.
@@ -292,6 +299,11 @@ func (p printer) originalReview(x control.WorkReport, item control.WorkItem, blo
 	}
 }
 
+func checkOfflineFirst(item control.WorkItem) bool {
+	return (item.Status == "failed" || item.Status == "uncertain") &&
+		(item.Action == "update" && item.Target == "cli" || item.Action == "uninstall" && item.Target != "services")
+}
+
 func (p printer) workReport(x control.WorkReport, detail, verbose bool) {
 	if detail {
 		p.title(x.Host + p.sep() + "Saved record (read only)")
@@ -323,7 +335,7 @@ func (p printer) workReport(x control.WorkReport, detail, verbose bool) {
 	blocked := x.Incomplete()
 	if detail && !blocked && x.OtherWorkIncomplete {
 		p.warn("Check unfinished work and the operation journal before continuing.")
-		if !p.guided {
+		if !p.guided && !slices.ContainsFunc(x.Items, checkOfflineFirst) {
 			p.raw(sudoCLI + "work")
 		}
 	}
@@ -454,7 +466,7 @@ func (p printer) workReport(x control.WorkReport, detail, verbose bool) {
 				p.recoveryEvidence(item)
 				uncertaintyShown = item.Status == "uncertain"
 			}
-			if !verbose && !p.guided && item.Impact != nil {
+			if !verbose && !p.guided && item.Impact != nil && !checkOfflineFirst(item) {
 				p.text("Add --verbose for the original review.")
 			}
 		}

@@ -75,10 +75,16 @@ func TestUpdateDiagnosticsUseAnExplicitTarget(t *testing.T) {
 			t.Fatalf("%s: %d %s %s", cmd, code, out.String(), diag.String())
 		}
 	}
-	var out, diag bytes.Buffer
-	args := []string{"update", "--host", "compute", "--inventory", "my hosts.yml"}
-	if code := execute(t.Context(), args, &out, &diag); code != 1 || out.Len() != 0 || !strings.Contains(diag.String(), "\nstacksmith plan update --host compute --inventory 'my hosts.yml'\n") || strings.Contains(diag.String(), "sudo stacksmith") {
-		t.Fatalf("lost the selected destination: %s", diag.String())
+	for _, scope := range []string{"--host compute", "--fleet"} {
+		for _, mode := range []string{"", "--verbose"} {
+			var out, diag bytes.Buffer
+			args := append(strings.Fields("update "+scope+" "+mode), "--inventory", "my hosts.yml")
+			if code := execute(t.Context(), args, &out, &diag); code != 1 || out.Len() != 0 ||
+				!strings.Contains(diag.String(), "\nstacksmith plan update "+scope+" --inventory 'my hosts.yml'\n") ||
+				strings.Contains(diag.String(), "sudo stacksmith") || strings.Contains(diag.String(), "Choose one inventory host") {
+				t.Fatalf("lost the selected destination: %s", diag.String())
+			}
+		}
 	}
 }
 

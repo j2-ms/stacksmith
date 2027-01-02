@@ -321,6 +321,54 @@ func TestInterruptedWorkExplainsReplayOnce(t *testing.T) {
 	}
 }
 
+func TestOfflineCheckTakesPriorityOverOtherWork(t *testing.T) {
+	for _, task := range []struct{ action, target, offline string }{
+		{"update", "cli", "sudo stacksmith-recover"},
+		{"uninstall", "all", "sudo grep -F"},
+		{"uninstall", "cli", "sudo grep -F"},
+		{"uninstall", "purge", "receipt.json"},
+	} {
+		impact := plan.Impact{}
+		if task.action == "update" {
+			impact.Recovery = incompleteUpdateWarning + "\nPreserve the backup."
+		}
+		for _, status := range []string{"unused", "failed", "uncertain"} {
+			item := control.WorkItem{Host: "cedar", ID: plan.Digest(task.action), Status: status, Action: task.action,
+				Target: task.target, Impact: &impact, Marker: "present", Journal: "started"}
+			if status == "unused" {
+				item.Marker, item.Journal = "absent", "absent"
+			}
+			x := savedList(item)
+			x.OtherWorkIncomplete = true
+			before := plan.Digest(x)
+			for _, width := range []int{20, 44, 80} {
+				for _, verbose := range []bool{false, true} {
+					var out bytes.Buffer
+					p := printer{out: &out, width: width, ascii: true}
+					p.render(x, options{args: []string{"work", item.ID}, verbose: verbose}, 0)
+					raw := out.String()
+					report := strings.Join(strings.Fields(raw), " ")
+					if status == "unused" {
+						if strings.Count(raw, "\nsudo stacksmith work\n") != 1 {
+							t.Fatal(raw)
+						}
+					} else if !strings.Contains(report, task.offline) || strings.Contains(raw, "sudo stacksmith work") ||
+						strings.Contains(report, "Add --verbose") || strings.Contains(report, "stacksmith resume") {
+						t.Fatal(raw)
+					}
+					if task.action == "update" && (verbose || status == "unused") &&
+						(!strings.Contains(report, "Earlier work was unconfirmed at preview.") || !strings.Contains(report, "Preserve the backup.")) {
+						t.Fatal(raw)
+					}
+					if plan.Digest(x) != before {
+						t.Fatal("changed saved evidence")
+					}
+				}
+			}
+		}
+	}
+}
+
 func TestInterruptedRolloutOrChangedClockNeverInvitesAnotherAttempt(t *testing.T) {
 	for _, scenario := range []string{"rollout", "clock"} {
 		item := savedItem(testPlan())
