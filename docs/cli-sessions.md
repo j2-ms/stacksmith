@@ -1,20 +1,24 @@
 # Complete CLI sessions
 
-[Coverage and trials](cli-audit.md) · [Update](#updating-stacksmith) · [Interruption](#interruption-and-restore) · [Removal](#permanent-removal) · [Setup](#installation-and-return) · [Apps and fleet](#workstation-and-fleet)
+[Coverage and trials](cli-audit.md) · [Update](#updating-stacksmith) · [Interruption](#interruption-and-restore) · [Removal](#permanent-removal)
+
+[Setup](#installation-and-return) · [Blocked setup](#blocked-setup-and-retry) · [Docker](#missing-docker-access) · [Apps](#app-checks-and-later-updates) · [Fleet](#workstation-and-fleet) · [Services](#existing-services-and-prerequisites) · [Backup](#backup-and-staging) · [Rollout](#agent-rollout-after-a-lost-reply)
 
 These are complete command captures for [#92](https://github.com/j2-ms/stacksmith/issues/92).
-The [ARM64](https://github.com/j2-ms/stacksmith/actions/runs/53214143330/job/164789584770) and [x86-64](https://github.com/j2-ms/stacksmith/actions/runs/53214143330/job/164789584452) jobs
+The [ARM64](https://github.com/j2-ms/stacksmith/actions/runs/53245022063/job/164888904913) and [x86-64](https://github.com/j2-ms/stacksmith/actions/runs/53245022063/job/164888904691) jobs
 exercise the installed Linux CLI in fresh disposable containers. The
-[terminal job](https://github.com/j2-ms/stacksmith/actions/runs/53214143330/job/164789584742) also exercises the workstation interface
+[terminal job](https://github.com/j2-ms/stacksmith/actions/runs/53245022063/job/164888904987) also exercises the workstation interface
 and synthetic SSH peers. Search the job logs for `Stacksmith session`
 for more runs, including the separate streams and escape sequences.
+Use [check-sessions.py](../tests/check-sessions.py) with `--index` on a
+saved job log to find both modes by task and source line.
 
 The examples below use ARM64 except where noted. A test version like
-v1.2.4 is a build from [this change](https://github.com/j2-ms/stacksmith/commit/3bb8352957a7a66e9c904263cefd7f1505facc81).
+v1.2.4 is a build from [this change](https://github.com/j2-ms/stacksmith/commit/e5d0dd6401ccf067e9f81016baaed9b428070c7b).
 The v0.7.0 to v0.7.1 comparison uses the original sources and release
 digests on both sides. The earlier removal uses the same published
 v0.7.1 build. Network-disabled fixtures substitute GitHub and
-Cosign responses, Docker and service probes. These runs test the installed
+Cosign responses, Docker, restic and service probes. These runs test the installed
 program, private state, permissions, verification failures and file
 replacement. They do not establish that a new release was signed.
 
@@ -254,6 +258,26 @@ Standard error
 
 </details>
 
+<details>
+<summary>Decline access for a candidate preview · 44 columns · exit 1</summary>
+
+Standard output
+
+> ```text
+> I need sudo on cedar to verify
+> candidate v1.2.4 and the way back to stable.
+> ```
+
+Standard error
+
+> ```text
+> Warning: Could not confirm the preview. No
+> change started. If sudo refused, ask an
+> administrator.
+> ```
+
+</details>
+
 A missing or earlier recovery tool adds one real decision. Enter
 leaves the CLI and helper untouched. The second attempt with the earlier
 tool sees the review retained by the first. The evidence remains on the
@@ -278,8 +302,7 @@ Standard output
 > Update Stacksmith to v1.2.4 on cedar?
 > [y/N]
 > >
-> Saved the review for Stacksmith update on
-> cedar. No change started.
+> Saved the review. No change started.
 > stacksmith resume
 > ```
 
@@ -330,6 +353,47 @@ Standard output
 > > y
 >
 > Stacksmith v1.2.4 installed. Offline recovery ready.
+> ```
+
+</details>
+
+<details>
+<summary>Missing tool, accept --verbose · 80 columns · exit 0</summary>
+
+Standard output
+
+> ```text
+> cedar: Stacksmith v1.2.3 to v1.2.4
+> Also install stacksmith-recover for offline checks and rollback. Keeps the
+> previous CLI.
+> Services stay up. Settings and data stay in place.
+> After a disconnect
+> sudo stacksmith-recover
+> Signed release verified for the installed platform.
+> /usr/local/bin/stacksmith
+> Published commit
+> <commit>
+>
+> Type details for the full review.
+> Press Enter to decide later.
+> Update Stacksmith to v1.2.4 on cedar? [y/N]
+> > y
+>
+> Stacksmith v1.2.4 installed. Offline recovery ready.
+> Version and file verified on cedar
+> /usr/local/bin/stacksmith
+> Offline recovery
+> sudo stacksmith-recover
+> ```
+
+Standard error
+
+> ```text
+> Checking the latest stable version...
+> Checking the signature and downloads for v1.2.4...
+> Rechecking the selected release before installation...
+> Checking that Stacksmith v1.2.4 starts...
+> Verifying the previous version for offline recovery...
 > ```
 
 </details>
@@ -419,8 +483,7 @@ Standard output
 > Update Stacksmith to v1.2.4 on cedar?
 > [y/N]
 > >
-> Saved the review for Stacksmith update on
-> cedar. No change started.
+> Saved the review. No change started.
 > stacksmith resume
 > ```
 
@@ -446,6 +509,48 @@ Standard output
 > > yes
 >
 > Stacksmith v1.2.4 installed. Offline recovery ready.
+> ```
+
+</details>
+
+<details>
+<summary>Earlier trusted tool, accept --verbose · 80 columns · exit 0</summary>
+
+Standard output
+
+> ```text
+> cedar: Stacksmith v1.2.3 to v1.2.4
+> Earlier reviews for v1.2.4 will no longer apply.
+> Also replace stacksmith-recover. Keeps both previous versions and can still
+> check earlier updates.
+> Services stay up. Settings and data stay in place.
+> After a disconnect
+> sudo stacksmith-recover
+> Signed release verified for the installed platform.
+> /usr/local/bin/stacksmith
+> Published commit
+> <commit>
+>
+> Type details for the full review.
+> Press Enter to decide later.
+> Update Stacksmith to v1.2.4 on cedar? [y/N]
+> > yes
+>
+> Stacksmith v1.2.4 installed. Offline recovery ready.
+> Version and file verified on cedar
+> /usr/local/bin/stacksmith
+> Offline recovery
+> sudo stacksmith-recover
+> ```
+
+Standard error
+
+> ```text
+> Checking the latest stable version...
+> Checking the signature and downloads for v1.2.4...
+> Rechecking the selected release before installation...
+> Checking that Stacksmith v1.2.4 starts...
+> Verifying the previous version for offline recovery...
 > ```
 
 </details>
@@ -511,7 +616,7 @@ Standard output
 > Press Enter to decide later.
 > Update Stacksmith to v1.2.5 on cedar? [y/N]
 > >
-> Saved the review for Stacksmith update on cedar. No change started.
+> Saved the review. No change started.
 > stacksmith resume
 > ```
 
@@ -525,8 +630,8 @@ Standard error
 > ```text
 > Cannot confirm offline recovery. Have the
 > administrator check
-> /usr/local/bin/stacksmith-recover before
-> updating.
+> /usr/local/bin/stacksmith-recover
+> before updating.
 > ```
 
 </details>
@@ -551,8 +656,7 @@ Standard output
 > Update Stacksmith to v1.2.4 on cedar?
 > [y/N]
 > >
-> Saved the review for Stacksmith update on
-> cedar. No change started.
+> Saved the review. No change started.
 > stacksmith resume
 > ```
 
@@ -803,11 +907,65 @@ Standard output
 > Recovery ready. No update started.
 > cedar  Stacksmith v0.6.0 to v1.2.4
 > <digest-or-id>
-> Before approval, save the matching row privately off this host
+> Before approval, save the review with this ID privately off this host
 > sudo stacksmith-recover export
 > After a disconnect
 > sudo stacksmith-recover
-> Review this update before 2027-01-01T23:25:20.648858761Z
+> Review this update before 2027-01-02T04:13:28.479680893Z
+> stacksmith resume
+> ```
+
+</details>
+
+<details>
+<summary>Prepare a candidate from v0.6.0 · 44 columns · exit 0</summary>
+
+Standard output
+
+> ```text
+> cedar  Stacksmith v0.6.0
+> Candidate v1.2.4
+> Save a recovery copy and check for a signed update?
+> Services keep running. Installing the update needs separate approval.
+> Type prepare to continue. Enter cancels.
+> > prepare
+> Checking release signatures...
+> Recovery ready. No update started.
+> cedar  Stacksmith v0.6.0 to v1.2.4
+> <digest-or-id>
+> Before approval, save the review with this ID privately off this host
+> sudo stacksmith-recover export
+> After a disconnect
+> sudo stacksmith-recover
+> Review this update before 2027-01-02T04:13:26.056994887Z
+> stacksmith resume
+> ```
+
+</details>
+
+<details>
+<summary>Prepare a pinned release from v0.5.0 · 44 columns · exit 0</summary>
+
+Standard output
+
+> ```text
+> cedar  Stacksmith v0.5.0
+> Version v1.2.3
+> Source commit
+> <commit>
+> Save a recovery copy and check for a signed update?
+> Services keep running. Installing the update needs separate approval.
+> Type prepare to continue. Enter cancels.
+> > prepare
+> Checking release signatures...
+> Recovery ready. No update started.
+> cedar  Stacksmith v0.5.0 to v1.2.3
+> <digest-or-id>
+> Before approval, save the review with this ID privately off this host
+> sudo stacksmith-recover export
+> After a disconnect
+> sudo stacksmith-recover
+> Review this update before 2027-01-02T04:13:27.310511589Z
 > stacksmith resume
 > ```
 
@@ -850,14 +1008,15 @@ Standard output
 > cedar  Stacksmith v1.2.3 to v1.2.4
 > <digest-or-id>
 > Installed file matches v1.2.4. Recovery copy matches v1.2.3.
-> Applied receipt reports successful directory sync. No later operation recorded.
+> The update record confirms the CLI directory was saved to disk.
+> No later operation recorded.
 > Metadata unchanged for the settings checked. Contents and data unchecked.
 > Signatures unavailable. CLI startup and service health unchecked.
 >
-> Match this host and full ID to the automatically saved review. For private paths and hashes
+> Export the automatically saved reviews in a private terminal
 > sudo stacksmith-recover export
-> After a match, check startup as your usual user
-> stacksmith -v
+> Match "host" and the full "id" above for the "previous" path and "before" hash.
+> Installed file is not executable. Ask the administrator to check permissions.
 > If startup fails, check v1.2.3 can read your settings and data before restoring
 > sudo stacksmith-recover restore
 > ```
@@ -873,7 +1032,8 @@ Standard output
 > cedar  Stacksmith v1.2.3 to v1.2.4
 > <digest-or-id>
 > Installed file matches v1.2.4. Recovery copy matches v1.2.3.
-> Applied receipt reports successful directory sync. No later operation recorded.
+> The update record confirms the CLI directory was saved to disk.
+> No later operation recorded.
 > Metadata unchanged for the settings checked. Contents and data unchecked.
 > Signatures unavailable. CLI startup and service health unchecked.
 >
@@ -904,7 +1064,8 @@ Standard output
 > cedar  Stacksmith v1.2.3 to v1.2.4
 > <digest-or-id>
 > Installed file matches v1.2.4. Recovery copy matches v1.2.3.
-> Applied receipt reports successful directory sync. No later operation recorded.
+> The update record confirms the CLI directory was saved to disk.
+> No later operation recorded.
 > Metadata unchanged for the settings checked. Contents and data unchecked.
 > Signatures unavailable. CLI startup and service health unchecked.
 >
@@ -916,7 +1077,7 @@ Standard output
 > > restore
 > Restored Stacksmith v1.2.3 on cedar
 > Check the services on this host
-> stacksmith status
+> /usr/local/bin/stacksmith status
 > ```
 
 </details>
@@ -930,7 +1091,8 @@ Standard output
 > cedar  Stacksmith v1.2.3 to v1.2.4
 > <digest-or-id>
 > Installed file matches v1.2.4. Recovery copy matches v1.2.3.
-> Applied receipt reports successful directory sync. No later operation recorded.
+> The update record confirms the CLI directory was saved to disk.
+> No later operation recorded.
 > Metadata unchanged for the settings checked. Contents and data unchecked.
 > Signatures unavailable. CLI startup and service health unchecked.
 >
@@ -978,7 +1140,8 @@ Standard output
 > cedar  Stacksmith v0.7.1 to v1.2.4
 > <digest-or-id>
 > Installed file matches v1.2.4. Recovery copy matches v0.7.1.
-> Applied receipt reports successful directory sync. No later operation recorded.
+> The update record confirms the CLI directory was saved to disk.
+> No later operation recorded.
 > v0.7.1 does not recognize the installed recovery tool.
 > That version blocks CLI updates and erasure. Keep the tool for offline recovery.
 > Metadata unchanged for the settings checked. Contents and data unchecked.
@@ -1009,6 +1172,24 @@ Standard error
 > ```text
 > Reviewed plan ID
 > Offline check interrupted. Discard partial results and check again.
+> ```
+
+</details>
+
+<details>
+<summary>Read an individual record after a later update · pipe · exit 0</summary>
+
+Standard output
+
+> ```text
+> cedar  Stacksmith v0.6.0 to v1.2.4
+> <digest-or-id>
+> Update record: applied
+> Recovery copy matches v0.6.0
+> /usr/local/bin/stacksmith.previous-<digest-or-id>
+> History only. Installed CLI, settings and signatures unchecked.
+> Later operations recorded: yes
+> History cannot restore or repeat an update.
 > ```
 
 </details>
@@ -1435,7 +1616,8 @@ Standard output
 > Private inventory. Removal writes
 > receipt.json in the same folder.
 > /root/stacksmith-removal-<prefix>/review.json
-> Checked local dependencies and saved work.
+>
+> CLI to remove
 > /usr/local/bin/stacksmith
 >
 > Warning: This command erases data
@@ -1628,9 +1810,8 @@ the journal for this removal without using the removed CLI.
 Standard error
 
 > ```text
-> Checking what depends on Stacksmith...
-> stacksmith-filter.socket present. Hand off
-> its consumers and retire the unit
+> stacksmith-filter.socket present.
+> Hand off its consumers and retire the unit
 > separately.
 >
 > Check removal without saving a plan
@@ -1712,8 +1893,7 @@ Standard output
 > and keep the CLI?
 > Type remove services to continue.
 > >
-> Saved the review for managed service removal
-> on cedar. No change started.
+> Saved the review. No change started.
 > stacksmith resume
 > ```
 
@@ -1773,14 +1953,8 @@ Standard output
 > Remove the Stacksmith CLI from cedar?
 > Type remove to continue.
 > >
-> Saved the review for Stacksmith removal on cedar. No change started.
+> Saved the review. No change started.
 > stacksmith resume
-> ```
-
-Standard error
-
-> ```text
-> Checking what depends on Stacksmith...
 > ```
 
 </details>
@@ -1794,9 +1968,9 @@ Standard output
 > cedar: Saved work
 >
 > Ready to review
-> Saved 1 Jan 2027 UTC
-> 1. 23:10: Stacksmith removal
-> Enter a record number to continue, or view NUMBER to inspect it. Enter stops.
+> Saved 2 Jan 2027 UTC
+> 1. 03:58: Stacksmith removal
+> Enter a record number to continue, or view NUMBER for details. Enter stops.
 > > 1
 > cedar: Review Stacksmith removal
 > Remove only this CLI path
@@ -1859,6 +2033,326 @@ Standard error
 
 </details>
 
+Each erasure preview also writes a private inventory, including
+machine previews. Discard does not delete it. A separate [set of
+runs](../tests/uninstall.py) checks the available scopes when a scheduled
+caller blocks CLI removal, service removal or both. Enter cancels. None
+of the menus authorizes removal.
+
+<details>
+<summary>Find the inventory after discarding an erasure preview · pipe · exit 0</summary>
+
+Standard output
+
+> ```text
+> cedar: Saved record (read only)
+> discarded: Permanent removal
+> Saved 2027-01-02T04:02:07.982Z
+> Nothing started from this review. Settings were kept.
+> Check for the retained private inventory
+> /root/stacksmith-removal-<prefix>/review.json
+> Add --verbose for the original review.
+> ```
+
+</details>
+
+<details>
+<summary>Only services available for review · 44 columns · exit 0</summary>
+
+Standard output
+
+> ```text
+> cedar: CLI removal is blocked
+> A local cron job references Stacksmith. Hand
+> it off before removal.
+>
+> Stop and remove managed services and
+> schedules. Keep the CLI.
+> Settings, credentials, volumes, backups and
+> history stay here.
+> Type services to review. Enter cancels.
+> > all
+> >
+> ```
+
+Standard error
+
+> ```text
+> Warning: Type services to review. Enter
+> cancels.
+> ```
+
+</details>
+
+<details>
+<summary>Only the CLI available for review · 44 columns · exit 0</summary>
+
+Standard output
+
+> ```text
+> cedar: Service removal is blocked
+> A local cron job references Stacksmith. Hand
+> it off before removal.
+>
+> Remove just the command. Keep services
+> running.
+> Settings, credentials, volumes, backups and
+> history stay here.
+> Type cli to review. Enter cancels.
+> > all
+> >
+> ```
+
+Standard error
+
+> ```text
+> Warning: Type cli to review. Enter cancels.
+> ```
+
+</details>
+
+<details>
+<summary>Both scopes blocked · 44 columns · exit 1</summary>
+
+Standard error
+
+> ```text
+> Removal blocked on cedar
+> A local cron job references Stacksmith. Hand
+> it off before removal.
+> ```
+
+</details>
+
+The next two runs select the remaining scope. With neither dependency
+present, `all` is available as well. Enter at the review saves that
+choice without stopping a service or changing the journal. The last
+example reviews [interrupted work](uninstall.md) with `--reconciled`.
+
+<details>
+<summary>Select services and defer · 44 columns · exit 0</summary>
+
+Standard output
+
+> ```text
+> cedar: CLI removal is blocked
+> A local cron job references Stacksmith. Hand
+> it off before removal.
+>
+> Stop and remove managed services and
+> schedules. Keep the CLI.
+> Settings, credentials, volumes, backups and
+> history stay here.
+> Type services to review. Enter cancels.
+> > services
+> cedar: Review managed service removal
+>
+> Stops and removes
+> Portainer Agent, private network.
+>
+> Keeps
+> Stacksmith CLI, settings, credentials,
+> volumes and history, other apps, Docker
+> images, independent backups, DNS and
+> external registrations.
+>
+> Hand off first
+> Agent registration and shared access with
+> the Portainer administrator.
+>
+> Type details for the full review.
+> Press Enter to decide later.
+> Retire the reviewed services on cedar
+> and keep the CLI?
+> Type remove services to continue.
+> >
+> Saved the review. No change started.
+> stacksmith resume
+> ```
+
+</details>
+
+<details>
+<summary>Select cli and defer · 44 columns · exit 0</summary>
+
+Standard output
+
+> ```text
+> cedar: Service removal is blocked
+> A local cron job references Stacksmith. Hand
+> it off before removal.
+>
+> Remove just the command. Keep services
+> running.
+> Settings, credentials, volumes, backups and
+> history stay here.
+> Type cli to review. Enter cancels.
+> > cli
+> cedar: Review Stacksmith removal
+> Remove only this CLI path
+> /usr/local/bin/stacksmith
+> Hand off SSH and fleet callers, external
+> jobs and custom services first.
+> Services keep running. Settings,
+> credentials, volumes and history stay here.
+> Reinstall a compatible signed CLI to use the
+> saved work again.
+>
+> After a disconnect, check removal in the
+> private journal
+> /var/lib/stacksmith/operations.jsonl
+>
+> Type details for the full review.
+> Press Enter to decide later.
+> Remove the Stacksmith CLI from cedar?
+> Type remove to continue.
+> >
+> Saved the review. No change started.
+> stacksmith resume
+> ```
+
+</details>
+
+<details>
+<summary>Select all and defer · 44 columns · exit 0</summary>
+
+Standard output
+
+> ```text
+> What do you want to review on cedar?
+>   cli
+>     Remove just the command. Keep services
+>     running.
+>   services
+>     Stop and remove managed services and
+>     schedules. Keep the CLI.
+>   all
+>     Remove those services, schedules and the
+>     CLI.
+> All choices keep settings, credentials,
+> volumes, backups and history.
+> For an erasure preview, cancel here and run
+> stacksmith uninstall all --purge --plan
+> Type a choice. Enter cancels.
+> > all
+> cedar: Review CLI and managed service
+> removal
+>
+> Stops and removes
+> Portainer Agent, private network, Stacksmith
+> CLI.
+>
+> Keeps
+> settings, credentials, volumes and history,
+> other apps, Docker images, independent
+> backups, DNS and external registrations.
+>
+> Hand off first
+> SSH and fleet callers, external jobs, Agent
+> registration and shared access with the
+> Portainer administrator.
+>
+> After a disconnect, check removal in the
+> private journal
+> /var/lib/stacksmith/operations.jsonl
+>
+> Type details for the full review.
+> Press Enter to decide later.
+> Retire the reviewed services and remove the
+> CLI from cedar?
+> Type remove all to continue.
+> >
+> Saved the review. No change started.
+> stacksmith resume
+> ```
+
+</details>
+
+<details>
+<summary>Reconcile one interruption, inspect details and defer · 44 columns · exit 0</summary>
+
+Standard output
+
+> ```text
+> cedar: Review Stacksmith removal
+> Remove only this CLI path
+> /usr/local/bin/stacksmith
+> Hand off SSH and fleet callers, external
+> jobs and custom services first.
+> Services keep running. Settings,
+> credentials, volumes and history stay here.
+> Reinstall a compatible signed CLI to use the
+> saved work again.
+>
+> Check first
+> Confirm the outcome of each interruption
+> independently. Removal leaves the journal
+> unconfirmed.
+> Interrupted uninstall cli on cedar at
+> 2027-01-02T03:58:29Z
+> <digest-or-id>
+>
+> After a disconnect, check removal in the
+> private journal
+> /var/lib/stacksmith/operations.jsonl
+>
+> Type details for the full review.
+> Press Enter to decide later.
+> Remove the Stacksmith CLI from cedar?
+> Type remove to continue.
+> > details
+> cedar: Review Stacksmith removal
+>
+> Changes
+> Remove only this CLI path
+> /usr/local/bin/stacksmith
+> Installed SHA-256
+> <digest-or-id>
+>
+> Preserved
+> Workloads, timers, configuration,
+> credentials, volumes, backups, plans,
+> journals and other files
+> Downtime: No services stopped. Local and SSH
+> calls to this path will stop working.
+>
+> Recovery
+> Reinstall a compatible signed CLI against
+> the retained private state. No service
+> teardown or data deletion.
+>
+> Verification
+> Checked the installed executable,
+> outstanding work, filter and observer
+> dependencies
+> Before approval confirm fleet callers,
+> external jobs and custom services have been
+> handed off
+> Check that the path is absent and review any
+> other copies on PATH
+> Approval confirms independent reconciliation
+> for this removal only. Earlier outcomes
+> remain unconfirmed in the journal.
+> Interrupted uninstall cli on cedar at
+> 2027-01-02T03:58:29Z
+> <digest-or-id>
+>
+> Press Enter to decide later.
+> Remove the Stacksmith CLI from cedar?
+> Type remove to continue.
+> >
+> Saved the review. No change started.
+> Review the interruptions with the owner. Do
+> not apply their IDs.
+> Only after confirming the handoff, this
+> starts removal without another question
+> sudo stacksmith apply --plan <digest-or-id>
+> Use the new ID above with work ID to inspect
+> it or work discard ID to abandon it.
+> ```
+
+</details>
+
 ## Installation and return
 
 The pinned launcher still supplies its own progress, first trust decision
@@ -1882,8 +2376,8 @@ Standard output
 > No services start.
 > Type install to continue. Enter cancels.
 > install
-> Check an interrupted update offline
-> sudo stacksmith-recover
+> Offline recovery tool verified
+> /usr/local/bin/stacksmith-recover
 > Installed Stacksmith v1.2.4
 > /usr/local/bin/stacksmith
 >
@@ -1932,7 +2426,7 @@ Standard output
 > Type install to continue. Enter cancels.
 > install
 > This installer includes a newer stacksmith-recover.
-> Keep the earlier copy and access to past update records.
+> The installer keeps the earlier copy. The new tool can check past updates.
 > Type details for paths and checks.
 > Replace the recovery tool and continue installation?
 > Type replace to continue. Enter cancels.
@@ -1947,7 +2441,7 @@ Standard output
 > Replace the recovery tool and continue installation?
 > Type replace to continue. Enter cancels.
 > >
-> Cancelled. CLI unchanged.
+> Cancelled. Recovery tool unchanged.
 > ```
 
 Standard error
@@ -1980,13 +2474,13 @@ Standard output
 > Type install to continue. Enter cancels.
 > install
 > This installer includes a newer stacksmith-recover.
-> Keep the earlier copy and access to past update records.
+> The installer keeps the earlier copy. The new tool can check past updates.
 > Type details for paths and checks.
 > Replace the recovery tool and continue installation?
 > Type replace to continue. Enter cancels.
 > > replace
-> Check an interrupted update offline
-> sudo stacksmith-recover
+> Offline recovery tool verified
+> /usr/local/bin/stacksmith-recover
 > Installed Stacksmith v1.2.3
 > /usr/local/bin/stacksmith
 >
@@ -2058,8 +2552,6 @@ Standard output
 >
 > Choose 1 or 2. Enter quits.
 > > 1
-> Checking this host for Portainer and
-> Traefik.
 > b goes back. q quits.
 > Use an A record or CNAME that resolves to
 > 100.64.0.1. Choose DNS only in Cloudflare.
@@ -2079,19 +2571,16 @@ Standard output
 > Checking cedar for the Portainer
 > Agent.
 > b goes back. q quits.
-> Use your existing Server's DNS name without
-> https:// or a port. You'll decide when to
-> contact it.
+> Use the Server's full lowercase DNS name.
+> Omit https:// and the port. You'll decide
+> when to contact it.
 > Portainer hostname
 > > remote.mydomain.test
-> Confirm that 100.64.0.1 can read GET
-> /api/status over HTTPS on
-> remote.mydomain.test. Ask for status access
-> only.
-> Before registering the environment in
-> Portainer, check the private route. Only
-> this Server should reach the Agent on TCP
-> 9001.
+> Ask for status access only. Verify that
+> remote.mydomain.test allows GET /api/status
+> over HTTPS from 100.64.0.1.
+> Check the private route now. Only this
+> Server should reach the Agent on TCP 9001.
 > Get AGENT_SECRET privately from that
 > Server's administrator.
 > Shared Agent secret or protected file path
@@ -2100,7 +2589,7 @@ Standard output
 >
 > cedar: Agent settings
 > Portainer Server: remote.mydomain.test
-> The shared secret stays private. No Server
+> Saving keeps the secret local. No Server
 > contacted.
 >
 > To edit, type server, secret.
@@ -2111,18 +2600,20 @@ Standard output
 > > y
 > Private settings saved. Services have not
 > started.
-> Connect cedar to Portainer
+> Review Agent access
 > The Agent would let this Server administer
 > Docker on cedar.
-> This checks HTTPS without credentials and
-> can save a plan. Installation needs separate
-> approval. No forwarding will be enabled.
+> Check HTTPS without credentials and save a
+> review. Installation needs separate
+> approval. No forwarding changes.
 >
-> Press Enter to stop without contacting the
-> Server.
+> Press Enter to skip Server contact.
 > Check remote.mydomain.test? [y/N] >
 >
 > No Server contacted. No Agent installed.
+>
+> To review Agent access later
+> /usr/local/bin/stacksmith join
 > ```
 
 </details>
@@ -2152,8 +2643,6 @@ Standard output
 > Choose 1 to run Portainer or 2 to connect
 > this host. Enter quits.
 > > 1
-> Checking this host for Portainer and
-> Traefik.
 > b goes back. q quits.
 > Use an A record or CNAME that resolves to
 > 100.64.0.1. Choose DNS only in Cloudflare.
@@ -2166,17 +2655,17 @@ Standard output
 > > ops@mydomain.test
 >
 > Which devices can reach sign-in and the API?
-> No verified device names available. Check
-> your browser device's Tailscale IPv4 before
-> entering it.
+> No verified names. Enter each device's
+> Tailscale IPv4, separated by commas.
+> Verify manual IPs yourself. Stacksmith
+> cannot identify those devices.
 > For a restricted TCP forward, type loopback.
 > Browser devices
 > > 100.64.0.2
 > Local backups and Server upgrades need the
 > Portainer API.
 >
-> Press Enter to keep local access to status
-> only.
+> Press Enter to limit local access to status.
 > Let local processes reach sign-in and the
 > API? [y/N] >
 >
@@ -2195,7 +2684,7 @@ Standard output
 > This host has status access only.
 > GET /api/status needs no sign-in.
 > Administration requires authentication.
-> Cloudflare permissions are still unchecked.
+> Cloudflare token permissions are unchecked.
 > Type peers for Agents that need only status.
 >
 > To edit, type hostname, email, access,
@@ -2227,7 +2716,7 @@ Standard output
 >
 > Type details for the full review.
 > After yes, set a temporary admin password.
-> Enter keeps the settings for later.
+> Enter keeps the review for later.
 > Install Portainer and Traefik on
 > cedar now? [y/N]
 > > details
@@ -2246,8 +2735,7 @@ Standard output
 > Manual 100.64.0.2
 > Revoke IP access before replacing devices.
 > This host has status access only.
-> GET /api/status
-> needs no sign-in.
+> GET /api/status needs no sign-in.
 > Administration requires authentication.
 >
 > Preserved
@@ -2265,21 +2753,19 @@ Standard output
 > filtered Unix socket
 > Confirm Traefik HTTPS listener and private
 > ping endpoint
-> Check
-> GET /api/status
-> over HTTPS on admin.mydomain.test from this
-> host without credentials. Test other devices
-> separately.
+> Check GET /api/status over HTTPS on
+> admin.mydomain.test from this host without
+> credentials. Test other devices separately.
 >
 > Single-use plan ID
 > <digest-or-id>
 >
 > After yes, set a temporary admin password.
-> Enter keeps the settings for later.
+> Enter keeps the review for later.
 > Install Portainer and Traefik on
 > cedar now? [y/N]
 > >
-> Settings saved on cedar. No services
+> Kept the review on cedar. No services
 > started.
 > To continue setup on this host
 > /usr/local/bin/stacksmith setup
@@ -2314,9 +2800,10 @@ Standard output
 > > admin@mydomain.test
 >
 > Which devices can reach sign-in and the API?
-> No verified device names available. Check
-> your browser device's Tailscale IPv4 before
-> entering it.
+> No verified names. Enter each device's
+> Tailscale IPv4, separated by commas.
+> Verify manual IPs yourself. Stacksmith
+> cannot identify those devices.
 > For a restricted TCP forward, type loopback.
 > Browser devices
 > > 100.64.0.1
@@ -2331,8 +2818,7 @@ Standard output
 > Local backups and Server upgrades need the
 > Portainer API.
 >
-> Press Enter to keep local access to status
-> only.
+> Press Enter to limit local access to status.
 > Let local processes reach sign-in and the
 > API? [y/N] > n
 >
@@ -2355,7 +2841,7 @@ Standard output
 > This host has status access only.
 > GET /api/status needs no sign-in.
 > Administration requires authentication.
-> Cloudflare permissions are still unchecked.
+> Cloudflare token permissions are unchecked.
 > Type peers for Agents that need only status.
 >
 > To edit, type hostname, email, access,
@@ -2394,7 +2880,7 @@ Standard output
 > This host has status access only.
 > GET /api/status needs no sign-in.
 > Administration requires authentication.
-> Cloudflare permissions are still unchecked.
+> Cloudflare token permissions are unchecked.
 > Type peers for Agents that need only status.
 >
 > To edit, type hostname, email, access,
@@ -2421,7 +2907,7 @@ Standard output
 > This host has status access only.
 > GET /api/status needs no sign-in.
 > Administration requires authentication.
-> Cloudflare permissions are still unchecked.
+> Cloudflare token permissions are unchecked.
 > Type peers for Agents that need only status.
 >
 > To edit, type hostname, email, access,
@@ -2454,7 +2940,7 @@ Standard output
 >
 > Type details for the full review.
 > After yes, set a temporary admin password.
-> Enter keeps the settings for later.
+> Enter keeps the review for later.
 > Install Portainer and Traefik on
 > cedar now? [y/N]
 > > details
@@ -2474,8 +2960,7 @@ Standard output
 > Manual 100.64.0.3
 > Revoke IP access before replacing devices.
 > This host has status access only.
-> GET /api/status
-> needs no sign-in.
+> GET /api/status needs no sign-in.
 > Administration requires authentication.
 >
 > Preserved
@@ -2493,21 +2978,19 @@ Standard output
 > filtered Unix socket
 > Confirm Traefik HTTPS listener and private
 > ping endpoint
-> Check
-> GET /api/status
-> over HTTPS on admin.mydomain.test from this
-> host without credentials. Test other devices
-> separately.
+> Check GET /api/status over HTTPS on
+> admin.mydomain.test from this host without
+> credentials. Test other devices separately.
 >
 > Single-use plan ID
 > <digest-or-id>
 >
 > After yes, set a temporary admin password.
-> Enter keeps the settings for later.
+> Enter keeps the review for later.
 > Install Portainer and Traefik on
 > cedar now? [y/N]
 > >
-> Settings saved on cedar. No services
+> Kept the review on cedar. No services
 > started.
 > To continue setup on this host
 > /usr/local/bin/stacksmith setup
@@ -2522,10 +3005,9 @@ Standard error
 > domain.
 > Warning: Choose a different device. Local
 > backups have a separate choice.
+> Warning: Enter the device's Tailscale IPv4
+> without a network prefix.
 > Warning: Enter the device's Tailscale IPv4.
-> No verified names are available.
-> Warning: Enter the device's Tailscale IPv4.
-> No verified names are available.
 > Warning: Enter an individual Tailscale IPv4.
 > Warning: Use a dedicated token of 32 to 256
 > letters, digits, underscores or hyphens.
@@ -2567,7 +3049,7 @@ Standard output
 >
 > Type details for the full review.
 > After yes, set a temporary admin password.
-> Enter keeps the settings for later.
+> Enter keeps the review for later.
 > Install Portainer and Traefik on
 > cedar now? [y/N]
 > > details
@@ -2586,8 +3068,7 @@ Standard output
 > Manual 100.64.0.2
 > Revoke IP access before replacing devices.
 > This host has status access only.
-> GET /api/status
-> needs no sign-in.
+> GET /api/status needs no sign-in.
 > Administration requires authentication.
 >
 > Preserved
@@ -2605,21 +3086,19 @@ Standard output
 > filtered Unix socket
 > Confirm Traefik HTTPS listener and private
 > ping endpoint
-> Check
-> GET /api/status
-> over HTTPS on admin.mydomain.test from this
-> host without credentials. Test other devices
-> separately.
+> Check GET /api/status over HTTPS on
+> admin.mydomain.test from this host without
+> credentials. Test other devices separately.
 >
 > Single-use plan ID
 > <digest-or-id>
 >
 > After yes, set a temporary admin password.
-> Enter keeps the settings for later.
+> Enter keeps the review for later.
 > Install Portainer and Traefik on
 > cedar now? [y/N]
 > >
-> Settings saved on cedar. No services
+> Kept the review on cedar. No services
 > started.
 > To continue setup on this host
 > /usr/local/bin/stacksmith setup
@@ -2628,16 +3107,1516 @@ Standard output
 Standard error
 
 > ```text
-> Checking saved work and local services.
 > Rechecking setup for Portainer Server and
 > Traefik...
 > ```
 
 </details>
 
+An expired review can lead back to its settings. Selecting it gives
+the command to make a new review. With two current files the operator
+can inspect one in full and choose the other for a fresh check.
+
+<details>
+<summary>Select an expired Combined setup with a custom file, verbose · 20 columns · exit 0</summary>
+
+Standard output
+
+> ```text
+> Earlier setup
+> choices on
+> cedar
+> No services started.
+> Select a file to see
+> its review command.
+> 1. setup for
+> Portainer Server,
+> Agent and Traefik
+> Private bootstrap
+> settings
+> /run/fixture/selected settings.yml
+>
+> Choose a number or
+> type default for the
+> usual settings.
+> Enter stops.
+> > 1
+> cedar: Saved
+> record (read only)
+> expired: setup for
+> Portainer Server,
+> Agent and Traefik
+> Private bootstrap
+> settings
+> /run/fixture/selected settings.yml
+> Saved
+> 2026-01-01T00:00:00Z
+> No services started
+> from this review.
+> Check the original
+> settings before
+> continuing.
+> sudo stacksmith init combined --config '/run/fixture/selected settings.yml' --plan
+> ```
+
+</details>
+
+<details>
+<summary>Inspect one set of Server settings, recheck another and defer · 44 columns · exit 0</summary>
+
+Standard output
+
+> ```text
+> cedar: Saved work
+>
+> Ready to review
+> Saved 1 Jan 2026 UTC
+> 1. 00:00:11: Server setup
+> Private bootstrap settings
+> /run/fixture/south settings.yml
+> 2. 00:00:10: Server setup
+> Private bootstrap settings
+> /run/fixture/north settings.yml
+> Enter a record number to continue, or view
+> NUMBER for details. Enter stops.
+> > view 1
+> cedar: Saved record (read only)
+> unused: setup for Portainer Server and
+> Traefik
+> <digest-or-id>
+> Saved 2026-01-01T00:00:11Z
+> Apply rechecks the host, executable and
+> inputs. If any have changed, review a fresh
+> plan.
+>
+> Original plan
+> Private bootstrap settings
+> /run/fixture/south settings.yml
+>
+> Changes
+> Install the systemd Docker socket filter.
+> Traefik uses 100.64.0.1 and loopback, with
+> Cloudflare for HTTPS.
+> Create a private network and credentials.
+> Portainer will control Docker here.
+> https://admin.mydomain.test
+> Sign-in and API access by IP (fixed list)
+> Manual 100.64.0.3
+> Revoke IP access before replacing devices.
+> This host has status access only.
+> GET /api/status needs no sign-in.
+> Administration requires authentication.
+>
+> Preserved
+> existing apps
+> volumes
+> schedules
+> Tailscale policy and forwarding
+> Downtime: None expected for new resources
+>
+> Recovery
+> No automatic cleanup. Inspect partial work.
+>
+> Verification
+> Confirm Docker negotiation through the
+> filtered Unix socket
+> Confirm Traefik HTTPS listener and private
+> ping endpoint
+> Check GET /api/status over HTTPS on
+> admin.mydomain.test from this host without
+> credentials. Test other devices separately.
+> Enter a record number, view NUMBER or list.
+> Enter stops.
+> > 2
+> Selected: setup for Portainer Server and
+> Traefik
+> Private bootstrap settings
+> /run/fixture/north settings.yml
+> I'll check the saved Server settings and
+> look up its DNS address.
+> The change needs separate approval.
+> Type details for the saved review.
+> Enter or n stops here. Type back for the
+> list.
+> Recheck on cedar? [y/N]
+> > y
+> Installation hasn't started.
+>
+> cedar: Review installation
+> Private bootstrap settings
+> /run/fixture/north settings.yml
+> Install the systemd Docker socket filter.
+> Traefik uses 100.64.0.1 and loopback, with
+> Cloudflare for HTTPS.
+> Create a private network and credentials.
+> Portainer will control Docker here.
+> https://admin.mydomain.test
+> Sign-in and API access by IP (fixed list)
+> Manual 100.64.0.2
+> Revoke IP access before replacing devices.
+> This host has status access only.
+> GET /api/status needs no sign-in.
+> Administration requires authentication.
+> Unchanged: existing apps, volumes,
+> schedules, Tailscale policy and forwarding.
+> No automatic cleanup. Inspect partial work.
+>
+> Type details for the full review.
+> After yes, set a temporary admin password.
+> Enter keeps the review for later.
+> Install Portainer and Traefik on
+> cedar now? [y/N]
+> > details
+> cedar: Review setup for Portainer
+> Server and Traefik
+> Services have not started.
+> Private bootstrap settings
+> /run/fixture/north settings.yml
+>
+> Changes
+> Install the systemd Docker socket filter.
+> Traefik uses 100.64.0.1 and loopback, with
+> Cloudflare for HTTPS.
+> Create a private network and credentials.
+> Portainer will control Docker here.
+> https://admin.mydomain.test
+> Sign-in and API access by IP (fixed list)
+> Manual 100.64.0.2
+> Revoke IP access before replacing devices.
+> This host has status access only.
+> GET /api/status needs no sign-in.
+> Administration requires authentication.
+>
+> Preserved
+> existing apps
+> volumes
+> schedules
+> Tailscale policy and forwarding
+> Downtime: None expected for new resources
+>
+> Recovery
+> No automatic cleanup. Inspect partial work.
+>
+> Verification
+> Confirm Docker negotiation through the
+> filtered Unix socket
+> Confirm Traefik HTTPS listener and private
+> ping endpoint
+> Check GET /api/status over HTTPS on
+> admin.mydomain.test from this host without
+> credentials. Test other devices separately.
+>
+> Single-use plan ID
+> <digest-or-id>
+>
+> After yes, set a temporary admin password.
+> Enter keeps the review for later.
+> Install Portainer and Traefik on
+> cedar now? [y/N]
+> >
+> Kept the review on cedar. No services
+> started.
+> /usr/local/bin/stacksmith resume
+> ```
+
+Standard error
+
+> ```text
+> Rechecking setup for Portainer Server and
+> Traefik...
+> ```
+
+</details>
+
+The Server and Combined reviews use the same settings. The numbered
+choices say which service gets Docker access. In the separate Agent
+runs, a Server name points back to this host or the HTTPS check fails.
+Both stop before installation.
+
+<details>
+<summary>setup with two saved roles · 44 columns · exit 0</summary>
+
+Standard output
+
+> ```text
+> cedar: Saved work
+>
+> Ready to review
+> Saved 1 Jan 2026 UTC
+> 1. 00:00: Combined setup (a local Agent gets
+> Docker access)
+> 2. 00:00: Server setup (Portainer gets
+> direct Docker access)
+> Enter a record number to continue, or view
+> NUMBER for details. Enter stops.
+> >
+> ```
+
+</details>
+
+<details>
+<summary>join with a name pointing at this host · 44 columns · exit 1</summary>
+
+Standard output
+
+> ```text
+> Review Agent access
+> The Agent would let this Server administer
+> Docker on cedar.
+> Check HTTPS without credentials and save a
+> review. Installation needs separate
+> approval. No forwarding changes.
+>
+> Press Enter to skip Server contact.
+> Check admin.mydomain.test? [y/N] > y
+> ```
+
+Standard error
+
+> ```text
+> The configured Server name points to this
+> machine. Check DNS and choose a remote
+> Server for the Agent.
+> ```
+
+</details>
+
+<details>
+<summary>join --config with unreachable Portainer --verbose · 44 columns · exit 1</summary>
+
+Standard output
+
+> ```text
+> Review Agent access
+> The Agent would let this Server administer
+> Docker on cedar.
+> Check HTTPS without credentials and save a
+> review. Installation needs separate
+> approval. No forwarding changes.
+>
+> Selected Agent settings
+>   /run/fixture/selected agent.yml
+>
+> Press Enter to skip Server contact.
+> Check admin.mydomain.test? [y/N] > y
+> ```
+
+Standard error
+
+> ```text
+> Checking Docker, maintenance and Tailscale
+> on cedar...
+> Checking reserved Docker resources and local
+> ports on cedar...
+> Checking DNS for admin.mydomain.test...
+> Checking Portainer status on
+> admin.mydomain.test without credentials...
+> Could not verify Portainer status over
+> HTTPS. Check the Server name, certificate
+> and Tailscale access.
+> ```
+
+</details>
+
+## Blocked setup and retry
+
+One port really is busy. Docker and several other checks cannot be
+completed. The first screen names the listener check. The [setup
+tests](../tests/setup.py) check the text of that command and run both
+forms of the Server check. They release the port and restore the
+prerequisites before the retry. The operator reaches the DNS question
+without another role choice and cancels.
+
+<details>
+<summary>v0.7.1 setup · 44 columns · exit 1</summary>
+
+Standard output
+
+> ```text
+> How do you want to manage Docker on
+> cedar?
+>
+> 1. Run Portainer here. Open it over HTTPS.
+> 2. Connect to Portainer elsewhere. Install
+> only the Agent here.
+>
+> Choose 1 or 2. Enter quits.
+> > 1
+> Checking this host for Portainer and
+> Traefik.
+> ```
+
+Standard error
+
+> ```text
+> Warning: Docker containers and published
+> ports unchecked. Check local Docker
+> inventory access. Tailscale unchecked. Check
+> local Tailscale status and access. Tailscale
+> Serve unchecked. Confirm Serve status on
+> this host. Docker Compose unchecked. Check
+> that Compose v2 is available. Traefik
+> provider unchecked. Check access to
+> container labels. volume
+> stacksmith_traefik-certificates unchecked.
+> Check access to the Docker volume list.
+> volume stacksmith_portainer-data unchecked.
+> Check access to the Docker volume list.
+> network stacksmith_management unchecked.
+> Check access to the Docker network list.
+> Host Tailscale TCP 80 unchecked. Confirm the
+> intended IPv4 address first. Host Tailscale
+> TCP 443 unchecked. Confirm the intended IPv4
+> address first. Host TCP 127.0.0.2:8082
+> blocked. Address in use. Identify the owner
+> before changing any listener.
+> After resolving this, continue with
+> /usr/local/bin/stacksmith setup
+> ```
+
+</details>
+
+<details>
+<summary>v0.7.1 setup --verbose · 44 columns · exit 1</summary>
+
+Standard output
+
+> ```text
+> How do you want to manage Docker on
+> cedar?
+>
+> 1. Run Portainer here. Open it over HTTPS.
+> 2. Connect to Portainer elsewhere. Install
+> only the Agent here.
+>
+> Choose 1 or 2. Enter quits.
+> > 1
+> Checking this host for Portainer and
+> Traefik.
+> ```
+
+Standard error
+
+> ```text
+> Working: Checking Docker, maintenance and
+> Tailscale on cedar
+> Working: Checking reserved Docker resources
+> and local ports on cedar
+> cedar: Server readiness
+> 1 blocked, 10 unchecked, 6 clear
+>
+> Warning: blocked: Host TCP 127.0.0.2:8082
+> Address in use. Identify the owner before
+> changing any listener.
+>
+> Warning: unchecked: Docker containers and
+> published ports
+> Check local Docker inventory access.
+>
+> Warning: unchecked: Tailscale
+> Check local Tailscale status and access.
+>
+> Warning: unchecked: Tailscale Serve
+> Confirm Serve status on this host.
+>
+> Warning: unchecked: Docker Compose
+> Check that Compose v2 is available.
+>
+> Warning: unchecked: Traefik provider
+> Check access to container labels.
+>
+> Warning: unchecked: volume
+> stacksmith_traefik-certificates
+> Check access to the Docker volume list.
+>
+> Warning: unchecked: volume
+> stacksmith_portainer-data
+> Check access to the Docker volume list.
+>
+> Warning: unchecked: network
+> stacksmith_management
+> Check access to the Docker network list.
+>
+> Warning: unchecked: Host Tailscale TCP 80
+> Confirm the intended IPv4 address first.
+>
+> Warning: unchecked: Host Tailscale TCP 443
+> Confirm the intended IPv4 address first.
+> Clear: Maintenance
+> Clear: /etc/stacksmith/status-url
+> Clear: /etc/stacksmith/core
+> Clear: /etc/stacksmith/docker
+> Clear: Host TCP 127.0.0.2:80
+> Clear: Host TCP 127.0.0.2:443
+>
+> Preserve existing resources. Resolve the
+> findings before setup.
+> No plan saved. No services started.
+>
+> If you already run Portainer, inspect this
+> host
+> /usr/local/bin/stacksmith status
+> ```
+
+</details>
+
+<details>
+<summary>setup · 44 columns · exit 1</summary>
+
+Standard output
+
+> ```text
+> How do you want to manage Docker on
+> cedar?
+>
+> 1. Run Portainer here. Open it over HTTPS.
+> 2. Connect to Portainer elsewhere. Install
+> only the Agent here.
+>
+> Choose 1 or 2. Enter quits.
+> > 1
+> ```
+
+Standard error
+
+> ```text
+> cedar: Setup stopped
+>
+> Blocked
+> TCP 127.0.0.2:8082 for Traefik health checks
+> Address in use. Identify the owner before
+> changing any listener.
+> ss -ltnp 'sport = :8082'
+>
+> Could not verify
+> Check that Docker is running and its local
+> socket is accessible.
+> Check Tailscale access and its IPv4 address.
+> Check Tailscale Serve on this host.
+> Check that Compose v2 is available.
+>
+> Review local Server checks without setup
+> /usr/local/bin/stacksmith init server --check --verbose
+>
+> No settings changed. No services started.
+> After resolving this, continue with
+> /usr/local/bin/stacksmith init server --setup
+> ```
+
+</details>
+
+<details>
+<summary>setup --verbose · 44 columns · exit 1</summary>
+
+Standard output
+
+> ```text
+> How do you want to manage Docker on
+> cedar?
+>
+> 1. Run Portainer here. Open it over HTTPS.
+> 2. Connect to Portainer elsewhere. Install
+> only the Agent here.
+>
+> Choose 1 or 2. Enter quits.
+> > 1
+> ```
+
+Standard error
+
+> ```text
+> Checking Docker, maintenance and Tailscale
+> on cedar...
+> Checking reserved Docker resources and local
+> ports on cedar...
+> cedar: Setup stopped
+>
+> Blocked
+> TCP 127.0.0.2:8082 for Traefik health checks
+> Address in use. Identify the owner before
+> changing any listener.
+>
+> Could not verify
+> Docker containers and published ports
+> Traefik provider (container labels)
+> volume stacksmith_traefik-certificates
+> volume stacksmith_portainer-data
+> network stacksmith_management
+> Check that Docker is running and its local
+> socket is accessible.
+>
+> Tailscale
+> Host Tailscale TCP 80
+> Host Tailscale TCP 443
+> Check Tailscale access and its IPv4 address.
+>
+> Check Tailscale Serve on this host.
+> tailscale serve status
+>
+> Docker Compose
+> Check that Compose v2 is available.
+>
+> Find what blocks the Traefik health check
+> ss -ltnp 'sport = :8082'
+> Look for 127.0.0.2 or a wildcard address. If
+> the owner is unclear, ask the host
+> administrator.
+>
+> No settings changed. No services started.
+> After resolving this, continue with
+> /usr/local/bin/stacksmith init server --setup
+> ```
+
+</details>
+
+<details>
+<summary>init server --check · 44 columns · exit 2</summary>
+
+Standard output
+
+> ```text
+> cedar: Server readiness
+> 1 blocked, 10 unchecked, 6 clear
+>
+> Blocked
+> TCP 127.0.0.2:8082 for Traefik health checks
+> Address in use. Identify the owner before
+> changing any listener.
+> ss -ltnp 'sport = :8082'
+>
+> Could not verify
+> Check that Docker is running and its local
+> socket is accessible.
+> Check Tailscale access and its IPv4 address.
+> Check Tailscale Serve on this host.
+> Check that Compose v2 is available.
+>
+> Review local Server checks without setup
+> /usr/local/bin/stacksmith init server --check --verbose
+>
+> No plan saved. No services started.
+> Preserve existing resources. Resolve these
+> issues before setup.
+> ```
+
+</details>
+
+<details>
+<summary>init server --check --verbose · 44 columns · exit 2</summary>
+
+Standard output
+
+> ```text
+> cedar: Server readiness
+> 1 blocked, 10 unchecked, 6 clear
+>
+> Blocked
+> TCP 127.0.0.2:8082 for Traefik health checks
+> Address in use. Identify the owner before
+> changing any listener.
+>
+> Could not verify
+> Docker containers and published ports
+> Traefik provider (container labels)
+> volume stacksmith_traefik-certificates
+> volume stacksmith_portainer-data
+> network stacksmith_management
+> Check that Docker is running and its local
+> socket is accessible.
+>
+> Tailscale
+> Host Tailscale TCP 80
+> Host Tailscale TCP 443
+> Check Tailscale access and its IPv4 address.
+>
+> Check Tailscale Serve on this host.
+> tailscale serve status
+>
+> Docker Compose
+> Check that Compose v2 is available.
+>
+> Find what blocks the Traefik health check
+> ss -ltnp 'sport = :8082'
+> Look for 127.0.0.2 or a wildcard address. If
+> the owner is unclear, ask the host
+> administrator.
+>
+> Clear
+> Maintenance
+> /etc/stacksmith/status-url
+> /etc/stacksmith/core
+> /etc/stacksmith/docker
+> Host TCP 127.0.0.2:80
+> Host TCP 127.0.0.2:443
+>
+> No plan saved. No services started.
+> Preserve existing resources. Resolve these
+> issues before setup.
+> ```
+
+Standard error
+
+> ```text
+> Checking Docker, maintenance and Tailscale
+> on cedar...
+> Checking reserved Docker resources and local
+> ports on cedar...
+> ```
+
+</details>
+
+<details>
+<summary>init server --setup after resolving the blockers · 44 columns · exit 1</summary>
+
+Standard output
+
+> ```text
+> b goes back. q quits.
+> Use an A record or CNAME that resolves to
+> 100.64.0.1. Choose DNS only in Cloudflare.
+> Portainer hostname
+> > b
+> Setup cancelled. No services started.
+> ```
+
+</details>
+
+## Missing Docker access
+
+The [same fixture](../tests/commands.py) refuses nine different changes
+before a complete check. These are three examples. The status report
+distinguishes unavailable inventory from a confirmed empty result.
+After restoring the Docker fixture, the same app needs no private files.
+
+<details>
+<summary>prepare demo --catalog /run/fixture --plan · pipe · exit 1</summary>
+
+Standard error
+
+> ```text
+> cedar: Docker check incomplete
+> The Docker container list could not be read.
+> Check that Docker is running and its local socket is accessible.
+>
+> Recheck the host
+> sudo stacksmith status
+> ```
+
+</details>
+
+<details>
+<summary>prepare demo --catalog /run/fixture --plan --verbose · pipe · exit 1</summary>
+
+Standard error
+
+> ```text
+> cedar: Docker check incomplete
+> The Docker container list could not be read.
+> Check that Docker is running and its local socket is accessible.
+> /var/run/docker.sock
+>
+> Recheck the host
+> sudo stacksmith status
+> ```
+
+</details>
+
+<details>
+<summary>adopt --plan · pipe · exit 1</summary>
+
+Standard error
+
+> ```text
+> cedar: Docker check incomplete
+> The Docker container list could not be read.
+> Check that Docker is running and its local socket is accessible.
+>
+> Recheck the host
+> sudo stacksmith status
+> ```
+
+</details>
+
+<details>
+<summary>backup demo --plan · pipe · exit 1</summary>
+
+Standard error
+
+> ```text
+> cedar: Docker check incomplete
+> The Docker container list could not be read.
+> Check that Docker is running and its local socket is accessible.
+>
+> Recheck the host
+> sudo stacksmith status
+> ```
+
+</details>
+
+<details>
+<summary>status · pipe · exit 2</summary>
+
+Standard output
+
+> ```text
+> cedar: Partial inspection (exit 2)
+> Warning: Docker inventory unavailable. The number of containers is unknown.
+> Check the local Docker service and socket.
+> Tailscale connected
+>
+> Check health and access
+> stacksmith doctor
+> ```
+
+</details>
+
+<details>
+<summary>After restoring access, status · pipe · exit 0</summary>
+
+Standard output
+
+> ```text
+> cedar: Inventory read
+> 0 containers seen
+> Tailscale connected
+> ```
+
+</details>
+
+<details>
+<summary>After restoring access, prepare demo --catalog /run/fixture --plan · pipe · exit 0</summary>
+
+Standard output
+
+> ```text
+> cedar: No file changes needed for demo
+> Catalogue
+> /run/fixture
+> No managed files declared.
+> Supply privately in Portainer: CONTACT
+> Deployment and runtime health unchecked.
+> ```
+
+</details>
+
+## App checks and later updates
+
+Each [installed run](../tests/cli-release.py) starts on v1.2.3 with
+a matching recovery tool. The test previews `prepare demo` through
+`--plan`. When no files are needed it also records a machine preview,
+so two entries appear in history. The operator reads `work` and visits
+`resume` twice after removing the checkout and the Docker socket. The
+result describes the earlier check. It cannot attest to the current host.
+
+The next update installs v1.2.4 without asking again. The old IDs
+are superseded. Their original results are still readable. In separate
+installations, a file still needs creating or an unreadable use record
+makes an earlier attempt uncertain. In both cases the operator defers
+the update. The test checks the installed file, saved reviews and
+journal at the end.
+
+<details>
+<summary>prepare demo --catalog /run/fixture --plan · 44 columns · exit 0</summary>
+
+Standard output
+
+> ```text
+> cedar: No file changes needed for
+> demo
+> Catalogue
+> /run/fixture
+> No managed files declared.
+> Supply privately in Portainer: CONTACT
+> Deployment and runtime health unchecked.
+> ```
+
+</details>
+
+<details>
+<summary>work before updating · 44 columns · exit 0</summary>
+
+Standard output
+
+> ```text
+> cedar: Saved work (read only)
+>
+> Saved 2 Jan 2027 UTC
+> Catalogue for the next 2 records
+> /run/fixture
+> 04:01:01.905 no change needed at preview:
+> prepare demo
+> 04:01:01.883 no change needed at preview:
+> prepare demo
+>
+> Show all records with full IDs and times
+> sudo stacksmith work --verbose
+> Check one review and its outcome
+> sudo stacksmith work ID
+> ```
+
+</details>
+
+<details>
+<summary>work ID for the machine preview · 44 columns · exit 0</summary>
+
+Standard output
+
+> ```text
+> cedar: Saved record (read only)
+> no change needed at preview: prepare demo
+> Catalogue
+> /run/fixture
+> Saved 2027-01-02T04:01:01.905Z
+> Host not rechecked.
+> No managed files declared.
+> Supply privately in Portainer: CONTACT
+> Check deployment and runtime health
+> separately.
+> ```
+
+</details>
+
+<details>
+<summary>resume · 44 columns · exit 0</summary>
+
+Standard output
+
+> ```text
+> cedar: Saved work
+>
+> History
+> Saved 2 Jan 2027 UTC
+> Catalogue for records 1 to 2
+> /run/fixture
+> 1-2. prepare demo: no change needed at
+> preview. Latest first.
+> Enter a number for the result or view NUMBER
+> for details. Enter stops.
+> > 1
+> cedar: Saved record (read only)
+> no change needed at preview: prepare demo
+> Catalogue
+> /run/fixture
+> Saved 2027-01-02T04:01:01.905Z
+> Host not rechecked.
+> No managed files declared.
+> Supply privately in Portainer: CONTACT
+> Check deployment and runtime health
+> separately.
+> ```
+
+</details>
+
+<details>
+<summary>update · 44 columns · exit 0</summary>
+
+Standard output
+
+> ```text
+> Updating Stacksmith from v1.2.3 to v1.2.4.
+> Services stay up.
+> Stacksmith v1.2.4 installed.
+> ```
+
+</details>
+
+<details>
+<summary>work ID after updating Stacksmith · 44 columns · exit 0</summary>
+
+Standard output
+
+> ```text
+> cedar: Saved record (read only)
+> superseded: prepare demo
+> Catalogue
+> /run/fixture
+> Saved 2027-01-02T04:01:01.883Z
+> No change needed at preview.
+> Host not rechecked.
+> No managed files declared.
+> Supply privately in Portainer: CONTACT
+> Check deployment and runtime health
+> separately.
+> ```
+
+</details>
+
+<details>
+<summary>prepare demo --catalog /run/fixture --plan --verbose · 44 columns · exit 0</summary>
+
+Standard output
+
+> ```text
+> cedar: No file changes needed for
+> demo
+> Catalogue
+> /run/fixture
+> No managed files declared.
+> Supply privately in Portainer: CONTACT
+> Deployment and runtime health unchecked.
+> Checked the app descriptor, Compose file and
+> input template.
+> ```
+
+Standard error
+
+> ```text
+> Checking Docker, maintenance and Tailscale
+> on cedar...
+> ```
+
+</details>
+
+<details>
+<summary>work before updating --verbose · 44 columns · exit 0</summary>
+
+Standard output
+
+> ```text
+> cedar: Saved work (read only)
+>
+> Saved 2 Jan 2027 UTC
+> Catalogue for the next 2 records
+> /run/fixture
+> 04:01:45.278 no change needed at preview:
+> prepare demo
+> <digest-or-id>
+> 04:01:45.257 no change needed at preview:
+> prepare demo
+> <digest-or-id>
+>
+> Check one review and its outcome
+> sudo stacksmith work ID
+> ```
+
+</details>
+
+<details>
+<summary>work ID for the machine preview --verbose · 44 columns · exit 0</summary>
+
+Standard output
+
+> ```text
+> cedar: Saved record (read only)
+> no change needed at preview: prepare demo
+> <digest-or-id>
+> Catalogue
+> /run/fixture
+> Saved 2027-01-02T04:01:45.278Z
+> Host not rechecked.
+> No managed files declared.
+> Supply privately in Portainer: CONTACT
+> Check deployment and runtime health
+> separately.
+> ```
+
+</details>
+
+<details>
+<summary>resume --verbose · 44 columns · exit 0</summary>
+
+Standard output
+
+> ```text
+> cedar: Saved work
+>
+> History
+> Saved 2 Jan 2027 UTC
+> Catalogue for records 1 to 2
+> /run/fixture
+> 1. 04:01:45.278 no change needed at preview:
+> prepare demo
+> 2. 04:01:45.257 no change needed at preview:
+> prepare demo
+> Enter a number for the result or view NUMBER
+> for details. Enter stops.
+> > 1
+> cedar: Saved record (read only)
+> no change needed at preview: prepare demo
+> <digest-or-id>
+> Catalogue
+> /run/fixture
+> Saved 2027-01-02T04:01:45.278Z
+> Host not rechecked.
+> No managed files declared.
+> Supply privately in Portainer: CONTACT
+> Check deployment and runtime health
+> separately.
+> ```
+
+</details>
+
+<details>
+<summary>update --verbose · 44 columns · exit 0</summary>
+
+Standard output
+
+> ```text
+> Updating Stacksmith from v1.2.3 to v1.2.4.
+> Services stay up.
+> Stacksmith v1.2.4 installed.
+> Version and file verified on cedar
+> /usr/local/bin/stacksmith
+> Offline recovery
+> sudo stacksmith-recover
+> ```
+
+Standard error
+
+> ```text
+> Checking the latest stable version...
+> Checking the signature and downloads for
+> v1.2.4...
+> Rechecking the selected release before
+> installation...
+> Checking that Stacksmith v1.2.4 starts...
+> Verifying the previous version for offline
+> recovery...
+> ```
+
+</details>
+
+<details>
+<summary>work ID after updating Stacksmith --verbose · 44 columns · exit 0</summary>
+
+Standard output
+
+> ```text
+> cedar: Saved record (read only)
+> superseded: prepare demo
+> <digest-or-id>
+> Catalogue
+> /run/fixture
+> Saved 2027-01-02T04:01:45.257Z
+> No change needed at preview.
+> Host not rechecked.
+> No managed files declared.
+> Supply privately in Portainer: CONTACT
+> Check deployment and runtime health
+> separately.
+> ```
+
+</details>
+
+A separate return uses the installed version to decide whether
+to inspect the stable release. This operator asks for a preview, then
+runs its exact command. The test checks that only the selected update
+reached the journal and neither app check was used.
+
+<details>
+<summary>Check the installed version · 44 columns · exit 0</summary>
+
+Standard output
+
+> ```text
+> Stacksmith v1.2.3
+> ```
+
+</details>
+
+<details>
+<summary>Preview the stable CLI update · 44 columns · exit 0</summary>
+
+Standard output
+
+> ```text
+> Preview only. Nothing started.
+>
+> cedar: Stacksmith v1.2.3 to v1.2.4
+> Keeps the previous CLI for offline recovery.
+> Services stay up. Settings and data stay in
+> place.
+> After a disconnect
+> sudo stacksmith-recover
+>
+> Review again or decide later
+> stacksmith resume
+>
+> Start now on cedar without another
+> question
+> sudo stacksmith apply --plan <digest-or-id>
+> ```
+
+</details>
+
+<details>
+<summary>Use that exact update ID · 44 columns · exit 0</summary>
+
+Standard output
+
+> ```text
+> Stacksmith v1.2.4 installed.
+> ```
+
+</details>
+
+<details>
+<summary>Private file still needed, work · 44 columns · exit 0</summary>
+
+Standard output
+
+> ```text
+> cedar: Saved work (read only)
+>
+> Saved 2 Jan 2027 UTC
+> 04:01 unused: prepare demo
+> <digest-or-id>
+> Catalogue
+> /run/fixture
+>
+> Check one review and its outcome
+> sudo stacksmith work ID
+> ```
+
+</details>
+
+<details>
+<summary>Private file still needed, resume · 44 columns · exit 0</summary>
+
+Standard output
+
+> ```text
+> cedar: Saved work
+>
+> Ready to review
+> Saved 2 Jan 2027 UTC
+> 1. 04:01: prepare demo
+> Catalogue
+> /run/fixture
+> Enter a record number to continue, or view
+> NUMBER for details. Enter stops.
+> >
+> ```
+
+</details>
+
+<details>
+<summary>Private file still needed, update · 44 columns · exit 0</summary>
+
+Standard output
+
+> ```text
+> cedar: Stacksmith v1.2.3 to v1.2.4
+> Other saved changes will need a new review
+> after this update.
+> Keeps the previous CLI for offline recovery.
+> Services stay up. Settings and data stay in
+> place.
+> After a disconnect
+> sudo stacksmith-recover
+>
+> Type details for the full review.
+> Press Enter to decide later.
+> Update Stacksmith to v1.2.4 on cedar?
+> [y/N]
+> >
+> Saved the review. No change started.
+> stacksmith resume
+> ```
+
+</details>
+
+<details>
+<summary>Uncertain earlier use, work · 44 columns · exit 2</summary>
+
+Standard output
+
+> ```text
+> cedar: Saved work (read only)
+>
+> Saved 2 Jan 2027 UTC
+> Warning: 04:01 uncertain: prepare demo
+> <digest-or-id>
+> Catalogue
+> /run/fixture
+> Warning: Cannot confirm whether this review
+> was used.
+> 04:01 no change needed at preview: prepare
+> demo
+> Catalogue
+> /run/fixture
+> Warning: Check the host and operation
+> journal. Do not replay uncertain work.
+> /var/lib/stacksmith/operations.jsonl
+>
+> Show all records with full IDs and times
+> sudo stacksmith work --verbose
+> Check one review and its outcome
+> sudo stacksmith work ID
+> ```
+
+</details>
+
+<details>
+<summary>Uncertain earlier use, resume · 44 columns · exit 0</summary>
+
+Standard output
+
+> ```text
+> cedar: Saved work
+>
+> Check before continuing
+> Saved 2 Jan 2027 UTC
+> Warning: 1. 04:01 uncertain: prepare demo
+> Catalogue
+> /run/fixture
+> Warning: Cannot confirm whether this review
+> was used.
+>
+> History
+> Saved 2 Jan 2027 UTC
+> 2. 04:01 no change needed at preview:
+> prepare demo
+> Catalogue
+> /run/fixture
+> Warning: Check the host and operation
+> journal. Do not replay uncertain work.
+> /var/lib/stacksmith/operations.jsonl
+> Enter a number for the result or view NUMBER
+> for details. Enter stops.
+> >
+> ```
+
+</details>
+
+<details>
+<summary>Uncertain earlier use, update · 44 columns · exit 0</summary>
+
+Standard output
+
+> ```text
+> cedar: Stacksmith v1.2.3 to v1.2.4
+> Earlier work may be incomplete. Check before
+> updating
+> sudo stacksmith work
+> Keeps the previous CLI for offline recovery.
+> Services stay up. Settings and data stay in
+> place.
+> After a disconnect
+> sudo stacksmith-recover
+>
+> Type details for the full review.
+> Press Enter to decide later.
+> Update Stacksmith to v1.2.4 on cedar?
+> [y/N]
+> >
+> Saved the review. No change started.
+> stacksmith resume
+> ```
+
+</details>
+
+A different app **already has** a private file. In [this
+return](../tests/commands.py) the operator requests the original details
+with `view 1`, then the short result with `1`, then checks the file
+against the selected catalogue. These checks cannot establish which app
+is deployed.
+
+<details>
+<summary>Preview an existing app · pipe · exit 0</summary>
+
+Standard output
+
+> ```text
+> cedar: No file changes needed for notes
+> Catalogue
+> /run/fixture
+> Existing files and permissions verified.
+> /var/lib/stacksmith/services/notes/secrets.env
+> For an existing app, keep its current credentials and volumes.
+> For a new app, load this file privately in Portainer.
+> Supply privately in Portainer: NOTES_USER
+> Deployment and runtime health unchecked.
+> ```
+
+</details>
+
+<details>
+<summary>Read a saved preview in two ways · 44 columns · exit 0</summary>
+
+Standard output
+
+> ```text
+> cedar: Saved work
+>
+> History
+> Saved 2 Jan 2027 UTC
+> Catalogue for records 1 to 4
+> /run/fixture
+> 1-2. prepare notes: no change needed at
+> preview. Latest first.
+> 3. 04:02 applied: prepare public
+> 4. 04:02 applied: prepare notes
+> Catalogues for records 5 to 6
+> /run/fixture
+> /run/fixture/second
+> 5-6. superseded: prepare public
+> Catalogue for records 7 to 12
+> /run/fixture
+> 7-12. superseded: prepare notes
+> 4 older records omitted.
+> stacksmith resume --verbose
+> Enter a number for the result or view NUMBER
+> for details. Enter stops.
+> > view 1
+> cedar: Saved record (read only)
+> no change needed at preview: prepare notes
+> <digest-or-id>
+> Catalogue
+> /run/fixture
+> Saved 2027-01-02T04:02:40.937Z
+> Host not rechecked.
+> Existing private settings file verified
+> /var/lib/stacksmith/services/notes/secrets.env
+> Supply privately in Portainer: NOTES_USER
+> Check deployment and runtime health
+> separately.
+> To check the files against the current
+> catalogue
+> sudo stacksmith verify notes --catalog /run/fixture
+> Enter a record number, view NUMBER or list.
+> Enter stops.
+> > 1
+> cedar: Saved record (read only)
+> no change needed at preview: prepare notes
+> Catalogue
+> /run/fixture
+> Saved 2027-01-02T04:02:40.937Z
+> Host not rechecked.
+> Existing private settings file verified
+> /var/lib/stacksmith/services/notes/secrets.env
+> Supply privately in Portainer: NOTES_USER
+> Check deployment and runtime health
+> separately.
+> To check the files against the current
+> catalogue
+> sudo stacksmith verify notes --catalog /run/fixture
+> ```
+
+</details>
+
+<details>
+<summary>Check the current file · pipe · exit 0</summary>
+
+Standard output
+
+> ```text
+> notes - Demo (private)
+> Verified private settings file (0600)
+> /var/lib/stacksmith/services/notes/secrets.env
+> Secret names: DB_PASSWORD
+> Inputs unchecked: NOTES_USER
+> Catalogue
+> /run/fixture
+> Deployment and runtime health unchecked.
+> ```
+
+</details>
+
+In the catalogue, a search misses. The operator returns to the
+list, chooses the app and defers file creation. The separate narrow
+terminal shows an app that needs no files.
+
+<details>
+<summary>catalog after a failed search · 44 columns · exit 0</summary>
+
+Standard output
+
+> ```text
+> 1 app
+> 1 notes - Demo (private)
+> App number or search term. Enter finishes.
+> > missing
+> No matching apps.
+> Search or type * to reload. Enter finishes.
+> > *
+> 1 app
+> 1 notes - Demo (private)
+> App number or search term. Enter finishes.
+> > 1
+> 1 notes - Demo (private)
+> Catalogue only. Host files, deployment and
+> runtime health unchecked.
+> Source and Compose file
+> /run/fixture
+> notes/docker-compose.yml
+> Needs database
+> Supply privately in Portainer: NOTES_USER
+> Stacksmith generates: DB_PASSWORD
+> Keep existing credentials and volumes.
+> Check app files
+> sudo stacksmith verify notes --catalog /run/fixture
+> For saved work
+> stacksmith resume
+> New apps only. Deploy later in Portainer.
+>
+> Press Enter to keep browsing.
+> Review file preparation? [y/N] > y
+>
+> cedar: Review file preparation for
+> notes
+> Catalogue
+> /run/fixture
+> New apps only. Keep existing credentials and
+> volumes.
+> Create private directory (0700)
+> /var/lib/stacksmith/services/notes
+> Generate DB_PASSWORD once
+> Save and check private settings (0600)
+> /var/lib/stacksmith/services/notes/secrets.env
+> Supply privately in Portainer: NOTES_USER
+> No app starts. Deploy and check runtime
+> health in Portainer.
+>
+> Type details for the full review.
+> Press Enter to decide later.
+> Prepare files for notes on cedar?
+> [y/N]
+> >
+> Saved the review. No change started.
+> stacksmith resume
+> ```
+
+</details>
+
+<details>
+<summary>prepare demo --catalog with no files needed --verbose · 20 columns · exit 0</summary>
+
+Standard output
+
+> ```text
+> cedar: No
+> file changes needed
+> for demo
+> Catalogue
+> /run/fixture/catalogue
+> No managed files
+> declared.
+> Supply privately in
+> Portainer: DEMO_USER
+> Deployment and
+> runtime health
+> unchecked.
+> Checked the app
+> descriptor, Compose
+> file and input
+> template.
+> ```
+
+Standard error
+
+> ```text
+> Checking Docker,
+> maintenance and
+> Tailscale on
+> cedar...
+> ```
+
+</details>
+
 ## Workstation and fleet
 
-These examples use the [terminal job](https://github.com/j2-ms/stacksmith/actions/runs/53214143330/job/164789584742) on x86-64.
+These examples use the [terminal job](https://github.com/j2-ms/stacksmith/actions/runs/53245022063/job/164888904987) on x86-64.
 The first corrects a bad number without losing the selected source.
 The comparison uses the workstation test entry point on Linux. The final
 `PASS` in that example comes from the Go test harness. The fleet preview
@@ -2704,14 +4683,12 @@ Standard output
 > Needs database
 > Supply privately in Portainer: NOTES_USER
 > Stacksmith generates: DB_PASSWORD
-> Same list. ? for file comparison and Linux
-> checks. * reloads all. Enter finishes.
+> Same list. Number or search. ? for file
+> comparison and Linux checks. * reloads all.
+> Enter finishes.
 > > 2
 > 2 queue - Demo (private)
 > Keep existing credentials and volumes.
-> For earlier work on the original Linux host
-> stacksmith resume
-> To inspect a record, type view NUMBER.
 > Catalogue only. Host files, deployment and
 > runtime health unchecked.
 > Source and Compose file
@@ -2720,8 +4697,9 @@ Standard output
 > Needs database
 > Supply privately in Portainer: QUEUE_USER
 > Stacksmith generates: DB_PASSWORD
-> Same list. ? for file comparison and Linux
-> checks. * reloads all. Enter finishes.
+> Same list. Number or search. ? for file
+> comparison and Linux checks. * reloads all.
+> Enter finishes.
 > > ?
 > App file fingerprint for queue
 > <digest-or-id>
@@ -2749,9 +4727,9 @@ Standard output
 Standard output
 
 > ```text
-> Fleet: all 4 hosts
+> Fleet: 4 hosts
 > Inventory: /tmp/lab/operators private.yml
-> Requests: 1 failed, 3 partial, 0 succeeded
+> Requests: 1 failed, 3 partial
 > Needs attention: urgent
 >
 > Warning: lost: Failed
@@ -2797,8 +4775,8 @@ Standard output
 >
 > ✓ Passed      Docker inventory
 > ✓ Passed      Tailscale connection
-> Check browser sign-in and any authenticated
-> Agent connection separately in Portainer.
+> Also check browser sign-in and any
+> authenticated Agent connection in Portainer.
 > For details on one host, replace --fleet
 > with --host NAME --verbose. This opens a new
 > SSH connection.
@@ -2812,9 +4790,9 @@ Standard output
 Standard output
 
 > ```text
-> Fleet: all 4 hosts
+> Fleet: 4 hosts
 > Inventory: /tmp/lab/operators private.yml
-> Requests: 1 failed, 3 partial, 0 succeeded
+> Requests: 1 failed, 3 partial
 > Needs attention: urgent
 >
 > Warning: lost: Failed
@@ -2847,7 +4825,6 @@ Standard output
 >
 > Passed Tailscale connection
 > Check ID: tailscale.connected (info)
-> Connected.
 >
 > empty: Health and access
 > 1 unverified
@@ -2873,9 +4850,8 @@ Standard output
 >
 > Passed Tailscale connection
 > Check ID: tailscale.connected (info)
-> Connected.
-> Check browser sign-in and any authenticated
-> Agent connection separately in Portainer.
+> Also check browser sign-in and any
+> authenticated Agent connection in Portainer.
 > To recheck one host over SSH, replace
 > --fleet with --host NAME.
 > ```
@@ -2883,8 +4859,7 @@ Standard output
 Standard error
 
 > ```text
-> Inventory /tmp/lab/operators
-> private.yml for all 4 hosts...
+> Checking inventory for all 4 hosts...
 > Running doctor over SSH on compute...
 > Running doctor over SSH on empty...
 > Running doctor over SSH on lost...
@@ -2906,6 +4881,699 @@ Standard error
 > Check saved work on each contacted host
 > before starting over
 > sudo stacksmith work --verbose
+> ```
+
+</details>
+
+## Existing services and prerequisites
+
+The [service tests](../tests/service-commands.py) compare a recorded
+baseline with a changed image, check a paused timer again and distinguish
+an existing Iron Proxy certificate authority from permission to send
+requests. These examples stop before the network test.
+
+<details>
+<summary>doctor on a healthy Server · pipe · exit 0</summary>
+
+Standard output
+
+> ```text
+> cedar: Health and access
+> 2 checks passed: Docker inventory and Tailscale connection
+> 1 container seen
+> Observed role: server
+> Check Portainer browser sign-in separately.
+> ```
+
+</details>
+
+<details>
+<summary>doctor on a healthy Server --verbose · pipe · exit 0</summary>
+
+Standard output
+
+> ```text
+> cedar: Health and access
+> Passed Docker inventory
+> Check ID: inventory.docker (info)
+>
+> Passed Tailscale connection
+> Check ID: tailscale.connected (info)
+> Tailscale is running with an assigned address.
+> 1 container seen
+> Observed role: server
+> Check Portainer browser sign-in separately.
+> ```
+
+</details>
+
+<details>
+<summary>adopt all --plan with matching records · pipe · exit 0</summary>
+
+Standard output
+
+> ```text
+> cedar: Existing setup
+> Saved baselines match for agent and applications.
+> ```
+
+</details>
+
+<details>
+<summary>adopt all --plan after image drift · pipe · exit 1</summary>
+
+Standard error
+
+> ```text
+> The saved applications baseline differs from this host. Review the changes with
+> its owner. Nothing was overwritten.
+> ```
+
+</details>
+
+<details>
+<summary>maintenance disable --plan after a pause · pipe · exit 0</summary>
+
+Standard output
+
+> ```text
+> cedar: Scheduled maintenance is paused.
+> No next run. The timer stays off at boot.
+> ```
+
+</details>
+
+<details>
+<summary>Read the result of checking a paused timer · pipe · exit 0</summary>
+
+Standard output
+
+> ```text
+> cedar: Saved record (read only)
+> no change needed at preview: scheduled maintenance pause
+> Saved 2027-01-02T04:03:23.658Z
+> Host not rechecked.
+> The timer was inactive and disabled at boot, with no next run.
+> ```
+
+</details>
+
+<details>
+<summary>Resume scheduling during an Agent rollout · pipe · exit 1</summary>
+
+Standard error
+
+> ```text
+> An Agent rollout is open on this host.
+> Check the Agent rollout on its coordinator.
+> Use the original inventory. Include the same --inventory path if you used one.
+> sudo stacksmith rollout status
+> Once the rollout ends, check unused reviews on this Agent
+> sudo stacksmith work --verbose
+> Match the host and full plan ID to the coordinator journal. Leave unmatched
+> reviews alone.
+> ```
+
+</details>
+
+<details>
+<summary>egress init with verified existing files · pipe · exit 0</summary>
+
+Standard output
+
+> ```text
+> cedar: Iron Proxy files verified. Certificate authority and policy
+> unchanged.
+> Check the container user and group before deploying in Portainer.
+> IRON_PROXY_CONFIG_DIR=/srv/iron-proxy
+> IRON_PROXY_UID=31027
+> IRON_PROXY_GID=31027
+> When the proxy is healthy, review the test destinations
+> sudo stacksmith egress verify --plan
+> ```
+
+</details>
+
+<details>
+<summary>egress verify --plan before contacting either destination · pipe · exit 0</summary>
+
+Standard output
+
+> ```text
+> Preview only. Nothing started.
+>
+> cedar: Review Iron Proxy connection test
+> Send two HTTPS GET requests through Iron Proxy. The proxy or destination may log
+> them.
+> Expect HTTP 200 from
+> https://example.com/
+> Expect HTTP 403 from
+> https://example.com/blocked
+> No policy or trust changes. Client isolation needs a separate test.
+>
+> Review again or decide later
+> stacksmith resume
+>
+> Start now on cedar without another question
+> sudo stacksmith apply --plan <digest-or-id>
+> ```
+
+</details>
+
+The [Server tests](../tests/server-commands.py) remove the saved
+status address. A separate run checks the advice for an absent updater.
+If its settings are a symbolic link, the same inspection stops without
+offering to install over them.
+
+<details>
+<summary>upgrade --plan without a status address · 20 columns · exit 1</summary>
+
+Standard error
+
+> ```text
+> Checking managed
+> services for
+> updates...
+> Cannot read the
+> Portainer status URL
+> saved during setup.
+> Check this private
+> file
+> /etc/stacksmith/status-url
+> ```
+
+</details>
+
+<details>
+<summary>update server --plan with no updater · pipe · exit 1</summary>
+
+Standard error
+
+> ```text
+> Cannot verify the updater or its settings. Check for missing files, incorrect
+> ownership or unsafe permissions.
+>
+> Check maintenance in a terminal on the affected host
+> sudo stacksmith maintenance
+> ```
+
+</details>
+
+<details>
+<summary>Follow the maintenance advice on the Server · 44 columns · exit 0</summary>
+
+Standard output
+
+> ```text
+> cedar: Scheduled maintenance
+> No timer found. A one-time service upgrade
+> does not need a schedule.
+>
+> Preview installing the updater with
+> scheduling off
+> sudo stacksmith maintenance install --plan
+> ```
+
+</details>
+
+<details>
+<summary>Follow the same advice with untrusted settings · 44 columns · exit 0</summary>
+
+Standard output
+
+> ```text
+> cedar: Scheduled maintenance
+> Maintenance timer at boot: disabled
+> Timer now: inactive
+> No next run scheduled
+> Configured schedule: daily at 04:00 UTC
+> Random delay up to 15 minutes
+> Maintenance service now: inactive
+> Last maintenance service result: unknown
+> Cannot verify the updater files.
+> Check owner, permissions and symbolic links
+> /etc/stacksmith-maintenance.json
+> ```
+
+</details>
+
+<details>
+<summary>Check the affected path in the full report · pipe · exit 2</summary>
+
+Standard output
+
+> ```text
+> cedar: Partial inspection (exit 2)
+> 2 containers seen
+> Tailscale connected
+> Warning: Maintenance settings could not be read.
+> Observed role: server
+> Maintenance timer at boot: disabled
+> Timer now: inactive
+> No next run scheduled
+> Configured schedule: daily at 04:00 UTC
+> Random delay up to 15 minutes
+> Maintenance service now: inactive
+> Last maintenance service result: unknown
+>
+> Inventory details
+> linux/arm64
+> Unchecked
+> maintenance.config-unreadable
+> maintenance.partial
+> stacksmith_portainer: running: owner stacksmith: project stacksmith: service
+> portainer
+> Image: portainer/portainer-ce:latest
+> Container ID: <digest-or-id>
+> Image ID: sha256:<digest-or-id>
+> stacksmith_traefik: running: owner stacksmith: project stacksmith: service
+> traefik
+> Image: traefik:latest
+> Container ID: <digest-or-id>
+> Image ID: sha256:<digest-or-id>
+> Check owner, permissions and symbolic links
+> /etc/stacksmith-maintenance.json
+>
+> Check health and access
+> stacksmith doctor
+> ```
+
+</details>
+
+## Backup and staging
+
+The [fixture](../tests/service-commands.py) creates two separate private
+plaintext copies of one synthetic archive. After staging the first it
+removes the latest local backup receipt. The operator then uses an explicit
+snapshot for the second copy. The repository responses are simulated.
+The test checks the archive bytes and permissions on disk. Removing the first verification file must
+leave that attempt visibly incomplete even with a good second copy.
+No live import was attempted.
+
+<details>
+<summary>Back up notes with simulated repository responses · pipe · exit 0</summary>
+
+Standard output
+
+> ```text
+> cedar: Backup verified for notes
+> Snapshot ID
+> <digest-or-id>
+> Save this receipt off-host. Keep the repository password separately.
+> /var/lib/stacksmith/recovery/notes/<digest-or-id>.json
+>
+> Preview a restore rehearsal
+> sudo stacksmith restore notes@<digest-or-id> --plan
+> ```
+
+</details>
+
+<details>
+<summary>Stage the latest local backup · pipe · exit 0</summary>
+
+Standard output
+
+> ```text
+> cedar: Private plaintext archive ready for notes
+> Live data is unchanged.
+> /var/lib/stacksmith/recovery/notes/restore-111111111111-<stage-1>/notes.tar.gz
+> Compare VERIFIED.json with your independent backup receipt
+> /var/lib/stacksmith/recovery/notes/restore-111111111111-<stage-1>/VERIFIED.json
+> Snapshot ID
+> <digest-or-id>
+> Archive SHA-256
+> <digest-or-id>
+> Stop on any mismatch. Import only in isolation. Check the restored data and
+> permissions before removing the plaintext copy.
+> ```
+
+</details>
+
+<details>
+<summary>restore notes --plan without the local receipt · pipe · exit 1</summary>
+
+Standard error
+
+> ```text
+> No local backup receipt found for notes. Check the app and host.
+> On a replacement host, replace SNAPSHOT with the full Snapshot ID from the
+> independent receipt.
+> sudo stacksmith recover notes@SNAPSHOT --plan
+> ```
+
+</details>
+
+<details>
+<summary>recover notes@SNAPSHOT --plan using a separate receipt · pipe · exit 0</summary>
+
+Standard output
+
+> ```text
+> Preview only. Nothing started.
+>
+> cedar: Review recovery on a replacement host for notes
+> Selected snapshot
+> <digest-or-id>
+> Read the encrypted backup from
+> /run/fixture/repository
+> Write a private plaintext archive in a new directory under
+> /var/lib/stacksmith/recovery/notes
+> Live services and data stay in place. Import separately in isolation.
+> Compare the snapshot with your independent receipt before proceeding.
+>
+> Review again or decide later
+> stacksmith resume
+>
+> Start now on cedar without another question
+> sudo stacksmith apply --plan <digest-or-id>
+> ```
+
+</details>
+
+<details>
+<summary>Stage the selected backup · pipe · exit 0</summary>
+
+Standard output
+
+> ```text
+> cedar: Private plaintext archive ready for notes
+> Live data is unchanged.
+> /var/lib/stacksmith/recovery/notes/restore-111111111111-<stage-2>/notes.tar.gz
+> Compare VERIFIED.json with your independent backup receipt
+> /var/lib/stacksmith/recovery/notes/restore-111111111111-<stage-2>/VERIFIED.json
+> Snapshot ID
+> <digest-or-id>
+> Archive SHA-256
+> <digest-or-id>
+> Stop on any mismatch. Import only in isolation. Check the restored data and
+> permissions before removing the plaintext copy.
+> ```
+
+</details>
+
+<details>
+<summary>Read the first result after losing VERIFIED.json · pipe · exit 0</summary>
+
+Standard output
+
+> ```text
+> cedar: Saved record (read only)
+> applied (final receipt): restore rehearsal for notes (latest local receipt at
+> review)
+> Final receipt 2027-01-02T04:03:19Z
+>
+> Warning: Incomplete staging attempt
+> Plaintext present without VERIFIED.json. Writing or verification may have
+> stopped.
+> Snapshot ID
+> <digest-or-id>
+> Recorded plaintext path
+> /var/lib/stacksmith/recovery/notes/restore-111111111111-<stage-1>/notes.tar.gz
+> Expected verification file
+> /var/lib/stacksmith/recovery/notes/restore-111111111111-<stage-1>/VERIFIED.json
+> Warning: Preserve the evidence. Do not import or delete files from this attempt.
+> Add --verbose for the original review.
+> ```
+
+</details>
+
+<details>
+<summary>Read the intact second result · pipe · exit 0</summary>
+
+Standard output
+
+> ```text
+> cedar: Saved record (read only)
+> applied (final receipt): recovery on a replacement host for notes
+> Snapshot ID
+> <digest-or-id>
+> Final receipt 2027-01-02T04:03:19Z
+>
+> Complete plaintext archive
+> The archive checksum matches VERIFIED.json.
+> Archive SHA-256
+> <digest-or-id>
+> Recorded plaintext path
+> /var/lib/stacksmith/recovery/notes/restore-111111111111-<stage-2>/notes.tar.gz
+> Verification file
+> /var/lib/stacksmith/recovery/notes/restore-111111111111-<stage-2>/VERIFIED.json
+> Compare the app, snapshot and checksum with the independent backup receipt. Stop
+> on any mismatch.
+> Import only in isolation. Check the restored data and permissions before
+> removing the private plaintext copy.
+> Add --verbose for the original review.
+> ```
+
+</details>
+
+In a [separate Portainer recovery](../tests/server-commands.py),
+the first archive lacks a Portainer database. The operator checks
+the failed attempt, then stages a different snapshot. Both runs use
+a substitute backup repository. Neither imports data.
+
+<details>
+<summary>backup portainer --plan with missing settings · 44 columns · exit 1</summary>
+
+Standard error
+
+> ```text
+> No recovery settings. Check the app ID.
+> Expected file
+> /etc/stacksmith/recovery/portainer.json
+> If backups should exist, check the mount and
+> restore the original settings and password.
+> Do not initialize a repository there.
+> For a new repository only
+> https://github.com/j2-ms/stacksmith/blob/main/internal/recovery/README.md#provision-once
+> ```
+
+</details>
+
+<details>
+<summary>Attempt to stage an incomplete Portainer archive · pipe · exit 1</summary>
+
+Standard error
+
+> ```text
+> cedar: recovery on a replacement host for portainer stopped
+> Incomplete recovery archive. Do not use without VERIFIED.json.
+> Do not replay this change.
+> sudo stacksmith work <digest-or-id>
+> ```
+
+</details>
+
+<details>
+<summary>Read the failed Portainer attempt · pipe · exit 0</summary>
+
+Standard output
+
+> ```text
+> cedar: Saved record (read only)
+> Warning: failed: recovery on a replacement host for portainer
+> <digest-or-id>
+> Snapshot ID
+> <digest-or-id>
+> Final receipt 2027-01-02T04:03:29Z
+>
+> Warning: Incomplete staging attempt
+> Plaintext present without VERIFIED.json. Writing or verification may have
+> stopped.
+> Recorded plaintext path
+> /var/lib/stacksmith/recovery/portainer/restore-111111111111-<stage>/portainer.tar.gz
+> Expected verification file
+> /var/lib/stacksmith/recovery/portainer/restore-111111111111-<stage>/VERIFIED.json
+> Warning: The operation remains unresolved. Compare the journal and private files
+> with the independent backup receipt. Do not replay it.
+> Warning: Do not import or delete files from this attempt.
+> Add --verbose for the original review.
+> ```
+
+</details>
+
+<details>
+<summary>Stage the independently selected Portainer archive · pipe · exit 0</summary>
+
+Standard output
+
+> ```text
+> cedar: Private plaintext archive ready for portainer
+> Live data is unchanged.
+> /var/lib/stacksmith/recovery/portainer/restore-222222222222-<stage>/portainer.tar.gz
+> Compare VERIFIED.json with your independent backup receipt
+> /var/lib/stacksmith/recovery/portainer/restore-222222222222-<stage>/VERIFIED.json
+> Snapshot ID
+> <digest-or-id>
+> Archive SHA-256
+> <digest-or-id>
+> Stop on any mismatch. Import only in isolation. Check the restored data and
+> permissions before removing the plaintext copy.
+> ```
+
+</details>
+
+<details>
+<summary>Check the completed Portainer attempt · pipe · exit 0</summary>
+
+Standard output
+
+> ```text
+> cedar: Saved record (read only)
+> applied (final receipt): recovery on a replacement host for portainer
+> Snapshot ID
+> <digest-or-id>
+> Final receipt 2027-01-02T04:03:29Z
+>
+> Complete plaintext archive
+> The archive checksum matches VERIFIED.json.
+> Archive SHA-256
+> <digest-or-id>
+> Recorded plaintext path
+> /var/lib/stacksmith/recovery/portainer/restore-222222222222-<stage>/portainer.tar.gz
+> Verification file
+> /var/lib/stacksmith/recovery/portainer/restore-222222222222-<stage>/VERIFIED.json
+> Compare the app, snapshot and checksum with the independent backup receipt. Stop
+> on any mismatch.
+> Import only in isolation. Check the restored data and permissions before
+> removing the private plaintext copy.
+> Add --verbose for the original review.
+> ```
+
+</details>
+
+## Agent rollout after a lost reply
+
+The [coordinator test](../tests/rollout-commands.py) uses a loopback
+Portainer fixture and simulated SSH. The first Agent changes in the simulation,
+but the reply is lost. The operator checks the saved state, verifies that Agent
+without repeating the change, then reviews and approves the next one.
+The final status command reads the saved result without contacting hosts.
+
+<details>
+<summary>Check the lost reply · pipe · exit 0</summary>
+
+Standard output
+
+> ```text
+> Saved Agent rollout: check before continuing
+> Warning: Change unconfirmed on spark. Do not repeat it.
+> Check saved work and the journal on the original Agent host first.
+> sudo stacksmith work <digest-or-id>
+> /var/lib/stacksmith/operations.jsonl
+> Selected inventory
+> /run/fixture/selected fleet.yml
+> Inventory and settings match. No hosts contacted.
+> Portainer Server version: 2.33.3
+>
+> spark (first Agent), environment 3
+> Previous image: portainer/agent:2.33.2
+>
+> On the coordinator, verify without repeating the change
+> sudo stacksmith rollout resume --inventory '/run/fixture/selected fleet.yml'
+> ```
+
+</details>
+
+<details>
+<summary>Verify the first Agent · pipe · exit 0</summary>
+
+Standard output
+
+> ```text
+> Agent rollout: ready for the next review
+> Portainer Server version: 2.33.3
+> 1 verified: spark
+>
+> After checking Portainer, review the next batch
+> sudo stacksmith rollout next --inventory '/run/fixture/selected fleet.yml'
+>
+> To stop here, check the saved rollout
+> sudo stacksmith rollout status --inventory '/run/fixture/selected fleet.yml'
+> ```
+
+</details>
+
+<details>
+<summary>Verify the first Agent --verbose · pipe · exit 0</summary>
+
+Standard output
+
+> ```text
+> Agent rollout: ready for the next review
+> Portainer Server version: 2.33.3
+>
+> Verified spark
+> 2 Jan 2027, 04:03:35 UTC
+> Container ID: <digest-or-id>
+> Host plan ID: <digest-or-id>
+>
+> After checking Portainer, review the next batch
+> sudo stacksmith rollout next --inventory '/run/fixture/selected fleet.yml'
+>
+> To stop here, check the saved rollout
+> sudo stacksmith rollout status --inventory '/run/fixture/selected fleet.yml'
+> ```
+
+</details>
+
+<details>
+<summary>Review the next Agent · pipe · exit 0</summary>
+
+Standard output
+
+> ```text
+> Agent rollout: review this batch
+> Match Agents to Server version: 2.33.3
+> Agent replacement may briefly interrupt management. Applications and timers
+> remain untouched. Verify each agent from Portainer before advancing.
+>
+> ash, environment 4
+> Previous image: portainer/agent:2.33.2
+> 1 verified: spark
+>
+> After independent approval, start replacements now without another prompt
+> sudo stacksmith rollout approve:<digest-or-id> --inventory '/run/fixture/selected fleet.yml'
+>
+> Or stop this rollout without contacting Agents. Unused reviews stay on the Agent
+> hosts
+> sudo stacksmith rollout discard:<digest-or-id> --inventory '/run/fixture/selected fleet.yml'
+> ```
+
+</details>
+
+<details>
+<summary>Approve the next Agent · 44 columns · exit 0</summary>
+
+Standard output
+
+> ```text
+> Agent rollout complete
+> Portainer Server version: 2.33.3
+> 2 verified: spark, ash
+> Confirm the environments in Portainer.
+> ```
+
+Standard error
+
+> ```text
+> Running apply over SSH on ash...
+> ```
+
+</details>
+
+<details>
+<summary>Check the saved outcome · pipe · exit 0</summary>
+
+Standard output
+
+> ```text
+> Saved Agent rollout complete
+> Selected inventory
+> /run/fixture/selected fleet.yml
+> Inventory and settings match. No hosts contacted.
+> Portainer Server version: 2.33.3
+> 2 verified: spark, ash
+> Confirm the environments in Portainer.
 > ```
 
 </details>
