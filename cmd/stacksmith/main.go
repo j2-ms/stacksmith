@@ -176,7 +176,7 @@ func parse(args []string) (options, error) {
 			return o, nil
 		default:
 			if strings.HasPrefix(a, "-") {
-				return o, errors.New("unknown option; see --help")
+				return o, unknownOption(i)
 			}
 			o.args = append(o.args, a)
 			o.remote = append(o.remote, a)
@@ -334,7 +334,7 @@ func execute(ctx context.Context, args []string, out, errOut io.Writer) int {
 	diag := p
 	diag.out = errOut
 	if err != nil && !o.asJSON {
-		diag.failure(o.correctionScope(args), err)
+		diag.parseFailure(o, args, err)
 		return 1
 	}
 	if interactive {

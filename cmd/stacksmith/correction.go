@@ -11,6 +11,52 @@ import (
 	"github.com/j2-ms/stacksmith/internal/plan"
 )
 
+// Remember only the position of a bad flag. Its spelling may be private.
+type unknownOption int
+
+func (unknownOption) Error() string { return "unknown option; see --help" }
+
+func (p printer) parseFailure(o options, args []string, err error) {
+	i, ok := errors.AsType[unknownOption](err)
+	if !ok || len(o.args) == 0 {
+		p.failure(o.correctionScope(args), err)
+		return
+	}
+	// Parse only for offline help. Never dispatch this request or use
+	// an incomplete selection in a copyable example.
+	tail := args[i+1:]
+	hint, issue := parse(slices.Concat(args[:i], tail, []string{"-h"}))
+	if issue != nil || !o.matchesHelpSelection(hint, tail) {
+		p.text("Unknown option. Remove it and add --help to check the full selection.")
+		return
+	}
+	p.failure(hint, err)
+}
+
+func (o options) matchesHelpSelection(hint options, tail []string) bool {
+	// A positional word following the bad flag could have been its
+	// value. Only --component adds a validated word to the task.
+	before := o.args
+	if before[0] == "help" {
+		before = before[1:]
+	}
+	task := hint.args[1:]
+	words := task
+	if len(words) > 0 && slices.Contains(tail, "--component") {
+		words = words[:len(words)-1]
+	}
+	if len(task) == 0 || !slices.Equal(before, words) {
+		return false
+	}
+	preview := hint.preview
+	if task[0] == "plan" && len(task) > 1 {
+		task, preview = task[1:], true
+	}
+	name := helpTopic(task)
+	remote := hint.host != "" || hint.all || hint.customInventory() && task[0] != "inventory" && task[0] != "rollout"
+	return hint.checkHelpSelection(task, name, preview || remote && remotePreview(name), remote) == nil
+}
+
 // Parsing can stop before a trailing --inventory. A syntax hint must
 // not silently select the default file (or the local host) in its place.
 // Read only explicit destination flags, never an approval or task input.

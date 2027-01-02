@@ -293,6 +293,96 @@ func TestCorrectionKeepsSafeChoicesAndOnlySuggestsHelp(t *testing.T) {
 	}
 }
 
+func TestEarlyOptionErrorKeepsTheWholeSelection(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	t.Chdir(t.TempDir())
+	const host = " --host cedar --inventory selected.yml"
+	const pin = " --tag v2.1.0 --commit 0123456789abcdef0123456789abcdef01234567"
+	id := strings.Repeat("a", 64)
+	for _, tc := range []struct{ request, hint, example string }{
+		{"adopt --bad --component agent --plan" + host,
+			"plan adopt --component agent --help" + host, "plan adopt --component agent" + host},
+		{"help adopt --bad --component maintenance --plan",
+			"plan adopt --component maintenance --help", "plan adopt --component maintenance"},
+		{"prepare notes --catalog /one --bad --catalog /two" + host,
+			"plan prepare notes --help --catalog /one --catalog /two" + host, "plan prepare notes --catalog /one --catalog /two" + host},
+		{"verify notes --bad --catalog /apps",
+			"verify notes --help --catalog /apps", "verify notes --catalog /apps"},
+		{"init combined --bad --config /etc/selected.yml --plan",
+			"plan init combined --help --config /etc/selected.yml", "plan init combined --config /etc/selected.yml"},
+		{"update cli --bad --candidate v2.1.0 --plan",
+			"plan update cli --help --candidate v2.1.0", "plan update cli --candidate v2.1.0"},
+		{"update cli --bad" + pin,
+			"update cli --help" + pin, "update cli" + pin + " --plan"},
+		{"uninstall all --bad --purge",
+			"uninstall all --help --purge", "uninstall all --purge --plan"},
+		{"init server --bad --check",
+			"init server --help --check", "init server --check"},
+		{"init combined --bad --setup",
+			"init combined --help --setup", "init combined --setup"},
+		{"export --bad --coverage" + host,
+			"export --help --coverage" + host, "export --coverage" + host},
+		{"apply --bad --plan " + id + " --erase private-marker",
+			"apply --help", "apply --plan ID"},
+		{"uninstall cli --bad --reconciled " + id,
+			"uninstall cli --help", "uninstall cli --plan"},
+		{"recover notes@" + id + " --bad --plan",
+			"plan recover notes@SNAPSHOT --help", "plan recover notes@SNAPSHOT"},
+	} {
+		for _, mode := range []string{"", " --verbose"} {
+			var out, diag bytes.Buffer
+			cmd := strings.Fields(tc.request + mode)
+			if code := execute(t.Context(), cmd, &out, &diag); code != 1 || out.Len() != 0 ||
+				!strings.Contains(diag.String(), "\nstacksmith "+tc.hint+"\n") ||
+				strings.Contains(diag.String(), id) || strings.Contains(diag.String(), "private-marker") {
+				t.Errorf("%q: exit %d, stdout %q, stderr %q", cmd, code, out.String(), diag.String())
+				continue
+			}
+			diag.Reset()
+			if code := execute(t.Context(), strings.Fields(tc.hint+mode), &out, &diag); code != 0 || diag.Len() != 0 ||
+				!strings.Contains(out.String(), "stacksmith "+tc.example+"\n") {
+				t.Errorf("%q: exit %d, stdout %q, stderr %q", tc.hint, code, out.String(), diag.String())
+			}
+		}
+	}
+}
+
+func TestEarlyOptionErrorNeverSuggestsAPartialSelection(t *testing.T) {
+	for _, request := range []string{
+		"adopt --bad --component private-marker --host cedar",
+		"adopt --component private-marker --bad --host cedar",
+		"adopt --component agent --bad --component maintenance",
+		"adopt --bad --component",
+		"prepare notes --catalog /one --bad --catalog ../private-marker --host cedar",
+		"verify --bad private-marker --catalog /apps",
+		"init combined --config /one --bad --config /two",
+		"init server --check --bad --setup",
+		"update cli --bad --candidate private-marker",
+		"update cli --tag v1.2.3 --bad --commit private-marker",
+		"update cli --bad --tag v1.2.3",
+		"update cli --candidate v1.2.3 --bad --tag v2.0.0",
+		"adopt --bad --host",
+		"adopt --bad --host private-marker@node",
+		"adopt --bad --host cedar --host oak",
+		"adopt --bad --host cedar --fleet",
+	} {
+		for _, mode := range []string{"", " --verbose", " --json", " --json --verbose"} {
+			var out, diag bytes.Buffer
+			cmd := strings.Fields(request + mode)
+			code := execute(t.Context(), cmd, &out, &diag)
+			if strings.Contains(mode, "--json") {
+				if code != 1 || diag.Len() != 0 || !json.Valid(out.Bytes()) ||
+					!strings.Contains(out.String(), "unknown option; see --help") || strings.Contains(out.String(), "private-marker") {
+					t.Errorf("%q: exit %d, stdout %q, stderr %q", cmd, code, out.String(), diag.String())
+				}
+			} else if code != 1 || out.Len() != 0 || !strings.Contains(diag.String(), "Unknown option") ||
+				strings.Contains(diag.String(), "stacksmith ") || strings.Contains(diag.String(), "private-marker") {
+				t.Errorf("%q: exit %d, stdout %q, stderr %q", cmd, code, out.String(), diag.String())
+			}
+		}
+	}
+}
+
 func TestUsageErrorsKeepOneRelevantNextStep(t *testing.T) {
 	for _, tc := range []struct{ line, want, avoid string }{
 		{"status --bad", "stacksmith status --help", "see --help"},
