@@ -15,6 +15,7 @@ import (
 // the sources again. Inspecting an entry never redirects to another source.
 func (g *guide) browseApps(entries []catalog.Entry, o options) error {
 	query, showList := "", true
+	returnShown := false
 	var opened *catalog.Entry
 	for {
 		filtered := catalog.Filter(entries, query)
@@ -89,6 +90,7 @@ func (g *guide) browseApps(entries []catalog.Entry, o options) error {
 				return catalog.ErrChanged
 			}
 			o, entries, query = next, fresh, answer
+			returnShown = false
 			showList = true
 			if chooseFolder || len(entries) == 0 || query == "*" {
 				query = ""
@@ -100,7 +102,7 @@ func (g *guide) browseApps(entries []catalog.Entry, o options) error {
 			g.diag.warn("Check the selected application ID and catalogue path.")
 			continue
 		}
-		checks, err := g.appInputs(e, index)
+		checks, err := g.appInputs(e, index, &returnShown)
 		switch {
 		case err == nil:
 			if checks {
@@ -120,7 +122,7 @@ func (g *guide) browseApps(entries []catalog.Entry, o options) error {
 }
 
 // appInputs offers optional Linux instructions after a workstation read.
-func (g *guide) appInputs(selected catalog.Entry, index int) (bool, error) {
+func (g *guide) appInputs(selected catalog.Entry, index int, returnShown *bool) (bool, error) {
 	o := options{args: []string{"secrets", "list", selected.ID}, roots: []string{selected.Root}, verbose: g.defaults.verbose}
 	x, _, err := g.run(g.ctx, o)
 	if g.ctx.Err() != nil {
@@ -133,7 +135,11 @@ func (g *guide) appInputs(selected catalog.Entry, index int) (bool, error) {
 	canPrepare := !g.workstation && runtime.GOOS == "linux" && info.FileStatus == catalog.FilesProposed
 	g.p.title(appLabel(selected, index))
 	if !canPrepare && info.FileStatus == catalog.FilesProposed {
-		g.p.existingApp()
+		g.p.text("Keep existing credentials and volumes.")
+		if !*returnShown {
+			g.p.appReturnHelp()
+			*returnShown = true
+		}
 	}
 	g.p.preparation(info, o)
 	if !canPrepare {
@@ -148,8 +154,11 @@ func (g *guide) appInputs(selected catalog.Entry, index int) (bool, error) {
 	}
 	g.p.text("Keep existing credentials and volumes. Check existing files")
 	g.p.command("sudo", installedCLI, "verify", selected.ID, "--catalog", selected.Root)
-	g.p.text("For saved work")
-	g.p.raw("stacksmith resume")
+	if !*returnShown {
+		g.p.text("For saved work")
+		g.p.raw("stacksmith resume")
+		*returnShown = true
+	}
 	yes, err := g.confirm(cli.Question{
 		Review:  cli.Section{Text: []string{"For new apps only. Portainer deploys the app separately."}},
 		Prompt:  "Review file preparation?",

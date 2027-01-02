@@ -257,7 +257,7 @@ func (p printer) catalogue(entries []catalog.Entry, o options, query string) {
 		p.text(appLabel(e, number))
 		if !p.guided && counts[e.ID] > 1 && !remote {
 			p.command("stacksmith", "secrets", "list", e.ID, "--catalog", e.Root)
-		} else if counts[e.ID] > 1 || len(o.roots) > 1 || o.verbose && remote {
+		} else if counts[e.ID] > 1 || len(o.roots) > 1 || o.verbose && remote && !slices.Contains(o.roots, e.Root) {
 			p.raw(e.Root)
 		}
 	}
@@ -267,10 +267,10 @@ func (p printer) catalogue(entries []catalog.Entry, o options, query string) {
 		}
 		return
 	}
-	if len(counts) != len(entries) {
+	if remote {
+		p.remoteInputs(o, entries, len(counts) != len(entries))
+	} else if len(counts) != len(entries) {
 		p.text("For duplicate app IDs, choose one --catalog path.")
-	} else if remote {
-		p.text("For inputs, use secrets list APP with the same host and catalogue.")
 	} else {
 		e := entries[0]
 		label := "See input names without values"
@@ -279,6 +279,37 @@ func (p printer) catalogue(entries []catalog.Entry, o options, query string) {
 		}
 		p.next(label, "stacksmith", "secrets", "list", e.ID, "--catalog", e.Root)
 	}
+}
+
+// Reuse only the operator's own arguments. A remote result may confirm an
+// exact search, but cannot supply an executable argument, path or selector.
+func (p printer) remoteInputs(o options, entries []catalog.Entry, duplicate bool) {
+	if o.all || !o.validHelpSelection() || o.remotePaths() != nil {
+		p.text("Check the host and catalogue before listing inputs.")
+		return
+	}
+	id, label := "APP", "To see inputs, replace APP with a listed ID"
+	if len(o.args) == 3 && o.args[1] == "search" && appID.MatchString(o.args[2]) &&
+		slices.ContainsFunc(entries, func(e catalog.Entry) bool { return e.ID == o.args[2] }) {
+		id, label = o.args[2], "See input names without values"
+	}
+	if duplicate {
+		if len(o.roots) < 2 {
+			p.text("Duplicate app IDs. Check the catalogue on that host.")
+			return
+		}
+		p.text("For a duplicate ID, choose one --catalog path.")
+		if id == "APP" {
+			p.text("Replace APP with a listed ID.")
+		}
+		for _, root := range o.roots {
+			if slices.ContainsFunc(entries, func(e catalog.Entry) bool { return e.Root == root && (id == "APP" || e.ID == id) }) {
+				p.command(o.command("secrets", "list", id, "--catalog", root)...)
+			}
+		}
+		return
+	}
+	p.next(label, withRoots(o.command("secrets", "list", id), o.roots)...)
 }
 
 func (p printer) emptyCatalogue(o options, query string) {
@@ -358,8 +389,15 @@ func (p printer) preparation(x catalog.Preparation, o options) {
 		}
 		switch {
 		case o.host != "" || o.all:
-			p.text("Keep existing credentials and volumes. On that host, use resume for saved work or verify APP for existing files.")
-			p.text("For a new app, preview with prepare APP --plan in the same catalogue.")
+			p.text("Keep existing credentials and volumes. For saved work on the original Linux host")
+			p.raw("stacksmith resume")
+			if !o.all && o.validHelpSelection() && o.remotePaths() == nil && len(o.args) == 3 &&
+				o.args[0] == "secrets" && o.args[1] == "list" && appID.MatchString(o.args[2]) && o.args[2] == x.Entry.ID {
+				p.next("Check existing files", withRoots(o.command("verify", o.args[2]), o.roots)...)
+				if o.verbose {
+					p.next("Preview files for a new app", withRoots(o.command("prepare", o.args[2], "--plan"), o.roots)...)
+				}
+			}
 		case !o.verbose:
 			p.text("Add --verbose for Linux file checks and preparation steps.")
 			p.text("Keep existing credentials and volumes. For saved work on the original Linux host")

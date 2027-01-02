@@ -7,6 +7,7 @@ file preparation and baseline tests may apply a review here.
 
 import json
 import re
+import shlex
 import socket
 import subprocess
 import sys
@@ -125,8 +126,34 @@ os.execv(args[0], args)
             if "--inventory" not in target:
                 self.both("status", *target, codes=(0, 2))
         for args in (("catalog", "list"), ("catalog", "search", "notes"), ("secrets", "list", "notes")):
-            self.both(*args, *single)
-            self.both(*args, "--catalog", MOCK, *single)
+            for roots in ((), ("--catalog", MOCK)):
+                for run in self.both(*args, *roots, *single):
+                    if args[0] == "catalog":
+                        line, = [s for s in run.stdout.splitlines() if "stacksmith secrets list " in s]
+                        app = "notes" if args[1] == "search" else "APP"
+                        self.assertEqual(shlex.split(line)[1:], list(map(str, ("secrets", "list", app, *single, *roots))))
+        other = MOCK / "second"
+        terminal.Walkthrough.catalogue_app(other, "notes", "ALT_USER")
+        terminal.Walkthrough.catalogue_app(other, "queue", "QUEUE_USER", managed=True)
+        roots = ("--catalog", MOCK, "--catalog", other)
+        for run in self.both("catalog", "search", "notes", *roots, *single):
+            commands = [shlex.split(s)[1:] for s in run.stdout.splitlines() if "stacksmith secrets list " in s]
+            self.assertCountEqual(commands, [list(map(str, ("secrets", "list", "notes", "--catalog", root, *single)))
+                                             for root in (MOCK, other)])
+        for run in self.both("secrets", "list", "queue", *roots, *single):
+            self.assertIn("QUEUE_USER", run.stdout)
+            self.assertNotIn("ALT_USER", run.stdout)
+            checks = [shlex.split(s)[1:] for s in run.stdout.splitlines() if "stacksmith verify " in s or "stacksmith prepare " in s]
+            expected = [["verify", "queue"]]
+            if "--verbose" in run.args:
+                expected.append(["prepare", "queue", "--plan"])
+            self.assertEqual(checks, [cmd + list(map(str, (*single, *roots))) for cmd in expected])
+        for flags in ((), ("--verbose",)):
+            check = self.run_human(("verify", "queue", *single, *roots, *flags), codes=(1,), host_report=True)
+            self.assertIn("Application files unverified", check.stdout)
+            self.assertNotIn("prepare ", check.stdout)
+        self.both("prepare", "queue", "--plan", *single, *roots)
+        self.assertFalse((STATE / "services/queue/secrets.env").exists())
         self.both("prepare", "notes", "--catalog", MOCK, "--plan", *single)
         self.both("adopt", "agent", "--plan", *single)
         self.both("adopt", "agent")
@@ -289,6 +316,13 @@ os.execv(args[0], args)
                         continue
                     self.assertIn("Preview only", run.stdout)
                     self.assertEqual(run.stdout.count("apply --plan "), 1)
+                    if args[0] == "uninstall" and args[1] == "all":
+                        self.assertEqual("CLI to remove\n" + str(CLI) in run.stdout, "--verbose" in run.args)
+        services = self.command("uninstall", "services", "--plan")["id"]
+        for run in self.both("work", services):
+            self.assertIn("Host not rechecked.", run.stdout)
+            self.assertIn("No managed services needed removal.", run.stdout)
+            self.assertNotRegex(run.stdout, "Start now|Original plan|apply --plan|work discard|stacksmith resume")
         self.both("uninstall")
         for args in (("join", HOST), ("join", HOST, *config), ("upgrade",), ("update", "server"),
                      ("maintenance", "install"), ("maintenance", "enable"), ("maintenance", "disable"),
@@ -302,6 +336,10 @@ os.execv(args[0], args)
             for command in (args, ("plan", *args), (*args, "--plan")):
                 for run in self.both(*command, codes=(1,)):
                     self.assertNotIn("apply --plan", run.stdout + run.stderr)
+                    if "--reconciled" in command:
+                        self.assertIn("interrupted operation", " ".join(run.stderr.split()))
+                        self.assertIn("sudo stacksmith work --verbose", run.stderr.splitlines())
+                        self.assertNotIn("consumed marker", run.stderr)
         self.both("plan", "update", codes=(1,))
         self.assertFalse(JOURNAL.exists() or (MOCK / "actions").exists())
 

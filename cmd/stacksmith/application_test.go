@@ -388,10 +388,70 @@ func TestRemoteApplicationNamesStayOutOfSuggestedCommands(t *testing.T) {
 	entry := catalog.Entry{ID: "demo", Root: "/remote", Name: "Demo", Access: "private"}
 	p.catalogue([]catalog.Entry{entry}, o, "")
 	p.catalogue([]catalog.Entry{entry, entry}, o, "")
-	o.args = []string{"secrets", "list", "demo"}
+	o.args = []string{"secrets", "list", "requested"}
 	p.preparation(catalog.Preparation{Entry: entry, FileStatus: catalog.FilesProposed, Secrets: []string{"DEMO_KEY"}}, o)
-	if strings.Contains(out.String(), "stacksmith ") || strings.Contains(out.String(), "sudo ") || !strings.Contains(out.String(), "DEMO_KEY") {
+	if !strings.Contains(out.String(), "DEMO_KEY") || !strings.Contains(out.String(), "stacksmith secrets list APP --host lab") {
 		t.Fatal(out.String())
+	}
+	for _, line := range strings.Split(out.String(), "\n") {
+		if strings.HasPrefix(line, "stacksmith ") && (strings.Contains(line, "demo") || strings.Contains(line, "/remote") ||
+			strings.Contains(line, "verify") || strings.Contains(line, "prepare")) || strings.Contains(line, "sudo ") {
+			t.Fatal(line)
+		}
+	}
+}
+
+func TestRemoteAppFollowUpUsesOnlyTheOriginalSelection(t *testing.T) {
+	for _, width := range []int{20, 44, 80} {
+		for _, verbose := range []bool{false, true} {
+			var out bytes.Buffer
+			p := printer{out: &out, width: width, ascii: true}
+			o := options{args: []string{"catalog", "search", "demo"}, host: "lab", inventory: "team hosts.yml", roots: []string{"/apps"}, verbose: verbose}
+			entry := catalog.Entry{ID: "demo", Root: "/apps", Name: "Example"}
+			p.catalogue([]catalog.Entry{entry}, o, "")
+			const scope = " --host lab --inventory 'team hosts.yml'"
+			if !strings.Contains(out.String(), "\nstacksmith secrets list demo"+scope+" --catalog /apps\n") ||
+				strings.Count(out.String(), "/apps") != 1 {
+				t.Fatal(out.String())
+			}
+			out.Reset()
+			o.roots = append(o.roots, "/second")
+			other := entry
+			other.Root = "/second"
+			p.catalogue([]catalog.Entry{entry, other}, o, "")
+			for _, root := range o.roots {
+				if !strings.Contains(out.String(), "\nstacksmith secrets list demo --catalog "+root+scope+"\n") {
+					t.Fatal(out.String())
+				}
+			}
+			out.Reset()
+			other.ID, other.Root = "peer", "/peer"
+			p.catalogue([]catalog.Entry{other}, o, "")
+			if !strings.Contains(out.String(), "stacksmith secrets list APP"+scope+" --catalog /apps --catalog /second\n") ||
+				strings.Contains(out.String(), "secrets list peer") || strings.Contains(out.String(), "--catalog /peer") {
+				t.Fatal(out.String())
+			}
+			out.Reset()
+			o.args = []string{"secrets", "list", "demo"}
+			p.preparation(catalog.Preparation{Entry: entry, FileStatus: catalog.FilesProposed}, o)
+			if !strings.Contains(out.String(), "stacksmith verify demo"+scope+" --catalog /apps --catalog /second\n") ||
+				strings.Contains(out.String(), "stacksmith prepare demo --plan"+scope+" --catalog /apps --catalog /second\n") != verbose ||
+				strings.Contains(out.String(), "sudo ") {
+				t.Fatal(out.String())
+			}
+			for _, bad := range []options{
+				{host: "lab", inventory: "https://private"},
+				{host: "lab", inventory: "team.yml", roots: []string{"/apps/../private"}},
+				{host: "lab\nprivate", inventory: "team.yml"},
+				{all: true, inventory: "team.yml"},
+			} {
+				out.Reset()
+				p.catalogue([]catalog.Entry{entry}, bad, "")
+				if strings.Contains(out.String(), "stacksmith ") || strings.Contains(out.String(), "private") {
+					t.Fatal(out.String())
+				}
+			}
+		}
 	}
 }
 
