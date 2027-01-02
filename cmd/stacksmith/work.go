@@ -46,7 +46,7 @@ func work(ctx context.Context, o options) (any, int, error) {
 		selection = o.args[1]
 	}
 	if selection == "removal" {
-		checks, err := control.RemovalReadiness(ctx)
+		checks, err := control.RemovalReadiness(ctx, !o.asJSON)
 		if err != nil {
 			return nil, 1, err
 		}

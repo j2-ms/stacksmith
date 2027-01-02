@@ -222,12 +222,21 @@ func (p printer) removalBlocker(o options, err error) bool {
 // why someone wants to review service retirement. Leave those choices
 // available, with their own ownership and consumer checks.
 func (g *guide) chooseRemoval(x control.RemovalReport) error {
-	if x.ServicesBlocked {
+	cliOnly := x.LocalChecksPassed && x.Clear()
+	services := !x.ServicesBlocked
+	all := services && !x.AllBlocked
+	reasons := slices.Concat(x.Blockers, x.Unavailable)
+	for _, job := range x.ServiceJobs {
+		if !slices.Contains(reasons, job) {
+			reasons = append(reasons, job)
+		}
+	}
+	if !services && !cliOnly {
 		g.diag.title("Removal blocked on " + x.Host)
 		if x.State == "absent" {
 			g.diag.missingState()
 		}
-		g.diag.blockedWork(slices.Concat(x.Blockers, x.Unavailable), g.defaults.verbose)
+		g.diag.blockedWork(reasons, g.defaults.verbose)
 		return applyFailed
 	}
 	var view bytes.Buffer
@@ -237,37 +246,54 @@ func (g *guide) chooseRemoval(x control.RemovalReport) error {
 		p.missingState()
 		p.raw("")
 	}
-	if !x.LocalChecksPassed || !x.Clear() {
-		p.title("CLI-only removal is blocked")
-		p.removalReasons(slices.Concat(x.Blockers, x.Unavailable), false)
+	if !cliOnly || !services {
+		switch {
+		case !services:
+			p.title("Service removal is blocked")
+		case !all:
+			p.title("CLI removal is blocked")
+		default:
+			p.title("CLI-only removal is blocked")
+		}
+		p.removalReasons(reasons, false)
 		p.raw("")
 	}
 	choices := cli.Section{Title: "What do you want to review on " + x.Host + "?"}
-	if x.LocalChecksPassed && x.Clear() {
+	if cliOnly {
 		choices.Commands = append(choices.Commands, cli.Command{Text: "cli", Description: "Remove just the command. Keep services running."})
 	}
-	choices.Commands = append(choices.Commands,
-		cli.Command{Text: "services", Description: "Stop and remove managed services and schedules. Keep the CLI."},
-		cli.Command{Text: "all", Description: "Remove those services, schedules and the CLI."},
-	)
+	if services {
+		choices.Commands = append(choices.Commands, cli.Command{Text: "services", Description: "Stop and remove managed services and schedules. Keep the CLI."})
+	}
+	if all {
+		choices.Commands = append(choices.Commands, cli.Command{Text: "all", Description: "Remove those services, schedules and the CLI."})
+	}
 	p.sections(choices)
-	p.text("All choices keep settings, credentials, volumes, backups and history.")
-	p.text("For an erasure preview, cancel here and run")
-	p.shell("stacksmith uninstall all --purge --plan")
-	p.title("Type a choice. Enter cancels.")
+	if all {
+		p.text("All choices keep settings, credentials, volumes, backups and history.")
+		p.text("For an erasure preview, cancel here and run")
+		p.shell("stacksmith uninstall all --purge --plan")
+	} else {
+		p.text("Settings, credentials, volumes, backups and history stay here.")
+	}
+	prompt := "Type a choice. Enter cancels."
+	if len(choices.Commands) == 1 {
+		prompt = "Type " + choices.Commands[0].Text + " to review. Enter cancels."
+	}
+	p.title(prompt)
 	for {
 		s, err := g.readDecision(&view)
 		if err != nil || s == "" {
 			return err
 		}
-		switch s {
-		case "cli":
-			if x.LocalChecksPassed && x.Clear() {
-				return g.task([]string{"uninstall", "cli"})
-			}
-			g.diag.warn("Resolve the CLI dependencies above or review service removal first.")
-		case "services", "all":
+		if slices.ContainsFunc(choices.Commands, func(c cli.Command) bool { return c.Text == s }) {
 			return g.task([]string{"uninstall", s})
+		}
+		switch {
+		case len(choices.Commands) == 1:
+			g.diag.warn(prompt)
+		case s == "cli" && !cliOnly:
+			g.diag.warn("Resolve the CLI dependencies above or review service removal first.")
 		default:
 			g.diag.warn("Choose from the list or press Enter to cancel.")
 		}

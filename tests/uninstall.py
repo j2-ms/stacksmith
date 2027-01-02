@@ -857,6 +857,47 @@ class Uninstall(InstalledHost):
                 self.command("uninstall", scope, "--plan", code=1 if blocked or scope == "cli" else 0)
         self.assertFalse((MOCK / "actions").exists())
 
+    def test_picker_respects_each_scheduled_caller(self):
+        self.joined_agent()
+        env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "TERM": "dumb"}
+        job = Path("/etc/cron.d/fixture-choices")
+        job.parent.mkdir(exist_ok=True)
+        self.assertFalse(job.exists())
+        self.addCleanup(job.unlink)
+        cli = "/usr/local/bin/stacksmith status"
+        services = "docker inspect portainer_agent"
+        for caller, allowed in ((cli, "services"), (services, "cli"), (cli + " && " + services, "")):
+            job.write_text("@daily root " + caller + " # " + PRIVATE + "\n")
+            # Scripts get the same CLI-only report, without picker state.
+            check = self.command("work", "removal", code=0 if allowed == "cli" else 2)
+            self.assertEqual(check["localChecksPassed"], allowed == "cli")
+            self.assertTrue({"allBlocked", "servicesBlocked", "serviceJobs"}.isdisjoint(check))
+            before = set(PLANS.iterdir())
+            for flags in ([], ["--verbose"]):
+                for width in (20, 44, 80):
+                    with Terminal([CLI, "uninstall", *flags], env, width) as term:
+                        if allowed:
+                            display = term.question()
+                            self.assertIn("Type " + allowed + " to review.", display)
+                            self.assertEqual("Remove just the command" in display, allowed == "cli")
+                            self.assertEqual("Keep the CLI." in display, allowed == "services")
+                            term.send("all\n")
+                            term.question()
+                            term.send("\n")
+                        term.finish(0 if allowed else 1)
+                        text = " ".join((term.transcript[term.stdout] + term.transcript[term.stderr]).decode().split())
+                        self.assertEqual(text.count("A local cron job references Stacksmith"), 1)
+                        self.assertNotRegex(text, r"--purge|Remove those services|apply --plan|docker inspect")
+                        if not allowed:
+                            self.assertNotIn("> ", text)
+                        term.record("scheduled caller, removal choices " + (allowed or "none")
+                                    + (" verbose" if flags else ""), PRIVATE)
+            self.assertEqual(set(PLANS.iterdir()), before)
+            for scope in ("cli", "services", "all"):
+                self.command("uninstall", scope, "--plan", code=0 if scope == allowed else 1)
+            self.command(*PURGE, code=1)
+        self.assertFalse((MOCK / "actions").exists())
+
     def test_ordinary_removal_and_return(self):
         self.assertTrue(self.command("uninstall")["localChecksPassed"])
         self.assertFalse(STATE.exists())

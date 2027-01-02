@@ -641,7 +641,7 @@ func dispatch(ctx context.Context, o options) (any, int, error) {
 			return nil, 1, errors.New("Name the configured Portainer Server or run join in a private Linux terminal.")
 		}
 		if cmd == "uninstall" && target == "" {
-			return work(ctx, options{args: []string{"work", "removal"}})
+			return work(ctx, options{args: []string{"work", "removal"}, asJSON: o.asJSON})
 		}
 		if o.purge {
 			target = "purge"

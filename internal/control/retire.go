@@ -59,11 +59,15 @@ type RemovalReport struct {
 	cliupdate.RemovalChecks
 	LocalChecksPassed bool     `json:"localChecksPassed"`
 	ExternalReview    []string `json:"externalReview"`
+
+	// Navigation only. The public report checks CLI-only removal.
+	AllBlocked  bool     `json:"-"`
+	ServiceJobs []string `json:"-"`
 }
 
 // RemovalReadiness is a snapshot. No operation lock, plan or journal is
 // created. Preview and apply must always recheck under the host lock.
-func RemovalReadiness(ctx context.Context) (RemovalReport, error) {
+func RemovalReadiness(ctx context.Context, human bool) (RemovalReport, error) {
 	var report RemovalReport
 	host, err := localOperator()
 	if err != nil {
@@ -103,6 +107,15 @@ func RemovalReadiness(ctx context.Context) (RemovalReport, error) {
 		report.Unavailable = append(report.Unavailable, "machine identity unavailable. Check /etc/machine-id")
 	}
 	report.LocalChecksPassed = report.Clear()
+	// The filter and observer can be retired with their owner. Independent
+	// jobs can instead require the CLI, services or both. Use the same
+	// scope checks as retirement, without reading job contents into the UI.
+	if human && !report.ServicesBlocked && !cliupdate.CheckJobs(true, true).Clear() {
+		report.AllBlocked = true
+		jobs := cliupdate.CheckJobs(false, true)
+		report.ServicesBlocked = !jobs.Clear()
+		report.ServiceJobs = slices.Concat(jobs.Blockers, jobs.Unavailable)
+	}
 	return report, ctx.Err()
 }
 

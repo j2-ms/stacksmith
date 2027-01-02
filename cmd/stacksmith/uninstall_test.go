@@ -154,6 +154,39 @@ func TestServiceChoiceRemainsWhenTheFilterNeedsTheCLI(t *testing.T) {
 	}
 }
 
+func TestRemovalPickerKeepsOnlyChoicesUnaffectedByLocalJobs(t *testing.T) {
+	const job = "A local cron job references Stacksmith. Hand it off before removal"
+	for _, want := range []string{"cli", "services", "neither"} {
+		for _, verbose := range []bool{false, true} {
+			for _, width := range []int{20, 44, 80} {
+				x := control.RemovalReport{Host: "cedar", State: "present", LocalChecksPassed: want == "cli", AllBlocked: true}
+				if want != "cli" {
+					x.Blockers = []string{job}
+				}
+				if want != "services" {
+					x.ServicesBlocked, x.ServiceJobs = true, []string{job}
+				}
+				var answers []freshAnswer
+				if want != "neither" {
+					answers = []freshAnswer{{"Type " + want, "all\n"}, {"Warning:", "\n"}}
+				}
+				var out bytes.Buffer
+				g := simulatedTask(t, &out, "", answers...)
+				g.p.width, g.diag.width, g.defaults.verbose = width, width, verbose
+				err := g.chooseRemoval(x)
+				text := strings.Join(strings.Fields(out.String()), " ")
+				if (err == applyFailed) != (want == "neither") || (err != nil && err != applyFailed) ||
+					strings.Count(text, job) != 1 || (want != "neither" && strings.Count(text, "Type "+want+" to review") != 2) ||
+					strings.Contains(text, "Remove just the command") != (want == "cli") ||
+					strings.Contains(text, "Keep the CLI.") != (want == "services") || strings.Contains(text, "--purge") ||
+					strings.Contains(text, "Remove those services") || strings.Contains(text, "apply --plan") {
+					t.Fatal(want, verbose, width, err, text)
+				}
+			}
+		}
+	}
+}
+
 func TestRemovalGroupsOnlyMatchingUnitHandoffs(t *testing.T) {
 	const socket = "filter socket present. Hand off Traefik discovery before CLI removal"
 	const handoff = " present. Hand off its consumers and retire the unit separately"
