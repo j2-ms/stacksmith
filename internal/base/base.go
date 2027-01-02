@@ -61,6 +61,7 @@ var hostname = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]
 var email = regexp.MustCompile(`^[a-zA-Z0-9+_.-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,63}$`)
 var token = regexp.MustCompile(`^[A-Za-z0-9_-]{32,256}$`)
 var version = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+$`)
+var ErrAgentSettings = errors.New("Check the Agent settings. Use server and optional forwardAgent. For local routing, set routing to true and supply an ACME email.")
 
 func parse(b []byte, mode string) (Config, error) {
 	var cfg Config
@@ -71,7 +72,7 @@ func parse(b []byte, mode string) (Config, error) {
 	}
 	if mode == "join" {
 		if cfg.AdminAccess != "" || len(cfg.AdminIPs) != 0 || cfg.AccessHost != "" || len(cfg.Devices) != 0 || len(cfg.AgentIPs) != 0 || cfg.Routing != (cfg.Email != "") || cfg.Routing && !ValidEmail(cfg.Email) {
-			return cfg, errors.New("Check the Agent settings. Use server and optional forwardAgent. For local routing, set routing to true and supply an ACME email.")
+			return cfg, ErrAgentSettings
 		}
 		return cfg, nil
 	}

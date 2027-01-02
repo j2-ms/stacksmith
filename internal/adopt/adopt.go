@@ -19,6 +19,8 @@ const dir = state.Home + "/baseline"
 
 var components = []string{"portainer", "agent", "traefik", "maintenance", "applications"}
 
+var ErrNoComponent = errors.New("No matching components found. Check this host's inventory before recording a baseline.")
+
 type Baseline struct {
 	Host        string                 `json:"host"`
 	Component   string                 `json:"component"`
@@ -153,7 +155,7 @@ func prepare(s discovery.Snapshot, target string, lookup func(string) (Baseline,
 		c.Impact.Changes = append(c.Impact.Changes, "Record "+k+" baseline")
 	}
 	if len(added) == 0 && len(matched) == 0 {
-		return c, errors.New("No matching components found. Check this host's inventory before recording a baseline.")
+		return c, ErrNoComponent
 	}
 	// Group the decision separately from the comparisons. Keep one entry
 	// per component in the saved impact and the full review.

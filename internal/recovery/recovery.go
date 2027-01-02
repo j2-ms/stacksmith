@@ -37,6 +37,8 @@ var (
 	version = regexp.MustCompile(`^[A-Za-z0-9][0-9A-Za-z._+-]{0,79}$`)
 )
 
+var ErrNoReceipt = errors.New("No local backup receipt found. Check the app and host. On a replacement host use recover APP@SNAPSHOT with the full Snapshot field from the independent receipt.")
+
 type settings struct {
 	Repository string `json:"repository"`
 	Server     string `json:"server,omitempty"`
@@ -286,7 +288,7 @@ func describe(ctx context.Context, s discovery.Snapshot, action, target string, 
 		if !explicit {
 			r, err := pendingReceipt(name)
 			if errors.Is(err, os.ErrNotExist) {
-				return Change{}, errors.New("No local backup receipt found. Check the app and host. On a replacement host use recover APP@SNAPSHOT with the full Snapshot field from the independent receipt.")
+				return Change{}, ErrNoReceipt
 			}
 			if err != nil {
 				return Change{}, err

@@ -62,6 +62,7 @@ func planDisable(ctx context.Context, s discovery.Snapshot) (Change, error) {
 
 func disableImpact(s discovery.Snapshot, owner installation) plan.Impact {
 	m := s.Maintenance
+	paused := m.Disabled()
 	job := string(owner) + " " + discovery.TimerName
 	i := plan.Impact{
 		Changes: []string{}, Restarts: []string{}, Downtime: "none from pausing the timer",
@@ -69,51 +70,72 @@ func disableImpact(s discovery.Snapshot, owner installation) plan.Impact {
 		Verification: []string{"confirm " + job + " is inactive, disabled at boot and has no next run"},
 		Recovery:     "Check status and resolve outstanding recovery before resuming. A missed run may start immediately. ",
 	}
-	if m.Disabled() {
+	if paused {
 		i.Preserves = append(i.Preserves, job+" is already disabled. Apply only verifies it")
 	} else {
 		i.Changes = append(i.Changes, "Stop and disable only "+job+" (now "+m.TimerState+", "+m.TimerFileState+" at boot)")
 	}
-	// Include every exception, even when the timer is already off.
-	warnings := len(i.Preserves)
+	// Include every exception, even when the timer is already off. Keep the
+	// original wording in the saved impact used for approval.
+	var warnings []string
 	if m.ServiceRunning() {
-		i.Preserves = append(i.Preserves, "The service is "+m.ServiceState+". An in-flight update can still change workloads")
+		serviceState := "The service is " + m.ServiceState + ". "
+		i.Preserves = append(i.Preserves, serviceState+"An in-flight update can still change workloads")
+		warnings = append(warnings, serviceState+"The update can still change workloads.")
 	}
 	if m.ServiceResult != "" && m.ServiceResult != "success" {
 		i.Preserves = append(i.Preserves, "Last service failure retained. Review its journal")
+		warnings = append(warnings, "The last run failed. Review the service journal.")
 	}
 	if len(m.Pending) > 0 {
-		i.Preserves = append(i.Preserves, "Pending recovery remains for "+strings.Join(m.Pending, ", "))
+		services := strings.Join(m.Pending, ", ")
+		i.Preserves = append(i.Preserves, "Pending recovery remains for "+services)
+		warnings = append(warnings, "Recovery pending for "+services+". Keep the journal and rollback containers.")
 	}
 	if slices.Contains(s.Issues, "maintenance.journal-unreadable") {
 		i.Preserves = append(i.Preserves, "Maintenance journal unreadable. Recovery status remains unknown")
+		warnings = append(warnings, "Cannot read the maintenance journal. Recovery status remains unknown.")
 	}
 	if owner == legacyJob {
 		i.Recovery += "Only the legacy owner should resume the timer after separate approval."
 	} else {
 		i.Recovery += "Review a separate maintenance enable plan."
 	}
-	if m.Disabled() {
-		review := []string{"No next run. The timer stays off at boot."}
-		review = append(review, i.Preserves[warnings:]...)
+	review := []string{"No next run. The timer stays off at boot."}
+	if !paused {
+		ownerName := "Stacksmith timer"
 		if owner == legacyJob {
-			review = append(review, "Only the legacy owner should resume this timer.")
+			ownerName = "Legacy timer"
 		}
-		if len(i.Preserves) > warnings {
-			review = append(review, "Resolve outstanding recovery first. A missed run may start immediately when you resume.")
+		review = []string{ownerName + ": " + discovery.TimerName}
+		switch {
+		case !m.Enabled:
+			review = append(review, "Stop the active timer. It is already disabled at boot.")
+		case !m.Active:
+			review = append(review, "Disable the timer at boot. It is already inactive.")
+		default:
+			review = append(review, "Stop the active timer. Disable it at boot.")
 		}
-		return i.WithResult(review...)
+		scope := "No other schedules change."
+		if !m.ServiceRunning() {
+			scope = "Any update in progress can finish. " + scope
+		}
+		review = append(review, scope)
 	}
-	scope := "No other schedules change."
-	if !m.ServiceRunning() {
-		scope = "The service keeps running if active. " + scope
-	}
-	review := []string{i.Changes[0], scope}
-	review = append(review, i.Preserves[warnings:]...)
+	review = append(review, warnings...)
 	if owner == legacyJob {
 		review = append(review, "Only the legacy owner should resume this timer.")
 	}
-	return i.WithReview(append(review, "A missed run may start immediately when you resume.")...)
+	const missed = "Resuming can start a missed run immediately."
+	if paused {
+		if len(warnings) > 0 {
+			review = append(review, "Resolve outstanding recovery first. "+missed)
+		}
+		return i.WithResultChecks(review, []string{"Verified the timer owner, systemd settings and boot link."})
+	}
+	return i.WithReviewChecks(append(review, missed), []string{
+		"Recheck the systemd files and confirm no boot link or next run remains.",
+	})
 }
 
 func disableArgs(m discovery.Maintenance) []string {

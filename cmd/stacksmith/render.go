@@ -200,7 +200,7 @@ func (p printer) prerequisites(err error, verbose bool) bool {
 }
 
 func (p printer) failure(o options, err error) {
-	if p.filterProblem(err) || p.prerequisites(err, o.verbose) {
+	if p.filterProblem(err) || p.localBlocker(o, err) || p.prerequisites(err, o.verbose) {
 		return
 	}
 	args := o.args
@@ -265,6 +265,10 @@ func (p printer) failure(o options, err error) {
 		return
 	case releaseOption && topic != "update cli" && topic != "update":
 		p.text("Only update cli accepts --tag, --commit or --candidate.")
+		return
+	case errors.Is(err, cliupdate.ErrCandidateSyntax):
+		p.text("Name one published prerelease without --tag or --commit.")
+		p.raw("stacksmith update cli --candidate vX.Y.Z --plan")
 		return
 	case errors.Is(err, cliupdate.ErrReleaseSyntax):
 		tag := "vX.Y.Z"
@@ -352,12 +356,6 @@ func (p printer) failure(o options, err error) {
 		}
 		return
 	}
-	if errors.Is(err, recovery.ErrBackupRequired) && o.host == "" && !o.all &&
-		(topic == "upgrade" || topic == "update server" || topic == "maintenance update-server") {
-		p.text(explanation(err.Error()))
-		p.next("Preview a separate encrypted backup", "sudo", installedCLI, "backup", "portainer", "--plan")
-		return
-	}
 	if message, ok := strings.CutSuffix(err.Error(), " "+recovery.ProvisionGuide); ok {
 		p.detail(message)
 		p.raw(recovery.ProvisionGuide)
@@ -370,14 +368,19 @@ func (p printer) failure(o options, err error) {
 	// copyable command below can keep the selected executable and scope.
 	message := strings.TrimSuffix(err.Error(), "; see --help")
 	message = strings.TrimSuffix(message, " See stacksmith plan --help.")
-	if topic == "uninstall" || strings.HasPrefix(topic, "uninstall ") {
+	removing := topic == "uninstall" || strings.HasPrefix(topic, "uninstall ")
+	if removing || clean(message) == message && (strings.Contains(message, "/etc/stacksmith") ||
+		strings.Contains(message, "/usr/local/bin") || strings.Contains(message, "/usr/bin/python3") ||
+		strings.Contains(message, "/var/lib/stacksmith") || strings.Contains(message, "/srv/iron-proxy")) {
 		p.detail(explanation(message))
+	} else {
+		p.text(explanation(message))
+	}
+	if removing {
 		if _, blocked := errors.AsType[progress.Failure](err); blocked {
 			p.next("Check removal without saving a plan", "sudo", installedCLI, "work", "removal")
 			return
 		}
-	} else {
-		p.text(explanation(message))
 	}
 	switch {
 	case !known || len(o.args) == 0:
@@ -417,10 +420,14 @@ func reviewLiteral(word string) (string, bool) {
 	}
 	if strings.HasPrefix(word, "/") {
 		switch value {
-		case "/var/lib/stacksmith-maintenance", "/etc/stacksmith-maintenance.json", "/srv/iron-proxy", "/usr/local/bin":
+		case "/var/lib/stacksmith-maintenance", "/etc/stacksmith-maintenance.json", "/srv/iron-proxy",
+			"/usr/local/bin", "/usr/local/bin/stacksmith", "/usr/local/bin/stacksmith-recover", "/usr/bin/python3",
+			"/etc/stacksmith", "/etc/stacksmith/bootstrap.yml", "/etc/stacksmith/agent-secret", "/etc/stacksmith/cloudflare-token",
+			"/etc/stacksmith/status-url", "/etc/stacksmith/core", "/etc/stacksmith/rollout.json", "/etc/stacksmith/rollout-key":
 			return value, true
 		}
-		if strings.HasPrefix(value, "/etc/stacksmith/recovery/") && strings.HasSuffix(value, ".json") {
+		if strings.HasPrefix(value, "/etc/stacksmith/recovery/") &&
+			(strings.HasSuffix(value, ".json") || strings.HasSuffix(value, ".api-key") || strings.HasSuffix(value, ".password")) {
 			return value, true
 		}
 		return word, true
@@ -615,9 +622,6 @@ func (p printer) reviewChecks(x plan.Plan) {
 		}
 	case r.Action == "prepare":
 		p.text("Checked the app descriptor, Compose file and input template.")
-	case r.PausesMaintenance() && len(x.Impact.Result()) != 0:
-		p.heading("Checks")
-		p.text("Verified the timer owner, systemd settings and boot link.")
 	case r.Action == "uninstall":
 		p.text("Checked local dependencies and saved work.")
 		if r.Target == "all" || r.Target == "purge" {

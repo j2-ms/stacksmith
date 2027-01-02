@@ -379,8 +379,6 @@ func (p printer) maintenance(s discovery.Snapshot, o options) {
 	}
 	if m.PortainerAutoUpdate {
 		p.warn("Automatic Server updates can run without a backup. Verify an independent backup first.")
-	} else if o.verbose && m.ConfigKnown {
-		p.text("Automatic Server updates are off.")
 	}
 	value := func(state string) string {
 		if state == "" {
@@ -409,18 +407,33 @@ func (p printer) maintenance(s discovery.Snapshot, o options) {
 			p.warn("Next run" + p.sep() + "unknown")
 		}
 	}
-	if m.Schedule != "" {
-		p.text("Configured schedule" + p.sep() + m.Schedule)
-		if m.RandomDelay != "" && m.RandomDelay != "0" {
-			p.text("Random delay up to " + m.RandomDelay)
+	if calendar := m.Schedule; calendar != "" {
+		// Translate only an exact daily UTC rule. A custom calendar can have
+		// several rules, and none of them establishes an actual next run.
+		const daily = "*-*-* 15:04:05 UTC"
+		if t, err := time.Parse(daily, calendar); err == nil && t.Format(daily) == calendar {
+			calendar = "daily at " + strings.TrimSuffix(t.Format("15:04:05"), ":00") + " UTC"
+		}
+		p.text("Configured schedule" + p.sep() + calendar)
+		if delay := m.RandomDelay; delay != "" && delay != "0" {
+			if minutes, ok := strings.CutSuffix(delay, "min"); ok && minutes != "" && strings.Trim(minutes, "0123456789") == "" {
+				delay = minutes + " minute"
+				if minutes != "1" {
+					delay += "s"
+				}
+			}
+			p.text("Random delay up to " + delay)
 		}
 	}
 	p.text("Maintenance service now" + p.sep() + value(m.ServiceState))
 	if m.ServiceRunning() {
-		p.warn("A running update can continue while the timer is off.")
+		p.warn("A running update can continue after a pause.")
 	}
 	if m.ServiceResult == "" || m.ServiceResult == "success" {
 		p.text("Last maintenance service result" + p.sep() + value(m.ServiceResult))
+	}
+	if o.verbose && m.ConfigKnown && !m.PortainerAutoUpdate {
+		p.text("Automatic Server updates are off.")
 	}
 	if m.Disabled() && !slices.Contains(s.Issues, "maintenance.partial") {
 		p.text("The updater stays installed.")

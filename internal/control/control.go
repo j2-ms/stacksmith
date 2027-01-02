@@ -30,6 +30,12 @@ import (
 const plans = state.Home + "/plans"
 const ServiceBase = catalog.ServiceBase
 
+var (
+	ErrUsedReview       = errors.New("plan already consumed or cannot confirm its availability. Check the host and operation journal. Do not replay")
+	ErrJournalReview    = errors.New("plan already recorded in the journal without its marker. Check the host and operation history. Do not replay")
+	ErrUnreadableReview = errors.New("Cannot read the saved plan. Check private state and the operation journal on this host.")
+)
+
 type operation struct {
 	impact plan.Impact
 	inputs any
@@ -604,10 +610,10 @@ func revalidate(ctx context.Context, id, version string) (plan.Plan, operation, 
 	b, e := state.Read(plans + "/" + id + ".json")
 	var p plan.Plan
 	if e != nil || json.Unmarshal(b, &p) != nil {
-		return p, operation{}, errors.New("Cannot read the saved plan. Check private state and the operation journal on this host.")
+		return p, operation{}, ErrUnreadableReview
 	}
 	if _, e = os.Lstat(plans + "/" + id + ".used"); !errors.Is(e, os.ErrNotExist) {
-		return p, operation{}, errors.New("plan already consumed or cannot confirm its availability. Check the host and operation journal. Do not replay")
+		return p, operation{}, ErrUsedReview
 	}
 	// A missing marker never erases evidence of an earlier attempt.
 	journal, _, err := loadJournal(ctx, "")
@@ -615,7 +621,7 @@ func revalidate(ctx context.Context, id, version string) (plan.Plan, operation, 
 		return p, operation{}, err
 	}
 	if _, used := journal[id]; used {
-		return p, operation{}, errors.New("plan already recorded in the journal without its marker. Check the host and operation history. Do not replay")
+		return p, operation{}, ErrJournalReview
 	}
 	if _, e = os.Lstat(discarded(id)); !errors.Is(e, os.ErrNotExist) {
 		return p, operation{}, errors.New("This review was discarded or its status cannot be confirmed. Check work on the original host.")

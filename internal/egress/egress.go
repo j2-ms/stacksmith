@@ -33,6 +33,10 @@ const fileMode = 0440
 const network = "stacksmith_iron_clients"
 const container = "stacksmith_iron_proxy"
 
+var ErrAccountMissing = errors.New("create the dedicated stacksmith-iron system user and matching private group first")
+
+var ErrAccountMismatch = errors.New("expected a non-root stacksmith-iron user with matching private group")
+
 //go:embed policy.yaml
 var initialPolicy []byte
 
@@ -70,13 +74,13 @@ func (c Change) FollowUp() FollowUp {
 func identity() (int, int, error) {
 	u, e := user.Lookup(account)
 	if e != nil {
-		return 0, 0, errors.New("create the dedicated stacksmith-iron system user and matching private group first")
+		return 0, 0, ErrAccountMissing
 	}
 	uid, e1 := strconv.Atoi(u.Uid)
 	gid, e2 := strconv.Atoi(u.Gid)
 	group, e3 := user.LookupGroup(account)
 	if e1 != nil || e2 != nil || e3 != nil || group.Gid != u.Gid || uid <= 0 || gid <= 0 {
-		return 0, 0, errors.New("expected a non-root stacksmith-iron user with matching private group")
+		return 0, 0, ErrAccountMismatch
 	}
 	return uid, gid, nil
 }

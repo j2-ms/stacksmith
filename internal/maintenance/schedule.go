@@ -8,6 +8,10 @@ import (
 	"github.com/j2-ms/stacksmith/internal/discovery"
 )
 
+// ErrNoTimer means the inspection did not identify an installed timer.
+// A partial inspection cannot rule one out.
+var ErrNoTimer = errors.New("No installed maintenance timer identified. Check status and any incomplete evidence.")
+
 // LegacyTimer identifies a known legacy script for read-only guidance.
 // Planning verifies the script, settings and units independently.
 func LegacyTimer(m discovery.Maintenance) bool {
@@ -22,7 +26,7 @@ func pauseState(s discovery.Snapshot) error {
 	m := s.Maintenance
 	switch {
 	case !m.Installed:
-		return errors.New("No installed maintenance timer identified. Check status and any incomplete evidence.")
+		return ErrNoTimer
 	case m.TimerFileState == "enabled-runtime":
 		return errors.New("The timer is enabled only until reboot. Ask the owner to check its runtime link and schedule in systemd.")
 	case m.TimerState == "failed":

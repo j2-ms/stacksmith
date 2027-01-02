@@ -20,11 +20,13 @@ import (
 	"github.com/j2-ms/stacksmith/internal/state"
 )
 
+var ErrNoManagedRole = errors.New("Check Docker and identify the Stacksmith Server or Agent on this host.")
+
 // Selection is based on both protected files and the running installation.
 // A discovered image or a managed label alone never grants authority.
 func managedServices(s discovery.Snapshot, routing bool) ([]upgradeService, error) {
 	if s.OS != "linux" || !s.Docker || s.Role != "server" && s.Role != "agent" && s.Role != "combined" {
-		return nil, errors.New("Check Docker and identify the Stacksmith Server or Agent on this host.")
+		return nil, ErrNoManagedRole
 	}
 	m := s.Maintenance
 	switch {

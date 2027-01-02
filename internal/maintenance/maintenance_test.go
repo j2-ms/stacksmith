@@ -83,6 +83,25 @@ func TestTargets(t *testing.T) {
 			if len(c.Impact.Review()) == 0 || len(c.Impact.Result()) > 0 {
 				t.Fatalf("missing decision for %s %s", role, target)
 			}
+			checks := strings.Join(c.Impact.ReviewChecks(), " ")
+			if strings.Count(checks, "Server version over HTTPS") != 1 ||
+				strings.Contains(checks, "Compose") != (role != "agent") ||
+				strings.Contains(checks, "Agent's health and version") != (role != "server") ||
+				strings.Contains(checks, "timer activity and the boot setting") != (target == "enable") ||
+				strings.Contains(checks, " or agent health") {
+				t.Fatalf("%s %s checks: %s", role, target, checks)
+			}
+			if c.Impact.Verification[0] != "validate Compose ownership and HTTPS status or agent health" {
+				t.Fatal("the saved verification record changed", c.Impact.Verification)
+			}
+			review := strings.Join(c.Impact.Review(), " ")
+			if strings.Contains(review, "Restart Traefik only if") != (target != "install" && role != "agent") ||
+				strings.Contains(review, "No downgrades") != (target != "install" && role != "server") ||
+				strings.Contains(review, "enable it at boot") != (target == "enable") ||
+				strings.Contains(review, "missed run") != (target == "enable") ||
+				strings.Contains(review, "rollback") != (target != "install") {
+				t.Fatalf("%s %s review: %s", role, target, review)
+			}
 			if target == "install" && len(c.Impact.Restarts) > 0 {
 				t.Fatal("installation restarted services")
 			}
@@ -119,6 +138,10 @@ func TestPreserveExistingJobs(t *testing.T) {
 	if err != nil || c.ServerImage != "" {
 		t.Fatal("ordinary update must leave legacy server alone", err)
 	}
+	if review := strings.Join(c.Impact.Review(), " "); !strings.Contains(review, "Scheduling stays unchanged") ||
+		!strings.Contains(review, "legacy updater can still update the Server without a backup") {
+		t.Fatal("manual run hid the independent legacy policy", review)
+	}
 	s.Maintenance.ScriptSHA256 = "unknown"
 	if _, err := prepare(s, "update", cfg, nil); err == nil {
 		t.Fatal("unrecognized update job accepted")
@@ -127,6 +150,25 @@ func TestPreserveExistingJobs(t *testing.T) {
 	s.Maintenance.Pending = []string{"portainer"}
 	if _, err := prepare(s, "update", cfg, nil); err == nil {
 		t.Fatal("unresolved transaction accepted")
+	}
+}
+
+func TestServerUpdateRequiresALocalServerBeforeBackupChecks(t *testing.T) {
+	for _, role := range []string{"agent", "server", "combined"} {
+		s, cfg := example(t, role, true)
+		for i := range s.Containers {
+			if s.Containers[i].Kind == "portainer" {
+				s.Containers[i].ImageID = ""
+			}
+		}
+		_, err := prepare(s, "update-server", cfg, func(string) (recovery.VerifiedBackup, error) {
+			t.Fatal("attempted backup verification without a confirmed Server image")
+			return recovery.VerifiedBackup{}, nil
+		})
+		if err == nil || err.Error() != "Cannot confirm the Portainer Server image and Compose project. Check the running service." ||
+			errors.Is(err, ErrAgentOnlyServerUpdate) != (role == "agent") {
+			t.Fatal(role, err)
+		}
 	}
 }
 
@@ -157,6 +199,10 @@ func TestServerBackupGate(t *testing.T) {
 	})
 	if err != nil || !c.Impact.BackupRequired || c.Receipt != proof.Digest || c.backupExpires != proof.Expires || len(c.Impact.Restarts) != 1 || c.Impact.Restarts[0] != "stacksmith_portainer" {
 		t.Fatal(c, err)
+	}
+	if checks := strings.Join(c.Impact.ReviewChecks(), " "); !strings.Contains(checks, "matches the backup before replacement") ||
+		!strings.Contains(checks, "HTTPS after startup") || strings.Contains(checks, "Traefik") || strings.Contains(checks, "Agent") {
+		t.Fatal("Server replacement checks", checks)
 	}
 	old := c
 	old.backupExpires = time.Time{}
@@ -197,6 +243,10 @@ func TestPinnedAgentRollout(t *testing.T) {
 		if !strings.Contains(strings.Join(c.Impact.Review(), " "), fact) {
 			t.Fatal("missing Agent decision", fact, c.Impact.Review())
 		}
+	}
+	if checks := strings.Join(c.Impact.ReviewChecks(), " "); strings.Contains(checks, "Compose") ||
+		!strings.Contains(checks, "Agent's health and version") || !strings.Contains(checks, "connection in Portainer") {
+		t.Fatal("standalone Agent checks", checks)
 	}
 	if _, err = prepare(s, "agent-vlatest", cfg, nil); err == nil {
 		t.Fatal("unpinned agent accepted")

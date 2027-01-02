@@ -18,6 +18,10 @@ import (
 	"github.com/j2-ms/stacksmith/internal/state"
 )
 
+var ErrPython = errors.New("maintenance needs /usr/bin/python3 version 3.10 or newer")
+
+var ErrUpdaterFiles = errors.New("expected a protected legacy or Core installation")
+
 func checkedFile(path string) error {
 	if err := state.CheckPath(filepath.Dir(path), false); err != nil {
 		return err
@@ -134,7 +138,7 @@ func planChange(ctx context.Context, s discovery.Snapshot, target string, phase 
 		return planDisable(ctx, s)
 	}
 	if _, err := command(ctx, nil, "python3", "-I", "-B", "-c", "import sys; sys.exit(sys.version_info < (3, 10))"); err != nil {
-		return Change{}, errors.New("maintenance needs /usr/bin/python3 version 3.10 or newer")
+		return Change{}, ErrPython
 	}
 	var cfg []byte
 	var history string
@@ -163,7 +167,7 @@ func planChange(ctx context.Context, s discovery.Snapshot, target string, phase 
 		}
 	} else {
 		if checkedFile(configPath) != nil || checkedFile(scriptPath) != nil {
-			return Change{}, errors.New("expected a protected legacy or Core installation")
+			return Change{}, ErrUpdaterFiles
 		}
 		if target == "enable" {
 			if err := verifyUnits(ctx, coreJob, nil); err != nil {

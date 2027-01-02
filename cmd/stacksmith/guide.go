@@ -311,6 +311,11 @@ func (g *guide) perform(o options) error {
 		}
 		// A failed sync or audit may follow a successful commit. Stop here,
 		// including when the old executable may already have been replaced.
+		if _, attempted := errors.AsType[*control.ApplyError](err); !attempted && g.backup != nil && g.backup.verified && errors.Is(err, recovery.ErrBackupRequired) {
+			g.diag.warn("Upgrade stopped. The Server check could not use the backup just verified. Check its receipt and the host before continuing.")
+			g.diag.checkOutcome(control.Receipt{}, g.backup.id)
+			return applyFailed
+		}
 		if o.id != "" {
 			if errors.Is(err, base.ErrDevicesChanged) {
 				// A guided decision can offer a correction before dispatch.

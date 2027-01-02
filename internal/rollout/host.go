@@ -25,6 +25,10 @@ const (
 	settingsPath = "/etc/stacksmith/rollout.json"
 )
 
+var ErrSettings = errors.New("expected a private root-owned /etc/stacksmith/rollout.json")
+
+var ErrToken = errors.New("expected a single private Portainer token in /etc/stacksmith/rollout-key")
+
 type management struct {
 	origin, key string
 	client      *http.Client
@@ -164,7 +168,7 @@ func run(ctx context.Context, inv fleet.Inventory, target string, read func(stri
 	}
 	data, err := read(settingsPath)
 	if err != nil {
-		err = errors.New("expected a private root-owned /etc/stacksmith/rollout.json")
+		err = ErrSettings
 	} else {
 		c.config, err = readSettings(data)
 	}
@@ -184,7 +188,7 @@ func run(ctx context.Context, inv fleet.Inventory, target string, read func(stri
 	key, err := read("/etc/stacksmith/rollout-key")
 	token := strings.TrimSpace(string(key))
 	if err != nil || token == "" || len(token) > 4096 || strings.ContainsAny(token, " \t\r\n") {
-		return p, errors.New("expected a single private Portainer token in /etc/stacksmith/rollout-key")
+		return p, ErrToken
 	}
 	transport := &http.Transport{DisableKeepAlives: true, MaxResponseHeaderBytes: 64 << 10}
 	m := management{origin: c.config.Server, key: token, client: &http.Client{Timeout: 15 * time.Second, Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}

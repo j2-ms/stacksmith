@@ -718,7 +718,8 @@ func (g *guide) recheckPlan(item control.WorkItem) error {
 			return applyFailed
 		}
 		g.diag.warn("Cannot resume this plan. No change started.")
-		if g.diag.prerequisites(err, g.defaults.verbose) {
+		o := options{args: []string{item.Action, item.Target}, config: item.Config, verbose: g.defaults.verbose}
+		if g.diag.localBlocker(o, err) || g.diag.prerequisites(err, g.defaults.verbose) {
 			return applyFailed
 		}
 		g.diag.detail(err.Error())

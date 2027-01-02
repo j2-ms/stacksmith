@@ -1,0 +1,91 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/j2-ms/stacksmith/internal/adopt"
+	"github.com/j2-ms/stacksmith/internal/base"
+	"github.com/j2-ms/stacksmith/internal/control"
+	"github.com/j2-ms/stacksmith/internal/discovery"
+	"github.com/j2-ms/stacksmith/internal/egress"
+	"github.com/j2-ms/stacksmith/internal/maintenance"
+	"github.com/j2-ms/stacksmith/internal/plan"
+	"github.com/j2-ms/stacksmith/internal/recovery"
+	"github.com/j2-ms/stacksmith/internal/rollout"
+)
+
+func TestLocalBlockerNamesAFirstStep(t *testing.T) {
+	id := strings.Repeat("b", 64)
+	for _, test := range []struct {
+		task                 string
+		cause                error
+		fact, command, extra string
+	}{
+		{"adopt", adopt.ErrNoComponent, "No matching components", "sudo stacksmith discover", ""},
+		{"plan maintenance install", maintenance.ErrNoManagedRole, "Portainer Server or Agent", "sudo stacksmith status", ""},
+		{"maintenance update-server", maintenance.ErrAgentOnlyServerUpdate, "host running Portainer Server", "sudo stacksmith update server --plan", ""},
+		{"update server", maintenance.ErrAgentOnlyServerUpdate, "host running Portainer Server", "sudo stacksmith update server --plan", ""},
+		{"maintenance install", maintenance.ErrPython, "Python 3.10", "/usr/bin/python3 --version", ""},
+		{"maintenance disable", maintenance.ErrNoTimer, "No maintenance timer", "sudo stacksmith status", ""},
+		{"update", maintenance.ErrUpdaterFiles, "file ownership", "sudo stacksmith status", "/etc/stacksmith-maintenance.json"},
+		{"join cedar.example", base.ErrAgentSettings, "forwardAgent", "", bootstrapGuide + "join-an-agent"},
+		{"egress install", egress.ErrAccountMissing, "matching private group", ironGuide, "getent passwd stacksmith-iron"},
+		{"egress verify", egress.ErrAccountMismatch, "matching private group", ironGuide, "getent group stacksmith-iron"},
+		{"rollout start:cedar", rollout.ErrSettings, "coordinator settings", "/etc/stacksmith/rollout.json", "0600"},
+		{"rollout next", rollout.ErrToken, "Portainer access token", "/etc/stacksmith/rollout-key", "0600"},
+		{"restore notes", recovery.ErrNoReceipt, "independent receipt", "sudo stacksmith recover notes@SNAPSHOT --plan", ""},
+		{"apply", recovery.ErrBackupRequired, "Change did not start.", "sudo stacksmith backup portainer --plan", ""},
+		{"apply", control.ErrUsedReview, "Do not replay.", "sudo stacksmith work " + id, ""},
+		{"apply", control.ErrJournalReview, "Do not replay.", "sudo stacksmith work " + id, ""},
+		{"apply", control.ErrUnreadableReview, "Change did not start.", "sudo stacksmith work --verbose", ""},
+		{"work discard " + id, control.ErrDiscardReview, "Only an unused review", "sudo stacksmith work " + id, ""},
+	} {
+		for _, verbose := range []bool{false, true} {
+			for _, width := range []int{20, 44, 80} {
+				var out bytes.Buffer
+				o := options{args: strings.Fields(test.task), verbose: verbose}
+				if test.task == "apply" {
+					o.id = id
+				}
+				p := printer{out: &out, width: width, ascii: true}
+				p.failure(o, fmt.Errorf("wrapped: %w", test.cause))
+				got := strings.Join(strings.Fields(out.String()), " ")
+				if !strings.Contains(got, test.fact) || test.command != "" && strings.Count(out.String(), "\n"+test.command+"\n") != 1 ||
+					test.extra != "" && strings.Contains(got, test.extra) != verbose || strings.Contains(got, "apply --plan") || strings.Contains(got, "--help") {
+					t.Fatalf("%d %q verbose=%v: %s", width, test.task, verbose, out.String())
+				}
+				for _, remote := range []options{{args: o.args, host: "remote"}, {args: o.args, all: true}} {
+					if p.localBlocker(remote, test.cause) {
+						t.Fatal("local action on a remote request", test.task)
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestReturnToUpgradeWithExpiredBackup(t *testing.T) {
+	x := plan.New(time.Now(), plan.Request{Action: "upgrade"}, discovery.Snapshot{Host: "cedar"}, nil, plan.Impact{BackupRequired: true})
+	for _, verbose := range []bool{false, true} {
+		for _, width := range []int{20, 44, 80} {
+			var out bytes.Buffer
+			p := printer{out: &out, width: width, ascii: true}
+			g := guide{ctx: t.Context(), diag: p, defaults: options{verbose: verbose}, recheck: func(context.Context, string, string) (plan.Plan, error) {
+				return x, fmt.Errorf("The matching backup expired. %w", recovery.ErrBackupRequired)
+			}}
+			if err := g.recheckPlan(savedItem(x)); !errors.Is(err, applyFailed) {
+				t.Fatal(err)
+			}
+			if !strings.Contains(strings.Join(strings.Fields(out.String()), " "), "No change started.") ||
+				!strings.Contains(out.String(), "\nsudo stacksmith backup portainer --plan\n") || strings.Contains(out.String(), "apply --plan") {
+				t.Fatal(out.String())
+			}
+		}
+	}
+}

@@ -78,9 +78,9 @@ func TestStatusSeparatesTimerServiceAndRecovery(t *testing.T) {
 		}
 	}
 	const failure = "Last maintenance service result: exit-code"
-	const calendar = "Configured schedule: *-*-* 04:00:00 UTC"
+	const calendar = "Configured schedule: daily at 04:00 UTC"
 	output := render()
-	check(output, failure, "timer at boot: enabled", "Timer now: active", "Next run: 2026-12-30 04:07:36 UTC", calendar, "Random delay up to 15min")
+	check(output, failure, "timer at boot: enabled", "Timer now: active", "Next run: 2026-12-30 04:07:36 UTC", calendar, "Random delay up to 15 minutes")
 	if !strings.Contains(output, "\n"+sudoCLI+"maintenance disable --plan\n") {
 		t.Fatal(output)
 	}
@@ -106,6 +106,37 @@ func TestStatusSeparatesTimerServiceAndRecovery(t *testing.T) {
 	check(output, "Maintenance history only: agent", "Retain the records for recovery")
 	if strings.Contains(output, "adopt") {
 		t.Fatal(output)
+	}
+}
+
+func TestMaintenanceCalendarKeepsCustomRulesAndUnknownNextRun(t *testing.T) {
+	for _, tc := range []struct {
+		calendar, delay, schedule, wait string
+	}{
+		{"*-*-* 04:00:00 UTC", "15min", "daily at 04:00 UTC", "15 minutes"},
+		{"*-*-* 06:12:38 UTC", "1min", "daily at 06:12:38 UTC", "1 minute"},
+		{"Mon *-*-* 04:00:00 UTC", "1h 15min", "Mon *-*-* 04:00:00 UTC", "1h 15min"},
+		{"*-*-* 04:00:00 UTC, Fri 10:00", "0", "*-*-* 04:00:00 UTC, Fri 10:00", ""},
+	} {
+		s := discovery.Snapshot{Maintenance: discovery.Maintenance{
+			Installed: true, Schedule: tc.calendar, RandomDelay: tc.delay, ServiceState: "inactive", ServiceResult: "success",
+		}}
+		for _, width := range []int{20, 44, 80} {
+			for _, verbose := range []bool{false, true} {
+				var out bytes.Buffer
+				p := printer{out: &out, width: width, ascii: true}
+				p.maintenance(s, options{verbose: verbose})
+				got := strings.Join(strings.Fields(out.String()), " ")
+				if strings.Count(got, "Configured schedule: "+tc.schedule) != 1 ||
+					strings.Count(got, "Next run: unknown") != 1 || strings.Contains(got, "No next run") ||
+					strings.Count(got, "Last maintenance service result: success") != 1 ||
+					strings.Contains(got, "Random delay") != (tc.wait != "") ||
+					tc.wait != "" && !strings.Contains(got, "Random delay up to "+tc.wait) ||
+					tc.calendar != tc.schedule && strings.Contains(got, tc.calendar) {
+					t.Fatal(tc, out.String())
+				}
+			}
+		}
 	}
 }
 

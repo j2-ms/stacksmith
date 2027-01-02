@@ -27,7 +27,13 @@ const (
 	unitPath   = "/etc/systemd/system/stacksmith-maintenance."
 	coreDir    = "/etc/stacksmith/core"
 	journalDir = "/var/lib/stacksmith-maintenance"
+
+	unconfirmedServer = "Cannot confirm the Portainer Server image and Compose project. Check the running service."
 )
+
+// ErrAgentOnlyServerUpdate distinguishes a known Agent host from a Server
+// whose image could not be verified. Both keep the v1 diagnostic.
+var ErrAgentOnlyServerUpdate = errors.New(unconfirmedServer)
 
 var (
 	//go:embed assets/maintain.py
@@ -268,16 +274,25 @@ func prepare(s discovery.Snapshot, target string, cfgBytes []byte, verify func(s
 		c.Impact.Changes = []string{"Require Portainer Server " + version + " before changing this agent"}
 		target = "update"
 	}
+	// The installed Agent runs outside Compose. Keep the original verification
+	// record in saved plans, but describe only this updater's checks locally.
+	checks := []string{"Read the Server version over HTTPS."}
+	if cfg.Core != nil {
+		checks = append(checks, "Check Traefik's Compose project and files.")
+	}
+	if c.WithAgent {
+		checks = append(checks, "Check the local Agent's health and version.")
+	}
 	switch target {
 	case "install":
 		c.Impact.Changes = []string{"install root-owned maintenance configuration, compatible updater and disabled systemd units", "run updater preflight without image pulls"}
 		c.Impact.Preserves = append(c.Impact.Preserves, "timer remains disabled", "Portainer Server updates remain manual")
-		c.Impact = c.Impact.WithReview(
-			"Install the updater, protected settings and a systemd timer.",
+		c.Impact = c.Impact.WithReviewChecks([]string{
+			"Install the updater, protected settings, systemd service and timer.",
 			"Check the installation without downloading images or restarting services.",
 			"Scheduling stays off until you enable it. Portainer Server updates stay manual.",
-			"An interrupted installation may leave files to inspect before retrying.",
-		)
+			"If interrupted, inspect installed files before retrying.",
+		}, checks)
 	case "enable":
 		if m.ServiceState == "failed" || m.ServiceResult != "" && m.ServiceResult != "success" {
 			return fail("The last maintenance run failed. Check the service journal and resolve recovery before enabling the timer.")
@@ -290,6 +305,7 @@ func prepare(s discovery.Snapshot, target string, cfgBytes []byte, verify func(s
 		}
 		c.Impact.Changes = []string{"enable persistent daily systemd maintenance at 04:00 UTC plus up to 15 minutes; a missed run may start immediately"}
 		c.Impact.Verification = append(c.Impact.Verification, "check timer activation")
+		checks = append(checks, "Check timer activity and the boot setting.")
 		fallthrough
 	case "update":
 		if cfg.Core != nil {
@@ -303,31 +319,40 @@ func prepare(s discovery.Snapshot, target string, cfgBytes []byte, verify func(s
 		c.Impact.Preserves = append(c.Impact.Preserves, "Portainer Server and existing update policy")
 		c.Impact.Downtime = "brief routing or management interruption if an image changes"
 		c.Impact.Recovery = "The updater attempts scoped rollback on failure. Preserve pending journals and review recovery before retrying."
+		const agentImpact = "No downgrades. Replacing the Agent briefly interrupts management."
 		if version, pinned := strings.CutPrefix(c.Target, "agent-v"); pinned {
 			c.Impact = c.Impact.WithReviewChecks([]string{
-				"Match the Agent to Portainer Server " + version + ". Stop if the Server version differs. No downgrades.",
-				"Replacing the Agent briefly interrupts management. Apps and data stay in place. The timer stays off.",
+				"Match the Agent to Portainer Server " + version + ".",
+				"Stop if the Server version differs.",
+				agentImpact,
+				"Apps and data stay in place. The timer stays off.",
 				"The updater attempts rollback on failure. Check recovery before retrying.",
-			}, []string{"Check the Agent's Compose project and local health. Confirm access in Portainer."})
+			}, append(checks, "After the update, confirm the Agent connection in Portainer."))
 		} else {
-			lines := []string{"Run the installed updater once. Scheduling stays unchanged."}
+			lines := []string{"Run maintenance once using saved settings. Scheduling stays unchanged."}
 			if target == "enable" {
-				lines = []string{"Start the daily timer at 04:00 UTC, with up to 15 minutes of random delay.",
-					"A missed run may start immediately. Check for another scheduler first."}
+				lines = []string{"Start the timer now and enable it at boot.",
+					"Run daily at 04:00 UTC with up to 15 minutes of random delay.",
+					"A missed run may start immediately.", "Check for another scheduler first."}
 			}
 			if cfg.Core != nil {
-				lines = append(lines, "A new Traefik image briefly interrupts routing.")
+				lines = append(lines, "Restart Traefik only if its latest image changes. Routing pauses briefly during a restart.")
 			}
 			if c.WithAgent {
-				lines = append(lines, "Matching the Agent to the Server can briefly interrupt management. No downgrades.")
+				lines = append(lines, "Match the Agent to the Server version.", agentImpact)
 			}
-			c.Impact = c.Impact.WithReview(append(lines,
-				"Portainer Server, apps and the CLI stay in place.",
-				"The updater attempts rollback if a replacement fails.")...)
+			lines = append(lines, "This run leaves Portainer Server, apps and CLI intact.")
+			if isLegacy && cfg.Core != nil && cfg.Core.PortainerAutoUpdate {
+				lines = append(lines, "The separate legacy updater can still update the Server without a backup.")
+			}
+			c.Impact = c.Impact.WithReviewChecks(append(lines, "The updater attempts rollback if a replacement fails."), checks)
 		}
 	case "update-server":
+		if cfg.Core == nil && s.Role == "agent" && server == nil {
+			return Change{}, ErrAgentOnlyServerUpdate
+		}
 		if cfg.Core == nil || !digest.MatchString(server.ImageID) || !plan.ValidID.MatchString(server.ID) {
-			return fail("Cannot confirm the Portainer Server image and Compose project. Check the running service.")
+			return fail(unconfirmedServer)
 		}
 		c.ServerImage = server.ImageID
 		c.ServerID = server.ID
@@ -345,13 +370,16 @@ func prepare(s discovery.Snapshot, target string, cfgBytes []byte, verify func(s
 		c.Impact.Downtime = "Portainer management unavailable during replacement or migration"
 		c.Impact.Recovery = "No automatic database downgrade. Preserve the transaction journal and restore a compatible backup after manual review."
 		c.Impact.Verification = []string{"confirm the running server image matches the backup before replacement", "verify Portainer HTTPS response after startup"}
-		c.Impact = c.Impact.WithReview(
-			"Matching backup verified until "+proof.Expires.UTC().Format("2 Jan at 15:04:05 UTC")+".",
+		c.Impact = c.Impact.WithReviewChecks([]string{
+			"Matching backup verified until " + proof.Expires.UTC().Format("2 Jan at 15:04:05 UTC") + ".",
 			"Download the latest Portainer CE image. Restart the Server only if the image changes.",
 			"Administration pauses during replacement and any database migration.",
 			"No automatic database downgrade. Recovery may require restoring a compatible backup.",
 			"Apps, the CLI and scheduling stay in place.",
-		)
+		}, []string{
+			"Recheck that the running Server image matches the backup before replacement.",
+			"Confirm the Server responds over HTTPS after startup.",
+		})
 	default:
 		return fail("Choose maintenance install, enable, disable or update.")
 	}

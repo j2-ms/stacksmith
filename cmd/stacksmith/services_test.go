@@ -364,6 +364,10 @@ func TestUpgradeBackupNeedsSeparateFreshApprovals(t *testing.T) {
 				}
 			}
 			err := g.task([]string{"upgrade"})
+			if tc.name == "missing after backup" && (!strings.Contains(strings.Join(strings.Fields(out.String()), " "), "backup just verified") ||
+				!strings.Contains(out.String(), sudoCLI+"work "+backup.ID) || strings.Contains(out.String(), "backup portainer --plan")) {
+				t.Fatal("lost the fresh backup or suggested repeating it", out.String())
+			}
 			if tc.name == "correct backup choice" && strings.Count(out.String(), "Type backup to review") != 1 {
 				t.Fatal("repeated the entire question after the correction", out.String())
 			}

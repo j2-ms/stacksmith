@@ -9,6 +9,8 @@ import (
 	"github.com/j2-ms/stacksmith/internal/state"
 )
 
+var ErrDiscardReview = errors.New("Only an unused review on this host can be discarded. Check the task and operation history.")
+
 // Use actual operation starts, never wall-clock order or a list of previews.
 // An installation can have several possible roles or settings under review.
 // Starting the chosen one retires the competing reviews, even after rollback.
@@ -126,7 +128,7 @@ func Discard(ctx context.Context, id string) (WorkReport, error) {
 		return WorkReport{}, err
 	}
 	if report.Incomplete() || len(report.Items) != 1 || report.Items[0].Host != host || report.Items[0].Status != "unused" {
-		return WorkReport{}, errors.New("Only an unused review on this host can be discarded. Check the task and operation history.")
+		return WorkReport{}, ErrDiscardReview
 	}
 	if err := state.WriteNew(discarded(id), []byte(id+"\n")); err != nil {
 		return WorkReport{}, errors.New("Could not confirm the discard. Check the private record with work before continuing.")

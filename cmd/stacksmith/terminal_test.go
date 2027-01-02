@@ -2,12 +2,33 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"runtime"
 	"strings"
 	"testing"
 
 	"github.com/j2-ms/stacksmith/internal/progress"
 )
+
+func TestOperationalFailuresPreserveSystemPaths(t *testing.T) {
+	for _, width := range []int{20, 44, 80} {
+		for _, verbose := range []bool{false, true} {
+			var out bytes.Buffer
+			p := printer{out: &out, width: width, ascii: true}
+			for _, path := range []string{
+				"/etc/stacksmith/status-url", "/etc/stacksmith/agent-secret", "/etc/stacksmith/recovery/portainer.json",
+				"/etc/stacksmith/recovery/portainer.api-key", "/etc/stacksmith/recovery/portainer.password",
+				"/usr/local/bin/stacksmith-recover", "/usr/local/bin/stacksmith", "/usr/bin/python3",
+			} {
+				out.Reset()
+				p.failure(options{args: []string{"upgrade"}, verbose: verbose}, errors.New("Check the owner and permissions of "+path+"."))
+				if !strings.HasSuffix(out.String(), "\n"+path+"\n") {
+					t.Fatal(width, verbose, out.String())
+				}
+			}
+		}
+	}
+}
 
 func TestReviewAndProgressKeepCopyableValuesIntact(t *testing.T) {
 	for _, width := range []int{20, 44, 80} {
