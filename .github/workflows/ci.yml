@@ -151,14 +151,14 @@ jobs:
           cp "$RELEASES/v0.5.0/$binary" "$fixture/stacksmith-v0.5.0"
           cp "$RELEASES/v0.6.0/$binary" "$fixture/stacksmith-v0.6.0"
           cp "$RELEASES/v0.7.1/$binary" "$fixture/stacksmith-v0.7.1"
-          cp tests/{readiness,setup,terminal,uninstall,commands,service-commands}.py "$fixture/"
+          cp tests/{readiness,setup,terminal,uninstall,commands,service-commands,rollout-commands}.py "$fixture/"
           cp -R internal/base/assets "$fixture/assets"
           # Supply the dedicated proxy account only to the positive service cases.
           printf '%s\n' 'root:x:0:0:root:/root:/bin/sh' \
             'stacksmith-iron:x:31027:31027::/nonexistent:/usr/sbin/nologin' > "$fixture/passwd"
           printf '%s\n' 'root:x:0:' 'stacksmith-iron:x:31027:' > "$fixture/group"
           # Only this network namespace may bind the simulated Tailscale address.
-          for script in readiness setup uninstall commands service-commands; do
+          for script in readiness setup uninstall commands service-commands rollout-commands; do
             accounts=()
             if [[ $script == service-commands ]]; then
               accounts=(--mount "type=bind,src=$fixture/passwd,dst=/etc/passwd,readonly"
