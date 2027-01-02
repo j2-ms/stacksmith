@@ -333,7 +333,7 @@ jobs:
 
           **Services and data** — New installs include offline recovery. Once on v0.7.0, \`stacksmith update\` prepares recovery automatically. [\`stacksmith upgrade\`]($source/internal/maintenance/README.md#upgrade-this-host) checks images and managed Compose settings. A settings change alone can restart a service. [\`stacksmith uninstall\`]($source/docs/uninstall.md) checks dependencies before removing the CLI, services or both. It keeps private data unless you separately approve erasure."
           elif [[ "$GITHUB_REF_NAME" == v0.8.0 ]]; then
-            highlights="**New in v0.8.0** — Setup separates blockers from checks it couldn’t run. When a preview finds nothing to change, \`stacksmith resume\` shows the result in History. Use \`--verbose\` for details.
+            highlights="**New in v0.8.0** — The CLI [prints less routine output]($source/docs/cli-sessions.md#how-much-the-operator-had-to-read), even with \`--verbose\`. Setup separates blockers from checks it couldn’t run. When a preview finds nothing to change, \`stacksmith resume\` shows the result in History.
 
           **Disconnected during a CLI update?** Run \`sudo stacksmith-recover\` on the original host before starting Stacksmith. [Rollback]($guide#interruption-and-rollback) restores only the CLI. With the newer recovery tool in place, v0.7.0 and v0.7.1 block CLI updates and erasure.
 

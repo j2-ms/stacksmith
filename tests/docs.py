@@ -233,8 +233,8 @@ class Docs(unittest.TestCase):
         self.assertIn("New in v0.8.0", notes)
         self.assertNotIn("Pre-release", notes)
         before, after = notes.split("With v0.8.0 installed")
-        for text in ("v0.7.0 or v0.7.1", "`sudo stacksmith work`", "keep-an-independent-review",
-                     "before approving", "before-upgrading", "interruption-and-rollback",
+        for text in ("docs/cli-sessions.md#", "`--verbose`", "v0.7.0 or v0.7.1",
+                     "keep-an-independent-review", "before-upgrading", "interruption-and-rollback",
                      "block CLI updates and erasure"):
             self.assertIn(text, before)
         tasks = ["v0.7.0 or later", "`sudo stacksmith work`", "`stacksmith update cli --plan`",
